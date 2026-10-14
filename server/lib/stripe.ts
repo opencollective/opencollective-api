@@ -36,6 +36,15 @@ export const CANCELLABLE_PAYMENT_INTENT_STATUSES: readonly string[] = [
   'requires_capture',
 ];
 
+/**
+ * stripe-node types follow the latest Stripe API version: since stripe-node 23 (API `2026-09-30.endive`),
+ * `payment_method_types` is `allowed_payment_method_types`. We call the API with `2015-04-07` (see above),
+ * which still expects `payment_method_types`, so we keep sending that.
+ */
+export type PaymentIntentCreateParams = Stripe.PaymentIntentCreateParams & {
+  payment_method_types?: string[];
+};
+
 export const StripeCustomToken = (token: string) => {
   // Starting on stripe@v12, the default API version is set by the stripe package.
   // We need to hardcode the API version that we are compatible with.
