@@ -995,6 +995,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       if (storedStripePaymentIntent?.id) {
         const stripePaymentIntent = await stripe.paymentIntents.retrieve(
           storedStripePaymentIntent.id,
+          undefined,
           stripeRequestOptions,
         );
 
