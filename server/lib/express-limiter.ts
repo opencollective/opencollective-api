@@ -107,7 +107,7 @@ export default function expressLimiter(redisClient: RedisClientType) {
         return callableLookup(req, res, opts, () => {
           return middleware(req, res, next);
         });
-      }.bind(this, middleware);
+      }.bind(null, middleware);
     }
 
     return middleware;

@@ -1065,7 +1065,7 @@ const oauth = {
     CollectiveId: string | number,
     query?: { redirect: string },
   ): Promise<string> {
-    if (!this.rolesByCollectiveId) {
+    if (!user.rolesByCollectiveId) {
       await user.populateRoles();
     }
     assert(user.isAdmin(CollectiveId), 'User must be an admin of the Collective');

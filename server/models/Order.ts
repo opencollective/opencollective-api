@@ -1000,7 +1000,7 @@ Order.prototype.getOrCreateMembers = async function () {
     );
   }
 
-  return [member, platformTipMember];
+  return [member as Member, platformTipMember as Member];
 };
 
 Order.prototype.markAsPaid = async function (user) {
@@ -1008,7 +1008,7 @@ Order.prototype.markAsPaid = async function (user) {
     service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
     type: PAYMENT_METHOD_TYPE.MANUAL,
     paid: true,
-  };
+  } as unknown as PaymentMethod;
 
   await executeOrder(user, this);
   return this;

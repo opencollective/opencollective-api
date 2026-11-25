@@ -288,7 +288,7 @@ class Transaction extends ModelWithPublicId<
   declare getRefundTransaction: () => Promise<Transaction | null>;
 
   declare getGiftCardEmitterCollective: () => Promise<Collective | null>;
-  declare getSource: () => Promise<Collective | null>;
+  declare getSource: () => Promise<Expense | Order | undefined>;
   declare getUser: () => Promise<User | null>;
   declare setCurrency: (currency: SupportedCurrency) => Promise<Transaction>;
   declare paymentMethodProviderCollectiveId: () => number;

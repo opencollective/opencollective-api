@@ -116,7 +116,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
   // Read the comment stored by the runHooks patch (ORM calls) or fall back to
   // a live stack capture for direct sequelize.query() calls from app code.
   const originalQuery = Sequelize.prototype.query;
-  Sequelize.prototype.query = function (sql, options) {
+  Sequelize.prototype.query = function (this: Sequelize, sql, options) {
     try {
       const sqlText = typeof sql === 'string' ? sql : (sql as { query?: string })?.query;
       if (typeof sqlText === 'string' && !sqlText.startsWith('/*')) {
