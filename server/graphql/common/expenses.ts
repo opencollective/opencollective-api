@@ -1388,7 +1388,7 @@ export const canMarkAsIncomplete: ExpensePermissionEvaluator = async (
 export const canEditExpenseAccountingCategory = async (
   req: express.Request,
   expense: Expense,
-  options = { throw: false },
+  options: { throw?: boolean } = { throw: false },
 ): Promise<boolean> => {
   if (!validateExpenseScope(req, options)) {
     return false;

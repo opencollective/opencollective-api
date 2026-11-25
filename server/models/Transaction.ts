@@ -2090,7 +2090,7 @@ Transaction.prototype.hasPlatformTip = function (): boolean {
 };
 
 Transaction.prototype.getRelatedTransaction = function (
-  options: Pick<Transaction, 'type' | 'kind' | 'isDebt'>,
+  options: { type?: string | string[]; kind?: string | string[]; isDebt?: boolean },
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<Transaction | null> {
   return Transaction.findOne({
@@ -2109,7 +2109,7 @@ Transaction.prototype.getRelatedTransaction = function (
  * Defaults to filtering out debt transactions.
  */
 Transaction.prototype.getRelatedTransactions = function (
-  options: Pick<Transaction, 'type' | 'kind' | 'isDebt'>,
+  options: { type?: string; kind?: string; isDebt?: boolean },
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<Transaction[] | null> {
   return Transaction.findAll({

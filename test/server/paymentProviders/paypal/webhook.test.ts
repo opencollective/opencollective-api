@@ -231,7 +231,7 @@ describe('server/paymentProviders/paypal/webhook', () => {
 
       // The tier is removed from the order after the webhook loaded it, before it acquires the lock
       const lock = Order.prototype.lock;
-      sandbox.stub(Order.prototype, 'lock').callsFake(async function (...args) {
+      sandbox.stub(Order.prototype, 'lock').callsFake(async function (...args: Parameters<typeof lock>) {
         await models.Order.update({ TierId: null }, { where: { id: this.id } });
         return lock.apply(this, args);
       });

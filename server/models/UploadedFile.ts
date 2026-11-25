@@ -246,7 +246,7 @@ class UploadedFile extends ModelWithPublicId<
   public static validateFile(
     file: FileUpload,
     supported: readonly SupportedFileType[] = SUPPORTED_FILE_TYPES,
-    ErrorClass: new (msg: string, ...additionalParams: unknown[]) => Error = Error,
+    ErrorClass: new (msg: string) => Error = Error,
   ): void {
     if (!file) {
       throw new ErrorClass('File is required');

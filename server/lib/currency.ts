@@ -350,7 +350,7 @@ export const getDateKeyForFxRateMap = (date: string | Date): 'latest' | string =
  *
  * @returns A map of the form `{ [date]: { [fromCurrency]: { [toCurrency]: fxRate } } }`. When `date` is not set, it defaults to `latest`.
  */
-export const loadFxRatesMap = async (requests: Array<LoadFxRateRequest>): Promise<LoadFxRateResultMap> => {
+export const loadFxRatesMap = async (requests: ReadonlyArray<LoadFxRateRequest>): Promise<LoadFxRateResultMap> => {
   // Group requests by date: { [date]: requests }
   const requestsByDate = groupBy(requests, request => getDateKeyForFxRateMap(request.date));
 

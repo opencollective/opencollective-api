@@ -23,12 +23,12 @@ export async function stripeWebhook(
 }
 
 export async function transferwiseWebhook(
-  req: express.Request & { rawBody: string },
+  req: express.Request,
   res: express.Response,
   next: express.NextFunction,
 ): Promise<void> {
   try {
-    await transferwiseWebhookHandler(req);
+    await transferwiseWebhookHandler(req as express.Request & { rawBody: string });
     res.sendStatus(200);
   } catch (e) {
     next(e);

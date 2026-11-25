@@ -99,7 +99,8 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
   // be passed to Sequelize.prototype.query.
   const modelWithHooks = Model as unknown as Record<string, (...args: unknown[]) => Promise<void>>;
   const originalRunHooks = modelWithHooks.runHooks;
-  modelWithHooks.runHooks = function (hookName: string, ...args: unknown[]) {
+  modelWithHooks.runHooks = function (...hookArgs: unknown[]) {
+    const [hookName, ...args] = hookArgs as [string, ...unknown[]];
     if (hookName.startsWith('before')) {
       const lastArg = args[args.length - 1] as Record<symbol, unknown> | null;
       if (lastArg && typeof lastArg === 'object' && !lastArg[QUERY_ORIGIN]) {
@@ -109,7 +110,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
         }
       }
     }
-    return originalRunHooks.apply(this, [hookName, ...args]);
+    return originalRunHooks.apply(this, hookArgs);
   };
 
   // Read the comment stored by the runHooks patch (ORM calls) or fall back to
@@ -135,7 +136,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
       reportErrorToSentry(e);
     }
     return originalQuery.call(this, sql, options);
-  };
+  } as typeof Sequelize.prototype.query;
 }
 
 export {
