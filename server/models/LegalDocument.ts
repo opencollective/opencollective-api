@@ -227,7 +227,7 @@ class LegalDocument extends ModelWithPublicId<
         }
       }
     } catch (e) {
-      reportErrorToSentry(e, {
+      reportErrorToSentry(e as Error, {
         extra: { payeeId: (payee as { id: number })?.id, legalDocumentId: legalDocument?.id },
       });
     }

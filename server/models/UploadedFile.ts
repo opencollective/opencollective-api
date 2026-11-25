@@ -285,7 +285,7 @@ class UploadedFile extends ModelWithPublicId<
           .toBuffer(); // The default behaviour, when withMetadata is not used, is to strip all metadata and convert to the device-independent sRGB colour space
         file.size = file.buffer.length;
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         throw new Error('The image is corrupted');
       }
     }
@@ -323,7 +323,7 @@ class UploadedFile extends ModelWithPublicId<
         CreatedByUserId: user?.id,
       });
     } catch (err) {
-      reportErrorToSentry(err, {
+      reportErrorToSentry(err as Error, {
         severity: 'error',
         extra: { kind, fileName, fileType: file.mimetype },
         user,
@@ -398,7 +398,7 @@ class UploadedFile extends ModelWithPublicId<
           .toBuffer({ resolveWithObject: true });
         blurHash = encode(Uint8ClampedArray.from(data), info.width, info.height, 4, 4);
       } catch (err) {
-        reportErrorToSentry(err, {
+        reportErrorToSentry(err as Error, {
           severity: 'error',
         });
       }

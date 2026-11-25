@@ -177,8 +177,10 @@ const cancelOnPaypal = async (
     })) as unknown as PayPalSubscription;
   } catch (e) {
     const issue = get(e, 'metadata.error.name') || get(e, 'metadata.status');
-    logger.warn(`Order #${order.id}: could not fetch PayPal subscription ${paypalSubscriptionId}: ${e.message}`);
-    return { paypalOutcome: 'manualReview', error: `${issue ? `${issue}: ` : ''}${e.message}` };
+    logger.warn(
+      `Order #${order.id}: could not fetch PayPal subscription ${paypalSubscriptionId}: ${(e as Error).message}`,
+    );
+    return { paypalOutcome: 'manualReview', error: `${issue ? `${issue}: ` : ''}${(e as Error).message}` };
   }
 
   const paypalStatus = paypalSubscription?.status;
@@ -195,8 +197,10 @@ const cancelOnPaypal = async (
     try {
       await cancelPaypalSubscription(order, CANCELLATION_REASON, host);
     } catch (e) {
-      logger.warn(`Order #${order.id}: could not cancel PayPal subscription ${paypalSubscriptionId}: ${e.message}`);
-      return { paypalOutcome: 'manualReview', paypalStatus, error: e.message };
+      logger.warn(
+        `Order #${order.id}: could not cancel PayPal subscription ${paypalSubscriptionId}: ${(e as Error).message}`,
+      );
+      return { paypalOutcome: 'manualReview', paypalStatus, error: (e as Error).message };
     }
   }
 
@@ -223,7 +227,9 @@ const disconnectHost = async (
       }
     }
   } catch (e) {
-    logger.warn(`Could not list/delete the PayPal webhooks of @${host.slug}, delete them manually: ${e.message}`);
+    logger.warn(
+      `Could not list/delete the PayPal webhooks of @${host.slug}, delete them manually: ${(e as Error).message}`,
+    );
   }
 
   const connectedAccounts = await models.ConnectedAccount.findAll({

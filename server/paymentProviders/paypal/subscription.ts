@@ -73,7 +73,7 @@ export const cancelPaypalSubscription = async (
       return;
     }
 
-    logger.error(`PayPal cancel subscription error: ${e.message}`);
+    logger.error(`PayPal cancel subscription error: ${(e as Error).message}`);
     throw e;
   }
 };
@@ -341,7 +341,7 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     }
   } catch (e) {
     logger.error(`[PayPal] Error while creating subscription: ${e}`);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
 
     // Restore the initial subscription
     if (existingSubscription) {
@@ -361,7 +361,7 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     }
   } catch (e) {
     logger.error(`[PayPal] Error while activating subscription: ${e}`);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
 
     // Restore the initial subscription, as the new PayPal subscription was never activated
     if (existingSubscription) {
@@ -407,7 +407,7 @@ export const setPaypalSubscriptionOrderId = async (
       { shouldReportErrors: false },
     );
   } catch (e) {
-    reportErrorToSentry(e, { extra: { paypalSubscriptionId, customId } });
+    reportErrorToSentry(e as Error, { extra: { paypalSubscriptionId, customId } });
   }
 };
 
@@ -565,7 +565,10 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
       );
     } catch (e) {
       // Subscription might already be cancelled, let's confirm that
-      if (e?.metadata?.error?.details?.[0]?.issue === 'SUBSCRIPTION_STATUS_INVALID') {
+      if (
+        (e as { metadata?: { error?: { details?: Array<{ issue?: string }> } } })?.metadata?.error?.details?.[0]
+          ?.issue === 'SUBSCRIPTION_STATUS_INVALID'
+      ) {
         let subscriptionFromApi;
         try {
           subscriptionFromApi = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
@@ -584,14 +587,14 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
             });
           }
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             feature: FEATURE.PAYPAL_DONATIONS,
             extra: { subscriptionId: subscription.id, reason },
           });
         }
       } else {
         logger.error(`[PayPal] Error while pausing subscription: ${e}`);
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           feature: FEATURE.PAYPAL_DONATIONS,
           extra: { subscriptionId: subscription.id, reason },
         });
@@ -633,7 +636,10 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
 
       return { resumed: true, shouldCancel: false };
     } catch (e) {
-      if (e?.metadata?.error?.details?.[0]?.issue === 'SUBSCRIPTION_STATUS_INVALID') {
+      if (
+        (e as { metadata?: { error?: { details?: Array<{ issue?: string }> } } })?.metadata?.error?.details?.[0]
+          ?.issue === 'SUBSCRIPTION_STATUS_INVALID'
+      ) {
         let subscriptionFromApi;
         try {
           subscriptionFromApi = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
@@ -651,13 +657,13 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
             return { resumed: false, shouldCancel: false };
           }
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             feature: FEATURE.PAYPAL_DONATIONS,
             extra: { subscriptionId: subscription.id, reason },
           });
         }
       } else {
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           feature: FEATURE.PAYPAL_DONATIONS,
           extra: { subscriptionId: subscription.id, reason },
         });

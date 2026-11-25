@@ -1137,7 +1137,7 @@ export const canApprove: ExpensePermissionEvaluator = async (
             toCurrency: currency as SupportedCurrency,
           });
         } catch (e) {
-          reportErrorToSentry(e, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES });
+          reportErrorToSentry(e as Error, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES });
           amountInPolicyCurrency = NaN;
         }
       }
@@ -1989,7 +1989,7 @@ async function releaseExpensePayout2FALimit(req, counted: ExpensePayout2FALimitC
     await cache.decrement(counted.countKey, counted.amount);
   } catch (e) {
     // The amount stays counted, which only means that a 2FA token will be required sooner
-    reportErrorToSentry(e, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES });
+    reportErrorToSentry(e as Error, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES });
   }
 }
 
@@ -2668,7 +2668,12 @@ const tryToPredictExpenseCategory = async (
       }
     }
   } catch (e) {
-    reportErrorToSentry(e, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expenseData } });
+    reportErrorToSentry(e as Error, {
+      req,
+      user: req.remoteUser,
+      feature: FEATURE.USE_EXPENSES,
+      extra: { expenseData },
+    });
   }
 };
 
@@ -2980,7 +2985,7 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     await expense.updateTaxFormStatus(collective.host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
   } catch (e) {
     // We don't want to block the expense creation if the tax form fails
-    reportErrorToSentry(e, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
   }
 
   return expense;
@@ -4004,14 +4009,14 @@ export async function editExpense(
       );
     }
   } catch (e) {
-    reportErrorToSentry(e, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
   }
 
   try {
     await expense.updateTaxFormStatus(host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
   } catch (e) {
     // We don't want to block the expense creation if the tax form fails
-    reportErrorToSentry(e, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
   }
 
   return updatedExpense;

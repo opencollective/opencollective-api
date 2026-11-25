@@ -615,7 +615,7 @@ const orderMutations = {
               );
             }
 
-            reportErrorToSentry(error, { req });
+            reportErrorToSentry(error as Error, { req });
             throw error;
           }
         } else {
@@ -629,7 +629,7 @@ const orderMutations = {
           try {
             await order.createResumeActivity(req.remoteUser, { UserTokenId: req.userToken?.id });
           } catch (error) {
-            reportErrorToSentry(error, { req });
+            reportErrorToSentry(error as Error, { req });
           }
         }
       }
@@ -1370,7 +1370,7 @@ const orderMutations = {
         try {
           await checkCaptcha(args.guestInfo?.captcha, req.ip);
         } catch (err) {
-          throw new BadRequest(err.message, undefined, args.guestInfo?.captcha);
+          throw new BadRequest((err as Error).message, undefined, args.guestInfo?.captcha);
         }
       }
 

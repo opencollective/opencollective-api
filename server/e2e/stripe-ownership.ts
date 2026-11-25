@@ -438,6 +438,6 @@ export async function probeStripeRoute(ownerRunId: string, body: { timeoutMs?: u
     const { status, ...result } = await probeStripe(ownerRunId, timeoutMs);
     return { status, body: status === 200 ? result : { error: result } };
   } catch (error) {
-    return { status: 502, body: { error: { code: 'STRIPE_PROVIDER_ERROR', message: error.message } } };
+    return { status: 502, body: { error: { code: 'STRIPE_PROVIDER_ERROR', message: (error as Error).message } } };
   }
 }

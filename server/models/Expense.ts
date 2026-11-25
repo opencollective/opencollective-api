@@ -371,7 +371,7 @@ class Expense extends ModelWithPublicId<
       await this.createContributorMember();
     } catch (e) {
       // Don't crash if member can't be added as a contributor
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
       logger.error(`Error when trying to add MEMBER in setPaid for expense ${this.id}: ${e}`);
     }
 
@@ -433,7 +433,7 @@ class Expense extends ModelWithPublicId<
       const fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId));
       await this.updateTaxFormStatus(host, fromCollective, remoteUser);
     } catch (e) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
       logger.error('An error happened when updating the tax form status', e);
     }
   };

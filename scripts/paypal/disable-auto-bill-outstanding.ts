@@ -83,7 +83,7 @@ const disableOnPlans = async ({ dryRun, hostIds }: Options): Promise<void> => {
       updated++;
     } catch (e) {
       failed++;
-      logger.warn(`Failed to update plan ${plan.id} (host #${hostId}): ${e.message}`);
+      logger.warn(`Failed to update plan ${plan.id} (host #${hostId}): ${(e as Error).message}`);
     }
   }
 
@@ -154,7 +154,9 @@ const disableOnSubscriptions = async ({ dryRun, hostIds }: Options): Promise<voi
       updated++;
     } catch (e) {
       failed++;
-      logger.warn(`Failed to update subscription ${paypalSubscriptionId} (Order #${order.id}): ${e.message}`);
+      logger.warn(
+        `Failed to update subscription ${paypalSubscriptionId} (Order #${order.id}): ${(e as Error).message}`,
+      );
     }
 
     await sleep(100); // Avoid rate limiting

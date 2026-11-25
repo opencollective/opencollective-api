@@ -21,6 +21,7 @@
     "strictBindCallApply": true,
     "strictFunctionTypes": true,
     "strictBuiltinIteratorReturn": true,
+    "useUnknownInCatchVariables": true,
     // Import non-ES modules as default imports.
     "esModuleInterop": true,
     "checkJs": false,

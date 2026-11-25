@@ -62,7 +62,7 @@ describe('webhook', () => {
         try {
           await webhook.webhook({ body, headers: {} } as any); // eslint-disable-line @typescript-eslint/no-explicit-any
         } catch (e) {
-          error = e;
+          error = e as Error;
         }
         expect(error).to.exist;
         expect(error.message).to.equal('Source of event not recognized');

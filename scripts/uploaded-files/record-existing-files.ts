@@ -31,7 +31,7 @@ const recordFile = async (
   try {
     fileInfo = await getFileInfoFromS3(url);
   } catch (e) {
-    if (e.code === 'NotFound') {
+    if ((e as { code?: string }).code === 'NotFound') {
       logger.warn(`File ${url} (${kind}) not found on S3, consider deleting it`);
       return;
     } else {

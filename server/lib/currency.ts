@@ -185,10 +185,10 @@ export async function fetchFxRates(
       return rates;
     } catch (error) {
       if (useMockRate) {
-        logger.info(`Unable to fetch fxRate with Fixer API: ${error.message}. Returning 1.1`);
+        logger.info(`Unable to fetch fxRate with Fixer API: ${(error as Error).message}. Returning 1.1`);
       } else {
-        logger.warn(`Unable to fetch fxRate with Fixer API: ${error.message}. Using DB fallback`);
-        reportErrorToSentry(error, { severity: 'warning', extra: { fromCurrency, date } });
+        logger.warn(`Unable to fetch fxRate with Fixer API: ${(error as Error).message}. Using DB fallback`);
+        reportErrorToSentry(error as Error, { severity: 'warning', extra: { fromCurrency, date } });
       }
     }
   }

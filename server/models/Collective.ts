@@ -969,7 +969,7 @@ class Collective extends ModelWithPublicId<
         }
         return this.update({ image });
       } catch (err) {
-        logger.info(`collective.checkAndUpdateImage: Unable to fetch ${image} (${err.message})`);
+        logger.info(`collective.checkAndUpdateImage: Unable to fetch ${image} (${(err as Error).message})`);
       }
     }
   };
@@ -2091,7 +2091,7 @@ class Collective extends ModelWithPublicId<
         { bcc: remoteUser.email },
       );
     } catch (e) {
-      reportErrorToSentry(e, { user: remoteUser });
+      reportErrorToSentry(e as Error, { user: remoteUser });
       throw new Error(`The member was invited, but we couldn't send the email`);
     }
   };
@@ -2772,7 +2772,7 @@ class Collective extends ModelWithPublicId<
           } catch (e) {
             if (!virtualCard.isActive()) {
               // If the virtual card is already inactive, we can ignore the error
-              reportErrorToSentry(e, { extra: { virtualCard: virtualCard.info }, user: remoteUser });
+              reportErrorToSentry(e as Error, { extra: { virtualCard: virtualCard.info }, user: remoteUser });
               return;
             } else {
               throw e;

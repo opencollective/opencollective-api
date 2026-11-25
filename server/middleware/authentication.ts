@@ -62,7 +62,7 @@ const parseJwt = (req: Request) => {
     try {
       return verifyJwt(token) as Request['jwtPayload'];
     } catch (err) {
-      if (err.name === 'TokenExpiredError') {
+      if ((err as Error).name === 'TokenExpiredError') {
         throw new CustomError(401, 'jwt_expired', 'jwt expired');
       } else {
         // If a token was submitted but is invalid, we continue without authenticating the user

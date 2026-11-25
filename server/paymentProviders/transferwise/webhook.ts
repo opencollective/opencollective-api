@@ -394,7 +394,7 @@ async function webhook(req: Request & { rawBody: string }): Promise<void> {
     }
   } catch (error) {
     logger.error('Wise: Error processing event', error);
-    reportErrorToSentry(error, { extra: { event }, feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(error as Error, { extra: { event }, feature: FEATURE.TRANSFERWISE });
     throw error;
   }
 }

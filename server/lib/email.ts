@@ -385,9 +385,9 @@ const generateEmailFromTemplateAndSend = async (
     debug(`Sending email to: ${recipient} subject: ${attributes.subject}`);
     return emailLib.sendMessage(recipient, attributes.subject, attributes.body, options);
   } catch (err) {
-    logger.error(err.message);
+    logger.error((err as Error).message);
     logger.debug(err);
-    reportErrorToSentry(err, {
+    reportErrorToSentry(err as Error, {
       severity: 'error',
       domain: ENGINEERING_DOMAINS.EMAIL_NOTIFICATIONS,
       extra: { template, recipient, data, options },

@@ -201,7 +201,7 @@ class TransactionsImport extends ModelWithPublicId<
       } catch (error) {
         failures.push({
           import: importInstance,
-          error: { message: error.message, name: error.name },
+          error: { message: (error as Error).message, name: (error as Error).name },
         });
       }
 

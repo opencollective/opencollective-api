@@ -133,7 +133,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
       }
     } catch (e) {
       // Non-fatal — just skip the annotation
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
     }
     return originalQuery.call(this, sql, options);
   } as typeof Sequelize.prototype.query;

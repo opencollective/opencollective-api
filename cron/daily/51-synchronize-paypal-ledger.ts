@@ -176,8 +176,8 @@ const handleSubscriptionTransaction = async (
   try {
     ({ order, subscription } = await loadDataForSubscription(paypalSubscriptionId, host));
   } catch (e) {
-    logger.error(`Error while loading data for subscription ${paypalSubscriptionId}: ${e.message}`);
-    reportErrorToSentry(e, { extra: { paypalSubscriptionId, transaction } });
+    logger.error(`Error while loading data for subscription ${paypalSubscriptionId}: ${(e as Error).message}`);
+    reportErrorToSentry(e as Error, { extra: { paypalSubscriptionId, transaction } });
     return;
   }
 
@@ -335,8 +335,8 @@ const getMissingRefundTransactions = async (
     try {
       paypalPayload = await paypalRequestV2(`payments/refunds/${refundId}`, host, 'GET');
     } catch (e) {
-      logger.error(`Error fetching refund ${refundId} for capture ${captureId}: ${e.message}`);
-      reportErrorToSentry(e, {
+      logger.error(`Error fetching refund ${refundId} for capture ${captureId}: ${(e as Error).message}`);
+      reportErrorToSentry(e as Error, {
         extra: { transactionId: dbTransaction.id, captureId, refundId, hostSlug: host.slug, eventCode },
       });
       continue;
@@ -391,7 +391,7 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
           return;
         }
       } catch (e) {
-        if (e.message.includes('Authorization failed due to insufficient permissions')) {
+        if ((e as Error).message.includes('Authorization failed due to insufficient permissions')) {
           reportMessageToSentry(`PayPal: Skipping @${host.slug} because Transactions Search API is not enabled`, {
             extra: { fullResponse, fromDate, toDate, currentPage, totalPages },
             feature: FEATURE.PAYPAL_DONATIONS,
@@ -399,7 +399,7 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
           });
           return;
         } else {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             extra: { fullResponse, fromDate, toDate, currentPage, totalPages },
             feature: FEATURE.PAYPAL_DONATIONS,
             severity: 'error',
@@ -444,9 +444,9 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
           captureDetails = (await paypalRequestV2(captureUrl, host, 'GET')) as PaypalCapture;
         } catch (e) {
           logger.error(
-            `Error while fetching capture details for ${transaction.transaction_info.transaction_id}: ${e.message}`,
+            `Error while fetching capture details for ${transaction.transaction_info.transaction_id}: ${(e as Error).message}`,
           );
-          reportErrorToSentry(e, { extra: { transaction, hostSlug: host.slug } });
+          reportErrorToSentry(e as Error, { extra: { transaction, hostSlug: host.slug } });
           continue;
         }
 
@@ -467,9 +467,12 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
           }
         } catch (e) {
           logger.error(
-            `Error while recording PayPal transaction ${transaction.transaction_info.transaction_id}: ${e.message}`,
+            `Error while recording PayPal transaction ${transaction.transaction_info.transaction_id}: ${(e as Error).message}`,
           );
-          reportErrorToSentry(e, { extra: { transaction, hostSlug: host.slug }, feature: FEATURE.PAYPAL_DONATIONS });
+          reportErrorToSentry(e as Error, {
+            extra: { transaction, hostSlug: host.slug },
+            feature: FEATURE.PAYPAL_DONATIONS,
+          });
         }
       }
 
@@ -520,8 +523,8 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
               null,
             );
           } catch (e) {
-            logger.error(`Error while recording refund for transaction #${transaction.id}: ${e.message}`);
-            reportErrorToSentry(e, {
+            logger.error(`Error while recording refund for transaction #${transaction.id}: ${(e as Error).message}`);
+            reportErrorToSentry(e as Error, {
               extra: { transactionId: transaction.id, hostSlug: host.slug },
               feature: FEATURE.PAYPAL_DONATIONS,
             });

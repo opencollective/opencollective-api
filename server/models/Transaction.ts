@@ -1325,7 +1325,7 @@ class Transaction extends ModelWithPublicId<
     try {
       Transaction.validateContributionPayload(transaction);
     } catch (error) {
-      throw new Error(`createFromContributionPayload: ${error.message}`);
+      throw new Error(`createFromContributionPayload: ${(error as Error).message}`);
     }
 
     // Retrieve Host

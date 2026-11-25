@@ -133,8 +133,8 @@ async function connectStripeAccount({
       });
     }
   } catch (error) {
-    logger.error(`Unable to set currency for '${collective.slug}': ${error.message}`);
-    reportErrorToSentry(error, { extra: { CollectiveId } });
+    logger.error(`Unable to set currency for '${collective.slug}': ${(error as Error).message}`);
+    reportErrorToSentry(error as Error, { extra: { CollectiveId } });
   }
 
   if (!collective.timezone && stripeAccount.timezone) {

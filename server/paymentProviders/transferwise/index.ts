@@ -363,9 +363,9 @@ async function createTransfer(
     const user = await User.findByPk(expense.lastEditedById);
     let error: TransferwiseErrorObject | { message: string; details: string };
     try {
-      error = { ...sanitizeObjectForJSON(e), message: e.message } as TransferwiseErrorObject;
+      error = { ...sanitizeObjectForJSON(e), message: (e as Error).message } as TransferwiseErrorObject;
     } catch {
-      error = { message: e.message, details: safeJsonStringify(e) };
+      error = { message: (e as Error).message, details: safeJsonStringify(e) };
     }
     await expense.createActivity(activities.COLLECTIVE_EXPENSE_PAYMENT_ERROR, user, {
       error,

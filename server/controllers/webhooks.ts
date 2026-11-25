@@ -16,8 +16,8 @@ export async function stripeWebhook(
     await paymentProviders.stripe.webhook(req);
     res.sendStatus(200);
   } catch (error) {
-    logger.error(`stripe/webhook : ${error.message}`, { body: req.body });
-    reportErrorToSentry(error, { req, handler: 'WEBHOOK' });
+    logger.error(`stripe/webhook : ${(error as Error).message}`, { body: req.body });
+    reportErrorToSentry(error as Error, { req, handler: 'WEBHOOK' });
     next(error);
   }
 }
@@ -57,8 +57,8 @@ export async function plaidWebhook(
     await handlePlaidWebhookEvent(req);
     res.sendStatus(200);
   } catch (error) {
-    logger.error(`plaid/webhook : ${error.message}`, { body: req.body });
-    reportErrorToSentry(error, { req, handler: 'WEBHOOK' });
+    logger.error(`plaid/webhook : ${(error as Error).message}`, { body: req.body });
+    reportErrorToSentry(error as Error, { req, handler: 'WEBHOOK' });
     next(error);
   }
 }
