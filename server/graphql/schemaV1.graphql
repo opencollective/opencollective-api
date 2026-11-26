@@ -4140,24 +4140,6 @@ type Query {
     includeExpenseTransactions: Boolean = true
     includeHostedCollectivesTransactions: Boolean
   ): [Transaction] @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-  allMembers(
-    CollectiveId: Int
-    collectiveSlug: String
-
-    """
-    Include the members of the hosted collectives. Useful to get the list of all users/organizations from a host.
-    """
-    includeHostedCollectives: Boolean
-    memberCollectiveSlug: String
-    TierId: Int
-    role: String
-    type: String
-    isActive: Boolean
-    orderBy: String
-    orderDirection: String
-    limit: Int
-    offset: Int
-  ): [Member] @deprecated(reason: "2025-07-10: Please use GraphQL V2")
 
   """
   Search for collectives. Results are returned with best matches first.

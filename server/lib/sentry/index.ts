@@ -396,7 +396,6 @@ const IGNORED_GQL_ERRORS = [
     path: [
       // GQL V1
       ['Collective'],
-      ['allMembers'],
       // GQL V2
       ['account'],
       ['collective'],
@@ -407,10 +406,6 @@ const IGNORED_GQL_ERRORS = [
       ['organization'],
       ['project'],
     ],
-  },
-  {
-    message: /^Invalid collectiveSlug \(not found\)$/,
-    path: [['allMembers']],
   },
   {
     message: /^Your card was declined.$/,
