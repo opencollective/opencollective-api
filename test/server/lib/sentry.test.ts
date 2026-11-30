@@ -122,6 +122,22 @@ describe('server/lib/sentry', () => {
       expect(JSON.parse(result)).to.deep.equal({ input: '[REDACTED]', account: { slug: 'test' } });
     });
 
+    it('redacts tax forms, whatever the variable name', () => {
+      const operation = parse(
+        'mutation ($form: JSON!, $account: AccountReferenceInput!) { submitLegalDocument(account: $account, type: US_TAX_FORM, formData: $form) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { form: { taxpayerIdentificationNumberUS: '123-45-6789' }, account: { slug: 'test' } },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ form: '[REDACTED]', account: { slug: 'test' } });
+
+      // Without the operation, the `formData` key is still redacted
+      expect(JSON.parse(SentryLib.formatGraphQLVariablesForSentry({ formData: { giin: 'x' } }))).to.deep.equal({
+        formData: '[REDACTED]',
+      });
+    });
+
     it('truncates large variables', () => {
       const result = SentryLib.formatGraphQLVariablesForSentry({ description: 'x'.repeat(20_000) });
       expect(result).to.have.length.below(10_100);

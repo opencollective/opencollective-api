@@ -12,7 +12,7 @@ import * as Sentry from '@sentry/node';
 import axios, { AxiosError } from 'axios';
 import config from 'config';
 import debugLib from 'debug';
-import { OperationDefinitionNode, TypeNode } from 'graphql';
+import { OperationDefinitionNode, TypeNode, visit } from 'graphql';
 import { get, isEmpty, isEqual, pick } from 'lodash';
 
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
@@ -59,10 +59,16 @@ export const dbUserToSentryUser = (user: User): Sentry.User => {
 // Matched against every key of the GraphQL variables, at any depth. `redactSensitiveFields` (used for
 // `event.request`) only knows exact top-level paths, which misses nested inputs.
 const SENSITIVE_VARIABLE_KEY_REGEX =
-  /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?(key|data)|account_?number|routing_?number|^(cvc|cvv|ssn|otp|code|iban|swift|bic)$/i;
+  /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?(key|data)|account_?number|routing_?number|date_?of_?birth|^(cvc|cvv|ssn|tin|giin|otp|code|iban|swift|bic)$/i;
 
-// Keys whose whole value is sensitive (e.g. a payout method's `data` holds bank account details)
-const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument', 'formData'];
+// Keys whose whole value is sensitive (e.g. tax forms)
+const SENSITIVE_VARIABLE_KEYS = ['formData'];
+
+// Keys whose `data` is sensitive (e.g. a payout method's `data` holds bank account details)
+const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument'];
+
+// Arguments typed as plain `JSON` that hold sensitive data: variables passed to them are redacted entirely
+const SENSITIVE_ARGUMENT_NAMES = ['formData'];
 
 // Top-level variable names are chosen by the client (e.g. `$input: PayoutMethodInput!`), so the key-based rules
 // above can't catch them: variables declared with one of these input types are redacted entirely.
@@ -77,10 +83,25 @@ const SENSITIVE_INPUT_TYPES = [
 const getNamedTypeName = (type: TypeNode): string =>
   type.kind === 'NamedType' ? type.name.value : getNamedTypeName(type.type);
 
-const getSensitiveVariableNames = (operation?: OperationDefinitionNode): string[] =>
-  (operation?.variableDefinitions || [])
+const getSensitiveVariableNames = (operation?: OperationDefinitionNode): string[] => {
+  if (operation?.kind !== 'OperationDefinition') {
+    return [];
+  }
+
+  const names = (operation.variableDefinitions || [])
     .filter(definition => SENSITIVE_INPUT_TYPES.includes(getNamedTypeName(definition.type)))
     .map(definition => definition.variable.name.value);
+
+  visit(operation, {
+    Argument(node) {
+      if (SENSITIVE_ARGUMENT_NAMES.includes(node.name.value) && node.value.kind === 'Variable') {
+        names.push(node.value.name.value);
+      }
+    },
+  });
+
+  return names;
+};
 
 const MAX_VARIABLES_LENGTH = 10_000;
 
@@ -92,7 +113,7 @@ export const redactGraphQLVariables = (value: unknown, parentKey?: string, depth
   } else if (value && typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value).map(([key, subValue]) => {
-        if (SENSITIVE_VARIABLE_KEY_REGEX.test(key)) {
+        if (SENSITIVE_VARIABLE_KEY_REGEX.test(key) || SENSITIVE_VARIABLE_KEYS.includes(key)) {
           return [key, '[REDACTED]'];
         } else if (key === 'data' && SENSITIVE_VARIABLE_PARENT_KEYS.includes(parentKey)) {
           return [key, '[REDACTED]'];
