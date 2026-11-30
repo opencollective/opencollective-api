@@ -122,7 +122,7 @@ export const retrieveChargeWithRefund = async (chargeId, stripeAccount) => {
 };
 
 export const getSpendingLimitIntervalDates = (spendingLimitInterval: VirtualCardLimitIntervals) => {
-  const now = moment().utc(true);
+  const now = moment.utc();
 
   // Stripe spending limit intervals start on UTC midnight for daily, Sunday at midnight UTC for weekly and 1st of the month or year
   // https://stripe.com/docs/api/issuing/cards/object#issuing_card_object-spending_controls-spending_limits-interval
