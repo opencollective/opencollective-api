@@ -36,7 +36,9 @@ const sanitizeAllCollectiveTags = async () => {
           )}] to ${sanitizedTags ? `[${sanitizedTags.map(tag => `"${tag}"`)}]` : 'NULL'}`,
         );
       } catch (error) {
-        console.error(`Error while updating tags for Collective with id: ${collective.id} - ${error.message}`);
+        console.error(
+          `Error while updating tags for Collective with id: ${collective.id} - ${(error as Error).message}`,
+        );
       }
     }
   }

@@ -28,7 +28,7 @@ export async function run(): Promise<void> {
     try {
       await slackLib.postMessageToOpenCollectiveSlack(text, OPEN_COLLECTIVE_SLACK_CHANNEL.ENGINEERING_ALERTS);
     } catch (error) {
-      reportErrorToSentry(error, { handler: HandlerType.CRON, extra: { failedJobs } });
+      reportErrorToSentry(error as Error, { handler: HandlerType.CRON, extra: { failedJobs } });
     }
   }
 

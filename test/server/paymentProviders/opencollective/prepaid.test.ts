@@ -332,7 +332,7 @@ describe('server/paymentProviders/opencollective/prepaid (2)', () => {
           });
         } catch (e) {
           expect(e).to.exist;
-          expect(e.message).to.equal(
+          expect((e as Error).message).to.equal(
             "You don't have enough permissions to use this payment method (you need to be an admin of the collective that owns this payment method)",
           );
         }

@@ -67,7 +67,7 @@ const dispatch = async (
       await notifyByEmail(activity);
     } catch (e) {
       if (!['ci', 'test', 'e2e'].includes(config.env)) {
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           extra: { activityId: activity.id, onlyChannels, force },
         });
       }
@@ -124,7 +124,7 @@ const dispatch = async (
           if (e instanceof AxiosError) {
             e.message = `Error sending Activity notification`;
           }
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             tags: { notificationChannel: notifConfig.channel },
             extra: { activity, notifConfig, onlyChannels, force, stringifiedError },
           });

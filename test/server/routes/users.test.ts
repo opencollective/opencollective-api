@@ -444,7 +444,7 @@ describe('server/routes/users', () => {
         });
         expect.fail('Should have thrown');
       } catch (e) {
-        expect(e.message).to.equal('Database error');
+        expect((e as Error).message).to.equal('Database error');
       }
 
       expect(sentNewPasswordSigninEmails()).to.have.lengthOf(0);

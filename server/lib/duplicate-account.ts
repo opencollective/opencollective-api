@@ -61,7 +61,7 @@ const duplicateCollectiveProfile = async (
       },
     );
   } catch (e) {
-    if (e.name === 'SequelizeUniqueConstraintError') {
+    if ((e as Error).name === 'SequelizeUniqueConstraintError') {
       throw new Error('This slug is already taken');
     } else {
       throw e;

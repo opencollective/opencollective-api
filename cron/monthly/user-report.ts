@@ -248,7 +248,7 @@ const processBacker = async (FromCollectiveId: number) => {
     }
   } catch (e) {
     console.error(e);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 };
 

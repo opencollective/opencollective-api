@@ -240,7 +240,7 @@ export async function connectPaypalPayoutMethod({
 
     // Report the original error, then throw a user-facing one (with a code, so it's not reported twice)
     logger.error('PayPal connect failed', e);
-    reportErrorToSentry(e, {
+    reportErrorToSentry(e as Error, {
       feature: FEATURE.PAYPAL_CONNECT,
       user: remoteUser,
       req,

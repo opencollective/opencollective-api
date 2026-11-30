@@ -5,24 +5,16 @@ import { checkCaptcha, isCaptchaSetup } from '../../lib/check-captcha';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../lib/rate-limit';
 import { reportMessageToSentry } from '../../lib/sentry';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
-import { parseToBoolean } from '../../lib/utils';
 import models from '../../models';
 import { checkCanEditTeam } from '../common/members';
-import { checkRemoteUserCanUseAccount, checkRemoteUserCanUseOrders } from '../common/scope-check';
+import { checkRemoteUserCanUseAccount } from '../common/scope-check';
 import { createUser } from '../common/user';
 import { NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../errors';
 
 import { createCollective, editCollective } from './mutations/collectives';
-import * as paymentMethodsMutation from './mutations/paymentMethods';
 import { CollectiveInterfaceType } from './CollectiveInterface';
-import {
-  CaptchaInputType,
-  CollectiveInputType,
-  MemberInputType,
-  StripeCreditCardDataInputType,
-  UserInputType,
-} from './inputTypes';
-import { PaymentMethodType, UserType } from './types';
+import { CaptchaInputType, CollectiveInputType, MemberInputType, UserInputType } from './inputTypes';
+import { UserType } from './types';
 
 const mutations = {
   createCollective: {
@@ -114,17 +106,9 @@ const mutations = {
       // An explicitly provided `null` overrides the GraphQL default, so normalize it to the documented default.
       const throwIfExists = args.throwIfExists ?? true;
 
-      // Cypress E2E helpers lazily create fixture users through this mutation with
-      // `throwIfExists: false`. Keep that convenience in E2E/development stacks only:
-      // in staging/production it would let an anonymous caller act on an existing account.
-      // Unit tests do not set `E2E_TEST`, so they still exercise the production behavior.
-      const allowLegacyUserAdoption =
-        !['staging', 'production'].includes(config.env) &&
-        (parseToBoolean(process.env.E2E_TEST) || config.env === 'development');
-
       // `throwIfExists: false` (get-or-create) is only allowed for the authenticated owner of the email.
       // Otherwise, an anonymous caller could act on behalf of an existing account.
-      if (throwIfExists === false && !allowLegacyUserAdoption && args.user.email) {
+      if (throwIfExists === false && args.user.email) {
         const existingUser = await models.User.findOne({ where: { email: args.user.email.toLowerCase().trim() } });
         if (existingUser && existingUser.id !== remoteUser?.id) {
           throw new ValidationFailed(
@@ -172,21 +156,6 @@ const mutations = {
         });
         return collective;
       }
-    },
-  },
-  replaceCreditCard: {
-    type: PaymentMethodType,
-    description: 'Replace a payment method',
-    args: {
-      id: { type: new GraphQLNonNull(GraphQLInt) },
-      CollectiveId: { type: new GraphQLNonNull(GraphQLInt) },
-      name: { type: new GraphQLNonNull(GraphQLString) },
-      token: { type: new GraphQLNonNull(GraphQLString) },
-      data: { type: new GraphQLNonNull(StripeCreditCardDataInputType) },
-    },
-    resolve: async (_, args, req) => {
-      checkRemoteUserCanUseOrders(req);
-      return paymentMethodsMutation.replaceCreditCard(args, req);
     },
   },
 };

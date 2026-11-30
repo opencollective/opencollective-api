@@ -76,7 +76,7 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
    * If this tier has an interval, returns true if the membership started within the month/year
    * or if the last transaction happened wihtin the month/year
    */
-  isBackerActive = function (backerCollective, until = new Date()) {
+  isBackerActive = function (this: Tier, backerCollective, until = new Date()) {
     return Member.findOne({
       where: {
         CollectiveId: this.CollectiveId,
@@ -127,7 +127,7 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
     });
   };
 
-  setCurrency = async function (currency, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+  setCurrency = async function (this: Tier, currency, { transaction }: { transaction?: SequelizeTransaction } = {}) {
     // Nothing to do
     if (currency === this.currency) {
       return this;
@@ -139,7 +139,7 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
   /**
    * To check if free contributions are possible for this tier
    */
-  requiresPayment = function () {
+  requiresPayment = function (this: Tier) {
     if (this.amountType === 'FIXED') {
       return Boolean(this.amount);
     } else if (this.minimumAmount !== null) {
@@ -327,7 +327,7 @@ Tier.init(
     description: {
       type: DataTypes.STRING(510),
       validate: {
-        length(description) {
+        length(this: Tier, description) {
           if (description?.length > 510) {
             const tierName = this.getDataValue('name');
             throw new Error(`In "${tierName}" tier, the description is too long (must be less than 510 characters)`);
@@ -481,7 +481,7 @@ Tier.init(
           throw new Error(`In ${this.name}'s tier, "Amount" is required`);
         }
       },
-      validateFlexibleAmount() {
+      validateFlexibleAmount(this: Tier) {
         if (
           !isNil(this.amount) &&
           this.amountType === 'FLEXIBLE' &&
@@ -491,7 +491,7 @@ Tier.init(
           throw new Error(`In ${this.name}'s tier, "Default amount" must be one of suggested values amounts`);
         }
       },
-      validateMinAmount() {
+      validateMinAmount(this: Tier) {
         if (this.amountType !== 'FLEXIBLE' || isNil(this.minimumAmount) || !this.presets?.length) {
           return;
         }

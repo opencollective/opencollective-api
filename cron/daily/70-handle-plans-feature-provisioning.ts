@@ -58,8 +58,8 @@ const processNewSubscriptions = async () => {
       processedIds.push(subscription.id);
       logger.info(`Successfully provisioned subscription ${subscription.id}`);
     } catch (error) {
-      logger.error(`Error provisioning platform subscription ${subscription.id}: ${error.message}`);
-      reportErrorToSentry(error, {
+      logger.error(`Error provisioning platform subscription ${subscription.id}: ${(error as Error).message}`);
+      reportErrorToSentry(error as Error, {
         severity: 'error',
         extra: {
           subscriptionId: subscription.id,
@@ -111,8 +111,8 @@ const processEndedSubscriptions = async () => {
         }
       });
     } catch (error) {
-      logger.error(`Error deprovisioning subscription ${endedSubscription.id}: ${error.message}`);
-      reportErrorToSentry(error, {
+      logger.error(`Error deprovisioning subscription ${endedSubscription.id}: ${(error as Error).message}`);
+      reportErrorToSentry(error as Error, {
         severity: 'error',
         extra: {
           subscriptionId: endedSubscription.id,

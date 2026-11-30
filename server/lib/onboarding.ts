@@ -76,7 +76,7 @@ export async function processOnBoardingTemplate(template, startsAt, filter = nul
     logger.info(`${results.length} collectives processed.`);
   } catch (e) {
     logger.error('>>> error caught', e);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 }
 
@@ -99,6 +99,6 @@ export async function processHostOnBoardingTemplate(template: string, HostCollec
     logger.info(`${results.length} collectives processed.`);
   } catch (e) {
     logger.error('>>> error caught', e);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 }

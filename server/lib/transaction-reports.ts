@@ -8,7 +8,7 @@ import { fillTimeSeriesWithNodes } from './utils';
 async function calculateReportNode({ groups, startingBalanceByCurrency, currency, date }) {
   const startingBalance = (
     await Promise.all(
-      Object.keys(startingBalanceByCurrency).map(async (c: SupportedCurrency) => {
+      (Object.keys(startingBalanceByCurrency) as SupportedCurrency[]).map(async c => {
         const fxRate = await getFxRate(c, currency, date);
         return roundCentsAmount(startingBalanceByCurrency[c] * fxRate, currency);
       }),

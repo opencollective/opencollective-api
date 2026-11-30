@@ -225,7 +225,7 @@ export async function processOrderWithSubscription(
         transaction = await processOrder(order);
         orderProcessedStatus = transaction ? 'success' : 'processing';
       } catch (error) {
-        if (error.stripeResponse && error.stripeResponse.paymentIntent) {
+        if ((error as { stripeResponse?: { paymentIntent?: unknown } }).stripeResponse?.paymentIntent) {
           // Requires 3D Secure confirmation: not a terminal payment outcome, so it must not be counted
           creditCardNeedsConfirmation = true;
         } else {
@@ -242,11 +242,15 @@ export async function processOrderWithSubscription(
           }
         }
         orderProcessedStatus = 'failure';
-        csvEntry.error = error.message;
+        csvEntry.error = (error as Error).message;
         order.status = status.ERROR;
         order.data = order.data || {};
         // TODO: we should consolidate on error and remove latestError
-        order.data = { ...order.data, error: { message: error.message }, latestError: error.message } as Order['data'];
+        order.data = {
+          ...order.data,
+          error: { message: (error as Error).message },
+          latestError: (error as Error).message,
+        } as Order['data'];
       }
 
       order.Subscription.chargeRetryCount = getChargeRetryCount(orderProcessedStatus, order);
@@ -313,12 +317,12 @@ export async function processOrderWithSubscription(
         }
       }
     } catch (error) {
-      reportErrorToSentry(error, { severity: 'fatal', feature: FEATURE.RECURRING_CONTRIBUTIONS });
+      reportErrorToSentry(error as Error, { severity: 'fatal', feature: FEATURE.RECURRING_CONTRIBUTIONS });
     } finally {
       await order.Subscription.save();
-      // Lock the order row so that a bulk cancellation cannot commit between the check and the save
+      // Lock the order row so that a bulk cancellation or pause cannot commit between the check and the save
       await sequelize.transaction(async transaction => {
-        await keepConcurrentCancellation(order, transaction);
+        await keepConcurrentStatusChange(order, transaction);
         await order.save({ transaction });
       });
     }
@@ -328,11 +332,12 @@ export async function processOrderWithSubscription(
 }
 
 /**
- * A bulk cancellation (tier deletion, archived account) can happen while the order is being charged. Saving the
- * in-memory order as-is would then overwrite the `CANCELLED` status and drop `needsAsyncDeactivation`, and the
- * contribution would keep being charged. Keep the cancellation instead.
+ * A bulk cancellation or pause (tier deletion, archived account, host pausing contributions) can happen while the
+ * order is being charged. Saving the in-memory order as-is would then overwrite the `CANCELLED`/`PAUSED` status and
+ * drop `needsAsyncDeactivation`/`needsAsyncPause`, and the contribution would keep being charged. Keep it instead.
+ * The charge errors (`error`/`latestError`) come from this run, so they are not taken from the locked row.
  */
-async function keepConcurrentCancellation(order: Order, transaction: SequelizeTransaction): Promise<void> {
+async function keepConcurrentStatusChange(order: Order, transaction: SequelizeTransaction): Promise<void> {
   if (order.status === status.CANCELLED) {
     return;
   }
@@ -342,9 +347,9 @@ async function keepConcurrentCancellation(order: Order, transaction: SequelizeTr
     transaction,
     lock: true,
   });
-  if (currentOrder?.status === status.CANCELLED) {
-    order.status = status.CANCELLED;
-    order.data = { ...order.data, ...currentOrder.data };
+  if (currentOrder?.status === status.CANCELLED || currentOrder?.status === status.PAUSED) {
+    order.status = currentOrder.status;
+    order.data = { ...order.data, ...omit(currentOrder.data, ['error', 'latestError']) };
   }
 }
 

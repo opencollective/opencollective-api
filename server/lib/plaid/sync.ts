@@ -1,4 +1,4 @@
-import { cloneDeep, get, set, uniq, update } from 'lodash';
+import { cloneDeep, set, uniq, update } from 'lodash';
 
 import ActivityTypes from '../../constants/activities';
 import { Activity, TransactionsImport, TransactionsImportRow } from '../../models';
@@ -8,7 +8,7 @@ import { floatAmountToCents } from '../currency';
 import logger from '../logger';
 import { reportErrorToSentry, reportMessageToSentry } from '../sentry';
 
-import { getPlaidClient } from './client';
+import { getPlaidClient, getPlaidErrorData } from './client';
 
 /**
  * Plaid only sync bank accounts a few times per day. You can use this function to trigger
@@ -20,18 +20,17 @@ import { getPlaidClient } from './client';
  */
 export const requestPlaidAccountSync = async (connectedAccount: ConnectedAccount): Promise<void> => {
   try {
-    await getPlaidClient().transactionsRefresh({
+    await getPlaidClient().transactions.refresh({
       /* eslint-disable camelcase */
-      client_id: connectedAccount.clientId,
       access_token: connectedAccount.token,
       /* eslint-enable camelcase */
     });
   } catch (e) {
-    if (get(e, 'response.data.error_code') === 'ITEM_LOGIN_REQUIRED') {
+    if (getPlaidErrorData(e)?.error_code === 'ITEM_LOGIN_REQUIRED') {
       throw new Error('The login details of this item have changed. Please reconnect the account.');
     } else {
-      reportErrorToSentry(e, { extra: { connectedAccountId: connectedAccount.id } });
-      throw new Error(`Failed to request a bank account sync: ${e.message}`);
+      reportErrorToSentry(e as Error, { extra: { connectedAccountId: connectedAccount.id } });
+      throw new Error(`Failed to request a bank account sync: ${(e as Error).message}`);
     }
   }
 };
@@ -95,16 +94,13 @@ const syncTransactionsImport = async (
   try {
     while (hasMore) {
       // See https://plaid.com/docs/api/products/transactions/#transactionssync
-      const response = await getPlaidClient().transactionsSync({
+      const data = await getPlaidClient().transactions.sync({
         /* eslint-disable camelcase */
-        client_id: connectedAccount.clientId,
         access_token: connectedAccount.token,
         cursor: cursor,
         count: 500, // Maximum number allowed by Plaid
         /* eslint-enable camelcase */
       });
-
-      const data = response.data;
 
       // Removed transactions
       if (data.removed.length) {
@@ -197,7 +193,7 @@ const syncTransactionsImport = async (
           // happen (they don't actually insert the transactions). But it still provides
           // an extra layer of protection in case another process tries to insert the same
           // transaction at the same time, so it doesn't hurt to keep it.
-          if (!isRetryingAfterAnInsertConflict && e.name === 'SequelizeUniqueConstraintError') {
+          if (!isRetryingAfterAnInsertConflict && (e as Error).name === 'SequelizeUniqueConstraintError') {
             if (options.log) {
               logger.warn('One of the transactions already exists in the database, retrying');
             }
@@ -229,7 +225,7 @@ const syncTransactionsImport = async (
     // Record the error + sync attempt in the transaction import
     const newImportData = cloneDeep(transactionsImport.data) || {};
     update(newImportData, 'plaid.syncAttempt', syncAttempt => (syncAttempt || 0) + 1);
-    set(newImportData, 'plaid.lastSyncErrorMessage', e.message);
+    set(newImportData, 'plaid.lastSyncErrorMessage', (e as Error).message);
     await transactionsImport.update({ data: newImportData });
     throw e;
   }

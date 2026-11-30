@@ -126,6 +126,10 @@ const HostApplicationMutations = {
       const host = await fetchAccountWithReference(args.host);
       if (!host) {
         throw new NotFound('Host not found');
+      } else if (collective.hasActiveHost() && collective.HostCollectiveId !== host.id) {
+        throw new ValidationFailed(
+          'This account already has an active host. It must leave its current host before applying to a new one.',
+        );
       }
 
       const isProd = config.env === 'production';
@@ -172,7 +176,7 @@ const HostApplicationMutations = {
           }
           shouldAutomaticallyApprove = Boolean(bypassGithubValidation);
         } catch (error) {
-          throw new ValidationFailed(error.message);
+          throw new ValidationFailed((error as Error).message);
         }
       }
 
@@ -479,7 +483,7 @@ const approveApplication = async (host: Collective, collective: Collective, req:
     });
   } catch (error) {
     // Ignore failed notification activity
-    reportErrorToSentry(error, {
+    reportErrorToSentry(error as Error, {
       req,
       extra: { host: host.info, collective: collective.info },
     });
@@ -495,6 +499,9 @@ const rejectApplication = async (host, collective, req, reason: string) => {
     throw new Error('This application has already been approved');
   }
   const { remoteUser } = req;
+
+  // Change the status of the application first: resetting the host expires the applications that are still pending
+  await models.HostApplication.updatePendingApplications(host, collective, HostApplicationStatus.REJECTED);
 
   // Reset host for collective & its children
   if (collective.HostCollectiveId === host.id) {
@@ -519,9 +526,8 @@ const rejectApplication = async (host, collective, req, reason: string) => {
     },
   });
 
-  // Purge cache and change the status of the application
+  // Purge cache
   purgeCacheForCollective(collective.slug);
-  await models.HostApplication.updatePendingApplications(host, collective, HostApplicationStatus.REJECTED);
   return collective;
 };
 
@@ -542,7 +548,7 @@ const sendPrivateMessage = async (host, collective, message: string): Promise<vo
       },
     );
   } catch (e) {
-    reportErrorToSentry(e, { extra: { host: host.info, collective: collective.info, message } });
+    reportErrorToSentry(e as Error, { extra: { host: host.info, collective: collective.info, message } });
     throw new Error('Failed to send the contact message, please try again later');
   }
 };
