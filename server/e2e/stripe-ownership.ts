@@ -18,7 +18,7 @@ import { attemptSchema } from './recipes';
 /**
  * Ownership of live Stripe test-mode resources in an owned E2E stack.
  *
- * Every E2E stack (local, each CI job, Cypress shards) forwards the same Stripe test account's Connect events
+ * Every E2E stack (local or each CI job) forwards the same Stripe test account's Connect events
  * to its own API, with a genuine signature. A valid signature therefore says nothing about which stack, or
  * which test attempt, an event belongs to. This module, installed only by the guarded fixture hook:
  *
