@@ -168,7 +168,7 @@ export const queryCostPlugin: ApolloServerPlugin<Express.Request> = {
         } catch (error) {
           // Never fail a request because of the analyzer or its reporting
           try {
-            reportErrorToSentry(error, {
+            reportErrorToSentry(error as Error, {
               handler: HandlerType.GQL,
               severity: 'error',
               req: requestContext.contextValue,

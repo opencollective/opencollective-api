@@ -98,7 +98,7 @@ AccountingCategoryRule.init(
             ),
           );
 
-          (this as AccountingCategoryRule).setDataValue('predicates', normalizedPredicates);
+          (this as unknown as AccountingCategoryRule).setDataValue('predicates', normalizedPredicates);
         },
       },
     },

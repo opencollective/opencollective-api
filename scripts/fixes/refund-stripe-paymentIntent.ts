@@ -55,7 +55,7 @@ const main = async () => {
     try {
       await refund(stripeAccount, stripePaymentIntentId);
     } catch (e) {
-      if (e?.raw?.code === 'charge_already_refunded') {
+      if ((e as { raw?: { code?: string } })?.raw?.code === 'charge_already_refunded') {
         console.log(`Already refunded ${stripePaymentIntentId}`);
       } else {
         throw e;

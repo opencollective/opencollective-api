@@ -1,6 +1,12 @@
 import config from 'config';
 import { pick } from 'lodash';
-import { CreateOptions, InferAttributes, InferCreationAttributes, Transaction } from 'sequelize';
+import {
+  BelongsToGetAssociationMixin,
+  CreateOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  Transaction,
+} from 'sequelize';
 
 import ActivityTypes from '../constants/activities';
 import { CollectiveType } from '../constants/collectives';
@@ -47,6 +53,9 @@ class MemberInvitation extends ModelWithPublicId<
   declare collective?: Collective;
   declare memberCollective?: Collective;
 
+  declare getCollective: BelongsToGetAssociationMixin<Collective>;
+  declare getMemberCollective: BelongsToGetAssociationMixin<Collective>;
+
   declare sendEmail: (
     remoteUser: User,
     skipDefaultAdmin: boolean,
@@ -71,7 +80,7 @@ class MemberInvitation extends ModelWithPublicId<
     },
   ) => Promise<MemberInvitation>;
 
-  declare accept: () => Promise<MemberInvitation>;
+  declare accept: () => Promise<void>;
 
   declare decline: () => Promise<void>;
 
@@ -313,7 +322,7 @@ MemberInvitation.prototype.accept = async function () {
     TierId: this.TierId,
     CreatedByUserId: this.CreatedByUserId,
     description: this.description,
-    since: this.since,
+    since: this.since as Date,
   });
   purgeCacheForCollective(collective.slug);
 

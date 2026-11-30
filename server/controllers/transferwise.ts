@@ -148,8 +148,8 @@ export async function payBatch(
     }
   } catch (e) {
     logger.error('Error paying Wise batch group', e);
-    reportErrorToSentry(e);
-    const message = e.message || 'An error occurred while processing the Wise batch payment.';
+    reportErrorToSentry(e as Error);
+    const message = (e as Error).message || 'An error occurred while processing the Wise batch payment.';
     res.status(getErrorStatusCode(e)).send(message).end();
   }
 }

@@ -142,8 +142,8 @@ export const regenerateConnectedAccounts = async ({
       }
     } catch (e) {
       summary.failed++;
-      summary.errors.push({ connectedAccountId: account.id, message: e.message });
-      logger.error(`Failed to regenerate Wise connected account #${account.id}: ${e.message}`);
+      summary.errors.push({ connectedAccountId: account.id, message: (e as Error).message });
+      logger.error(`Failed to regenerate Wise connected account #${account.id}: ${(e as Error).message}`);
     }
   }
 

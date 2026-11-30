@@ -82,7 +82,7 @@ const processOrder = async (order: Order): Promise<void> => {
     }
   } catch (e) {
     const sanitizedError = pick(e, ['code', 'message', 'requestId', 'statusCode']);
-    const errorMessage = `Error processing Stripe bacs_debit: ${e.message}`;
+    const errorMessage = `Error processing Stripe bacs_debit: ${(e as Error).message}`;
     logger.error(errorMessage, sanitizedError);
     throw new Error(errorMessage);
   }

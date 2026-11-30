@@ -10,14 +10,14 @@ import logger from '../../lib/logger';
 import { getConsolidatedInvoicesData } from '../../lib/pdf';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
 import rawQueries from '../../lib/queries';
-import { searchCollectivesByEmail, searchCollectivesInDB } from '../../lib/sql-search';
+import { searchCollectivesByEmail, searchCollectivesInDBWithLazyTotal } from '../../lib/sql-search';
 import models, { Op, sequelize } from '../../models';
 import { isRemoteUserRoot } from '../common/scope-check';
 import { NotFound, Unauthorized } from '../errors';
 
 import { CollectiveInterfaceType, CollectiveSearchResultsType, TypeOfCollectiveType } from './CollectiveInterface';
 import { TransactionInterfaceType } from './TransactionInterface';
-import { InvoiceType, MemberType, PaymentMethodType, TierType, UserType } from './types';
+import { InvoiceType, MemberType, TierType, UserType } from './types';
 
 const queries = {
   // Still used by the collective page
@@ -386,33 +386,6 @@ const queries = {
   },
 
   /*
-   * Given an id, return a payment method
-   * Still used by the "Update Payment Method" page.
-   */
-  PaymentMethod: {
-    type: PaymentMethodType,
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    args: {
-      id: { type: GraphQLInt },
-    },
-    async resolve(_, args, req) {
-      if (args.id) {
-        const paymentMethod = await models.PaymentMethod.findByPk(args.id, {
-          include: [{ model: models.Collective, required: true }],
-        });
-
-        if (!paymentMethod || !req.remoteUser?.isAdminOfCollective(paymentMethod.Collective)) {
-          return null;
-        } else {
-          return paymentMethod;
-        }
-      } else {
-        return new Error('Please provide an id.');
-      }
-    },
-  },
-
-  /*
    * Given a search term, return a list of related Collectives
    * Still used by the collective picker.
    */
@@ -529,7 +502,8 @@ const queries = {
         const [collectives, total] = await searchCollectivesByEmail(cleanTerm, req.remoteUser);
         return generateResults(collectives, total);
       } else {
-        const [collectives, total] = await searchCollectivesInDB(req, cleanTerm, offset, limit, {
+        // `total` is resolved by calling `getTotal`, so the count only runs when the field is requested
+        const { collectives, getTotal } = await searchCollectivesInDBWithLazyTotal(req, cleanTerm, offset, limit, {
           types,
           hostCollectiveIds,
           parentCollectiveIds,
@@ -541,7 +515,7 @@ const queries = {
           includeAllVendors,
           vendorVisibleToAccountIds,
         });
-        return generateResults(collectives, total);
+        return generateResults(collectives, getTotal);
       }
     },
   },

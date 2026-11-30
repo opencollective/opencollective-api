@@ -133,7 +133,7 @@ const syncIndividualAccount = async (
 
         break;
       } catch (e) {
-        if (e.response?.status === 409 && options.retryFor) {
+        if ((e as { response?: { status?: number } }).response?.status === 409 && options.retryFor) {
           await sleep(1000);
           timeSpent += 1000;
         } else {
@@ -179,9 +179,9 @@ const syncIndividualAccount = async (
       // This is not supposed to happen, but this check provides
       // an extra layer of protection in case another process tries to insert the same
       // transaction at the same time.
-      if (e.name === 'SequelizeUniqueConstraintError') {
+      if ((e as Error).name === 'SequelizeUniqueConstraintError') {
         ++retryCount;
-        lastError = e;
+        lastError = e as Error;
         continue;
       } else {
         throw e;

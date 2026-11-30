@@ -261,6 +261,8 @@ class Order extends ModelWithPublicId<
     isPendingContribution?: boolean;
     isManualContribution?: boolean;
     closedReason?: string;
+    /** Set while the Order is DISPUTED, so the dispute webhook can restore it when the dispute closes */
+    statusBeforeDispute?: OrderStatus;
     taxRemovedFromMigration?: OrderTax;
     taxAmountRemovedFromMigration?: number;
     messageForContributors?: string;
@@ -270,6 +272,18 @@ class Order extends ModelWithPublicId<
     needsAsyncReactivation?: boolean;
     createStatusChangeActivity?: boolean;
     isOCFShutdown?: boolean;
+    /** Set when the PayPal host of the subscription was not connected, so it could not be cancelled on PayPal */
+    paypalNotCancelledHostDisconnected?: boolean;
+    /** Set by `scripts/paypal/disconnect-host.ts` */
+    paypalHostDisconnection?: {
+      HostCollectiveId: number;
+      at: string;
+      reason: string;
+      previousStatus: string;
+      paypalOutcome: string;
+      paypalStatus?: string;
+      error?: string;
+    };
     resumeContribution?: {
       reminder: number;
       nextReminderDate: Date;
@@ -988,7 +1002,7 @@ Order.prototype.getOrCreateMembers = async function () {
     );
   }
 
-  return [member, platformTipMember];
+  return [member as Member, platformTipMember as Member];
 };
 
 Order.prototype.markAsPaid = async function (user) {
@@ -996,7 +1010,7 @@ Order.prototype.markAsPaid = async function (user) {
     service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
     type: PAYMENT_METHOD_TYPE.MANUAL,
     paid: true,
-  };
+  } as unknown as PaymentMethod;
 
   await executeOrder(user, this);
   return this;

@@ -681,8 +681,8 @@ export const getOrganizationFields = () => ({
       return models.TransactionsImport.aggregate('source', 'DISTINCT', {
         plain: false,
         where,
-      }).then((results: { DISTINCT: string }[]) => {
-        return results.map(({ DISTINCT }) => DISTINCT);
+      }).then((results: unknown) => {
+        return (results as { DISTINCT: string }[]).map(({ DISTINCT }) => DISTINCT);
       });
     },
   },

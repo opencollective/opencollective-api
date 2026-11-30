@@ -60,6 +60,11 @@ export const mochaHooks = {
 };
 
 // Chai plugins
+
+/** The (untyped) internals of a chai `Assertion`, available as `this` in custom assertions */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ChaiAssertionContext = { __flags: { object?: unknown; negate?: boolean; message?: string }; _obj: any };
+
 const sortDeep = item => {
   if (Array.isArray(item)) {
     return item.sort();
@@ -70,23 +75,27 @@ const sortDeep = item => {
   }
 };
 
-chai.util.addMethod(chai.Assertion.prototype, 'eqInAnyOrder', function equalInAnyOrder(b, m) {
-  const a = this.__flags.object;
-  const { negate, message } = this.__flags;
+chai.util.addMethod(
+  chai.Assertion.prototype,
+  'eqInAnyOrder',
+  function equalInAnyOrder(this: ChaiAssertionContext, b, m) {
+    const a = this.__flags.object;
+    const { negate, message } = this.__flags;
 
-  const msg = m || message;
+    const msg = m || message;
 
-  if (negate) {
-    new chai.Assertion(sortDeep(a), msg).to.not.deep.equal(sortDeep(b));
-  } else {
-    new chai.Assertion(sortDeep(a), msg).to.deep.equal(sortDeep(b));
-  }
-});
+    if (negate) {
+      new chai.Assertion(sortDeep(a), msg).to.not.deep.equal(sortDeep(b));
+    } else {
+      new chai.Assertion(sortDeep(a), msg).to.deep.equal(sortDeep(b));
+    }
+  },
+);
 
 /**
  * Custom chai assertion to ensure that sequelize object is soft deleted
  */
-chai.util.addProperty(chai.Assertion.prototype, 'softDeleted', async function () {
+chai.util.addProperty(chai.Assertion.prototype, 'softDeleted', async function (this: ChaiAssertionContext) {
   // Make sure we are working with a sequelize model
   new chai.Assertion(this._obj).to.be.instanceOf(Sequelize.Model, 'softDeleted');
 
@@ -102,7 +111,7 @@ chai.util.addProperty(chai.Assertion.prototype, 'softDeleted', async function ()
   }
 });
 
-chai.util.addMethod(chai.Assertion.prototype, 'matchTableSnapshot', function () {
+chai.util.addMethod(chai.Assertion.prototype, 'matchTableSnapshot', function (this: ChaiAssertionContext) {
   const headers = Object.keys(this._obj[0]);
   const prettyTable = markdownTable([headers, ...this._obj.map(Object.values)]);
   new chai.Assertion(`\n${prettyTable}`).to.matchSnapshot();

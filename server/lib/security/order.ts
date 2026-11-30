@@ -1,7 +1,7 @@
 import config from 'config';
 import debugLib from 'debug';
 import express from 'express';
-import { pick, toLower, toString } from 'lodash';
+import { compact, pick, toLower, toString } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
@@ -81,7 +81,7 @@ export const getCreditCardStats = async (
     expMonth,
     country,
     fingerprint,
-  }: { name: string; expYear: number; expMonth: number; country: string; fingerprint: string },
+  }: { name?: string; expYear: number; expMonth: number; country?: string; fingerprint?: string },
   interval?: string,
 ): Promise<FraudStats> => {
   return sequelize.query(
@@ -94,12 +94,21 @@ export const getCreditCardStats = async (
     ${
       fingerprint
         ? `AND pm."data"#>>'{fingerprint}' = :fingerprint`
-        : `AND pm."name" = :name AND pm."data"->>'expYear' = :expYear AND pm."data"->>'expMonth' = :expMonth AND pm."data"->>'country' = :country`
+        : `AND pm."name" = :name AND pm."data"->>'expYear' = :expYear AND pm."data"->>'expMonth' = :expMonth AND pm."data"->>'country' IS NOT DISTINCT FROM :country`
     }
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     {
-      replacements: { name, expYear: toString(expYear), expMonth: toString(expMonth), country, interval, fingerprint },
+      // Sequelize throws on undefined replacements, and validateStat would count that throw as a fraud failure.
+      // A null country still matches past countryless cards (IS NOT DISTINCT FROM), so repeated attempts are counted.
+      replacements: {
+        name: name ?? null,
+        expYear: toString(expYear),
+        expMonth: toString(expMonth),
+        country: country ?? null,
+        interval,
+        fingerprint,
+      },
       type: QueryTypes.SELECT,
       raw: true,
       plain: true,
@@ -143,7 +152,7 @@ export const validateStat = async (
     await Promise.all(limitParams.map(assertLimit));
   } catch (e) {
     // eslint-disable-next-line custom-errors/no-unthrown-errors -- We throw the error conditionally
-    const error = new ValidationFailed(`${errorMessage}: ${e.message}`, null, { args, limitParams });
+    const error = new ValidationFailed(`${errorMessage}: ${(e as Error).message}`, null, { args, limitParams });
     logger.warn(error.message);
     const onFail =
       options.onFail?.(error) ||
@@ -179,15 +188,16 @@ export const checkUser = (user: User) => {
 };
 
 export const checkCreditCard = async (paymentMethod: {
-  name: string;
+  name?: string;
   type: string;
-  data?: { expYear: number; expMonth: number; brand?: string; fingerprint?: string };
+  data?: { expYear: number; expMonth: number; country?: string; brand?: string; fingerprint?: string };
 }) => {
   const { name, data } = paymentMethod;
   const assetParams = {
     type: AssetType.CREDIT_CARD,
     fingerprint:
-      data.fingerprint || [name, ...Object.values(pick(data, ['brand', 'expMonth', 'expYear', 'funding']))].join('-'),
+      data.fingerprint ||
+      compact([name, ...Object.values(pick(data, ['brand', 'expMonth', 'expYear', 'funding']))]).join('-'),
   };
 
   return validateStat(
@@ -226,8 +236,8 @@ export const orderFraudProtection = async (
     paymentMethod?: {
       type: PAYMENT_METHOD_TYPE;
       service: PAYMENT_METHOD_SERVICE;
-      name: string;
-      data?: { expYear: number; expMonth: number; brand?: string; fingerprint?: string };
+      name?: string;
+      data?: { expYear: number; expMonth: number; country?: string; brand?: string; fingerprint?: string };
     };
   },
 ) => {

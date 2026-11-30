@@ -162,7 +162,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
           { sendEvenIfNotProduction: true },
         );
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         res.status(500).send({
           error: { message: 'Error sending reset password email' },
         });
@@ -184,7 +184,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
           { sendEvenIfNotProduction: true },
         );
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         res.status(500).send({
           error: { message: 'Error sending login email' },
         });
@@ -233,8 +233,8 @@ function maskEmailForLogs(email: string): string {
 function logOtpForDebug(email: string, otp: string): void {
   // Allowlist only, so an unknown or future environment cannot leak OTPs: local development, and
   // the e2e stack - which runs the API as `OC_ENV=e2e` (`npm run start:e2e`) or as `OC_ENV=ci`
-  // (`scripts/run_e2e_tests.sh` inherits it from the workflow). Both read the OTP off these logs,
-  // so both stay allowed; `test`, `staging`, `production` and anything unknown fail closed.
+  // (the frontend's `test/playwright/run-local.sh` sets it). Both stay allowed so the OTP can be read
+  // off these logs; `test`, `staging`, `production` and anything unknown fail closed.
   const isDevelopment = config.env === 'development';
   const isE2E = Boolean(process.env.E2E_TEST) && ['e2e', 'ci'].includes(config.env);
   if (!isDevelopment && !isE2E) {
@@ -461,7 +461,11 @@ export async function signup(req: express.Request, res: express.Response) {
   } catch (e) {
     // The sessionId is not returned on this path: drop the session so the caller can sign up again
     await sessionCache.delete(otpSessionKey);
-    reportErrorToSentry(e, { user, handler: HandlerType.EXPRESS, domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING });
+    reportErrorToSentry(e as Error, {
+      user,
+      handler: HandlerType.EXPRESS,
+      domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
+    });
     res.status(500).send({
       error: { message: 'Error sending OTP email', type: 'EMAIL_SEND_ERROR' },
     });
@@ -578,7 +582,11 @@ export async function resendEmailVerificationOTP(req: express.Request, res: expr
       { sendEvenIfNotProduction: true },
     );
   } catch (e) {
-    reportErrorToSentry(e, { user, handler: HandlerType.EXPRESS, domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING });
+    reportErrorToSentry(e as Error, {
+      user,
+      handler: HandlerType.EXPRESS,
+      domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
+    });
     res.status(500).send({
       error: { message: 'Error sending OTP email', type: 'EMAIL_SEND_ERROR' },
     });
@@ -736,7 +744,7 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
       },
     );
   } catch (e) {
-    reportErrorToSentry(e, {
+    reportErrorToSentry(e as Error, {
       extra: { email: sanitizedEmail },
       handler: HandlerType.EXPRESS,
       domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,

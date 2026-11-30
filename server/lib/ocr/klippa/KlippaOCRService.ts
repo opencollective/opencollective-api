@@ -202,7 +202,7 @@ export class KlippaOCRService implements ExpenseOCRService {
 
       return response.data;
     } catch (error) {
-      reportErrorToSentry(error, { extra: { url, formData: Object.fromEntries(formData) } });
+      reportErrorToSentry(error as Error, { extra: { url, formData: Object.fromEntries(formData) } });
       throw new Error('Unexpected Error while calling the AI service');
     }
   }

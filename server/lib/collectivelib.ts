@@ -613,7 +613,7 @@ export const defaultHostCollective = async (
  * @returns {Array<Number>} the ids of the internal hosts
  */
 export const getInternalHostsIds = async (): Promise<number[]> => {
-  const hostNames = ['opencollective', 'opensource', 'foundation', 'europe'];
+  const hostNames = ['opencollective', 'opensource', 'foundation', 'europe'] as const;
   const hostCollectives = await Promise.all(hostNames.map(defaultHostCollective));
   return [
     ...PlatformConstants.AllPlatformCollectiveIds,
