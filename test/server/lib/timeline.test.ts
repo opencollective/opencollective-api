@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import type { RedisClientType } from 'redis';
 import { createSandbox } from 'sinon';
 
 import ActivityTypes, { ActivityClasses } from '../../../server/constants/activities';
@@ -38,7 +39,7 @@ describe('server/lib/timeline', () => {
         return 1;
       }),
     };
-    sandbox.stub(redisLib, 'createRedisClient').resolves(redis);
+    sandbox.stub(redisLib, 'createRedisClient').resolves(redis as unknown as RedisClientType);
 
     const result = await getCollectiveFeed({
       collective,
@@ -108,7 +109,7 @@ describe('server/lib/timeline', () => {
         return 1;
       }),
     };
-    sandbox.stub(redisLib, 'createRedisClient').resolves(redis);
+    sandbox.stub(redisLib, 'createRedisClient').resolves(redis as unknown as RedisClientType);
     const findAll = sandbox.stub(Activity, 'findAll').resolves([]);
 
     const result = await getCollectiveFeed({
@@ -152,7 +153,7 @@ describe('server/lib/timeline', () => {
         return 1;
       }),
     };
-    sandbox.stub(redisLib, 'createRedisClient').resolves(redis);
+    sandbox.stub(redisLib, 'createRedisClient').resolves(redis as unknown as RedisClientType);
     const findAll = sandbox.stub(Activity, 'findAll').resolves([]);
 
     await getCollectiveFeed({

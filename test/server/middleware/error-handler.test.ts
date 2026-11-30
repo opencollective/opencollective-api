@@ -11,7 +11,7 @@ import { sequelize } from '../../../server/models';
 const callErrorHandler = (err: Error, req = {}) => {
   const res = { headersSent: false, header: sinon.stub(), status: sinon.stub(), send: sinon.stub() };
   res.status.returns(res);
-  errorHandler(err, req as never, res as never, sinon.stub());
+  errorHandler(err, req as never, res as never, sinon.stub<unknown[], void>());
   return { status: res.status.firstCall.args[0], body: JSON.parse(JSON.stringify(res.send.firstCall.args[0])) };
 };
 

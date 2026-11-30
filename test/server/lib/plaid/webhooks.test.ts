@@ -21,7 +21,9 @@ describe('server/lib/plaid/webhooks', () => {
 
   beforeEach(() => {
     stubPlaidAPI = makePlaidClientStub(sandbox);
-    sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+    sandbox
+      .stub(PlaidClient, 'getPlaidClient')
+      .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
   });
 
   afterEach(() => {

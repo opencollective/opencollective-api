@@ -491,7 +491,7 @@ describe('server/graphql/v2/mutation/PaypalMutations', () => {
       expect(payoutMethod.data).to.deep.include({ isPayPalOAuth: true, currency: 'EUR', email: 'john@example.com' });
       expect(payoutMethod.data).to.have.property('verifiedAt');
       expect(payoutMethod.data).to.have.nested.property('paypalUserInfo.name', 'John Doe');
-      expect(payoutMethod.data).to.have.nested.deep.property('paypalUserInfo.address', { country: 'FR' }); // Only the country is stored
+      expect(payoutMethod.data).to.have.deep.nested.property('paypalUserInfo.address', { country: 'FR' }); // Only the country is stored
       expect(payoutMethod.data).not.to.have.property('connectedAccountId');
 
       expect(result.data.connectPaypalPayoutMethod).to.deep.equal({

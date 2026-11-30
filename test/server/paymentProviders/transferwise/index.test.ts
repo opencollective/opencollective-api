@@ -14,6 +14,14 @@ import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import transferwise from '../../../../server/paymentProviders/transferwise';
 import { hashObject } from '../../../../server/paymentProviders/utils';
 import {
+  BalanceV4,
+  BatchGroup,
+  ProfileV2,
+  QuoteV3,
+  RecipientAccount,
+  Transfer,
+} from '../../../../server/types/transferwise';
+import {
   fakeCollective,
   fakeConnectedAccount,
   fakeExpense,
@@ -54,7 +62,7 @@ describe('server/paymentProviders/transferwise/index', () => {
         disabled: false,
       },
     ],
-  };
+  } as unknown as QuoteV3;
 
   let createQuote,
     cancelBatchGroup,
@@ -80,14 +88,14 @@ describe('server/paymentProviders/transferwise/index', () => {
     sandbox.stub(transferwiseLib, 'getTemporaryQuote').resolves(quote);
     getProfiles = sandbox.stub(transferwiseLib, 'getProfiles').resolves([
       {
-        id: 217896,
-        type: 'personal',
+        id: '217896',
+        type: 'PERSONAL',
       },
       {
-        id: 220192,
-        type: 'business',
+        id: '220192',
+        type: 'BUSINESS',
       },
-    ]);
+    ] as ProfileV2[]);
     createRecipientAccount = sandbox.stub(transferwiseLib, 'createRecipientAccount').resolves({
       id: 123,
       accountHolderName: 'Leo Kewitz',
@@ -97,44 +105,43 @@ describe('server/paymentProviders/transferwise/index', () => {
       details: {
         IBAN: 'DE89370400440532013000',
       },
-    });
-    createTransfer = sandbox.stub(transferwiseLib, 'createTransfer').resolves({ id: 123 });
-    fundTransfer = sandbox.stub(transferwiseLib, 'fundTransfer').resolves({ status: 'COMPLETED' });
+    } as unknown as RecipientAccount);
+    createTransfer = sandbox.stub(transferwiseLib, 'createTransfer').resolves({ id: '123' } as Transfer);
+    fundTransfer = sandbox.stub(transferwiseLib, 'fundTransfer').resolves({ status: 'COMPLETED', errorCode: null });
     cancelTransfer = sandbox.stub(transferwiseLib, 'cancelTransfer').resolves();
     sandbox.stub(transferwiseLib, 'getCurrencyPairs').resolves({
       sourceCurrencies: [
         {
           currencyCode: 'USD',
+          maxInvoiceAmount: 1000000,
           targetCurrencies: [
-            { currencyCode: 'EUR', minInvoiceAmount: 1 },
-            { currencyCode: 'GBP', minInvoiceAmount: 1 },
-            { currencyCode: 'BRL', minInvoiceAmount: 1 },
-            { currencyCode: 'INR', minInvoiceAmount: 1 },
-            { currencyCode: 'PKR', minInvoiceAmount: 1 },
-            { currencyCode: 'BTC', minInvoiceAmount: 1 },
+            { currencyCode: 'EUR', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'GBP', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'BRL', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'INR', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'PKR', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'BTC', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
           ],
         },
       ],
     });
-    getAccountRequirements = sandbox.stub(transferwiseLib, 'getAccountRequirements').resolves({ success: true });
-    validateAccountRequirements = sandbox
-      .stub(transferwiseLib, 'validateAccountRequirements')
-      .resolves({ success: true });
-    createBatchGroup = sandbox.stub(transferwiseLib, 'createBatchGroup').resolves({ transferIds: [] });
+    getAccountRequirements = sandbox.stub(transferwiseLib, 'getAccountRequirements').resolves([]);
+    validateAccountRequirements = sandbox.stub(transferwiseLib, 'validateAccountRequirements').resolves([]);
+    createBatchGroup = sandbox.stub(transferwiseLib, 'createBatchGroup').resolves({ transferIds: [] } as BatchGroup);
     fundBatchGroup = sandbox.stub(transferwiseLib, 'fundBatchGroup').resolves();
     createBatchGroupTransfer = sandbox.stub(transferwiseLib, 'createBatchGroupTransfer');
     completeBatchGroup = sandbox.stub(transferwiseLib, 'completeBatchGroup').resolves();
-    getBatchGroup = sandbox.stub(transferwiseLib, 'getBatchGroup').resolves({ transferIds: [] });
+    getBatchGroup = sandbox.stub(transferwiseLib, 'getBatchGroup').resolves({ transferIds: [] } as BatchGroup);
     cancelBatchGroup = sandbox.stub(transferwiseLib, 'cancelBatchGroup');
     getExchangeRates = sandbox
       .stub(transferwiseLib, 'getExchangeRates')
-      .resolves([{ source: 'USD', target: 'EUR', rate: 0.9044 }]);
+      .resolves([{ source: 'USD', target: 'EUR', rate: 0.9044, time: '2021-03-18T12:45:00Z' }]);
     listBalancesAccount = sandbox.stub(transferwiseLib, 'listBalancesAccount').resolves(
       ['EUR', 'USD'].map(currency => ({
         currency,
         type: 'STANDARD',
         amount: { value: 1000000, currency },
-      })),
+      })) as BalanceV4[],
     );
 
     cacheSpy = sandbox.spy(cache);
@@ -369,7 +376,7 @@ describe('server/paymentProviders/transferwise/index', () => {
         await expect(transferwise.payExpense(connectedAccount, payoutMethod, rejectedExpense))
           .to.be.rejectedWith(TransferwiseError, 'balance.insufficient-funds')
           .and.eventually.have.nested.property('extensions.code', 'transferwise.error.balance.insufficient-funds');
-        expect(cancelTransfer).to.have.been.calledOnceWith(connectedAccount, 123);
+        expect(cancelTransfer).to.have.been.calledOnceWith(connectedAccount, '123');
       } finally {
         fundTransfer.resolves({ status: 'COMPLETED' });
       }

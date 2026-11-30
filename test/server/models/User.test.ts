@@ -247,15 +247,14 @@ describe('server/models/User', () => {
     it('generates a valid token with right expiration time', async () => {
       // Given a user instance with a mocked `jwt` method
       const user = await User.create(withLegacyPassword('foo@oc.com'));
-      const mockUser = stub(user, 'jwt').callsFake((payload, expiration) => ({ payload, expiration }));
+      const mockUser = stub(user, 'jwt').returns('foo');
 
       // When an account verification link is created
       const output = user.generateConnectedAccountVerifiedToken(1, 'user');
 
       // Then the expiration time should match with a constant
-      expect((output as unknown as { expiration: number }).expiration).to.equal(
-        auth.TOKEN_EXPIRATION_CONNECTED_ACCOUNT,
-      );
+      expect(output).to.equal('foo');
+      expect(mockUser.firstCall.args[1]).to.equal(auth.TOKEN_EXPIRATION_CONNECTED_ACCOUNT);
 
       // And then restore the mocked object
       mockUser.restore();

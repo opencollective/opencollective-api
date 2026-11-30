@@ -8,7 +8,7 @@ import VirtualCardProviders from '../../../../server/constants/virtual-card-prov
 import * as budget from '../../../../server/lib/budget';
 import emailLib from '../../../../server/lib/email';
 import stripe from '../../../../server/lib/stripe';
-import models, { sequelize } from '../../../../server/models';
+import models, { type Collective, sequelize } from '../../../../server/models';
 import {
   processAuthorization,
   processCardUpdate,
@@ -37,8 +37,8 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       .callsFake(() => Promise.resolve({ CollectiveId: 7, currency: 'USD', value: 200 }));
     sandbox.stub(stripe.issuing.authorizations, 'approve').callsFake(() =>
       Promise.resolve({
-        approve: true,
-      }),
+        approved: true,
+      } as Stripe.Response<Stripe.Issuing.Authorization>),
     );
 
     sendMessage = sandbox.spy(emailLib, 'sendMessage');
@@ -58,7 +58,9 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       name: 'Open Collective',
     });
     user = await fakeUser();
-    sandbox.stub(utils, 'getOrCreateVendor').callsFake(() => Promise.resolve({ id: user.id, name: 'stripe' }));
+    sandbox
+      .stub(utils, 'getOrCreateVendor')
+      .callsFake(() => Promise.resolve({ id: user.id, name: 'stripe' } as Collective));
   });
 
   afterEach(() => sandbox.restore());

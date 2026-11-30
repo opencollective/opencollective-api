@@ -52,7 +52,7 @@ describe('server/controllers/legal-documents', () => {
     it('should return 401 if not logged in', async () => {
       const req = makeRequest() as unknown as Request;
       const res = getResStub();
-      await LegalDocumentsController.download(req, res as Response);
+      await LegalDocumentsController.download(req, res as unknown as Response);
       expect(res.status.calledOnce).to.be.true;
       expect(res.send.calledOnce).to.be.true;
       expect(res.status.firstCall.args[0]).to.equal(401);
@@ -63,7 +63,7 @@ describe('server/controllers/legal-documents', () => {
       const req = makeRequest(await fakeUser()) as unknown as Request;
       const res = getResStub();
       req.params = { id: 'invalid-id' };
-      await LegalDocumentsController.download(req, res as Response);
+      await LegalDocumentsController.download(req, res as unknown as Response);
       expect(res.status.calledOnce).to.be.true;
       expect(res.send.calledOnce).to.be.true;
       expect(res.status.firstCall.args[0]).to.equal(400);
@@ -74,7 +74,7 @@ describe('server/controllers/legal-documents', () => {
       const req = makeRequest(await fakeUser()) as unknown as Request;
       const res = getResStub();
       req.params = { id: idEncode(12346789, 'legal-document') };
-      await LegalDocumentsController.download(req, res as Response);
+      await LegalDocumentsController.download(req, res as unknown as Response);
       expect(res.status.calledOnce).to.be.true;
       expect(res.send.calledOnce).to.be.true;
       expect(res.status.firstCall.args[0]).to.equal(404);
@@ -88,7 +88,7 @@ describe('server/controllers/legal-documents', () => {
       const req = makeRequest(randomUser) as unknown as Request;
       const res = getResStub();
       req.params = { id: idEncode(legalDocument.id, 'legal-document') };
-      await LegalDocumentsController.download(req, res as Response);
+      await LegalDocumentsController.download(req, res as unknown as Response);
       expect(res.status.calledOnce).to.be.true;
       expect(res.send.calledOnce).to.be.true;
       expect(res.status.firstCall.args[0]).to.equal(403);
@@ -106,7 +106,7 @@ describe('server/controllers/legal-documents', () => {
       const req = makeRequest(user) as unknown as Request;
       const res = getResStub();
       req.params = { id: idEncode(legalDocument.id, 'legal-document') };
-      await LegalDocumentsController.download(req, res as Response);
+      await LegalDocumentsController.download(req, res as unknown as Response);
       expect(res.status.calledOnce).to.be.true;
       expect(res.send.calledOnce).to.be.true;
       expect(res.status.firstCall.args[0]).to.equal(403);
@@ -131,7 +131,7 @@ describe('server/controllers/legal-documents', () => {
       const req = makeRequest(user) as unknown as Request;
       const res = getResStub();
       req.params = { id: idEncode(legalDocument.id, 'legal-document') };
-      await LegalDocumentsController.download(req, res as Response);
+      await LegalDocumentsController.download(req, res as unknown as Response);
       expect(res.status.calledOnce).to.be.true;
       expect(res.send.calledOnce).to.be.true;
       expect(res.status.firstCall.args[0]).to.equal(403);
@@ -184,7 +184,7 @@ describe('server/controllers/legal-documents', () => {
         const req = makeRequest(hostAdmin) as unknown as Request;
         const res = getResStub();
         req.params = { id: idEncode(externallyHostedLegalDocument.id, 'legal-document') };
-        await LegalDocumentsController.download(req, res as Response);
+        await LegalDocumentsController.download(req, res as unknown as Response);
         expect(res.status.calledOnce).to.be.true;
         expect(res.send.calledOnce).to.be.true;
         expect(res.status.firstCall.args[0]).to.equal(403);
@@ -199,7 +199,7 @@ describe('server/controllers/legal-documents', () => {
         const req = makeRequest(hostAdminWithout2FA) as unknown as Request;
         const res = getResStub();
         req.params = { id: idEncode(legalDocument.id, 'legal-document') };
-        await LegalDocumentsController.download(req, res as Response);
+        await LegalDocumentsController.download(req, res as unknown as Response);
         expect(res.status.calledOnce).to.be.true;
         expect(res.send.calledOnce).to.be.true;
         expect(res.status.firstCall.args[0]).to.equal(403);
@@ -212,7 +212,7 @@ describe('server/controllers/legal-documents', () => {
         const req = makeRequest(hostAdmin) as unknown as Request;
         const res = getResStub();
         req.params = { id: idEncode(legalDocument.id, 'legal-document') };
-        await LegalDocumentsController.download(req, res as Response);
+        await LegalDocumentsController.download(req, res as unknown as Response);
         expect(res.status.calledOnce).to.be.true;
         expect(res.send.calledOnce).to.be.true;
         expect(res.status.firstCall.args[0]).to.equal(401);
@@ -230,7 +230,7 @@ describe('server/controllers/legal-documents', () => {
         req.headers[TwoFactorAuthenticationHeader] = `totp 123456`;
         const res = getResStub();
         req.params = { id: idEncode(legalDocument.id, 'legal-document') };
-        await LegalDocumentsController.download(req, res as Response);
+        await LegalDocumentsController.download(req, res as unknown as Response);
         expect(res.status.calledOnce).to.be.true;
         expect(res.send.calledOnce).to.be.true;
         expect(res.status.firstCall.args[0]).to.equal(401);
@@ -245,7 +245,7 @@ describe('server/controllers/legal-documents', () => {
         req.headers[TwoFactorAuthenticationHeader] = `totp 123456`;
         const res = getResStub();
         req.params = { id: idEncode(legalDocument.id, 'legal-document') };
-        await LegalDocumentsController.download(req, res as Response);
+        await LegalDocumentsController.download(req, res as unknown as Response);
         expect(res.set.calledOnce).to.be.true;
         expect(res.send.calledOnce).to.be.true;
         expect(res.set.firstCall.args[0]).to.equal('Content-Type');
@@ -272,7 +272,7 @@ describe('server/controllers/legal-documents', () => {
           }
           req.params = { id: idEncode(legalDocument.id, 'legal-document') };
           const res = getResStub();
-          await LegalDocumentsController.download(req, res as Response);
+          await LegalDocumentsController.download(req, res as unknown as Response);
           return res;
         };
 

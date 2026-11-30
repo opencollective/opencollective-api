@@ -7,6 +7,7 @@ import { idEncode, IDENTIFIER_TYPES } from '../../../server/graphql/v2/identifie
 import emailLib from '../../../server/lib/email';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import transferwise from '../../../server/paymentProviders/transferwise';
+import { BatchGroup } from '../../../server/types/transferwise';
 import {
   fakeCollective,
   fakeConnectedAccount,
@@ -111,8 +112,10 @@ describe('server/controllers/transferwise', () => {
       },
     };
     sandbox.stub(transferwise, 'quoteExpense').resolves(quote);
-    payExpensesBatchGroup = sandbox.stub(transferwise, 'payExpensesBatchGroup').resolves({ status: 'COMPLETED' });
-    sandbox.stub(transferwise, 'approveExpenseBatchGroupPayment').resolves({ status: 'COMPLETED' });
+    payExpensesBatchGroup = sandbox
+      .stub(transferwise, 'payExpensesBatchGroup')
+      .resolves({ status: 'COMPLETED' } as BatchGroup);
+    sandbox.stub(transferwise, 'approveExpenseBatchGroupPayment').resolves({ status: 'COMPLETED' } as BatchGroup);
     sandbox.stub(emailLib, 'send').resolves();
   });
 
