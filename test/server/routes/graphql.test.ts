@@ -562,7 +562,7 @@ describe('GraphQL max limit (opencollective/opencollective#9087)', () => {
     'query NestedPage($limit: Int!) { accounts(limit: 1) { nodes { transactions(limit: $limit) { totalCount } } } }';
 
   // The internal API key bypasses the per-IP rate limit (10/min), which later test files would hit otherwise
-  const post = (path: string) => request(app).post(path).query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
+  const post = (path: string) => supertest(app).post(path).query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
 
   const getLimitReports = () =>
     reportMessageToSentry.getCalls().filter(call => call.args[0] === 'GraphQL limit exceeded');
