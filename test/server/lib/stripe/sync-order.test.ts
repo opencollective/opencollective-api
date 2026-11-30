@@ -148,7 +148,7 @@ describe('server/lib/stripe/sync-order', () => {
       const loaded = await models.Order.findByPk(order.id, { include: [{ association: 'collective' }] });
       // The webhook settles the order while the cron still holds the NEW row in memory
       const processedAt = new Date('2026-01-01T00:00:00Z');
-      await order.update({ status: OrderStatuses.PAID, processedAt, data: { settledBy: 'webhook' } });
+      await order.update({ status: OrderStatuses.PAID, processedAt, data: { customData: { settledBy: 'webhook' } } });
       expect(loaded.status).to.equal(OrderStatuses.NEW);
 
       await syncOrder(loaded);
@@ -156,7 +156,7 @@ describe('server/lib/stripe/sync-order', () => {
       await order.reload();
       expect(order.status).to.equal(OrderStatuses.PAID);
       expect(order.processedAt.getTime()).to.equal(processedAt.getTime());
-      expect(order.data).to.deep.equal({ settledBy: 'webhook' });
+      expect(order.data).to.deep.equal({ customData: { settledBy: 'webhook' } });
     });
   });
 });

@@ -248,6 +248,8 @@ class Order extends ModelWithPublicId<
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     stripePaymentIntent?: any;
     previousStripePaymentIntents?: Stripe.PaymentIntent[];
+    /** Set by the stale-NEW Stripe cron once it has reported a stuck recurring contribution, to report it only once */
+    staleNewReportedAt?: Date;
     customData?: Record<string, unknown>;
     needsConfirmation?: boolean;
     paypalStatusChangeNote?: string;
