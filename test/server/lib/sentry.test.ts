@@ -163,6 +163,25 @@ describe('server/lib/sentry', () => {
       expect(JSON.parse(result)).to.deep.equal({ details: '[REDACTED]' });
     });
 
+    it("redacts manual payment providers' bank details", () => {
+      const operation = parse(
+        'mutation ($ref: ManualPaymentProviderReferenceInput!, $input: ManualPaymentProviderUpdateInput!, $details: JSON) { a: updateManualPaymentProvider(manualPaymentProvider: $ref, input: $input) { id } b: createManualPaymentProvider(host: { slug: "x" }, manualPaymentProvider: { name: "Bank", accountDetails: $details }) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        {
+          ref: { id: 'abc' },
+          input: { name: 'Bank', accountDetails: { bankName: 'ACME Bank', accountHolderName: 'John' } },
+          details: { bankName: 'ACME Bank' },
+        },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({
+        ref: { id: 'abc' },
+        input: { name: 'Bank', accountDetails: '[REDACTED]' },
+        details: '[REDACTED]',
+      });
+    });
+
     it('truncates large variables', () => {
       const result = SentryLib.formatGraphQLVariablesForSentry({ description: 'x'.repeat(20_000) });
       expect(result).to.have.length.below(10_100);

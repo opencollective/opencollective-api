@@ -61,8 +61,8 @@ export const dbUserToSentryUser = (user: User): Sentry.User => {
 const SENSITIVE_VARIABLE_KEY_REGEX =
   /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?(key|data)|account_?number|routing_?number|date_?of_?birth|^(cvc|cvv|ssn|tin|giin|otp|code|iban|swift|bic)$/i;
 
-// Keys whose whole value is sensitive (e.g. tax forms)
-const SENSITIVE_VARIABLE_KEYS = ['formData'];
+// Keys whose whole value is sensitive (e.g. tax forms, manual payment providers' bank details)
+const SENSITIVE_VARIABLE_KEYS = ['formData', 'accountDetails'];
 
 // Keys whose `data` is sensitive (e.g. a payout method's `data` holds bank account details)
 const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument'];
@@ -71,6 +71,7 @@ const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentM
 // `formData: $form` or `payoutMethod: { data: $details }`) is redacted entirely, whatever its name or declared type.
 const SENSITIVE_ARGUMENT_NAMES = [
   'formData',
+  'accountDetails',
   'payoutMethod',
   'paymentMethod',
   'bankAccount',
