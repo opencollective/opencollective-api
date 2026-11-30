@@ -166,6 +166,24 @@ describe('server/controllers/users', () => {
       expect(await models.User.findOne({ where: { email } })).to.not.exist;
     });
 
+    it('rejects requests without a valid email with a 400', async () => {
+      const findOneSpy = sandbox.spy(models.User, 'findOne');
+      const bodies = [{ user: { password: 'x' } }, { user: 'foo' }, { user: { email: 42 } }, { user: { email: '' } }];
+      for (const body of bodies) {
+        const request = httpMocks.createRequest({ method: 'POST', url: `/users/signin`, body, ip: randIPV4() });
+        request.loaders = generateLoaders({});
+        const response = httpMocks.createResponse();
+        const next = sinon.spy();
+
+        await signin(request, response, next);
+
+        expect(response._getStatusCode()).to.eql(400);
+        expect(response._getData().errorCode).to.eql('INVALID_EMAIL');
+        expect(next.called).to.be.false;
+      }
+      expect(findOneSpy.called).to.be.false;
+    });
+
     it('still signs in existing users', async () => {
       const sendStub = sandbox.stub(emailLib, 'send').resolves();
       const user = await fakeUser({ confirmedAt: new Date() });
