@@ -23,6 +23,9 @@ export const MEMBER_INVITATION_SUPPORTED_ROLES = [
 ] as const;
 export const PRIVATE_ACCOUNTS_SUPPORTED_ROLES = [roles.ACCOUNTANT, roles.ADMIN] as const;
 
+/** Matches the VARCHAR(255) `description` column of `MemberInvitations` and `Members` */
+export const MEMBER_DESCRIPTION_MAX_LENGTH = 255;
+
 class MemberInvitation extends ModelWithPublicId<
   EntityShortIdPrefix.MemberInvitation,
   InferAttributes<MemberInvitation>,
@@ -248,6 +251,12 @@ MemberInvitation.init(
 
     description: {
       type: DataTypes.STRING,
+      validate: {
+        len: {
+          args: [0, MEMBER_DESCRIPTION_MAX_LENGTH],
+          msg: `Description must be ${MEMBER_DESCRIPTION_MAX_LENGTH} characters or less`,
+        },
+      },
     },
 
     // Dates.

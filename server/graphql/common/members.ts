@@ -6,7 +6,8 @@ import { isFeatureBlockedForAccount } from '../../lib/allowed-features';
 import { invalidateContributorsCache } from '../../lib/contributors';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
 import models, { Collective } from '../../models';
-import { Forbidden, NotFound, Unauthorized } from '../errors';
+import { MEMBER_DESCRIPTION_MAX_LENGTH } from '../../models/MemberInvitation';
+import { BadRequest, Forbidden, NotFound, Unauthorized } from '../errors';
 import { fetchAccountWithReference } from '../v2/input/AccountReferenceInput';
 
 import { checkRemoteUserCanUseAccount } from './scope-check';
@@ -60,6 +61,15 @@ export async function editPublicMessage(_, { fromAccount, toAccount, message }, 
   return updatedMembers;
 }
 
+/**
+ * Throws a `BadRequest` if the member/invitation description doesn't fit in the database column.
+ */
+export function checkMemberDescriptionLength(description: string | null | undefined): void {
+  if (description && description.length > MEMBER_DESCRIPTION_MAX_LENGTH) {
+    throw new BadRequest(`Description must be ${MEMBER_DESCRIPTION_MAX_LENGTH} characters or less.`);
+  }
+}
+
 export async function processInviteMembersInput(
   collective: Collective,
   inviteMemberInputs: [{ memberAccount?; memberInfo?; role; description?; since? }],
@@ -81,6 +91,8 @@ export async function processInviteMembersInput(
     if (!options.supportedRoles?.includes(inviteMember.role)) {
       throw new Forbidden('You can only invite accountants, admins, or members.');
     }
+
+    checkMemberDescriptionLength(inviteMember.description);
 
     let memberAccount;
     if (inviteMember.memberAccount) {
