@@ -261,6 +261,8 @@ class Order extends ModelWithPublicId<
     isPendingContribution?: boolean;
     isManualContribution?: boolean;
     closedReason?: string;
+    /** Set while the Order is DISPUTED, so the dispute webhook can restore it when the dispute closes */
+    statusBeforeDispute?: OrderStatus;
     taxRemovedFromMigration?: OrderTax;
     taxAmountRemovedFromMigration?: number;
     messageForContributors?: string;

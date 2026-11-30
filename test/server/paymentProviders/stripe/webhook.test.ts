@@ -211,22 +211,28 @@ describe('webhook', () => {
           expect(order.status).to.eql(OrderStatuses.PAID);
         });
 
-        it('does not revive an Order that was already REFUNDED', async () => {
-          await order.update({ SubscriptionId: null, status: OrderStatuses.REFUNDED });
-          await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+        for (const previousStatus of [
+          OrderStatuses.REFUNDED,
+          OrderStatuses.CANCELLED,
+          OrderStatuses.REJECTED,
+          OrderStatuses.EXPIRED,
+        ]) {
+          it(`restores an Order that was already ${previousStatus} instead of reviving it as PAID`, async () => {
+            await order.update({ SubscriptionId: null, status: previousStatus });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
 
-          // The dispute is still tracked, but the Order keeps its final status
-          await order.reload();
-          expect(order.status).to.eql(OrderStatuses.REFUNDED);
-          const transactions = await order.getTransactions();
-          expect(transactions.map(tx => tx.isDisputed)).to.eql([true, true, true, true]);
-          await user.reload();
-          expect(user.data.features[FEATURE.ORDER]).to.eq(false);
+            // The open dispute stays visible through the DISPUTED status
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.DISPUTED);
+            expect(order.data.statusBeforeDispute).to.eql(previousStatus);
+            expect(await user.hasDisputedOrders()).to.be.true;
 
-          await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_won);
-          await order.reload();
-          expect(order.status).to.eql(OrderStatuses.REFUNDED);
-        });
+            await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_won);
+            await order.reload();
+            expect(order.status).to.eql(previousStatus);
+            expect(order.data.statusBeforeDispute).to.be.undefined;
+          });
+        }
       });
 
       describe('when the User has other disputed Orders', () => {
@@ -287,6 +293,15 @@ describe('webhook', () => {
 
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.REFUNDED);
+        });
+
+        it('restores an Order that was already REJECTED instead of marking it REFUNDED', async () => {
+          await order.update({ SubscriptionId: null, status: OrderStatuses.REJECTED });
+          await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+          await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.REJECTED);
         });
       });
     });
