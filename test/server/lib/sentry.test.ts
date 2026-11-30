@@ -41,6 +41,36 @@ describe('server/lib/sentry', () => {
       expect(captureExceptionSpy.secondCall.args[0]).to.deep.equal({ message: 'Test error 2' });
     });
 
+    it('should attach the redacted variables to the reported errors', async () => {
+      const req = makeRequest(null, 'mutation { test }');
+      const variables = {
+        account: { slug: 'test', legalName: 'Test Inc', password: 'hunter2' },
+        payoutMethod: { type: 'BANK_ACCOUNT', data: { accountNumber: '123456' } },
+        twoFactorAuthenticatorCode: '123456',
+      };
+
+      sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+      const setExtraSpy = sandbox.spy(SentryLib.Sentry.Scope.prototype, 'setExtra');
+      sandbox.stub(SentryLib.Sentry, 'captureException');
+      const context = await SentryLib.SentryGraphQLPlugin.requestDidStart({
+        request: { ...req, variables },
+      } as unknown as GraphQLRequestContext<BaseContext>);
+      await context['didEncounterErrors']({
+        operation: { operation: 'mutation' },
+        errors: [{ message: 'Test error' }],
+        contextValue: {},
+        request: { variables },
+      });
+
+      const variablesCall = setExtraSpy.getCalls().find(call => call.args[0] === 'variables');
+      expect(variablesCall).to.exist;
+      expect(JSON.parse(variablesCall.args[1])).to.deep.equal({
+        account: { slug: 'test', legalName: 'Test Inc', password: '[REDACTED]' },
+        payoutMethod: { type: 'BANK_ACCOUNT', data: '[REDACTED]' },
+        twoFactorAuthenticatorCode: '[REDACTED]',
+      });
+    });
+
     it('should not report errors that are ignored', async () => {
       const req = makeRequest(null, 'query { test }');
       req['variables'] = { test: 'test' };
@@ -56,6 +86,34 @@ describe('server/lib/sentry', () => {
         request: req,
       });
       expect(captureExceptionSpy).to.not.have.been.called;
+    });
+  });
+
+  describe('formatGraphQLVariablesForSentry', () => {
+    it('returns undefined when there are no variables', () => {
+      expect(SentryLib.formatGraphQLVariablesForSentry(undefined)).to.be.undefined;
+      expect(SentryLib.formatGraphQLVariablesForSentry({})).to.be.undefined;
+    });
+
+    it('redacts sensitive keys at any depth, and only those', () => {
+      const result = SentryLib.formatGraphQLVariablesForSentry({
+        businessName: 'Acme',
+        currency: { code: 'USD' },
+        items: [{ apiKey: 'xxx', description: 'Test' }],
+        input: { nested: { newPassword: 'x', personalToken: 'y', taxIdNumber: 'z' } },
+      });
+      expect(JSON.parse(result)).to.deep.equal({
+        businessName: 'Acme',
+        currency: { code: '[REDACTED]' },
+        items: [{ apiKey: '[REDACTED]', description: 'Test' }],
+        input: { nested: { newPassword: '[REDACTED]', personalToken: '[REDACTED]', taxIdNumber: '[REDACTED]' } },
+      });
+    });
+
+    it('truncates large variables', () => {
+      const result = SentryLib.formatGraphQLVariablesForSentry({ description: 'x'.repeat(20_000) });
+      expect(result).to.have.length.below(10_100);
+      expect(result).to.match(/\[TRUNCATED\]$/);
     });
   });
 

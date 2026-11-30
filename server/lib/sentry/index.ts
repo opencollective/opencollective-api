@@ -55,6 +55,48 @@ export const dbUserToSentryUser = (user: User): Sentry.User => {
   }
 };
 
+// Matched against every key of the GraphQL variables, at any depth. `redactSensitiveFields` (used for
+// `event.request`) only knows exact top-level paths, which misses nested inputs.
+const SENSITIVE_VARIABLE_KEY_REGEX =
+  /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?key|account_?number|routing_?number|^(cvc|cvv|ssn|otp|code|iban|swift|bic)$/i;
+
+// Keys whose whole value is sensitive (e.g. a payout method's `data` holds bank account details)
+const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument', 'formData'];
+
+const MAX_VARIABLES_LENGTH = 10_000;
+
+export const redactGraphQLVariables = (value: unknown, parentKey?: string, depth = 0): unknown => {
+  if (depth > 20) {
+    return '[MAX DEPTH]';
+  } else if (Array.isArray(value)) {
+    return value.map(item => redactGraphQLVariables(item, parentKey, depth + 1));
+  } else if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, subValue]) => {
+        if (SENSITIVE_VARIABLE_KEY_REGEX.test(key)) {
+          return [key, '[REDACTED]'];
+        } else if (key === 'data' && SENSITIVE_VARIABLE_PARENT_KEYS.includes(parentKey)) {
+          return [key, '[REDACTED]'];
+        } else {
+          return [key, redactGraphQLVariables(subValue, key, depth + 1)];
+        }
+      }),
+    );
+  } else {
+    return value;
+  }
+};
+
+/** Returns the redacted GraphQL variables as a string, truncated to keep Sentry events small */
+export const formatGraphQLVariablesForSentry = (variables: unknown): string | undefined => {
+  if (isEmpty(variables)) {
+    return undefined;
+  }
+
+  const result = safeJsonStringify(redactGraphQLVariables(variables));
+  return result?.length > MAX_VARIABLES_LENGTH ? `${result.slice(0, MAX_VARIABLES_LENGTH)}… [TRUNCATED]` : result;
+};
+
 const stringifyExtra = (value: unknown) => {
   if (typeof value === 'string') {
     return value;
@@ -318,10 +360,12 @@ export const SentryGraphQLPlugin: ApolloServerPlugin = {
           debug('Reporting GraphQL error:', err.message);
           // Try to generate a User object for Sentry if logged in
           const req = ctx.contextValue as Express.Request;
+          const variables = formatGraphQLVariablesForSentry(ctx.request?.variables);
           reportErrorToSentry(err, {
             handler: HandlerType.GQL,
             severity: 'error',
             tags: { kind: ctx.operation.operation },
+            extra: variables ? { variables } : undefined,
             req,
             breadcrumbs: err.path && [
               {
