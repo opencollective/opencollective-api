@@ -16,7 +16,7 @@ type AnyModelWithPublicId = ModelWithPublicId<EntityShortIdPrefix, any, any>;
 export function generateEntityByPublicIdLoader<MS extends ModelStatic<AnyModelWithPublicId>>(
   Model: MS,
 ): DataLoader<string, InstanceType<MS> | null> {
-  return new DataLoader(async (publicIds: string[]) => {
+  return new DataLoader(async (publicIds: readonly string[]) => {
     const results = await Model.findAll({ where: { publicId: { [Op.in]: publicIds } } });
     return sortResultsSimple(publicIds, results, result => result.publicId) as InstanceType<MS>[];
   });
@@ -25,7 +25,7 @@ export function generateEntityByPublicIdLoader<MS extends ModelStatic<AnyModelWi
 export function generateEntityIdByPublicIdLoader<MS extends ModelStatic<AnyModelWithPublicId>>(
   Model: MS,
 ): DataLoader<string, number | null> {
-  return new DataLoader(async (publicIds: string[]) => {
+  return new DataLoader(async (publicIds: readonly string[]) => {
     const results = await Model.findAll({
       where: { publicId: { [Op.in]: publicIds } },
       attributes: ['id', 'publicId'],

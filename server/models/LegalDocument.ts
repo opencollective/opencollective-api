@@ -227,7 +227,7 @@ class LegalDocument extends ModelWithPublicId<
         }
       }
     } catch (e) {
-      reportErrorToSentry(e, {
+      reportErrorToSentry(e as Error, {
         extra: { payeeId: (payee as { id: number })?.id, legalDocumentId: legalDocument?.id },
       });
     }
@@ -464,7 +464,7 @@ class LegalDocument extends ModelWithPublicId<
     return nbUpdated;
   };
 
-  shouldBeRequested = function () {
+  shouldBeRequested = function (this: LegalDocument) {
     return (
       this.requestStatus === LEGAL_DOCUMENT_REQUEST_STATUS.NOT_REQUESTED ||
       this.requestStatus === LEGAL_DOCUMENT_REQUEST_STATUS.ERROR
@@ -474,7 +474,7 @@ class LegalDocument extends ModelWithPublicId<
   /**
    * Returns true if the tax form is accessible by the host.
    */
-  isAccessibleByHost = async function (host: Collective): Promise<boolean> {
+  isAccessibleByHost = async function (this: LegalDocument, host: Collective): Promise<boolean> {
     if (this.documentType !== LEGAL_DOCUMENT_TYPE.US_TAX_FORM) {
       return false;
     }
@@ -501,7 +501,7 @@ class LegalDocument extends ModelWithPublicId<
    *
    * Some links have been manually set to arbitrary values (e.g. Google Drive) by the support team in the past. Only "Official" S3 links can be downloaded.
    */
-  canDownload = function (): boolean {
+  canDownload = function (this: LegalDocument): boolean {
     if (!this.documentLink) {
       return false;
     }

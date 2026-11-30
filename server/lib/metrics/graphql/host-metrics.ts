@@ -1,6 +1,5 @@
 import { type GraphQLFieldConfig, GraphQLObjectType } from 'graphql';
 
-import { Collective } from '../../../models';
 import {
   HostedCollectivesFinancialActivity,
   HostedCollectivesHostingPeriods,
@@ -44,10 +43,10 @@ const HostMetricsNamespaceType = new GraphQLObjectType({
   }),
 });
 
-export const hostMetricsField: GraphQLFieldConfig<HostInstance, unknown> = {
+export const hostMetricsField: GraphQLFieldConfig<HostInstance, Express.Request> = {
   type: HostMetricsNamespaceType,
   description: 'Aggregated metrics for this host.',
-  resolve: async (host: Collective, args: unknown, req: Express.Request) => {
+  resolve: async (host: HostInstance, args: unknown, req: Express.Request) => {
     if (!req.remoteUser?.isAdmin(host.id)) {
       return null;
     }

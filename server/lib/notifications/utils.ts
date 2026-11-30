@@ -70,7 +70,7 @@ export const replaceVideosByImagePreviews = (html: string) => {
   } catch (error) {
     // Do not block the email from being sent if there is an error replacing the videos by image previews.
     // Sanitization will simply strip all iframes in this case.
-    reportErrorToSentry(error);
+    reportErrorToSentry(error as Error);
   }
 
   return sanitizeHTML(html, {

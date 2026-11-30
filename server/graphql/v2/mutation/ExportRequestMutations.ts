@@ -134,7 +134,7 @@ const exportRequestMutations = {
             await permanentlyDeleteFileFromS3(bucket, key);
             await uploadedFile.destroy();
           } catch (error) {
-            reportErrorToSentry(error);
+            reportErrorToSentry(error as Error);
             throw new Error('Failed to delete the uploaded file for this export request. Please contact support.');
           }
         }

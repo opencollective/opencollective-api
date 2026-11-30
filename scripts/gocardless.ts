@@ -200,7 +200,7 @@ program
       console.log(`Requisition status: ${requisition.status}`);
       console.log(`Number of accounts: ${requisition.accounts?.length || 0}`);
     } catch (error) {
-      console.error('Connection test failed:', error.message);
+      console.error('Connection test failed:', (error as Error).message);
       throw error;
     }
   });

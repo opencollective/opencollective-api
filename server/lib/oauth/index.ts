@@ -58,8 +58,11 @@ class CustomAuthorizeHandler extends AuthorizeHandler {
   };
 }
 
+type OAuthServerInstance = { useErrorHandler?: boolean; continueMiddleware?: boolean; server?: CustomOAuth2Server };
+
 class CustomOAuth2Server extends OAuth2Server {
   authorize = function (
+    this: CustomOAuth2Server,
     request: OAuth2Server.Request,
     response: OAuth2Server.Response,
     options?: OAuth2Server.AuthorizeOptions,
@@ -78,7 +81,7 @@ class CustomOAuth2Server extends OAuth2Server {
   };
 
   // Library accepts a 4th parameter "callback", but it's not used there so we're omitting it
-  token = function (request, response, options): Promise<OAuth2Server.Token> {
+  token = function (this: CustomOAuth2Server, request, response, options): Promise<OAuth2Server.Token> {
     options = assign(
       {
         accessTokenLifetime: auth.TOKEN_EXPIRATION_SESSION_OAUTH, // 90 days
@@ -97,7 +100,7 @@ class CustomOAuth2Server extends OAuth2Server {
 
 // The following code is a copy of https://github.com/oauthjs/express-oauth-server */
 
-function OAuthServer(options) {
+function OAuthServer(this: OAuthServerInstance, options) {
   options = options || {};
 
   if (!options.model) {
@@ -225,7 +228,7 @@ const handleResponse = function (req, res, response) {
  * Handle error.
  */
 
-const handleError = function (e, req, res, response, next) {
+const handleError = function (this: OAuthServerInstance, e, req, res, response, next) {
   // https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2.1
   //
   // This implementation is both correct and technically incorrect, in theory

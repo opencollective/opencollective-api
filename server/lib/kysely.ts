@@ -159,7 +159,7 @@ class QueryOriginPlugin implements KyselyPlugin {
         queryOriginMap.set(args.queryId, `/* Kysely: ${methodAndPath} */`);
       }
     } catch (e) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
     }
 
     return args.node;
