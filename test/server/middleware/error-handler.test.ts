@@ -4,17 +4,28 @@ import sinon from 'sinon';
 
 import { DATABASE_ERROR_PUBLIC_MESSAGE } from '../../../server/lib/database-errors';
 import errors from '../../../server/lib/errors';
+import * as SentryLib from '../../../server/lib/sentry';
 import errorHandler from '../../../server/middleware/error-handler';
 import { sequelize } from '../../../server/models';
 
-const callErrorHandler = (err: Error) => {
+const callErrorHandler = (err: Error, req = {}) => {
   const res = { headersSent: false, header: sinon.stub(), status: sinon.stub(), send: sinon.stub() };
   res.status.returns(res);
-  errorHandler(err, {} as never, res as never, sinon.stub());
+  errorHandler(err, req as never, res as never, sinon.stub());
   return { status: res.status.firstCall.args[0], body: JSON.parse(JSON.stringify(res.send.firstCall.args[0])) };
 };
 
 describe('server/middleware/error-handler', () => {
+  let sandbox: sinon.SinonSandbox;
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
   it('does not leak database errors (message, SQL, parameters)', async () => {
     const dbError = await sequelize.query('SELECT * FROM "Orders" WHERE id = 99999999999::integer').catch(e => e);
     expect(dbError).to.be.instanceOf(DatabaseError);
@@ -30,5 +41,26 @@ describe('server/middleware/error-handler', () => {
     const { status, body } = callErrorHandler(new errors.BadRequest('Invalid amount'));
     expect(status).to.eq(400);
     expect(body.error.message).to.eq('Invalid amount');
+  });
+
+  describe('Sentry reporting', () => {
+    // Shape of the errors thrown by `raw-body` (via `http-errors`) in `express.json` / `express.urlencoded`
+    const makeBodyParserError = (message: string, type: string) =>
+      Object.assign(new Error(message), { name: 'BadRequestError', status: 400, statusCode: 400, expose: true, type });
+
+    it('does not report requests aborted by the client', () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const req = { method: 'POST', originalUrl: '/graphql/v2' };
+      const { status } = callErrorHandler(makeBodyParserError('request aborted', 'request.aborted'), req);
+      expect(status).to.eq(400);
+      expect(reportErrorToSentryStub).to.not.have.been.called;
+    });
+
+    it('still reports other unknown errors', () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const { status } = callErrorHandler(makeBodyParserError('Unexpected token', 'entity.parse.failed'));
+      expect(status).to.eq(400);
+      expect(reportErrorToSentryStub).to.have.been.calledOnce;
+    });
   });
 });
