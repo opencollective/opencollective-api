@@ -3359,8 +3359,7 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
       payee.email = payee.email.toLowerCase();
     }
     newExpenseValues.data['payee'] = payee;
-    newExpenseValues.data['draftKey'] =
-      process.env.OC_ENV === 'e2e' || process.env.OC_ENV === 'ci' ? 'draft-key' : uuid();
+    newExpenseValues.data['draftKey'] = uuid();
   }
 
   await existingExpense.update({ ...newExpenseValues, data: { ...existingExpense.data, ...newExpenseValues.data } });

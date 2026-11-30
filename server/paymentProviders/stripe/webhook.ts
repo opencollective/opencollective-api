@@ -39,7 +39,7 @@ import {
   MetricProvider,
   recordPaymentOutcome,
 } from '../../lib/sentry/metrics';
-import stripe, { convertToStripeAmount, getDashboardObjectIdURL } from '../../lib/stripe';
+import stripe, { convertFromStripeAmount, convertToStripeAmount, getDashboardObjectIdURL } from '../../lib/stripe';
 import { createTransactionsFromPaidStripeExpense, getPaymentProcessorFeeVendor } from '../../lib/transactions';
 import models, { sequelize } from '../../models';
 import Expense, { ExpenseStatus } from '../../models/Expense';
@@ -1161,8 +1161,8 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
           RefundKind.DISPUTE,
         );
       }
-      // A won dispute means it was decided as not fraudulent
-    } else if (dispute.status === 'won') {
+      // A won dispute means it was decided as not fraudulent, and a closed inquiry (warning_closed) never escalated
+    } else if (dispute.status === 'won' || dispute.status === 'warning_closed') {
       // We should not resume the subscription because a dispute is a strong signal the user does not want to pay anymore
       await closeOrderDispute(order, order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.PAID);
     }
@@ -1177,7 +1177,7 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
         });
       }
 
-      const amount = Math.abs(feeDetails.amount);
+      const amount = convertFromStripeAmount(currency, Math.abs(feeDetails.amount));
       const fiscalHost = await models.Collective.findByPk(chargeTransaction.HostCollectiveId);
       const hostCurrencyFxRate = await getFxRate(currency, fiscalHost.currency);
       const vendor = await getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE);
@@ -1206,18 +1206,22 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
     }
 
     // The dispute is settled, whether or not Stripe charged a dispute fee
-    if (dispute.status === 'won' || dispute.status === 'lost') {
-      const user = chargeTransaction.createdByUser;
-      const userHasDisputedOrders = await user.hasDisputedOrders();
-      if (!userHasDisputedOrders) {
-        await user.unlimitFeature(FEATURE.ORDER);
-      }
-
+    if (['won', 'lost', 'warning_closed'].includes(dispute.status)) {
       await Promise.all(
         transactions.map(async transaction => {
           await transaction.update({ isDisputed: false });
         }),
       );
+
+      // A recurring order leaves DISPUTED on its first close, so also look for other charges that are still disputed
+      const user = chargeTransaction.createdByUser;
+      const userHasDisputedOrders = await user.hasDisputedOrders();
+      const userHasDisputedCharges = await models.Transaction.count({
+        where: { CreatedByUserId: user.id, isDisputed: true },
+      });
+      if (!userHasDisputedOrders && !userHasDisputedCharges) {
+        await user.unlimitFeature(FEATURE.ORDER);
+      }
     }
 
     await models.Activity.create({
@@ -1385,9 +1389,13 @@ export const reviewClosed = async (event: Stripe.Event) => {
 
     // closedReasons: approved, refunded, refunded_as_fraud, disputed, redacted
     if (closedReason === 'refunded_as_fraud' || closedReason === 'refunded') {
-      if (order.status === OrderStatuses.IN_REVIEW) {
+      // Also close live orders that never went IN_REVIEW, e.g. when review.opened arrived before the charge was recorded
+      if (order.status === OrderStatuses.IN_REVIEW || REVIEWABLE_ORDER_STATUSES.includes(order.status)) {
         if (order.SubscriptionId) {
           await order.update({ status: OrderStatuses.CANCELLED, data: { ...order.data, closedReason } });
+          if (order.Subscription?.isActive) {
+            await order.Subscription.deactivate();
+          }
         } else {
           await order.update({ status: OrderStatuses.REFUNDED, data: { ...order.data, closedReason } });
         }
