@@ -2,6 +2,7 @@ import { BaseContext, GraphQLRequestContext } from '@apollo/server';
 import type { Metric } from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
+import { OperationDefinitionNode, parse } from 'graphql';
 import sinon from 'sinon';
 
 import logger from '../../../server/lib/logger';
@@ -41,6 +42,36 @@ describe('server/lib/sentry', () => {
       expect(captureExceptionSpy.secondCall.args[0]).to.deep.equal({ message: 'Test error 2' });
     });
 
+    it('should attach the redacted variables to the reported errors', async () => {
+      const req = makeRequest(null, 'mutation { test }');
+      const variables = {
+        account: { slug: 'test', legalName: 'Test Inc', password: 'hunter2' },
+        payoutMethod: { type: 'BANK_ACCOUNT', data: { accountNumber: '123456' } },
+        twoFactorAuthenticatorCode: '123456',
+      };
+
+      sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+      const setExtraSpy = sandbox.spy(SentryLib.Sentry.Scope.prototype, 'setExtra');
+      sandbox.stub(SentryLib.Sentry, 'captureException');
+      const context = await SentryLib.SentryGraphQLPlugin.requestDidStart({
+        request: { ...req, variables },
+      } as unknown as GraphQLRequestContext<BaseContext>);
+      await context['didEncounterErrors']({
+        operation: { operation: 'mutation' },
+        errors: [{ message: 'Test error' }],
+        contextValue: {},
+        request: { variables },
+      });
+
+      const variablesCall = setExtraSpy.getCalls().find(call => call.args[0] === 'variables');
+      expect(variablesCall).to.exist;
+      expect(JSON.parse(variablesCall.args[1])).to.deep.equal({
+        account: { slug: 'test', legalName: 'Test Inc', password: '[REDACTED]' },
+        payoutMethod: { type: 'BANK_ACCOUNT', data: '[REDACTED]' },
+        twoFactorAuthenticatorCode: '[REDACTED]',
+      });
+    });
+
     it('should not report errors that are ignored', async () => {
       const req = makeRequest(null, 'query { test }');
       req['variables'] = { test: 'test' };
@@ -56,6 +87,105 @@ describe('server/lib/sentry', () => {
         request: req,
       });
       expect(captureExceptionSpy).to.not.have.been.called;
+    });
+  });
+
+  describe('formatGraphQLVariablesForSentry', () => {
+    it('returns undefined when there are no variables', () => {
+      expect(SentryLib.formatGraphQLVariablesForSentry(undefined)).to.be.undefined;
+      expect(SentryLib.formatGraphQLVariablesForSentry({})).to.be.undefined;
+    });
+
+    it('redacts sensitive keys at any depth, and only those', () => {
+      const result = SentryLib.formatGraphQLVariablesForSentry({
+        businessName: 'Acme',
+        currency: { code: 'USD' },
+        items: [{ apiKey: 'xxx', description: 'Test' }],
+        input: { nested: { newPassword: 'x', personalToken: 'y', taxIdNumber: 'z' } },
+      });
+      expect(JSON.parse(result)).to.deep.equal({
+        businessName: 'Acme',
+        currency: { code: '[REDACTED]' },
+        items: [{ apiKey: '[REDACTED]', description: 'Test' }],
+        input: { nested: { newPassword: '[REDACTED]', personalToken: '[REDACTED]', taxIdNumber: '[REDACTED]' } },
+      });
+    });
+
+    it('redacts variables declared with a sensitive input type, whatever their name', () => {
+      const operation = parse(
+        'mutation ($input: PayoutMethodInput!, $account: AccountReferenceInput!) { createPayoutMethod(payoutMethod: $input, account: $account) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { input: { type: 'BANK_ACCOUNT', data: { bankAddress: '1 Main St' } }, account: { slug: 'test' } },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ input: '[REDACTED]', account: { slug: 'test' } });
+    });
+
+    it('redacts tax forms, whatever the variable name', () => {
+      const operation = parse(
+        'mutation ($form: JSON!, $account: AccountReferenceInput!) { submitLegalDocument(account: $account, type: US_TAX_FORM, formData: $form) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { form: { taxpayerIdentificationNumberUS: '123-45-6789' }, account: { slug: 'test' } },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ form: '[REDACTED]', account: { slug: 'test' } });
+
+      // Without the operation, the `formData` key is still redacted
+      expect(JSON.parse(SentryLib.formatGraphQLVariablesForSentry({ formData: { giin: 'x' } }))).to.deep.equal({
+        formData: '[REDACTED]',
+      });
+    });
+
+    it('redacts variables used within sensitive inputs, whatever their declared type', () => {
+      const operation = parse(
+        'mutation ($details: JSON, $account: AccountReferenceInput!) { createPayoutMethod(payoutMethod: { type: BANK_ACCOUNT, data: $details }, account: $account) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { details: { bankAddress: '1 Main St' }, account: { slug: 'test' } },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ details: '[REDACTED]', account: { slug: 'test' } });
+    });
+
+    it('redacts variables used within sensitive inputs in fragments', () => {
+      const document = parse(`
+        mutation ($details: JSON) { ...CreatePayoutMethod }
+        fragment CreatePayoutMethod on Mutation { createPayoutMethod(payoutMethod: { data: $details }) { id } }
+      `);
+      const operation = document.definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { details: { bankAddress: '1 Main St' } },
+        operation,
+        document,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ details: '[REDACTED]' });
+    });
+
+    it("redacts manual payment providers' bank details", () => {
+      const operation = parse(
+        'mutation ($ref: ManualPaymentProviderReferenceInput!, $input: ManualPaymentProviderUpdateInput!, $details: JSON) { a: updateManualPaymentProvider(manualPaymentProvider: $ref, input: $input) { id } b: createManualPaymentProvider(host: { slug: "x" }, manualPaymentProvider: { name: "Bank", accountDetails: $details }) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        {
+          ref: { id: 'abc' },
+          input: { name: 'Bank', accountDetails: { bankName: 'ACME Bank', accountHolderName: 'John' } },
+          details: { bankName: 'ACME Bank' },
+        },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({
+        ref: { id: 'abc' },
+        input: { name: 'Bank', accountDetails: '[REDACTED]' },
+        details: '[REDACTED]',
+      });
+    });
+
+    it('truncates large variables', () => {
+      const result = SentryLib.formatGraphQLVariablesForSentry({ description: 'x'.repeat(20_000) });
+      expect(result).to.have.length.below(10_100);
+      expect(result).to.match(/\[TRUNCATED\]$/);
     });
   });
 
