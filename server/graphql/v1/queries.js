@@ -17,7 +17,7 @@ import { NotFound, Unauthorized } from '../errors';
 
 import { CollectiveInterfaceType, CollectiveSearchResultsType, TypeOfCollectiveType } from './CollectiveInterface';
 import { TransactionInterfaceType } from './TransactionInterface';
-import { InvoiceType, MemberType, PaymentMethodType, TierType, UserType } from './types';
+import { InvoiceType, MemberType, TierType, UserType } from './types';
 
 const queries = {
   // Still used by the collective page
@@ -381,33 +381,6 @@ const queries = {
         } else {
           return members;
         }
-      }
-    },
-  },
-
-  /*
-   * Given an id, return a payment method
-   * Still used by the "Update Payment Method" page.
-   */
-  PaymentMethod: {
-    type: PaymentMethodType,
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    args: {
-      id: { type: GraphQLInt },
-    },
-    async resolve(_, args, req) {
-      if (args.id) {
-        const paymentMethod = await models.PaymentMethod.findByPk(args.id, {
-          include: [{ model: models.Collective, required: true }],
-        });
-
-        if (!paymentMethod || !req.remoteUser?.isAdminOfCollective(paymentMethod.Collective)) {
-          return null;
-        } else {
-          return paymentMethod;
-        }
-      } else {
-        return new Error('Please provide an id.');
       }
     },
   },

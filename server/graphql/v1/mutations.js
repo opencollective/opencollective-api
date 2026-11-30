@@ -7,21 +7,14 @@ import { reportMessageToSentry } from '../../lib/sentry';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
 import models from '../../models';
 import { checkCanEditTeam } from '../common/members';
-import { checkRemoteUserCanUseAccount, checkRemoteUserCanUseOrders } from '../common/scope-check';
+import { checkRemoteUserCanUseAccount } from '../common/scope-check';
 import { createUser } from '../common/user';
 import { NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../errors';
 
 import { createCollective, editCollective } from './mutations/collectives';
-import * as paymentMethodsMutation from './mutations/paymentMethods';
 import { CollectiveInterfaceType } from './CollectiveInterface';
-import {
-  CaptchaInputType,
-  CollectiveInputType,
-  MemberInputType,
-  StripeCreditCardDataInputType,
-  UserInputType,
-} from './inputTypes';
-import { PaymentMethodType, UserType } from './types';
+import { CaptchaInputType, CollectiveInputType, MemberInputType, UserInputType } from './inputTypes';
+import { UserType } from './types';
 
 const mutations = {
   createCollective: {
@@ -163,21 +156,6 @@ const mutations = {
         });
         return collective;
       }
-    },
-  },
-  replaceCreditCard: {
-    type: PaymentMethodType,
-    description: 'Replace a payment method',
-    args: {
-      id: { type: new GraphQLNonNull(GraphQLInt) },
-      CollectiveId: { type: new GraphQLNonNull(GraphQLInt) },
-      name: { type: new GraphQLNonNull(GraphQLString) },
-      token: { type: new GraphQLNonNull(GraphQLString) },
-      data: { type: new GraphQLNonNull(StripeCreditCardDataInputType) },
-    },
-    resolve: async (_, args, req) => {
-      checkRemoteUserCanUseOrders(req);
-      return paymentMethodsMutation.replaceCreditCard(args, req);
     },
   },
 };
