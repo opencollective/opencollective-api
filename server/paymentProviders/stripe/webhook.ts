@@ -968,25 +968,28 @@ async function handleExpensePaymentIntentFailed(event: Stripe.Event) {
   }
 }
 
-// Final statuses an Order returns to when its dispute closes, so a won dispute does not revive it as PAID
-const DISPUTE_RESTORED_ORDER_STATUSES = [
+// Final statuses an Order returns to when its dispute is won, so it is not revived as PAID
+const DISPUTE_WON_RESTORED_ORDER_STATUSES = [
   OrderStatuses.REFUNDED,
   OrderStatuses.CANCELLED,
   OrderStatuses.REJECTED,
   OrderStatuses.EXPIRED,
 ];
 
+// A lost dispute records a refund, so only statuses that already mean "refunded" are kept
+const DISPUTE_LOST_RESTORED_ORDER_STATUSES = [OrderStatuses.REFUNDED, OrderStatuses.REJECTED];
+
 /**
  * Moves a DISPUTED Order out of DISPUTED once its dispute is closed: back to the status it had before the
- * dispute when that was a final status, otherwise to `defaultStatus`.
+ * dispute when that is one of `restoredStatuses`, otherwise to `defaultStatus`.
  */
-const closeOrderDispute = async (order: Order, defaultStatus: OrderStatuses) => {
+const closeOrderDispute = async (order: Order, defaultStatus: OrderStatuses, restoredStatuses: OrderStatuses[]) => {
   if (order.status !== OrderStatuses.DISPUTED) {
     return;
   }
 
   const statusBeforeDispute = order.data?.statusBeforeDispute;
-  const status = DISPUTE_RESTORED_ORDER_STATUSES.includes(statusBeforeDispute) ? statusBeforeDispute : defaultStatus;
+  const status = restoredStatuses.includes(statusBeforeDispute) ? statusBeforeDispute : defaultStatus;
   await order.update({ status, data: omit(order.data, 'statusBeforeDispute') });
 };
 
@@ -1138,7 +1141,11 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
     const refundTransactionGroup = uuid();
     // A lost dispute means it was decided as fraudulent
     if (dispute.status === 'lost') {
-      await closeOrderDispute(order, order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.REFUNDED);
+      await closeOrderDispute(
+        order,
+        order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.REFUNDED,
+        DISPUTE_LOST_RESTORED_ORDER_STATUSES,
+      );
 
       const paymentMethod = await order.getPaymentMethod();
       if (paymentMethod?.type === PAYMENT_METHOD_TYPE.CREDITCARD) {
@@ -1164,7 +1171,11 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
       // A won dispute means it was decided as not fraudulent, and a closed inquiry (warning_closed) never escalated
     } else if (dispute.status === 'won' || dispute.status === 'warning_closed') {
       // We should not resume the subscription because a dispute is a strong signal the user does not want to pay anymore
-      await closeOrderDispute(order, order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.PAID);
+      await closeOrderDispute(
+        order,
+        order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.PAID,
+        DISPUTE_WON_RESTORED_ORDER_STATUSES,
+      );
     }
 
     // Create transaction for dispute fee debiting the fiscal host

@@ -220,6 +220,8 @@ describe('webhook', () => {
           it(`restores an Order that was already ${previousStatus} instead of reviving it as PAID`, async () => {
             await order.update({ SubscriptionId: null, status: previousStatus });
             await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            // A redelivered event must not overwrite the saved status with DISPUTED
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
 
             // The open dispute stays visible through the DISPUTED status
             await order.reload();
@@ -303,6 +305,20 @@ describe('webhook', () => {
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.REJECTED);
         });
+
+        for (const previousStatus of [OrderStatuses.CANCELLED, OrderStatuses.EXPIRED]) {
+          it(`marks an Order that was ${previousStatus} as REFUNDED, since the lost dispute refunds it`, async () => {
+            await order.update({ SubscriptionId: null, status: previousStatus });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
+
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.REFUNDED);
+            expect(order.data.statusBeforeDispute).to.be.undefined;
+            const transactions = await order.getTransactions();
+            expect(transactions.filter(tx => tx.isRefund).length).to.eql(2);
+          });
+        }
       });
     });
 
