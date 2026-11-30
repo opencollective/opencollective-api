@@ -12,7 +12,7 @@ import * as Sentry from '@sentry/node';
 import axios, { AxiosError } from 'axios';
 import config from 'config';
 import debugLib from 'debug';
-import { ArgumentNode, ObjectFieldNode, OperationDefinitionNode, TypeNode, visit } from 'graphql';
+import { ArgumentNode, DocumentNode, ObjectFieldNode, OperationDefinitionNode, TypeNode, visit } from 'graphql';
 import { get, isEmpty, isEqual, pick } from 'lodash';
 
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
@@ -92,7 +92,7 @@ const SENSITIVE_INPUT_TYPES = [
 const getNamedTypeName = (type: TypeNode): string =>
   type.kind === 'NamedType' ? type.name.value : getNamedTypeName(type.type);
 
-const getSensitiveVariableNames = (operation?: OperationDefinitionNode): string[] => {
+const getSensitiveVariableNames = (operation?: OperationDefinitionNode, document?: DocumentNode): string[] => {
   if (operation?.kind !== 'OperationDefinition') {
     return [];
   }
@@ -107,7 +107,9 @@ const getSensitiveVariableNames = (operation?: OperationDefinitionNode): string[
     }
   };
 
-  visit(operation, { Argument: collectVariables, ObjectField: collectVariables });
+  // Fragments are siblings of the operation in the document, so walk the whole document when we have it
+  const root = document?.kind === 'Document' ? document : operation;
+  visit(root, { Argument: collectVariables, ObjectField: collectVariables });
 
   return names;
 };
@@ -140,12 +142,13 @@ export const redactGraphQLVariables = (value: unknown, parentKey?: string, depth
 export const formatGraphQLVariablesForSentry = (
   variables: Record<string, unknown> | undefined,
   operation?: OperationDefinitionNode,
+  document?: DocumentNode,
 ): string | undefined => {
   if (isEmpty(variables)) {
     return undefined;
   }
 
-  const sensitiveVariableNames = getSensitiveVariableNames(operation);
+  const sensitiveVariableNames = getSensitiveVariableNames(operation, document);
   const redacted = Object.fromEntries(
     Object.entries(redactGraphQLVariables(variables) as Record<string, unknown>).map(([key, value]) => [
       key,
@@ -420,7 +423,7 @@ export const SentryGraphQLPlugin: ApolloServerPlugin = {
           debug('Reporting GraphQL error:', err.message);
           // Try to generate a User object for Sentry if logged in
           const req = ctx.contextValue as Express.Request;
-          const variables = formatGraphQLVariablesForSentry(ctx.request?.variables, ctx.operation);
+          const variables = formatGraphQLVariablesForSentry(ctx.request?.variables, ctx.operation, ctx.document);
           reportErrorToSentry(err, {
             handler: HandlerType.GQL,
             severity: 'error',

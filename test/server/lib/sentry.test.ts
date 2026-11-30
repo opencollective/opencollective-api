@@ -149,6 +149,20 @@ describe('server/lib/sentry', () => {
       expect(JSON.parse(result)).to.deep.equal({ details: '[REDACTED]', account: { slug: 'test' } });
     });
 
+    it('redacts variables used within sensitive inputs in fragments', () => {
+      const document = parse(`
+        mutation ($details: JSON) { ...CreatePayoutMethod }
+        fragment CreatePayoutMethod on Mutation { createPayoutMethod(payoutMethod: { data: $details }) { id } }
+      `);
+      const operation = document.definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { details: { bankAddress: '1 Main St' } },
+        operation,
+        document,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ details: '[REDACTED]' });
+    });
+
     it('truncates large variables', () => {
       const result = SentryLib.formatGraphQLVariablesForSentry({ description: 'x'.repeat(20_000) });
       expect(result).to.have.length.below(10_100);
