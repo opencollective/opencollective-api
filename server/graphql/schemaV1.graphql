@@ -4158,7 +4158,6 @@ type Query {
     limit: Int
     offset: Int
   ): [Member] @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-  PaymentMethod(id: Int): PaymentMethodType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
 
   """
   Search for collectives. Results are returned with best matches first.
@@ -4313,17 +4312,6 @@ type Mutation {
   """
   editCoreContributors(collectiveId: Int!, members: [MemberInputType!]!): CollectiveInterface
     @deprecated(reason: "2021-07-02: Please use inviteMember, editMember or removeMember mutations from GraphQLV2")
-
-  """
-  Replace a payment method
-  """
-  replaceCreditCard(
-    id: Int!
-    CollectiveId: Int!
-    name: String!
-    token: String!
-    data: StripeCreditCardDataInputType!
-  ): PaymentMethodType
 }
 
 """
@@ -4499,17 +4487,4 @@ input CaptchaInputType {
   The captcha provider (HCAPTCHA, RECAPTCHA, or TURNSTILE)
   """
   provider: String!
-}
-
-"""
-Input for stripe credit card data
-"""
-input StripeCreditCardDataInputType {
-  fullName: String
-  expMonth: Int
-  expYear: Int
-  brand: String
-  country: String
-  funding: String
-  zip: String
 }
