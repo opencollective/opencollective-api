@@ -123,7 +123,7 @@ async function run({ dryRun, limit, force }: RunOptions = {}) {
               }
             }
           } catch (e) {
-            if (e.message.includes('has already been refunded')) {
+            if ((e as Error).message.includes('has already been refunded')) {
               logger.info(`  - Transaction has already been refunded on Payment Provider`);
               if (paymentMethodProvider && paymentMethodProvider.refundTransactionOnlyInDatabase) {
                 await paymentMethodProvider.refundTransactionOnlyInDatabase(transaction);

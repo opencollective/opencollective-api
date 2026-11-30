@@ -185,7 +185,7 @@ async function emitSettlementExpense({
     await expense.createActivity(activityType.COLLECTIVE_EXPENSE_CREATED, platformUser);
   } catch (error) {
     logger.warn(`Error creating activity for expense ${expense.id}: ${error}`);
-    reportErrorToSentry(error, { extra: { expenseId: expense.id } });
+    reportErrorToSentry(error as Error, { extra: { expenseId: expense.id } });
   }
 
   console.info(

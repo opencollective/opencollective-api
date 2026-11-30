@@ -17,7 +17,7 @@ type TransactionsImportStats = {
 };
 
 export const generateTransactionsImportStatsLoader = () => {
-  return new DataLoader(async (importIds: number[]): Promise<TransactionsImportStats[]> => {
+  return new DataLoader(async (importIds: readonly number[]): Promise<TransactionsImportStats[]> => {
     const results: Partial<TransactionsImportStats>[] = await sequelize.query(
       `
       SELECT
@@ -61,7 +61,7 @@ export const generateTransactionsImportStatsLoader = () => {
 };
 
 export const generateBankSynchronizationTransactionsStatsLoader = () => {
-  return new DataLoader(async (hostIds: number[]): Promise<TransactionsImportStats[]> => {
+  return new DataLoader(async (hostIds: readonly number[]): Promise<TransactionsImportStats[]> => {
     const results: Partial<TransactionsImportStats>[] = await sequelize.query(
       `
       SELECT

@@ -82,7 +82,7 @@ async function processNewOrder(order: Order) {
     await order.update({ data: { ...order.data, stripePaymentIntent: stripePaymentIntent } });
   } catch (e) {
     const sanitizedError = pick(e, ['code', 'message', 'requestId', 'statusCode']);
-    const errorMessage = `Error processing Stripe Payment Intent: ${e.message}`;
+    const errorMessage = `Error processing Stripe Payment Intent: ${(e as Error).message}`;
     logger.error(errorMessage, sanitizedError);
     // Hard-delete the order so we can re-use the existing Payment Intent in the next attempt.
     await order.destroy({ force: true });
@@ -152,7 +152,7 @@ async function processRecurringOrder(order: Order) {
     }
   } catch (e) {
     const sanitizedError = pick(e, ['code', 'message', 'requestId', 'statusCode']);
-    const errorMessage = `Error processing Stripe Payment Intent: ${e.message}`;
+    const errorMessage = `Error processing Stripe Payment Intent: ${(e as Error).message}`;
     logger.error(errorMessage, sanitizedError);
     // Hard-delete the order so we can re-use the existing Payment Intent in the next attempt.
     throw new Error(errorMessage);

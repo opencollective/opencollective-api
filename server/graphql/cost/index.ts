@@ -640,7 +640,7 @@ export const getQueryCost = (
     if (error instanceof AnalysisAbortedError) {
       result.abortReason = error.reason;
     } else {
-      result.error = `Query cost analysis failed: ${error?.message ?? error}`;
+      result.error = `Query cost analysis failed: ${(error as Error)?.message ?? error}`;
     }
   }
 

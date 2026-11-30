@@ -50,7 +50,7 @@ type GraphQLSearchIndexStrategy = {
   // A function to encode the ID for use in the GraphQL API
   getGraphQLId: (hit: SearchHit) => string;
   // A function to get entity-specific parameters from the GraphQL arguments. By default, there are none.
-  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>;
+  prepareArguments?(args: Record<string, unknown>): Record<string, unknown>;
   // Scopes to enforce to access private fields/entries
   oauthScopeForPrivateFields?: OAuthScopes;
   // Scopes required by some rows only (e.g. Comments on Expenses), passed to the provider when the request lacks them

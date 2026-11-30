@@ -51,7 +51,7 @@ export abstract class KYCProvider<
     try {
       await handleExpenseKycRequested(kycVerification);
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
   }
 
@@ -69,7 +69,7 @@ export abstract class KYCProvider<
     try {
       await handleExpenseKycVerified(kycVerification);
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
   }
 
@@ -91,7 +91,7 @@ export abstract class KYCProvider<
     try {
       await handleExpenseKycRevoked(kycVerification);
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
   }
 

@@ -126,7 +126,7 @@ export function buildLoaderForAssociation<SM extends Model, AM extends Model>(
   } = {},
 ): DataLoader<SM, AM, string> {
   return new DataLoader(
-    async (entities: SM[]): Promise<AM[]> => {
+    async (entities: readonly SM[]): Promise<AM[]> => {
       const associationInfo = staticModel['associations'][association] as Association<SM, AM>;
       const associationsByForeignKey: Record<ForeignKeyType, SM | AM> = {};
       type ForeignKeyType = typeof associationInfo.foreignKey;

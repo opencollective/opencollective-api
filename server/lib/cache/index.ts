@@ -60,7 +60,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
       const provider = await getDefaultProvider(instanceType);
       return provider.clear();
     } catch (err) {
-      logger.warn(`Error while clearing cache: ${err.message}`);
+      logger.warn(`Error while clearing cache: ${(err as Error).message}`);
     }
   },
   delete: async (key: string | string[]) => {
@@ -69,7 +69,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
       const provider = await getDefaultProvider(instanceType);
       return provider.delete(key);
     } catch (err) {
-      logger.warn(`Error while deleting from cache: ${err.message}`);
+      logger.warn(`Error while deleting from cache: ${(err as Error).message}`);
     }
   },
   get: async (key: string, options?) => {
@@ -78,7 +78,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
       const provider = await getDefaultProvider(instanceType);
       return provider.get(key, options);
     } catch (err) {
-      logger.warn(`Error while fetching from cache: ${err.message}`);
+      logger.warn(`Error while fetching from cache: ${(err as Error).message}`);
     }
   },
   keys: async (pattern: string) => {
@@ -87,7 +87,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
       const provider = await getDefaultProvider(instanceType);
       return provider.keys(pattern);
     } catch (err) {
-      logger.warn(`Error while fetching keys from cache: ${err.message}`);
+      logger.warn(`Error while fetching keys from cache: ${(err as Error).message}`);
     }
   },
   has: async (key: string) => {
@@ -96,7 +96,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
       const provider = await getDefaultProvider(instanceType);
       return provider.has(key);
     } catch (err) {
-      logger.warn(`Error while checking from cache: ${err.message}`);
+      logger.warn(`Error while checking from cache: ${(err as Error).message}`);
     }
   },
   set: async (key: string, value: unknown, expirationInSeconds?: number, options?) => {
@@ -105,7 +105,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
       const provider = await getDefaultProvider(instanceType);
       return provider.set(key, value, expirationInSeconds, options);
     } catch (err) {
-      logger.warn(`Error while writing to cache: ${err.message}`);
+      logger.warn(`Error while writing to cache: ${(err as Error).message}`);
     }
   },
   /** Atomically increments a counter. No try/catch: rate limits must not silently fail open on store errors. */
@@ -145,7 +145,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
       }
       return value;
     } catch (err) {
-      logger.warn(`Error while consuming from cache: ${err.message}`);
+      logger.warn(`Error while consuming from cache: ${(err as Error).message}`);
     }
   },
 });

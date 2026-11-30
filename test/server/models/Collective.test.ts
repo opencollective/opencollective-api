@@ -650,7 +650,7 @@ describe('server/models/Collective', () => {
         await collective.addHost(newHost, user1);
         throw new Error("Didn't throw expected error!");
       } catch (e) {
-        expect(e.message).to.contain('This collective already has a host');
+        expect((e as Error).message).to.contain('This collective already has a host');
       }
     });
 
@@ -659,7 +659,7 @@ describe('server/models/Collective', () => {
         await collective.changeHost(undefined, undefined, undefined);
         throw new Error("Didn't throw expected error!");
       } catch (e) {
-        expect(e.message).to.contain('Unable to change host: you still have a balance of $1,125.00');
+        expect((e as Error).message).to.contain('Unable to change host: you still have a balance of $1,125.00');
       }
     });
 
@@ -678,7 +678,7 @@ describe('server/models/Collective', () => {
         await hostUser.collective.deactivateHosting();
         throw new Error("Didn't throw expected error!");
       } catch (e) {
-        expect(e.message).to.contain("You can't deactivate hosting while still hosting");
+        expect((e as Error).message).to.contain("You can't deactivate hosting while still hosting");
       }
     });
 

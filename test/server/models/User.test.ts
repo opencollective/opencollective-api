@@ -253,7 +253,9 @@ describe('server/models/User', () => {
       const output = user.generateConnectedAccountVerifiedToken(1, 'user');
 
       // Then the expiration time should match with a constant
-      expect(output.expiration).to.equal(auth.TOKEN_EXPIRATION_CONNECTED_ACCOUNT);
+      expect((output as unknown as { expiration: number }).expiration).to.equal(
+        auth.TOKEN_EXPIRATION_CONNECTED_ACCOUNT,
+      );
 
       // And then restore the mocked object
       mockUser.restore();

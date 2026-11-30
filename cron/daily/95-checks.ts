@@ -29,7 +29,7 @@ async function run() {
           OPEN_COLLECTIVE_SLACK_CHANNEL.ENGINEERING_ALERTS,
         );
       } catch (error) {
-        reportErrorToSentry(error, { handler: HandlerType.CRON, extra: { errors } });
+        reportErrorToSentry(error as Error, { handler: HandlerType.CRON, extra: { errors } });
       }
     }
 

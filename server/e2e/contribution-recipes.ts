@@ -285,7 +285,7 @@ export const contributionRecipes: Record<string, Recipe> = {
       );
       const collective = await createHostedCollective(ctx, 'collective', { host, creator: admin, admins: [admin] });
       if (graph.platformTips) {
-        // What `createCollective` stores from its `testPayload`, as the Cypress journeys arranged it
+        // Opt the collective into platform tips through its `data.platformTips` flag
         await collective.update({ data: { ...collective.data, platformTips: true } }, { transaction });
       }
 

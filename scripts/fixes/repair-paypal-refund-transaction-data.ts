@@ -284,7 +284,9 @@ const main = async () => {
         await repairTransactionGroup(transactions, stats);
       } catch (e) {
         stats.errored += transactions.length;
-        logger.error(`TransactionGroup ${transactions[0]?.TransactionGroup}: failed to repair - ${e.message}`);
+        logger.error(
+          `TransactionGroup ${transactions[0]?.TransactionGroup}: failed to repair - ${(e as Error).message}`,
+        );
       }
     }
 

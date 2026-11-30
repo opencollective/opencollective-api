@@ -62,7 +62,7 @@ const parseJwt = (req: Request) => {
     try {
       return verifyJwt(token) as Request['jwtPayload'];
     } catch (err) {
-      if (err.name === 'TokenExpiredError') {
+      if ((err as Error).name === 'TokenExpiredError') {
         throw new CustomError(401, 'jwt_expired', 'jwt expired');
       } else {
         // If a token was submitted but is invalid, we continue without authenticating the user
@@ -415,7 +415,9 @@ export const authenticateServiceCallback = async (req: Request, res: Response, n
 
 function getOAuthCallbackUrl(req: Request) {
   const { service } = req.params;
-  const params = new URLSearchParams(omitBy(pick(req.query, ['context', 'CollectiveId']), isNil));
+  const params = new URLSearchParams(
+    omitBy(pick(req.query, ['context', 'CollectiveId']), isNil) as Record<string, string>,
+  );
 
   if (params.toString().length > 0) {
     return `${config.host.website}/api/connected-accounts/${service}/callback?${params.toString()}`;
