@@ -2,6 +2,7 @@ import { BaseContext, GraphQLRequestContext } from '@apollo/server';
 import type { Metric } from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
+import { OperationDefinitionNode, parse } from 'graphql';
 import sinon from 'sinon';
 
 import logger from '../../../server/lib/logger';
@@ -108,6 +109,17 @@ describe('server/lib/sentry', () => {
         items: [{ apiKey: '[REDACTED]', description: 'Test' }],
         input: { nested: { newPassword: '[REDACTED]', personalToken: '[REDACTED]', taxIdNumber: '[REDACTED]' } },
       });
+    });
+
+    it('redacts variables declared with a sensitive input type, whatever their name', () => {
+      const operation = parse(
+        'mutation ($input: PayoutMethodInput!, $account: AccountReferenceInput!) { createPayoutMethod(payoutMethod: $input, account: $account) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { input: { type: 'BANK_ACCOUNT', data: { bankAddress: '1 Main St' } }, account: { slug: 'test' } },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ input: '[REDACTED]', account: { slug: 'test' } });
     });
 
     it('truncates large variables', () => {

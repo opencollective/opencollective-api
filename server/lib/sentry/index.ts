@@ -12,6 +12,7 @@ import * as Sentry from '@sentry/node';
 import axios, { AxiosError } from 'axios';
 import config from 'config';
 import debugLib from 'debug';
+import { OperationDefinitionNode, TypeNode } from 'graphql';
 import { get, isEmpty, isEqual, pick } from 'lodash';
 
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
@@ -58,10 +59,28 @@ export const dbUserToSentryUser = (user: User): Sentry.User => {
 // Matched against every key of the GraphQL variables, at any depth. `redactSensitiveFields` (used for
 // `event.request`) only knows exact top-level paths, which misses nested inputs.
 const SENSITIVE_VARIABLE_KEY_REGEX =
-  /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?key|account_?number|routing_?number|^(cvc|cvv|ssn|otp|code|iban|swift|bic)$/i;
+  /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?(key|data)|account_?number|routing_?number|^(cvc|cvv|ssn|otp|code|iban|swift|bic)$/i;
 
 // Keys whose whole value is sensitive (e.g. a payout method's `data` holds bank account details)
 const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument', 'formData'];
+
+// Top-level variable names are chosen by the client (e.g. `$input: PayoutMethodInput!`), so the key-based rules
+// above can't catch them: variables declared with one of these input types are redacted entirely.
+const SENSITIVE_INPUT_TYPES = [
+  'PayoutMethodInput',
+  'PaymentMethodInput',
+  'CreditCardCreateInput',
+  'PaypalPaymentInput',
+  'VirtualCardInput',
+];
+
+const getNamedTypeName = (type: TypeNode): string =>
+  type.kind === 'NamedType' ? type.name.value : getNamedTypeName(type.type);
+
+const getSensitiveVariableNames = (operation?: OperationDefinitionNode): string[] =>
+  (operation?.variableDefinitions || [])
+    .filter(definition => SENSITIVE_INPUT_TYPES.includes(getNamedTypeName(definition.type)))
+    .map(definition => definition.variable.name.value);
 
 const MAX_VARIABLES_LENGTH = 10_000;
 
@@ -88,12 +107,23 @@ export const redactGraphQLVariables = (value: unknown, parentKey?: string, depth
 };
 
 /** Returns the redacted GraphQL variables as a string, truncated to keep Sentry events small */
-export const formatGraphQLVariablesForSentry = (variables: unknown): string | undefined => {
+export const formatGraphQLVariablesForSentry = (
+  variables: Record<string, unknown> | undefined,
+  operation?: OperationDefinitionNode,
+): string | undefined => {
   if (isEmpty(variables)) {
     return undefined;
   }
 
-  const result = safeJsonStringify(redactGraphQLVariables(variables));
+  const sensitiveVariableNames = getSensitiveVariableNames(operation);
+  const redacted = Object.fromEntries(
+    Object.entries(redactGraphQLVariables(variables) as Record<string, unknown>).map(([key, value]) => [
+      key,
+      sensitiveVariableNames.includes(key) ? '[REDACTED]' : value,
+    ]),
+  );
+
+  const result = safeJsonStringify(redacted);
   return result?.length > MAX_VARIABLES_LENGTH ? `${result.slice(0, MAX_VARIABLES_LENGTH)}… [TRUNCATED]` : result;
 };
 
@@ -360,7 +390,7 @@ export const SentryGraphQLPlugin: ApolloServerPlugin = {
           debug('Reporting GraphQL error:', err.message);
           // Try to generate a User object for Sentry if logged in
           const req = ctx.contextValue as Express.Request;
-          const variables = formatGraphQLVariablesForSentry(ctx.request?.variables);
+          const variables = formatGraphQLVariablesForSentry(ctx.request?.variables, ctx.operation);
           reportErrorToSentry(err, {
             handler: HandlerType.GQL,
             severity: 'error',
