@@ -1,12 +1,12 @@
 import { expect } from 'chai';
-import { useFakeTimers } from 'sinon';
+import { SinonFakeTimers, useFakeTimers } from 'sinon';
 
 import { VirtualCardLimitIntervals } from '../../../server/constants/virtual-cards';
 import { getSpendingLimitIntervalDates } from '../../../server/lib/stripe';
 
 describe('server/lib/stripe', () => {
   describe('getSpendingLimitIntervalDates', () => {
-    let clock;
+    let clock: SinonFakeTimers;
 
     afterEach(() => {
       clock?.restore();
