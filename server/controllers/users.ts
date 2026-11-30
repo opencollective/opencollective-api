@@ -233,8 +233,8 @@ function maskEmailForLogs(email: string): string {
 function logOtpForDebug(email: string, otp: string): void {
   // Allowlist only, so an unknown or future environment cannot leak OTPs: local development, and
   // the e2e stack - which runs the API as `OC_ENV=e2e` (`npm run start:e2e`) or as `OC_ENV=ci`
-  // (`scripts/run_e2e_tests.sh` inherits it from the workflow). Both read the OTP off these logs,
-  // so both stay allowed; `test`, `staging`, `production` and anything unknown fail closed.
+  // (the frontend's `test/playwright/run-local.sh` sets it). Both stay allowed so the OTP can be read
+  // off these logs; `test`, `staging`, `production` and anything unknown fail closed.
   const isDevelopment = config.env === 'development';
   const isE2E = Boolean(process.env.E2E_TEST) && ['e2e', 'ci'].includes(config.env);
   if (!isDevelopment && !isE2E) {

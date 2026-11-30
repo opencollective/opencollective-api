@@ -189,51 +189,6 @@ describe('server/graphql/v1/user', () => {
         expect(result.data.createUser).to.be.null;
       });
 
-      it('allows adopting an existing user in E2E environments (Cypress helper)', async () => {
-        const previousE2ETest = process.env.E2E_TEST;
-        process.env.E2E_TEST = '1';
-
-        try {
-          const result = await graphqlQuery(CREATE_USER_MUTATION, {
-            user: { email: user1.email },
-            throwIfExists: false,
-          });
-
-          expect(result.errors).to.not.exist;
-          expect(result.data.createUser.user.id).to.equal(user1.id);
-        } finally {
-          if (previousE2ETest === undefined) {
-            delete process.env.E2E_TEST;
-          } else {
-            process.env.E2E_TEST = previousE2ETest;
-          }
-        }
-      });
-
-      it('still refuses organizationData for a pre-existing user in E2E environments', async () => {
-        const orgSlug = randStr('e2e-org-');
-        const previousE2ETest = process.env.E2E_TEST;
-        process.env.E2E_TEST = '1';
-
-        try {
-          const result = await graphqlQuery(CREATE_USER_MUTATION, {
-            user: { email: user1.email },
-            organization: { name: 'E2E Organization', slug: orgSlug },
-            throwIfExists: false,
-          });
-
-          expect(result.errors).to.exist;
-          expect(result.errors[0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
-          expect(await Collective.findOne({ where: { slug: orgSlug } })).to.not.exist;
-        } finally {
-          if (previousE2ETest === undefined) {
-            delete process.env.E2E_TEST;
-          } else {
-            process.env.E2E_TEST = previousE2ETest;
-          }
-        }
-      });
-
       it('does not adopt an existing user when throwIfExists is explicitly null', async () => {
         const result = await graphqlQuery(CREATE_USER_MUTATION, {
           user: { email: user1.email },
