@@ -392,7 +392,7 @@ describe('GraphQL query cost (opencollective/opencollective#9081)', () => {
   const v1Query = 'query CostlyCollective { Collective(slug: "test") { id slug } }';
 
   // The internal API key bypasses the per-IP rate limit (10/min), which later test files would hit otherwise
-  const post = (path: string) => request(app).post(path).query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
+  const post = (path: string) => supertest(app).post(path).query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
 
   const getCostReports = () =>
     reportMessageToSentry.getCalls().filter(call => call.args[0] === 'GraphQL query cost exceeded');
