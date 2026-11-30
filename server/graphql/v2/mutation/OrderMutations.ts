@@ -997,7 +997,7 @@ const orderMutations = {
             try {
               await restoreEdits();
             } catch (restoreError) {
-              reportErrorToSentry(restoreError, { req, extra: { orderId: order.id } });
+              reportErrorToSentry(restoreError as Error, { req, extra: { orderId: order.id } });
             }
           }
           throw error;

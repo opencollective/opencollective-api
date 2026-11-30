@@ -563,7 +563,11 @@ describe('server/paymentProviders/transferwise/webhook', () => {
         await payExpense(expense);
 
         const originalUpdate = models.Transaction.prototype.update;
-        sandbox.stub(models.Transaction.prototype, 'update').callsFake(function (values, ...args) {
+        sandbox.stub(models.Transaction.prototype, 'update').callsFake(function (
+          this: InstanceType<typeof models.Transaction>,
+          values,
+          ...args
+        ) {
           if (values?.data?.refundWiseEventTimestamp) {
             return Promise.reject(new Error('Transaction update failed'));
           }
