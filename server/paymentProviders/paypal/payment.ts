@@ -187,7 +187,7 @@ const checkPaypalOrderPayee = async (purchaseUnit, hostCollective): Promise<void
     });
     hostMerchantId = userInfo?.['payer_id'];
   } catch (e) {
-    error = e.message;
+    error = (e as Error).message;
   }
 
   if (!hostMerchantId) {
@@ -333,7 +333,7 @@ export const refundPaypalCapture = async (
       refundKind,
     );
   } catch (error) {
-    reportErrorToSentry(error, {
+    reportErrorToSentry(error as Error, {
       feature: FEATURE.PAYPAL_DONATIONS,
       user: user,
       extra: { transactionId: transaction.id, captureId, reason },

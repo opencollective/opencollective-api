@@ -199,6 +199,7 @@ export default {
         stripePaymentMethod,
       });
     } catch (error) {
+      const stripeError = error as { type?: string; decline_code?: string; code?: string };
       // Here, we check strictly the error message
       const knownErrors = [
         'Your card has insufficient funds.',
@@ -218,24 +219,26 @@ export default {
 
       if (
         knownErrors.some(knownError =>
-          typeof knownError === 'string' ? knownError === error.message : knownError.test(error.message),
+          typeof knownError === 'string'
+            ? knownError === (error as Error).message
+            : knownError.test((error as Error).message),
         )
       ) {
         logger.error(
-          `Stripe Error (handled): ${error.type}, Message: ${error.message}, Decline Code: ${error.decline_code}, Code: ${error.code}`,
+          `Stripe Error (handled): ${stripeError.type}, Message: ${(error as Error).message}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
         );
         throw error;
       }
 
-      const userFriendlyError = userFriendlyErrorMessage(error);
+      const userFriendlyError = userFriendlyErrorMessage(error as Error);
       if (userFriendlyError) {
         throw new Error(userFriendlyError);
       }
 
-      logger.error(`Unknown Stripe Payment Error: ${error.message}`);
+      logger.error(`Unknown Stripe Payment Error: ${(error as Error).message}`);
       logger.error(error);
-      logger.error(error.stack);
-      reportErrorToSentry(error);
+      logger.error((error as Error).stack);
+      reportErrorToSentry(error as Error);
 
       throw new Error(UNKNOWN_ERROR_MSG);
     }

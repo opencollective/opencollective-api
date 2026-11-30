@@ -148,7 +148,7 @@ export const generatePlaidLinkToken = async (
 
     return tokenResponse;
   } catch (e) {
-    reportErrorToSentry(e, { extra: { linkTokenConfig }, user: remoteUser });
+    reportErrorToSentry(e as Error, { extra: { linkTokenConfig }, user: remoteUser });
     throw new Error('Failed to generate Plaid link token');
   }
 };
@@ -186,7 +186,7 @@ export const connectPlaidAccount = async (
     } else if (errorData.error_code === 'INVALID_PUBLIC_TOKEN') {
       throw new Error('Provided Plaid public token is invalid');
     } else {
-      reportErrorToSentry(error, { extra: { errorData }, user: remoteUser });
+      reportErrorToSentry(error as Error, { extra: { errorData }, user: remoteUser });
       throw new Error('An error occurred while connecting Plaid');
     }
   }
@@ -235,7 +235,10 @@ export const connectPlaidAccount = async (
   try {
     await refreshPlaidSubAccounts(result.connectedAccount, result.transactionsImport);
   } catch (error) {
-    reportErrorToSentry(error, { user: remoteUser, extra: { connectedAccountId: result.connectedAccount.id } });
+    reportErrorToSentry(error as Error, {
+      user: remoteUser,
+      extra: { connectedAccountId: result.connectedAccount.id },
+    });
   } finally {
     await clearPlaidLinkSession(linkToken);
   }
@@ -262,7 +265,7 @@ export const disconnectPlaidAccount = async (connectedAccount: ConnectedAccount)
     } else if (errorData.error_code === 'INVALID_ACCESS_TOKEN') {
       throw new Error('Provided Plaid access token is invalid');
     } else {
-      reportErrorToSentry(error, { extra: { errorData } });
+      reportErrorToSentry(error as Error, { extra: { errorData } });
       throw new Error('An error occurred while disconnecting the Plaid account');
     }
   }

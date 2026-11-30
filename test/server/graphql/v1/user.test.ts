@@ -242,7 +242,7 @@ describe('server/graphql/v1/user', () => {
           );
           expect.fail('Expected createUser to throw');
         } catch (error) {
-          expect(error.extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+          expect((error as { extensions: { code: string } }).extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
         }
       });
 
@@ -259,7 +259,7 @@ describe('server/graphql/v1/user', () => {
           );
           expect.fail('Expected createUser to throw');
         } catch (error) {
-          expect(error.extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+          expect((error as { extensions: { code: string } }).extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
         }
 
         expect(await Collective.findOne({ where: { slug: orgSlug } })).to.not.exist;

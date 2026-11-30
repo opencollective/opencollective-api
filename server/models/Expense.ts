@@ -166,6 +166,7 @@ class Expense extends ModelWithPublicId<
   // @deprecated Some parts of the code rely on this legacy user field, populated by getSubmitterUser
   declare public user?: User;
   declare public PayoutMethod?: PayoutMethod;
+  declare public payoutMethod?: PayoutMethod;
   declare public PaymentMethod?: PaymentMethod;
   declare public virtualCard?: VirtualCard;
   declare public items?: ExpenseItem[];
@@ -180,6 +181,7 @@ class Expense extends ModelWithPublicId<
   declare getCollective: BelongsToGetAssociationMixin<Collective>;
   declare getItems: HasManyGetAssociationsMixin<ExpenseItem>;
   declare getPayoutMethod: BelongsToGetAssociationMixin<PayoutMethod>;
+  declare getHost: BelongsToGetAssociationMixin<Collective>;
   declare getPaymentMethod: BelongsToGetAssociationMixin<PaymentMethod>;
   declare getRecurringExpense: BelongsToGetAssociationMixin<RecurringExpense>;
   declare getTransactions: HasManyGetAssociationsMixin<Transaction>;
@@ -200,6 +202,7 @@ class Expense extends ModelWithPublicId<
    * @param {object} user: the user who triggered the activity. Leave blank for system activities.
    */
   createActivity = async function (
+    this: Expense,
     type: ActivityTypes,
     user: User | { id: number } | null = null,
     data:
@@ -217,8 +220,9 @@ class Expense extends ModelWithPublicId<
     }
     const host = await this.collective.getHostCollective(); // may be null
     const payoutMethod = await this.getPayoutMethod();
-    const items: Array<{ url?: string } & Record<string, unknown>> =
-      this.items || this.data?.items || (await this.getItems());
+    const items: Array<{ url?: string } & Record<string, unknown>> = (this.items ||
+      this.data?.items ||
+      (await this.getItems())) as Array<{ url?: string } & Record<string, unknown>>;
 
     let transaction;
     if (data?.ledgerTransaction) {
@@ -303,14 +307,14 @@ class Expense extends ModelWithPublicId<
     });
   };
 
-  getSubmitterUser = async function () {
+  getSubmitterUser = async function (this: Expense) {
     if (!this.user) {
       this.user = await User.findByPk(this.UserId);
     }
     return this.user;
   };
 
-  setAndSavePaymentMethodIfMissing = async function () {
+  setAndSavePaymentMethodIfMissing = async function (this: Expense) {
     let paymentMethod = await this.getPaymentMethod();
     if (!paymentMethod) {
       paymentMethod = await this.fetchPaymentMethod();
@@ -322,7 +326,7 @@ class Expense extends ModelWithPublicId<
     return this;
   };
 
-  fetchPaymentMethod = async function () {
+  fetchPaymentMethod = async function (this: Expense) {
     const collective = this.collective || (await this.getCollective());
     const host = (await this.getHost()) || (await collective.getHostCollective());
 
@@ -344,13 +348,10 @@ class Expense extends ModelWithPublicId<
     }
   };
 
-  markAsPaid = async function ({
-    user = null,
-    isManualPayout = false,
-    skipActivity = false,
-    paidAt = new Date() as Date,
-    activityData = {},
-  } = {}) {
+  markAsPaid = async function (
+    this: Expense,
+    { user = null, isManualPayout = false, skipActivity = false, paidAt = new Date() as Date, activityData = {} } = {},
+  ) {
     const collective = this.collective || (await this.getCollective());
     const lastEditedById = user?.id || this.lastEditedById;
 
@@ -371,7 +372,7 @@ class Expense extends ModelWithPublicId<
       await this.createContributorMember();
     } catch (e) {
       // Don't crash if member can't be added as a contributor
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
       logger.error(`Error when trying to add MEMBER in setPaid for expense ${this.id}: ${e}`);
     }
 
@@ -384,7 +385,7 @@ class Expense extends ModelWithPublicId<
   /**
    * Register the payee as a `CONTRIBUTOR` member if it's a USER
    */
-  createContributorMember = async function () {
+  createContributorMember = async function (this: Expense) {
     // This will return `null` if the payee is not a user
     const fromUser = await User.findOne({ where: { CollectiveId: this.FromCollectiveId } });
     if (!fromUser) {
@@ -400,19 +401,19 @@ class Expense extends ModelWithPublicId<
     });
   };
 
-  setProcessing = function (lastEditedById) {
+  setProcessing = function (this: Expense, lastEditedById) {
     this.status = ExpenseStatus.PROCESSING;
     this.lastEditedById = lastEditedById;
     return this.save();
   };
 
-  setError = function (lastEditedById) {
+  setError = function (this: Expense, lastEditedById) {
     this.status = ExpenseStatus.ERROR;
     this.lastEditedById = lastEditedById;
     return this.save();
   };
 
-  verify = async function (remoteUser) {
+  verify = async function (this: Expense, remoteUser) {
     if (this.status !== ExpenseStatus.UNVERIFIED) {
       throw new Error(`Expense needs to be UNVERIFIED in order to be verified.`);
     }
@@ -433,7 +434,7 @@ class Expense extends ModelWithPublicId<
       const fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId));
       await this.updateTaxFormStatus(host, fromCollective, remoteUser);
     } catch (e) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
       logger.error('An error happened when updating the tax form status', e);
     }
   };
@@ -444,7 +445,13 @@ class Expense extends ModelWithPublicId<
    *
    * @returns the LegalDocument, or null if none required
    */
-  updateTaxFormStatus = async function (host: Collective, payee: Collective, user: User, { UserTokenId = null } = {}) {
+  updateTaxFormStatus = async function (
+    this: Expense,
+    host: Collective,
+    payee: Collective,
+    user: User,
+    { UserTokenId = null } = {},
+  ) {
     if (!host) {
       return null;
     }
@@ -472,7 +479,7 @@ class Expense extends ModelWithPublicId<
   /**
    * Returns the PayoutMethod.type based on the legacy `payoutMethod`
    */
-  getPayoutMethodTypeFromLegacy = function () {
+  getPayoutMethodTypeFromLegacy = function (this: Expense) {
     return Expense.getPayoutMethodTypeFromLegacy(this.legacyPayoutMethod);
   };
 

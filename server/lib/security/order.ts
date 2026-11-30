@@ -143,7 +143,7 @@ export const validateStat = async (
     await Promise.all(limitParams.map(assertLimit));
   } catch (e) {
     // eslint-disable-next-line custom-errors/no-unthrown-errors -- We throw the error conditionally
-    const error = new ValidationFailed(`${errorMessage}: ${e.message}`, null, { args, limitParams });
+    const error = new ValidationFailed(`${errorMessage}: ${(e as Error).message}`, null, { args, limitParams });
     logger.warn(error.message);
     const onFail =
       options.onFail?.(error) ||

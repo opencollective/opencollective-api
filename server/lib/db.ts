@@ -57,7 +57,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
         }
       }
     } catch (e) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
     }
 
     return originalQuery.apply(this, args);

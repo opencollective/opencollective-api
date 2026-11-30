@@ -141,15 +141,15 @@ export async function createCollective(_, args, req: express.Request) {
     collective = await models.Collective.create(omit(collectiveData, ['HostCollectiveId']));
   } catch (e) {
     let msg;
-    switch (e.name) {
+    switch ((e as Error).name) {
       case 'SequelizeUniqueConstraintError':
-        msg = `The slug ${e.fields.slug.replace(
+        msg = `The slug ${(e as { fields: { slug: string } }).fields.slug.replace(
           /\-[0-9]+ev$/,
           '',
         )} is already taken. Please use another slug for your ${collectiveData.type.toLowerCase()}.`;
         break;
       default:
-        msg = e.message;
+        msg = (e as Error).message;
         break;
     }
     throw new Error(msg);

@@ -843,7 +843,7 @@ const moveCollectiveAssociations = async (from, into, transaction) => {
       }
     } catch (e) {
       if (
-        e.name === 'SequelizeUniqueConstraintError' &&
+        (e as Error).name === 'SequelizeUniqueConstraintError' &&
         (entityConfig.model === models.LegalDocument || entityConfig.model === models.SocialLink)
       ) {
         // It's fine if the target profile already has a legal document set for this type/year, just delete the other one
@@ -852,7 +852,7 @@ const moveCollectiveAssociations = async (from, into, transaction) => {
         );
       } else {
         throw new Error(
-          `Error moving ${entity} from ${from.slug} to ${into.slug}: ${e.message} (${safeJsonStringify(updateWhere)})`,
+          `Error moving ${entity} from ${from.slug} to ${into.slug}: ${(e as Error).message} (${safeJsonStringify(updateWhere)})`,
         );
       }
     }

@@ -262,7 +262,7 @@ describe('server/graphql/common/expenses', () => {
           await fn(contexts[key]);
         } catch (e) {
           // Add context information to error message
-          e.message = `Error in context ${key}: ${e.message}`;
+          (e as Error).message = `Error in context ${key}: ${(e as Error).message}`;
           throw e;
         }
       }

@@ -213,7 +213,9 @@ describe('server/lib/collectivelib', () => {
         try {
           await data.reload();
         } catch (error) {
-          assert.fail(`Data should not have been deleted: ${data.constructor.name}. Received: ${error.message}`);
+          assert.fail(
+            `Data should not have been deleted: ${data.constructor.name}. Received: ${(error as Error).message}`,
+          );
         }
       }
     });
@@ -419,7 +421,7 @@ describe('server/lib/collectivelib', () => {
         await deleteCollective(collective, remoteUser);
         expect.fail('Should have thrown an error');
       } catch (error) {
-        expect(error.message).to.equal('Simulated error');
+        expect((error as Error).message).to.equal('Simulated error');
         // Verify transaction was rolled back - member should still exist
         expect(await models.Member.findByPk(member.id)).to.exist;
       } finally {

@@ -1,7 +1,14 @@
 import config from 'config';
 import debugLib from 'debug';
 import { get, intersection } from 'lodash';
-import { CreationOptional, FindOptions, InferAttributes, InferCreationAttributes, WhereOptions } from 'sequelize';
+import {
+  CreationOptional,
+  FindOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  NonAttribute,
+  WhereOptions,
+} from 'sequelize';
 
 import { SupportedCurrency } from '../constants/currencies';
 import { maxInteger } from '../constants/math';
@@ -54,6 +61,7 @@ class PaymentMethod extends ModelWithPublicId<
   public static readonly tableName = 'PaymentMethods' as const;
 
   declare id: number;
+  declare features: NonAttribute<ReturnType<typeof findPaymentMethodProvider>['features']>;
   declare uuid: string;
   declare CreatedByUserId: number;
   declare CollectiveId: number;

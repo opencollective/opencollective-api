@@ -162,7 +162,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
           { sendEvenIfNotProduction: true },
         );
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         res.status(500).send({
           error: { message: 'Error sending reset password email' },
         });
@@ -184,7 +184,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
           { sendEvenIfNotProduction: true },
         );
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         res.status(500).send({
           error: { message: 'Error sending login email' },
         });
@@ -461,7 +461,11 @@ export async function signup(req: express.Request, res: express.Response) {
   } catch (e) {
     // The sessionId is not returned on this path: drop the session so the caller can sign up again
     await sessionCache.delete(otpSessionKey);
-    reportErrorToSentry(e, { user, handler: HandlerType.EXPRESS, domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING });
+    reportErrorToSentry(e as Error, {
+      user,
+      handler: HandlerType.EXPRESS,
+      domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
+    });
     res.status(500).send({
       error: { message: 'Error sending OTP email', type: 'EMAIL_SEND_ERROR' },
     });
@@ -578,7 +582,11 @@ export async function resendEmailVerificationOTP(req: express.Request, res: expr
       { sendEvenIfNotProduction: true },
     );
   } catch (e) {
-    reportErrorToSentry(e, { user, handler: HandlerType.EXPRESS, domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING });
+    reportErrorToSentry(e as Error, {
+      user,
+      handler: HandlerType.EXPRESS,
+      domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
+    });
     res.status(500).send({
       error: { message: 'Error sending OTP email', type: 'EMAIL_SEND_ERROR' },
     });
@@ -736,7 +744,7 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
       },
     );
   } catch (e) {
-    reportErrorToSentry(e, {
+    reportErrorToSentry(e as Error, {
       extra: { email: sanitizedEmail },
       handler: HandlerType.EXPRESS,
       domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,

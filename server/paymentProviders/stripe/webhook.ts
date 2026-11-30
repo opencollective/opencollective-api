@@ -457,7 +457,7 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
 
   sendEmailNotifications(order, transaction, { firstPayment: order.interval && !order.SubscriptionId });
 
-  await sideEffects.reduce(async (promise, effect) => {
+  await sideEffects.reduce<Promise<unknown>>(async (promise, effect) => {
     await promise;
     return effect();
   }, Promise.resolve());

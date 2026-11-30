@@ -225,7 +225,7 @@ export async function processOrderWithSubscription(
         transaction = await processOrder(order);
         orderProcessedStatus = transaction ? 'success' : 'processing';
       } catch (error) {
-        if (error.stripeResponse && error.stripeResponse.paymentIntent) {
+        if ((error as { stripeResponse?: { paymentIntent?: unknown } }).stripeResponse?.paymentIntent) {
           // Requires 3D Secure confirmation: not a terminal payment outcome, so it must not be counted
           creditCardNeedsConfirmation = true;
         } else {
@@ -242,11 +242,15 @@ export async function processOrderWithSubscription(
           }
         }
         orderProcessedStatus = 'failure';
-        csvEntry.error = error.message;
+        csvEntry.error = (error as Error).message;
         order.status = status.ERROR;
         order.data = order.data || {};
         // TODO: we should consolidate on error and remove latestError
-        order.data = { ...order.data, error: { message: error.message }, latestError: error.message } as Order['data'];
+        order.data = {
+          ...order.data,
+          error: { message: (error as Error).message },
+          latestError: (error as Error).message,
+        } as Order['data'];
       }
 
       order.Subscription.chargeRetryCount = getChargeRetryCount(orderProcessedStatus, order);
@@ -313,7 +317,7 @@ export async function processOrderWithSubscription(
         }
       }
     } catch (error) {
-      reportErrorToSentry(error, { severity: 'fatal', feature: FEATURE.RECURRING_CONTRIBUTIONS });
+      reportErrorToSentry(error as Error, { severity: 'fatal', feature: FEATURE.RECURRING_CONTRIBUTIONS });
     } finally {
       await order.Subscription.save();
       // Lock the order row so that a bulk cancellation cannot commit between the check and the save
