@@ -6,6 +6,7 @@ import OrderStatuses from '../../constants/order-status';
 import models from '../../models';
 import { getPaymentIntentCharge } from '../../paymentProviders/stripe/common';
 import { stripePaymentIntentFailed, stripePaymentIntentSucceeded } from '../../paymentProviders/stripe/webhook';
+import { reportMessageToSentry } from '../sentry';
 import stripe from '../stripe';
 
 /** Builds the minimal `Stripe.Event` wrapper needed to re-run a payment intent webhook handler locally */
@@ -50,14 +51,32 @@ export const syncOrder = async (order, { IS_DRY, logging }: { IS_DRY?; logging? 
     if (transaction) {
       logging?.(`Order ${transaction.OrderId} already processed charge ${charge.id}`);
       if (transaction.OrderId !== order.id) {
-        await order.update({
-          status: OrderStatuses.CANCELLED,
-          data: omit(order.data, ['stripePaymentIntent']),
-        });
+        if (!IS_DRY) {
+          await order.update({
+            status: OrderStatuses.CANCELLED,
+            data: omit(order.data, ['stripePaymentIntent']),
+          });
+        }
+      } else if (order.status === OrderStatuses.NEW && (order.interval || order.SubscriptionId)) {
+        // Settling a recurring contribution also needs its subscription created or advanced, which this repair
+        // does not do. Marking it as paid would end the recurring contribution silently, so leave it for a human.
+        logging?.(`Order ${order.id} is a recurring contribution stuck in NEW, skipping`);
+        if (!IS_DRY) {
+          reportMessageToSentry(`Stripe sync: recurring contribution stuck in NEW with a recorded charge`, {
+            severity: 'warning',
+            extra: {
+              orderId: order.id,
+              subscriptionId: order.SubscriptionId,
+              transactionId: transaction.id,
+              chargeId: charge.id,
+              paymentIntentId: stripePaymentIntent.id,
+            },
+          });
+        }
       } else if (order.status === OrderStatuses.NEW && !IS_DRY) {
         // The webhook recorded the charge, but a side effect failed before the order was marked as paid
         await order.update({
-          status: order.SubscriptionId ? OrderStatuses.ACTIVE : OrderStatuses.PAID,
+          status: OrderStatuses.PAID,
           processedAt: transaction.createdAt,
           data: {
             ...omit(order.data, ['stripePaymentIntent']),
