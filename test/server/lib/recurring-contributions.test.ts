@@ -539,8 +539,11 @@ describe('server/lib/recurring-contributions', () => {
             { where: { id: order.id } },
           );
 
+        const previousError = { error: { message: 'Previous error' }, latestError: 'Previous error' };
+
         it('when the charge fails', async () => {
           const { order } = await createOrderWithSubscription('month', '2018-01-27');
+          await order.update({ status: status.ERROR, data: { ...order.data, ...previousError } });
           processOrderStub.callsFake(async () => {
             await pauseConcurrently(order);
             throw new Error('Your card was declined.');
@@ -552,11 +555,15 @@ describe('server/lib/recurring-contributions', () => {
           await order.reload();
           expect(order.status).to.equal(status.PAUSED);
           expect(order.data.needsAsyncPause).to.be.true;
+          expect(order.data).to.deep.include({
+            error: { message: 'Your card was declined.' },
+            latestError: 'Your card was declined.',
+          });
         });
 
         it('when the charge succeeds', async () => {
           const { order } = await createOrderWithSubscription('month', '2018-01-27');
-          await order.update({ status: status.ERROR });
+          await order.update({ status: status.ERROR, data: { ...order.data, ...previousError } });
           const transaction = await fakeTransaction({ OrderId: order.id });
           processOrderStub.callsFake(async () => {
             await pauseConcurrently(order);
@@ -569,6 +576,8 @@ describe('server/lib/recurring-contributions', () => {
           await order.reload();
           expect(order.status).to.equal(status.PAUSED);
           expect(order.data.needsAsyncPause).to.be.true;
+          expect(order.data).to.not.have.property('error');
+          expect(order.data).to.not.have.property('latestError');
         });
       });
 

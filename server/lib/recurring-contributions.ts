@@ -316,9 +316,9 @@ export async function processOrderWithSubscription(
       reportErrorToSentry(error, { severity: 'fatal', feature: FEATURE.RECURRING_CONTRIBUTIONS });
     } finally {
       await order.Subscription.save();
-      // Lock the order row so that a bulk cancellation cannot commit between the check and the save
+      // Lock the order row so that a bulk cancellation or pause cannot commit between the check and the save
       await sequelize.transaction(async transaction => {
-        await keepConcurrentCancellation(order, transaction);
+        await keepConcurrentStatusChange(order, transaction);
         await order.save({ transaction });
       });
     }
@@ -331,8 +331,9 @@ export async function processOrderWithSubscription(
  * A bulk cancellation or pause (tier deletion, archived account, host pausing contributions) can happen while the
  * order is being charged. Saving the in-memory order as-is would then overwrite the `CANCELLED`/`PAUSED` status and
  * drop `needsAsyncDeactivation`/`needsAsyncPause`, and the contribution would keep being charged. Keep it instead.
+ * The charge errors (`error`/`latestError`) come from this run, so they are not taken from the locked row.
  */
-async function keepConcurrentCancellation(order: Order, transaction: SequelizeTransaction): Promise<void> {
+async function keepConcurrentStatusChange(order: Order, transaction: SequelizeTransaction): Promise<void> {
   if (order.status === status.CANCELLED) {
     return;
   }
@@ -344,7 +345,7 @@ async function keepConcurrentCancellation(order: Order, transaction: SequelizeTr
   });
   if (currentOrder?.status === status.CANCELLED || currentOrder?.status === status.PAUSED) {
     order.status = currentOrder.status;
-    order.data = { ...order.data, ...currentOrder.data };
+    order.data = { ...order.data, ...omit(currentOrder.data, ['error', 'latestError']) };
   }
 }
 
