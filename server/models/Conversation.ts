@@ -133,7 +133,7 @@ class Conversation extends ModelWithPublicId<
    * - Collective admins who haven't unsubscribed from the conversation
    * - Conversation followers
    */
-  getUsersFollowing = async function (): Promise<User[]> {
+  getUsersFollowing = async function (this: Conversation): Promise<User[]> {
     const followers = await ConversationFollower.findAll({
       include: [{ association: 'user', required: true }],
       where: { ConversationId: this.id, isActive: true },

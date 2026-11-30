@@ -49,7 +49,7 @@ export const runCronJob = async (
   } catch (error) {
     logger.error(`Error running ${name} job`, error);
     reportErrorToSentry(
-      error,
+      error as Error,
       merge({ handler: 'CRON', extra: { name, timeout: timeoutSeconds } }, errorParameters || {}),
     );
     // Await for Sentry to finish sending the error

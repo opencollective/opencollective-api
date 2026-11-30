@@ -1,8 +1,18 @@
 import { inherits } from 'util';
 
 import { z, ZodError } from 'zod';
+
+// The legacy error classes below are plain constructor functions that attach their own fields to `this`
+type LegacyErrorInstance = Error & {
+  code?: number;
+  type?: string;
+  fields?: unknown;
+  data?: unknown;
+  timeout?: number;
+};
+
 const errors = {
-  BadRequest: function (msg) {
+  BadRequest: function (this: LegacyErrorInstance, msg) {
     this.code = 400;
     this.type = 'bad_request';
     this.message = msg;
@@ -10,6 +20,7 @@ const errors = {
   },
 
   ValidationFailed: function (
+    this: LegacyErrorInstance,
     type = 'validation_failed',
     fields = undefined,
     msg = 'Missing required fields',
@@ -22,42 +33,42 @@ const errors = {
     this.data = data;
   },
 
-  Unauthorized: function (msg = undefined) {
+  Unauthorized: function (this: LegacyErrorInstance, msg = undefined) {
     this.code = 401;
     this.type = 'unauthorized';
     this.message = msg;
     Error.call(this, msg);
   },
 
-  Forbidden: function (msg) {
+  Forbidden: function (this: LegacyErrorInstance, msg) {
     this.code = 403;
     this.type = 'forbidden';
     this.message = msg;
     Error.call(this, msg);
   },
 
-  SpamDetected: function (msg) {
+  SpamDetected: function (this: LegacyErrorInstance, msg) {
     this.code = 403;
     this.type = 'spam_detected';
     this.message = msg;
     Error.call(this, msg);
   },
 
-  NotFound: function (msg) {
+  NotFound: function (this: LegacyErrorInstance, msg) {
     this.code = 404;
     this.type = 'not_found';
     this.message = msg;
     Error.call(this, msg);
   },
 
-  ServerError: function (msg) {
+  ServerError: function (this: LegacyErrorInstance, msg) {
     this.code = 500;
     this.type = 'server_error';
     this.message = msg;
     Error.call(this, msg);
   },
 
-  Timeout: function (url, ms) {
+  Timeout: function (this: LegacyErrorInstance, url, ms) {
     this.code = 408;
     this.timeout = ms;
     this.type = 'timeout';
@@ -65,7 +76,7 @@ const errors = {
     Error.call(this, this.message);
   },
 
-  ConflictError: function (msg, data) {
+  ConflictError: function (this: LegacyErrorInstance, msg, data) {
     this.code = 409;
     this.type = 'conflict';
     this.message = msg;
@@ -75,7 +86,7 @@ const errors = {
     Error.call(this, msg);
   },
 
-  TooManyRequests: function (msg, data = undefined) {
+  TooManyRequests: function (this: LegacyErrorInstance, msg, data = undefined) {
     this.code = 429;
     this.type = 'too_many_requests';
     this.message = msg;
@@ -85,21 +96,21 @@ const errors = {
     Error.call(this, msg);
   },
 
-  NotImplemented: function (msg) {
+  NotImplemented: function (this: LegacyErrorInstance, msg) {
     this.code = 501;
     this.type = 'not_implemented';
     this.message = msg || 'This is not implemented.';
     Error.call(this, msg);
   },
 
-  CustomError: function (code, type, msg) {
+  CustomError: function (this: LegacyErrorInstance, code, type, msg) {
     this.code = code;
     this.type = type;
     this.message = msg;
     Error.call(this, msg);
   },
 
-  RateLimitExceeded: function (msg = 'Rate limit exceeded') {
+  RateLimitExceeded: function (this: LegacyErrorInstance, msg = 'Rate limit exceeded') {
     this.code = 429;
     this.type = 'rate_limit_exceeded';
     this.message = msg;
@@ -111,7 +122,7 @@ Object.keys(errors).forEach(error => {
   inherits(errors[error], Error);
 });
 
-Error.prototype['info'] = function () {
+Error.prototype['info'] = function (this: LegacyErrorInstance) {
   const result = {
     type: this.type,
     message: this.message || '',

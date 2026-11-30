@@ -67,7 +67,7 @@ export default {
     try {
       return await axios.post(targetUrl, slackOptions);
     } catch (err) {
-      reportErrorToSentry(err, { extra: { targetUrl, slackOptions } });
+      reportErrorToSentry(err as Error, { extra: { targetUrl, slackOptions } });
       throw err;
     }
   },

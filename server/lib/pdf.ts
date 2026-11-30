@@ -159,8 +159,8 @@ export const getConsolidatedInvoicePdfs = async fromCollective => {
         logger.warn('Failed to fetch PDF');
       }
     } catch (error) {
-      logger.error(`Error fetching PDF: ${error.message}`);
-      reportErrorToSentry(error);
+      logger.error(`Error fetching PDF: ${(error as Error).message}`);
+      reportErrorToSentry(error as Error);
     }
 
     // Push invoice to attachments if fetch is successful
@@ -193,7 +193,7 @@ export const getUSTaxFormPdf = async (formType: USTaxFormType, formData) => {
     };
     response = await fetchWithTimeout(pdfURL.toString(), { method: 'get', headers, timeoutInMs: 15000 });
   } catch (e) {
-    reportErrorToSentry(e, { severity: 'error', extra: { formType, formData } });
+    reportErrorToSentry(e as Error, { severity: 'error', extra: { formType, formData } });
     throw new Error(`Failed to generate PDF. The service is either offline or unresponsive.`);
   }
 

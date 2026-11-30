@@ -585,7 +585,7 @@ async function webhook(req: Request): Promise<void> {
     const handler = getEventHandler(eventType);
     await handler(req);
   } catch (e) {
-    reportErrorToSentry(e, {
+    reportErrorToSentry(e as Error, {
       req,
       feature: FEATURE.PAYPAL_DONATIONS,
       extra: { body: req.body },

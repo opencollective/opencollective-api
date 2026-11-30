@@ -75,7 +75,7 @@ export default class RateLimit {
     try {
       count = await sessionCache.increment(this.cacheKey, nbCalls, this.expiryTimeInSeconds);
     } catch (err) {
-      reportErrorToSentry(err, { severity: 'error', extra: { cacheKey: this.cacheKey } });
+      reportErrorToSentry(err as Error, { severity: 'error', extra: { cacheKey: this.cacheKey } });
       return false;
     }
 
@@ -106,7 +106,7 @@ export default class RateLimit {
       await sessionCache.decrement(this.cacheKey, nbCalls);
     } catch (err) {
       // Giving calls back is best effort: a store error must not fail an action that already succeeded
-      reportErrorToSentry(err, { severity: 'error', extra: { cacheKey: this.cacheKey } });
+      reportErrorToSentry(err as Error, { severity: 'error', extra: { cacheKey: this.cacheKey } });
     }
   }
 

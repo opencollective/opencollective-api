@@ -86,7 +86,7 @@ async function pauseVirtualCardDueToInactivity(virtualCard: VirtualCard) {
     });
   } catch (e) {
     console.error(e);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 }
 

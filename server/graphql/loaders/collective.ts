@@ -263,7 +263,7 @@ type PrivateInfoAccessOptions = {
  */
 async function getAccountIdsWithPrivateInfoAccess(
   req: Pick<express.Request, 'remoteUser'>,
-  collectiveIds: number[],
+  collectiveIds: readonly number[],
   { hostAdminsOnly = false }: PrivateInfoAccessOptions = {},
 ): Promise<Set<number>> {
   const remoteUser = req.remoteUser;
@@ -414,7 +414,7 @@ const collectiveLoaders = {
    * inherit their host from it, so we always defer to the parent when there is one.
    */
   isApproved: (): DataLoader<number, boolean> => {
-    return new DataLoader(async (collectiveIds: number[]): Promise<boolean[]> => {
+    return new DataLoader(async (collectiveIds: readonly number[]): Promise<boolean[]> => {
       // Load the accounts, then their direct parents since children inherit their host from their parent
       const uniqueIds = uniq(collectiveIds.filter(Boolean));
       const accounts: Collective[] = uniqueIds.length
@@ -459,7 +459,7 @@ const collectiveLoaders = {
    * Only explicitly permitted membership roles grant access; HOST memberships require host approval.
    */
   canSeePrivateProfileInfo: (req): DataLoader<number, boolean> => {
-    return new DataLoader(async (collectiveIds: number[]) => {
+    return new DataLoader(async (collectiveIds: readonly number[]) => {
       if (!req.remoteUser) {
         return collectiveIds.map(() => false);
       }
@@ -477,7 +477,7 @@ const collectiveLoaders = {
    * Only explicitly permitted membership roles grant access; HOST memberships require host approval.
    */
   canSeePrivateLocation: (req): DataLoader<number, boolean> => {
-    return new DataLoader(async (collectiveIds: number[]) => {
+    return new DataLoader(async (collectiveIds: readonly number[]) => {
       if (!req.remoteUser) {
         return collectiveIds.map(() => false);
       }
@@ -498,7 +498,7 @@ const collectiveLoaders = {
    * - the account IS the remote user itself (i.e. the user is trying to access their own private account)
    */
   canSeePrivateAccount: (req: express.Request): DataLoader<number, boolean> => {
-    return new DataLoader(async (collectiveIds: number[]) => {
+    return new DataLoader(async (collectiveIds: readonly number[]) => {
       const remoteUser = req.remoteUser;
 
       // Load the accounts to check if they are private

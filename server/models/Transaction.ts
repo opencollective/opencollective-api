@@ -288,7 +288,7 @@ class Transaction extends ModelWithPublicId<
   declare getRefundTransaction: () => Promise<Transaction | null>;
 
   declare getGiftCardEmitterCollective: () => Promise<Collective | null>;
-  declare getSource: () => Promise<Collective | null>;
+  declare getSource: () => Promise<Expense | Order | undefined>;
   declare getUser: () => Promise<User | null>;
   declare setCurrency: (currency: SupportedCurrency) => Promise<Transaction>;
   declare paymentMethodProviderCollectiveId: () => number;
@@ -1325,7 +1325,7 @@ class Transaction extends ModelWithPublicId<
     try {
       Transaction.validateContributionPayload(transaction);
     } catch (error) {
-      throw new Error(`createFromContributionPayload: ${error.message}`);
+      throw new Error(`createFromContributionPayload: ${(error as Error).message}`);
     }
 
     // Retrieve Host
@@ -2090,7 +2090,7 @@ Transaction.prototype.hasPlatformTip = function (): boolean {
 };
 
 Transaction.prototype.getRelatedTransaction = function (
-  options: Pick<Transaction, 'type' | 'kind' | 'isDebt'>,
+  options: { type?: string | string[]; kind?: string | string[]; isDebt?: boolean },
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<Transaction | null> {
   return Transaction.findOne({
@@ -2109,7 +2109,7 @@ Transaction.prototype.getRelatedTransaction = function (
  * Defaults to filtering out debt transactions.
  */
 Transaction.prototype.getRelatedTransactions = function (
-  options: Pick<Transaction, 'type' | 'kind' | 'isDebt'>,
+  options: { type?: string; kind?: string; isDebt?: boolean },
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<Transaction[] | null> {
   return Transaction.findAll({

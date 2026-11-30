@@ -32,7 +32,7 @@ class EmojiReaction extends Model<InferAttributes<EmojiReaction>, InferCreationA
       });
     } catch (e) {
       // Don't scream if the reaction already exists
-      if (e.name === 'SequelizeUniqueConstraintError') {
+      if ((e as Error).name === 'SequelizeUniqueConstraintError') {
         return EmojiReaction.findOne({
           where: {
             UserId: user.id,
@@ -57,7 +57,7 @@ class EmojiReaction extends Model<InferAttributes<EmojiReaction>, InferCreationA
       });
     } catch (e) {
       // Don't scream if the reaction already exists
-      if (e.name === 'SequelizeUniqueConstraintError') {
+      if ((e as Error).name === 'SequelizeUniqueConstraintError') {
         return EmojiReaction.findOne({
           where: {
             UserId: user.id,

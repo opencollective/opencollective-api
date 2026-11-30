@@ -11,7 +11,7 @@ import { getAccountUrl, getAccountUrlWithParent, getCollectiveExpensesUrl, getFu
 import { capitalize, formatCurrency, formatCurrencyObject, pluralize, resizeImage } from './utils';
 
 // from https://stackoverflow.com/questions/8853396/logical-operator-in-a-handlebars-js-if-conditional
-handlebars.registerHelper('ifCond', function (v1, operator, v2, options) {
+handlebars.registerHelper('ifCond', function (this: unknown, v1, operator, v2, options) {
   switch (operator) {
     case '==':
       // eslint-disable-next-line eqeqeq
