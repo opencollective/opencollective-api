@@ -62,7 +62,8 @@ export const syncOrder = async (order, { IS_DRY, logging }: { IS_DRY?; logging? 
 
       // The order was loaded at the start of the cron page: a webhook may have settled it since
       await order.reload();
-      if (order.status !== OrderStatuses.NEW) {
+      if (order.status !== OrderStatuses.NEW || order.data.stripePaymentIntent?.id !== stripePaymentIntent.id) {
+        // Already settled, or now on a newer payment intent than the one whose charge was recorded: leave it alone
         return;
       } else if (order.interval || order.SubscriptionId) {
         // Settling a recurring contribution also needs its subscription created or advanced, which this repair

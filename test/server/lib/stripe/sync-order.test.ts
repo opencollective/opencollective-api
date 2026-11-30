@@ -158,5 +158,19 @@ describe('server/lib/stripe/sync-order', () => {
       expect(order.processedAt.getTime()).to.equal(processedAt.getTime());
       expect(order.data).to.deep.equal({ customData: { settledBy: 'webhook' } });
     });
+
+    it('does not settle an order that moved to a newer payment intent after the cron loaded it', async () => {
+      const { order } = await setupOrderWithRecordedCharge('stuck7');
+      const loaded = await models.Order.findByPk(order.id, { include: [{ association: 'collective' }] });
+      // The contributor retried with a new payment intent while the cron still holds the old one in memory
+      await order.update({ data: { ...order.data, stripePaymentIntent: { id: 'pi_newer', status: 'processing' } } });
+
+      await syncOrder(loaded);
+
+      await order.reload();
+      expect(order.status).to.equal(OrderStatuses.NEW);
+      expect(order.data.stripePaymentIntent.id).to.equal('pi_newer');
+      expect(order.data.previousStripePaymentIntents).to.be.undefined;
+    });
   });
 });
