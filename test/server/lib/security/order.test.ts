@@ -15,6 +15,7 @@ import {
   validateStat,
 } from '../../../../server/lib/security/order';
 import { SuspendedAsset } from '../../../../server/models';
+import { AssetType } from '../../../../server/models/SuspendedAsset';
 import { fakeOrder, fakePaymentMethod, fakeUser, multiple } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
@@ -321,6 +322,18 @@ describe('lib/security/order', () => {
         await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith(
           'Credit Card 7777-Visa-3-2032 failed fraud protection',
         );
+      });
+
+      it('should not start the card identifier with a dash when the card has no name', async () => {
+        await SuspendedAsset.create({ type: AssetType.CREDIT_CARD, fingerprint: 'Visa-4-2033', reason: 'Test' });
+        const order = {
+          paymentMethod: {
+            type: PAYMENT_METHOD_TYPE.CREDITCARD,
+            service: PAYMENT_METHOD_SERVICE.STRIPE,
+            data: { expYear: 2033, expMonth: 4, brand: 'Visa' },
+          },
+        };
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith('CREDIT_CARD is suspended');
       });
     });
   });

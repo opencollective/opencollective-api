@@ -1,7 +1,7 @@
 import config from 'config';
 import debugLib from 'debug';
 import express from 'express';
-import { pick, toLower, toString } from 'lodash';
+import { compact, pick, toLower, toString } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
@@ -188,7 +188,7 @@ export const checkUser = (user: User) => {
 };
 
 export const checkCreditCard = async (paymentMethod: {
-  name: string;
+  name?: string;
   type: string;
   data?: { expYear: number; expMonth: number; country?: string; brand?: string; fingerprint?: string };
 }) => {
@@ -196,7 +196,8 @@ export const checkCreditCard = async (paymentMethod: {
   const assetParams = {
     type: AssetType.CREDIT_CARD,
     fingerprint:
-      data.fingerprint || [name, ...Object.values(pick(data, ['brand', 'expMonth', 'expYear', 'funding']))].join('-'),
+      data.fingerprint ||
+      compact([name, ...Object.values(pick(data, ['brand', 'expMonth', 'expYear', 'funding']))]).join('-'),
   };
 
   return validateStat(
@@ -235,7 +236,7 @@ export const orderFraudProtection = async (
     paymentMethod?: {
       type: PAYMENT_METHOD_TYPE;
       service: PAYMENT_METHOD_SERVICE;
-      name: string;
+      name?: string;
       data?: { expYear: number; expMonth: number; country?: string; brand?: string; fingerprint?: string };
     };
   },
