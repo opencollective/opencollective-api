@@ -312,7 +312,16 @@ export const syncGoCardlessAccount = async (
     // Accounts are synced independently: a failure on one of them must not prevent the others from syncing
     for (const account of accountsToSync) {
       const previousState = getAccountState(account);
-      const lastSyncAt = previousState.lastSyncAt ? new Date(previousState.lastSyncAt) : transactionsImport.lastSyncAt;
+      const hasAccountState = Boolean(transactionsImport.data?.gocardless?.accountsSyncState?.[account]);
+      // The import-level `lastSyncAt` is only a valid watermark for accounts that predate per-account tracking (no state
+      // at all). Once an account has a state, a missing `lastSyncAt` means it was never synced successfully: fetch everything.
+      const lastSyncAt = previousState.lastSyncAt
+        ? new Date(previousState.lastSyncAt)
+        : hasAccountState
+          ? null
+          : transactionsImport.lastSyncAt;
+      // On failure, persist the watermark used for this attempt so that it is not lost when other accounts advance the import's `lastSyncAt`
+      const failedSyncWatermark = lastSyncAt?.toISOString();
       let newState: AccountSyncState;
       try {
         await syncIndividualAccount(client, account, transactionsImport, { ...options, lastSyncAt });
@@ -324,6 +333,7 @@ export const syncGoCardlessAccount = async (
           logger.info(`GoCardless account ${account} is rate limited until ${rateLimitedUntil.toISOString()}`);
           newState = {
             ...previousState,
+            lastSyncAt: failedSyncWatermark,
             rateLimitedUntil: rateLimitedUntil.toISOString(),
             lastErrorMessage: undefined,
           };
@@ -331,6 +341,7 @@ export const syncGoCardlessAccount = async (
           errors.push(e);
           newState = {
             ...previousState,
+            lastSyncAt: failedSyncWatermark,
             rateLimitedUntil: undefined,
             lastErrorMessage: truncate(e.message, { length: 255 }),
           };

@@ -288,6 +288,51 @@ describe('server/lib/gocardless/sync', () => {
       expect(getTransactions['acc-1'].firstCall.args[0].dateFrom).to.equal('2026-11-09');
     });
 
+    it('does not skip transactions of a rate limited account when other accounts advance the import lastSyncAt', async () => {
+      // Legacy import: no per-account state yet, the import-level lastSyncAt is the watermark
+      const { connectedAccount, transactionsImport } = await setup(['acc-1', 'acc-2', 'acc-3']);
+      await transactionsImport.update({ lastSyncAt: new Date('2026-11-10T12:00:00.000Z') });
+      getTransactions['acc-1'] = sinon.stub().resolves(transactionsResponse('tx-1'));
+      getTransactions['acc-2'] = sinon.stub().rejects(rateLimitError(1));
+      getTransactions['acc-3'] = sinon.stub().rejects(new Error('Something went wrong'));
+
+      await syncGoCardlessAccount(connectedAccount, transactionsImport).catch(() => {});
+      await transactionsImport.reload();
+      expect(transactionsImport.lastSyncAt.toISOString()).to.not.equal('2026-11-10T12:00:00.000Z');
+
+      // Once the rate limit is over, accounts 2 & 3 resume from the original watermark
+      const state = transactionsImport.data.gocardless.accountsSyncState;
+      await transactionsImport.update({
+        data: {
+          ...transactionsImport.data,
+          gocardless: {
+            ...transactionsImport.data.gocardless,
+            accountsSyncState: { ...state, 'acc-2': { ...state['acc-2'], rateLimitedUntil: undefined } },
+          },
+        },
+      });
+      getTransactions['acc-2'] = sinon.stub().resolves(transactionsResponse());
+      getTransactions['acc-3'] = sinon.stub().resolves(transactionsResponse());
+      await syncGoCardlessAccount(connectedAccount, transactionsImport, { accounts: ['acc-2', 'acc-3'] });
+
+      expect(getTransactions['acc-2'].firstCall.args[0].dateFrom).to.equal('2026-11-09');
+      expect(getTransactions['acc-3'].firstCall.args[0].dateFrom).to.equal('2026-11-09');
+    });
+
+    it('fetches all transactions for an account that never synced, even if the import lastSyncAt advanced', async () => {
+      const { connectedAccount, transactionsImport } = await setup(['acc-1', 'acc-2']);
+      getTransactions['acc-1'] = sinon.stub().resolves(transactionsResponse('tx-1'));
+      getTransactions['acc-2'] = sinon.stub().rejects(new Error('Something went wrong'));
+
+      await syncGoCardlessAccount(connectedAccount, transactionsImport).catch(() => {});
+      await transactionsImport.reload();
+      expect(transactionsImport.lastSyncAt).to.exist;
+
+      getTransactions['acc-2'] = sinon.stub().resolves(transactionsResponse());
+      await syncGoCardlessAccount(connectedAccount, transactionsImport, { accounts: ['acc-2'] });
+      expect(getTransactions['acc-2'].firstCall.args[0].dateFrom).to.be.undefined;
+    });
+
     it('throws a GoCardlessRateLimitError when all accounts are rate limited', async () => {
       const { connectedAccount, transactionsImport } = await setup(['acc-1', 'acc-2']);
       getTransactions['acc-1'] = sinon.stub().rejects(rateLimitError(7200));
