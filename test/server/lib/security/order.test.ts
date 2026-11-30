@@ -314,6 +314,14 @@ describe('lib/security/order', () => {
         await expect(orderFraudProtection({} as express.Request, order)).to.be.fulfilled;
         expect(await SuspendedAsset.count({ where: { fingerprint: '9999-Visa-1-2030' } })).to.eq(0);
       });
+
+      it('should throw for a card without fingerprint nor country that has many failed orders', async () => {
+        const data = { expYear: 2032, expMonth: 3, brand: 'Visa' };
+        const order = await createFailedOrders('7777', data);
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith(
+          'Credit Card 7777-Visa-3-2032 failed fraud protection',
+        );
+      });
     });
   });
 });
