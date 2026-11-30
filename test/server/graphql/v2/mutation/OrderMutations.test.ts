@@ -5,6 +5,7 @@ import { cloneDeep, set } from 'lodash';
 import moment from 'moment';
 import { createSandbox, useFakeTimers } from 'sinon';
 
+import { run as runBatchSubscriptionsUpdateCron } from '../../../../../cron/10mn/00-handle-batch-subscriptions-update';
 import { activities, roles } from '../../../../../server/constants';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
@@ -20,6 +21,7 @@ import stripe from '../../../../../server/lib/stripe';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
 import { md5 } from '../../../../../server/lib/utils';
 import models from '../../../../../server/models';
+import * as PaypalAPI from '../../../../../server/paymentProviders/paypal/api';
 import * as StripeCommon from '../../../../../server/paymentProviders/stripe/common';
 import { randEmail, stripeConnectedAccount } from '../../../../stores';
 import {
@@ -200,6 +202,7 @@ const updateOrderMutation = gql`
     $platformTipAmount: AmountInput
     $tier: TierReferenceInput
     $paymentMethod: PaymentMethodReferenceInput
+    $paypalSubscriptionId: String
   ) {
     updateOrder(
       order: $order
@@ -207,6 +210,7 @@ const updateOrderMutation = gql`
       platformTipAmount: $platformTipAmount
       tier: $tier
       paymentMethod: $paymentMethod
+      paypalSubscriptionId: $paypalSubscriptionId
     ) {
       id
       status
@@ -3563,6 +3567,67 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(result.data.cancelOrder.status).to.eq('CANCELLED');
       });
 
+      it('does not let the batch cron reactivate a PAUSED PayPal order cancelled while waiting for reactivation', async () => {
+        const paypalRequestStub = cancelOrderSandbox.stub(PaypalAPI, 'paypalRequest').resolves();
+        const paypalHost = await fakeHost();
+        await fakeConnectedAccount({
+          service: 'paypal',
+          clientId: randStr(),
+          token: randStr(),
+          CollectiveId: paypalHost.id,
+        });
+        const paypalCollective = await fakeCollective({ HostCollectiveId: paypalHost.id, approvedAt: new Date() });
+        const paypalSubscriptionId = randStr();
+        const paypalPaymentMethod = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.PAYPAL,
+          type: PAYMENT_METHOD_TYPE.SUBSCRIPTION,
+          token: paypalSubscriptionId,
+          CollectiveId: user.CollectiveId,
+        });
+        const pausedOrder = await fakeOrder(
+          {
+            CollectiveId: paypalCollective.id,
+            FromCollectiveId: user.CollectiveId,
+            CreatedByUserId: user.id,
+            interval: 'month',
+            status: OrderStatuses.PAUSED,
+            totalAmount: 1000,
+            subscription: { paypalSubscriptionId, isActive: false, isManagedExternally: true },
+            PaymentMethodId: paypalPaymentMethod.id,
+            data: { pausedBy: 'HOST' },
+          },
+          { withTier: true, withSubscription: true, withTransactions: true },
+        );
+
+        // Host resumes the paused contributions: the reactivation is scheduled for the batch cron
+        await models.Order.resumePausedSubscriptions(paypalCollective.id, { messageSource: 'HOST' });
+        await pausedOrder.reload();
+        expect(pausedOrder.data.needsAsyncReactivation).to.be.true;
+
+        // Contributor cancels before the cron runs
+        const result = await graphqlQueryV2(
+          cancelRecurringContributionMutation,
+          { order: { id: idEncode(pausedOrder.id, 'order') } },
+          user,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.cancelOrder.status).to.eq('CANCELLED');
+
+        await pausedOrder.reload();
+        expect(pausedOrder.data.needsAsyncReactivation).to.not.exist;
+
+        await runBatchSubscriptionsUpdateCron();
+        await pausedOrder.reload();
+        const subscription = await models.Subscription.findByPk(pausedOrder.SubscriptionId);
+        expect(paypalRequestStub.getCalls().map(call => call.args[0])).to.not.include(
+          `billing/subscriptions/${paypalSubscriptionId}/activate`,
+        );
+        expect(pausedOrder.status).to.eq(OrderStatuses.CANCELLED);
+        expect(subscription.isActive).to.be.false;
+        paypalRequestStub.restore();
+      });
+
       it('cannot cancel an already cancelled order', async () => {
         const result = await graphqlQueryV2(
           cancelRecurringContributionMutation,
@@ -3768,6 +3833,48 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         expect(result.errors).to.exist;
         expect(result.errors[0].message).to.match(/Changing the payment method is not allowed/i);
+      });
+
+      it('does not update the amount of a collective balance recurring contribution when switching to PayPal is rejected', async () => {
+        const host = await fakeActiveHost();
+        const fromCollective = await fakeCollective({ HostCollectiveId: host.id });
+        const toCollective = await fakeCollective({ HostCollectiveId: host.id });
+        const collectiveAdmin = await fakeUser();
+        await fromCollective.addUserWithRole(collectiveAdmin, roles.ADMIN);
+
+        const collectiveBalancePaymentMethod = await models.PaymentMethod.findOne({
+          where: { type: PAYMENT_METHOD_TYPE.COLLECTIVE, CollectiveId: fromCollective.id },
+        });
+
+        const collectiveOrder = await fakeOrder(
+          {
+            CreatedByUserId: collectiveAdmin.id,
+            FromCollectiveId: fromCollective.id,
+            CollectiveId: toCollective.id,
+            PaymentMethodId: collectiveBalancePaymentMethod.id,
+            status: OrderStatuses.ACTIVE,
+            totalAmount: 1000,
+            platformTipAmount: 0,
+            currency: 'USD',
+            TierId: null,
+          },
+          { withSubscription: true },
+        );
+
+        const result = await graphqlQueryV2(
+          updateOrderMutation,
+          {
+            order: { id: idEncode(collectiveOrder.id, 'order') },
+            amount: { valueInCents: 5000, currency: 'USD' },
+            paypalSubscriptionId: 'I-XXXXXXXXXXXX',
+          },
+          collectiveAdmin,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.match(/Changing the payment method is not allowed/i);
+        await collectiveOrder.reload();
+        expect(collectiveOrder.totalAmount).to.eq(1000);
       });
 
       it('accepts publicId in PaymentMethodReferenceInput', async () => {
@@ -4314,6 +4421,111 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(order.status).to.equal(OrderStatuses.PENDING);
       });
 
+      describe('when marking as paid fails', () => {
+        const failureSandbox = createSandbox();
+        afterEach(() => failureSandbox.restore());
+
+        const prepareEditedMarkAsPaid = async () => {
+          await order.update({ platformTipAmount: 0 });
+          const transactionsImport = await fakeTransactionsImport({ CollectiveId: host.id, type: 'CSV' });
+          const row = await fakeTransactionsImportRow({
+            TransactionsImportId: transactionsImport.id,
+            status: 'PENDING',
+          });
+          const variables = {
+            action: 'MARK_AS_PAID',
+            order: {
+              id: idEncode(order.id, 'order'),
+              amount: { valueInCents: 50000, currency: 'USD' },
+              platformTip: { valueInCents: 700, currency: 'USD' },
+              paymentProcessorFee: { valueInCents: 100, currency: 'USD' },
+              hostFeePercent: 7,
+              transactionsImportRow: { id: idEncode(row.id, 'transactions-import-row') },
+            },
+          };
+          return { row, variables };
+        };
+
+        const expectUnchanged = async row => {
+          await order.reload();
+          await row.reload();
+          expect(order.status).to.eq(OrderStatuses.PENDING);
+          expect(await models.Transaction.count({ where: { OrderId: order.id } })).to.eq(0);
+          expect({
+            totalAmount: order.totalAmount,
+            platformTipAmount: order.platformTipAmount,
+            paymentProcessorFee: order.data?.paymentProcessorFee,
+            hostFeePercent: order.data?.hostFeePercent,
+            rowStatus: row.status,
+            rowOrderId: row.OrderId,
+          }).to.deep.eq({
+            totalAmount: 10000,
+            platformTipAmount: 0,
+            paymentProcessorFee: undefined,
+            hostFeePercent: undefined,
+            rowStatus: 'PENDING',
+            rowOrderId: null,
+          });
+        };
+
+        it('leaves the contribution and the import row unchanged when the tier does not belong to the destination collective', async () => {
+          const foreignTier = await fakeTier({ currency: 'USD' });
+          await order.update({ TierId: foreignTier.id });
+          const { row, variables } = await prepareEditedMarkAsPaid();
+          const result = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.match(/is not part of collective/);
+          await expectUnchanged(row);
+        });
+
+        it('leaves the contribution and the import row unchanged when recording the payment fails', async () => {
+          const { row, variables } = await prepareEditedMarkAsPaid();
+          failureSandbox.stub(models.Order.prototype, 'markAsPaid').rejects(new Error('markAsPaid failed'));
+          const result = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.match(/markAsPaid failed/);
+          await expectUnchanged(row);
+
+          // The same import row can be used again once the error is fixed
+          failureSandbox.restore();
+          const retry = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
+          retry.errors && console.error(retry.errors);
+          expect(retry.errors).to.not.exist;
+          expect(retry.data.processPendingOrder.status).to.eq('PAID');
+          await order.reload();
+          await row.reload();
+          expect(order.totalAmount).to.eq(50700);
+          expect(row.OrderId).to.eq(order.id);
+        });
+
+        it('keeps the edits and the linked import row when it fails after recording the payment', async () => {
+          const { row, variables } = await prepareEditedMarkAsPaid();
+          // Called by `executeOrder` after the transactions are created and the order is marked as PAID
+          failureSandbox
+            .stub(models.Order.prototype, 'getOrCreateMembers')
+            .rejects(new Error('getOrCreateMembers failed'));
+          const result = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.match(/getOrCreateMembers failed/);
+
+          await order.reload();
+          await row.reload();
+          expect(await models.Transaction.count({ where: { OrderId: order.id } })).to.be.above(0);
+          expect(order.status).to.eq(OrderStatuses.PAID);
+          expect({
+            totalAmount: order.totalAmount,
+            platformTipAmount: order.platformTipAmount,
+            rowStatus: row.status,
+            rowOrderId: row.OrderId,
+          }).to.deep.eq({
+            totalAmount: 50700,
+            platformTipAmount: 700,
+            rowStatus: 'LINKED',
+            rowOrderId: order.id,
+          });
+        });
+      });
+
       it('should mark as paid', async () => {
         const result = await graphqlQueryV2(
           processPendingOrderMutation,
@@ -4509,6 +4721,39 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(order.taxAmount).to.equal(2000); // 20% VAT on $100
         expect(order.totalAmount).to.equal(12000);
         expect(order.data.tax.percentage).to.equal(20);
+      });
+
+      it('recomputes the stored tax when marking as paid with a new amount but no tax', async () => {
+        const orderWithTax = await fakeOrder({
+          CreatedByUserId: user.id,
+          FromCollectiveId: user.CollectiveId,
+          CollectiveId: collective.id,
+          status: OrderStatuses.PENDING,
+          frequency: 'ONETIME',
+          totalAmount: 1100,
+          taxAmount: 100,
+          currency: 'USD',
+          data: { tax: { id: 'VAT', percentage: 10 } },
+        } as any);
+
+        const result = await graphqlQueryV2(
+          processPendingOrderMutation,
+          {
+            action: 'MARK_AS_PAID',
+            order: {
+              id: idEncode(orderWithTax.id, 'order'),
+              amount: { valueInCents: 2000, currency: 'USD' },
+            },
+          },
+          hostAdminUser,
+        );
+
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+
+        await orderWithTax.reload();
+        expect(orderWithTax.taxAmount).to.equal(200); // 10% VAT on $20
+        expect(orderWithTax.totalAmount).to.equal(2200);
       });
 
       it('keeps the contribution amount and adds the new platform tip when only the platform tip changes', async () => {

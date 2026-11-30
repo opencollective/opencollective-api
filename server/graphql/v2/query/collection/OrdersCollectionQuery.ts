@@ -829,9 +829,10 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
           return qb.where('PaymentMethodId', 'is', null);
         })
         .$if(!hasOnlyManual, qb => {
-          const join = hasManual ? qb.leftJoin : qb.innerJoin;
-          return join
-            .call(qb, 'PaymentMethods', 'PaymentMethods.id', 'Orders.PaymentMethodId')
+          const joined = hasManual
+            ? qb.leftJoin('PaymentMethods', 'PaymentMethods.id', 'Orders.PaymentMethodId')
+            : qb.innerJoin('PaymentMethods', 'PaymentMethods.id', 'Orders.PaymentMethodId');
+          return joined
             .$if(!isEmpty(services), qb => {
               return qb.where('PaymentMethods.service', 'in', services as PAYMENT_METHOD_SERVICE[]);
             })

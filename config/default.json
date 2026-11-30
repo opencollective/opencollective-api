@@ -242,7 +242,10 @@
     "error": {
       "detailed": false
     },
-    "resolverTimeDebugWarning": 200
+    "resolverTimeDebugWarning": 200,
+    "structuralLimits": {
+      "reject": false
+    }
   },
   "pdfService": {
     "fetchTransactionsReceipts": false

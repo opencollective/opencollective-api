@@ -291,7 +291,7 @@ const sendAllEmails = async (groupedMistakes: GroupedMisclassifiedExpenses): Pro
       mistakes.forEach(({ expense }) => sentForExpenseIds.add(expense.id));
     } catch (e) {
       logger.error(`Error sending accounting category educational email to user ${user.id}:`, e);
-      failures.push({ user: pick(user, ['id', 'CollectiveId', 'email']), error: e?.message || e });
+      failures.push({ user: pick(user, ['id', 'CollectiveId', 'email']), error: (e as Error)?.message || e });
     }
   }
 

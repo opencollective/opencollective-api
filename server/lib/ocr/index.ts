@@ -152,7 +152,7 @@ export const runOCRForExpenseFile = async (
       return updateExpenseParsingResultWithCurrency(result, currency);
     }
   } catch (e) {
-    return { success: false, message: `Could not parse document: ${e.message}` };
+    return { success: false, message: `Could not parse document: ${(e as Error).message}` };
   }
 };
 

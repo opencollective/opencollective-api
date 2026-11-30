@@ -58,7 +58,7 @@ const axiosClient = axios.create({
         try {
           return parseLosslessJson(data);
         } catch (e) {
-          if (e.name === 'SyntaxError') {
+          if ((e as Error).name === 'SyntaxError') {
             return data;
           }
           throw e;
@@ -249,8 +249,9 @@ export async function getToken(connectedAccount: ConnectedAccount, refresh = fal
       await connectedAccount.update({ token, refreshToken, data: { ...connectedAccount.data, ...data } });
       return token;
     } catch (e) {
-      if (e.extensions?.code) {
-        if (['invalid_token', 'invalid_grant'].includes(e.extensions.code)) {
+      const extensionsCode = (e as { extensions?: { code?: string } }).extensions?.code;
+      if (extensionsCode) {
+        if (['invalid_token', 'invalid_grant'].includes(extensionsCode)) {
           logger.error(
             `Invalid token for connected account #${connectedAccount.id}, disconnecting account from Wise and notificating admins...`,
             e,
@@ -261,7 +262,7 @@ export async function getToken(connectedAccount: ConnectedAccount, refresh = fal
             type: ActivityTypes.CONNECTED_ACCOUNT_REMOVED,
             data: {
               connectedAccount: connectedAccount.activity,
-              message: e.message,
+              message: (e as Error).message,
               collective: collective.minimal,
             },
             CollectiveId: connectedAccount.CollectiveId,
@@ -734,7 +735,7 @@ export const listBalancesAccount = async (
     ).then(balances => (balances || []).map(normalizeBalance));
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error("There was an error while fetching Host's Wise account");
   }
 };
@@ -752,7 +753,7 @@ export const createBatchGroup = async (
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the batch group.');
   }
 };
@@ -766,7 +767,7 @@ export const getBatchGroup = async (connectedAccount: ConnectedAccount, batchGro
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while fetching the batch group.');
   }
 };
@@ -790,7 +791,7 @@ export const createBatchGroupTransfer = async (
     ).then(normalizeTransfer);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the Wise transfer in the batch group');
   }
 };
@@ -809,7 +810,7 @@ export const completeBatchGroup = async (
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the Wise transfer in the batch group');
   }
 };
@@ -828,7 +829,7 @@ export const cancelBatchGroup = async (
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the Wise transfer in the batch group');
   }
 };
@@ -930,7 +931,7 @@ export const formatAccountDetails = (
     Object.entries(object)
       .sort(a => (typeof a[1] === 'object' ? 1 : -1))
       .reduce((acc, [key, value]) => {
-        if (ignoredKeys.includes(key)) {
+        if (ignoredKeys.includes(key) || value === null || value === undefined) {
           return acc;
         }
         const formattedKey = formatKey(key);
@@ -1002,8 +1003,8 @@ export const getOrRefreshToken = async ({
     return token;
   } catch (e) {
     debug(JSON.stringify(e));
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, ...errorMeta });
-    const error = parseError(e, "There was an error while refreshing host's Wise token");
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE, ...errorMeta });
+    const error = parseError(e as AxiosError<WiseErrorData>, "There was an error while refreshing host's Wise token");
     throw error;
   }
 };
@@ -1020,7 +1021,10 @@ export const listApplicationWebhooks = async (): Promise<Webhook[]> => {
     return webhooks;
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, requestPath: '/v3/applications/:key/subscriptions' });
+    reportErrorToSentry(e as Error, {
+      feature: FEATURE.TRANSFERWISE,
+      requestPath: '/v3/applications/:key/subscriptions',
+    });
     throw new Error("There was an error while listing Wise's application webhooks");
   }
 };
@@ -1037,7 +1041,10 @@ export const createApplicationWebhook = async (webhookInfo: WebhookCreateInput):
     return webhook;
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, requestPath: '/v3/applications/:key/subscriptions' });
+    reportErrorToSentry(e as Error, {
+      feature: FEATURE.TRANSFERWISE,
+      requestPath: '/v3/applications/:key/subscriptions',
+    });
     throw new Error("There was an error while creating Wise's application webhook");
   }
 };
@@ -1053,7 +1060,10 @@ export const deleteApplicationWebhook = async (id: string | number): Promise<Rec
       .then(getData);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, requestPath: '/v3/applications/:key/subscriptions/:id' });
+    reportErrorToSentry(e as Error, {
+      feature: FEATURE.TRANSFERWISE,
+      requestPath: '/v3/applications/:key/subscriptions/:id',
+    });
     throw new Error("There was an error while deleting Wise's application webhook");
   }
 };

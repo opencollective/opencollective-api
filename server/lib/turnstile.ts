@@ -19,7 +19,7 @@ async function turnstileVerify(turnstileToken, remoteIp): Promise<{ success: boo
     const response = await fetch(turnstileVerifyUrl, { method, body });
     return response.json();
   } catch (err) {
-    reportErrorToSentry(err);
+    reportErrorToSentry(err as Error);
     return { success: false };
   }
 }

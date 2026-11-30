@@ -60,7 +60,7 @@ type SourceFieldOptions<P> = {
   bindFromParent?: Record<string, ParentBinding<P>>;
 };
 
-export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFieldConfig<P, unknown> {
+export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFieldConfig<P, Express.Request> {
   const { source, schemaPrefix, description, bindFromParent = {} } = options;
 
   // dimensions that are not exposed as input, passed from resolver

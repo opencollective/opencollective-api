@@ -269,7 +269,7 @@ describe('server/lib/sql-search (search arms)', () => {
       try {
         compileToInlineSQL(raw(query));
       } catch (e) {
-        return e;
+        return e as Error;
       }
       throw new Error('Expected compileToInlineSQL to throw');
     };
