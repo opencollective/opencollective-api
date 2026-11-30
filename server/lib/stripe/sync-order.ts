@@ -57,11 +57,20 @@ export const syncOrder = async (order, { IS_DRY, logging }: { IS_DRY?; logging? 
             data: omit(order.data, ['stripePaymentIntent']),
           });
         }
-      } else if (order.status === OrderStatuses.NEW && (order.interval || order.SubscriptionId)) {
+        return;
+      }
+
+      // The order was loaded at the start of the cron page: a webhook may have settled it since
+      await order.reload();
+      if (order.status !== OrderStatuses.NEW) {
+        return;
+      } else if (order.interval || order.SubscriptionId) {
         // Settling a recurring contribution also needs its subscription created or advanced, which this repair
-        // does not do. Marking it as paid would end the recurring contribution silently, so leave it for a human.
+        // does not do. Marking it as paid would end the recurring contribution silently, so leave it for a human:
+        // `createSubscription(order, { lastChargedAt })` from the charge transaction (or advance the existing
+        // subscription), then `order.getOrCreateMembers()` and the accounting category rules, like the webhook.
         logging?.(`Order ${order.id} is a recurring contribution stuck in NEW, skipping`);
-        if (!IS_DRY) {
+        if (!IS_DRY && !order.data.staleNewReportedAt) {
           reportMessageToSentry(`Stripe sync: recurring contribution stuck in NEW with a recorded charge`, {
             severity: 'warning',
             extra: {
@@ -72,8 +81,10 @@ export const syncOrder = async (order, { IS_DRY, logging }: { IS_DRY?; logging? 
               paymentIntentId: stripePaymentIntent.id,
             },
           });
+          // The cron runs hourly: report each order only once
+          await order.update({ data: { ...order.data, staleNewReportedAt: new Date() } });
         }
-      } else if (order.status === OrderStatuses.NEW && !IS_DRY) {
+      } else if (!IS_DRY) {
         // The webhook recorded the charge, but a side effect failed before the order was marked as paid
         await order.update({
           status: OrderStatuses.PAID,

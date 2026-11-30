@@ -104,6 +104,12 @@ describe('server/lib/stripe/sync-order', () => {
         orderId: order.id,
         chargeId: 'ch_stuck3',
       });
+      expect(order.data.staleNewReportedAt).to.exist;
+
+      // The hourly cron picks it up again: it is not reported twice
+      const reloaded = await models.Order.findByPk(order.id, { include: [{ association: 'collective' }] });
+      await syncOrder(reloaded);
+      expect(reportStub.calledOnce).to.be.true;
     });
 
     it('does not settle a NEW order that already has a subscription, and reports it', async () => {
@@ -135,6 +141,22 @@ describe('server/lib/stripe/sync-order', () => {
       await order.reload();
       expect(order.status).to.equal(OrderStatuses.NEW);
       expect(order.data.stripePaymentIntent.id).to.equal('pi_stuck5');
+    });
+
+    it('does not overwrite an order settled by the webhook after the cron loaded it', async () => {
+      const { order } = await setupOrderWithRecordedCharge('stuck6');
+      const loaded = await models.Order.findByPk(order.id, { include: [{ association: 'collective' }] });
+      // The webhook settles the order while the cron still holds the NEW row in memory
+      const processedAt = new Date('2026-01-01T00:00:00Z');
+      await order.update({ status: OrderStatuses.PAID, processedAt, data: { settledBy: 'webhook' } });
+      expect(loaded.status).to.equal(OrderStatuses.NEW);
+
+      await syncOrder(loaded);
+
+      await order.reload();
+      expect(order.status).to.equal(OrderStatuses.PAID);
+      expect(order.processedAt.getTime()).to.equal(processedAt.getTime());
+      expect(order.data).to.deep.equal({ settledBy: 'webhook' });
     });
   });
 });
