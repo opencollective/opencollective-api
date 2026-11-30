@@ -67,10 +67,6 @@ async function createCollective(_, args, req) {
       isPrivate,
     };
 
-    if (!isProd && args.testPayload) {
-      collectiveData['data'] = args.testPayload.data;
-    }
-
     if (!canUseSlug(collectiveData.slug, remoteUser)) {
       throw new Error(`The slug '${collectiveData.slug}' is not allowed.`);
     }
@@ -257,10 +253,6 @@ const createCollectiveMutation = {
     applicationData: {
       type: GraphQLJSON,
       description: 'Further information about collective applying to host',
-    },
-    testPayload: {
-      type: GraphQLJSON,
-      description: 'Additional data for the collective creation. This argument has no effect in production',
     },
     skipDefaultAdmin: {
       description: 'Create a Collective without a default admin (authenticated user or user)',

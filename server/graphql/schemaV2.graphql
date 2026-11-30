@@ -26458,11 +26458,6 @@ type Mutation {
     applicationData: JSON
 
     """
-    Additional data for the collective creation. This argument has no effect in production
-    """
-    testPayload: JSON
-
-    """
     Create a Collective without a default admin (authenticated user or user)
     """
     skipDefaultAdmin: Boolean = false
