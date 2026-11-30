@@ -1,4 +1,4 @@
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 
 import INTERVALS from '../../../constants/intervals';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
@@ -25,6 +25,14 @@ export const GraphQLTierStats = new GraphQLObjectType({
       publicId: {
         type: new GraphQLNonNull(GraphQLString),
         description: `The resource public id (ie: ${Tier.nanoIdPrefix}_xxxxxxxx)`,
+      },
+      totalDistinctOrders: {
+        description:
+          'Number of distinct accounts that placed an order for this tier, whatever its status (same as `Tier.totalDistinctOrders` in API V1)',
+        type: new GraphQLNonNull(GraphQLInt),
+        resolve(tier, args, req) {
+          return req.loaders.Tier.totalDistinctOrders.load(tier.id);
+        },
       },
       totalAmountReceived: {
         description: 'Total amount donated for this tier, in cents.',

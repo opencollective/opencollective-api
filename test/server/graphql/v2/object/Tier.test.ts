@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import OrderStatuses from '../../../../../server/constants/order-status';
 import { fakeOrder, fakeTier } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -40,6 +41,32 @@ describe('server/graphql/v2/object/Tier', () => {
       }
 
       expect(ids).to.deep.equal(orders.map(order => order.publicId));
+    });
+  });
+
+  describe('stats', () => {
+    it('counts the distinct accounts that ordered the tier, as v1 totalDistinctOrders', async () => {
+      const tier = await fakeTier();
+      const other = await fakeTier({ CollectiveId: tier.CollectiveId });
+      const first = await fakeOrder({ TierId: tier.id, CollectiveId: tier.CollectiveId });
+      await fakeOrder({ TierId: tier.id, CollectiveId: tier.CollectiveId, FromCollectiveId: first.FromCollectiveId });
+      await fakeOrder({ TierId: tier.id, CollectiveId: tier.CollectiveId, status: OrderStatuses.CANCELLED });
+      await fakeOrder({ TierId: other.id, CollectiveId: tier.CollectiveId });
+
+      const query = gql`
+        query TierStats($tierId: Int!) {
+          tier(tier: { legacyId: $tierId }) {
+            stats {
+              totalDistinctOrders
+            }
+          }
+        }
+      `;
+      const result = await graphqlQueryV2(query, { tierId: tier.id });
+      expect(result.errors).to.not.exist;
+      expect(result.data.tier.stats.totalDistinctOrders).to.equal(2);
+      const empty = await graphqlQueryV2(query, { tierId: (await fakeTier()).id });
+      expect(empty.data.tier.stats.totalDistinctOrders).to.equal(0);
     });
   });
 });
