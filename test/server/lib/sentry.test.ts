@@ -59,6 +59,53 @@ describe('server/lib/sentry', () => {
     });
   });
 
+  describe('reportMessageToSentry', () => {
+    it('applies a custom fingerprint to the scope', () => {
+      sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+      const scope = new SentryLib.Sentry.Scope();
+      const setFingerprintSpy = sandbox.spy(scope, 'setFingerprint');
+      sandbox.stub(SentryLib.Sentry, 'withScope').callsFake(callback => callback(scope));
+      const captureMessageStub = sandbox.stub(scope, 'captureMessage');
+
+      SentryLib.reportMessageToSentry('Test message', { fingerprint: ['my-custom-group'] });
+
+      expect(setFingerprintSpy).to.have.been.calledOnceWith(['my-custom-group']);
+      expect(captureMessageStub).to.have.been.calledOnceWith('Test message');
+    });
+
+    it('keeps the default grouping without a fingerprint', () => {
+      sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+      const scope = new SentryLib.Sentry.Scope();
+      const setFingerprintSpy = sandbox.spy(scope, 'setFingerprint');
+      sandbox.stub(SentryLib.Sentry, 'withScope').callsFake(callback => callback(scope));
+      sandbox.stub(scope, 'captureMessage');
+
+      SentryLib.reportMessageToSentry('Test message');
+
+      expect(setFingerprintSpy).to.not.have.been.called;
+    });
+
+    it('captures the stack from the caller, so messages from different call sites are not grouped together', () => {
+      sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+      const scope = new SentryLib.Sentry.Scope();
+      sandbox.stub(SentryLib.Sentry, 'withScope').callsFake(callback => callback(scope));
+      const captureMessageStub = sandbox.stub(scope, 'captureMessage');
+
+      const myCallSiteForSentryTest = () => SentryLib.reportMessageToSentry('Test message', { severity: 'warning' });
+      myCallSiteForSentryTest();
+
+      expect(captureMessageStub).to.have.been.calledOnce;
+      const [message, level, hint] = captureMessageStub.firstCall.args;
+      expect(message).to.equal('Test message');
+      expect(level).to.equal('warning');
+      expect(hint.syntheticException).to.be.an.instanceOf(Error);
+      // The stack must start at our helper, not inside Sentry's scope plumbing, so the caller is not truncated
+      const stackFrames = hint.syntheticException.stack.split('\n').slice(1);
+      expect(stackFrames[0]).to.include('reportMessageToSentry');
+      expect(hint.syntheticException.stack).to.include('myCallSiteForSentryTest');
+    });
+  });
+
   describe('beforeSendMetric', () => {
     it('keeps metrics whose name matches the grammar', () => {
       const metric: Metric = { name: 'thirdparty.stripe.payment.succeeded', value: 1, type: 'counter' };

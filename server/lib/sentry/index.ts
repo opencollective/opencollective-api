@@ -35,6 +35,8 @@ export type CaptureErrorParams = {
   transactionName?: string;
   /** Used to group Axios errors, when the URL includes parameters */
   requestPath?: string;
+  /** Overrides Sentry's default grouping, e.g. to get one issue (and alert) per known failure */
+  fingerprint?: string[];
   /** Masked token, only used to add context to the fallback log message */
   accessToken?: string;
   req?: Express.Request;
@@ -113,6 +115,7 @@ const withScopeFromCaptureErrorParams = (
     feature,
     domain,
     requestPath,
+    fingerprint,
     req,
   }: CaptureErrorParams = {},
   callback: (scope: Sentry.Scope) => void,
@@ -135,6 +138,10 @@ const withScopeFromCaptureErrorParams = (
     }
     if (!isEmpty(tags)) {
       Object.entries(tags).forEach(([tag, value]) => scope.setTag(tag, value));
+    }
+
+    if (fingerprint?.length) {
+      scope.setFingerprint(fingerprint);
     }
 
     // Set user
@@ -226,9 +233,15 @@ export const reportErrorToSentry = (err: Error, params: CaptureErrorParams = {})
  * Publish a message directly to Sentry
  */
 export const reportMessageToSentry = (message: string, params: CaptureErrorParams = undefined) => {
-  withScopeFromCaptureErrorParams(params, () => {
+  // With `attachStacktrace`, Sentry groups messages by the stack of a synthetic exception. If we let
+  // Sentry create it, it happens deep inside `withScope` (~8 frames of Sentry/async-local-storage
+  // plumbing), so V8's default `Error.stackTraceLimit` (10) cuts off every caller: all messages end
+  // up with the exact same stack and are merged into a single catch-all issue titled `<anonymous>`
+  // (see OC-API-7CK). Creating it here keeps the caller frames, so each call site gets its own issue.
+  const syntheticException = new Error(message);
+  withScopeFromCaptureErrorParams(params, scope => {
     if (checkIfSentryConfigured()) {
-      Sentry.captureMessage(message, params?.severity || 'error');
+      scope.captureMessage(message, params?.severity || 'error', { syntheticException });
     } else {
       const errorDetailsStr = safeJsonStringify(params);
       const logMsg = `[Sentry fallback] ${message} (${errorDetailsStr})`;

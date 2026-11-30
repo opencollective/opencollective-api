@@ -3,7 +3,7 @@
 import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { set } from 'lodash';
+import { cloneDeep, set } from 'lodash';
 import sinon, { assert, createSandbox } from 'sinon';
 import Stripe from 'stripe';
 
@@ -17,6 +17,7 @@ import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import * as applyContributionAccountingCategoryRules from '../../../../server/lib/accounting/categorization/contribution-rules';
 import * as libPayments from '../../../../server/lib/payments';
 import { MAX_RETRIES } from '../../../../server/lib/recurring-contributions';
+import * as SentryLib from '../../../../server/lib/sentry';
 import stripe from '../../../../server/lib/stripe';
 import * as transactions from '../../../../server/lib/transactions';
 import models, { Collective, Expense } from '../../../../server/models';
@@ -132,10 +133,10 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeClosed()', () => {
-    let order, user, paymentMethod;
+    let order, user, paymentMethod, collective;
 
     beforeEach(async () => {
-      const collective = await fakeCollective({ hasMoneyManagement: true });
+      collective = await fakeCollective({ hasMoneyManagement: true });
       paymentMethod = await fakePaymentMethod({
         service: PAYMENT_METHOD_SERVICE.STRIPE,
         type: PAYMENT_METHOD_TYPE.CREDITCARD,
@@ -273,6 +274,72 @@ describe('webhook', () => {
       });
     });
 
+    describe('the dispute was an inquiry closed without escalating (warning_closed)', () => {
+      const inquiryClosed = () => {
+        const event = cloneDeep(stripeMocks.webhook_dispute_created) as Stripe.Event;
+        event.type = 'charge.dispute.closed';
+        (event.data.object as Stripe.Dispute).status = 'warning_closed';
+        return event;
+      };
+
+      it('un-disputes the Order and its Transactions, and lifts the Order limit', async () => {
+        await order.update({ SubscriptionId: null });
+        await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+        await webhook.chargeDisputeClosed(inquiryClosed());
+
+        await order.reload();
+        expect(order.status).to.eql(OrderStatuses.PAID);
+        const transactions = await order.getTransactions();
+        expect(transactions.map(tx => tx.isDisputed)).to.not.include(true);
+        await user.reload();
+        expect(await user.hasDisputedOrders()).to.be.false;
+        expect(user.data.features[FEATURE.ORDER]).to.eq(true);
+      });
+    });
+
+    describe('when another charge of the same recurring Order is still disputed', () => {
+      const forCharge = (event: Stripe.Event, chargeId: string, disputeId: string) => {
+        const result = cloneDeep(event);
+        (result.data.object as Stripe.Dispute).charge = chargeId;
+        (result.data.object as Stripe.Dispute).id = disputeId;
+        return result;
+      };
+
+      for (const [status, closedEvent] of [
+        ['won', stripeMocks.webhook_dispute_won],
+        ['lost', stripeMocks.webhook_dispute_lost],
+      ] as const) {
+        it(`keeps the Order limit when the first dispute is ${status}`, async () => {
+          await fakeTransaction(
+            {
+              CreatedByUserId: user.id,
+              OrderId: order.id,
+              HostCollectiveId: collective.id,
+              amount: 10,
+              kind: TransactionKind.CONTRIBUTION,
+              data: { charge: { id: 'ch_second_month' } as Stripe.Charge },
+            },
+            { createDoubleEntry: true },
+          );
+          const firstCharge = (stripeMocks.webhook_dispute_created.data.object as Stripe.Dispute).charge as string;
+          await webhook.chargeDisputeCreated(forCharge(stripeMocks.webhook_dispute_created, firstCharge, 'dp_first'));
+          await webhook.chargeDisputeCreated(
+            forCharge(stripeMocks.webhook_dispute_created, 'ch_second_month', 'dp_second'),
+          );
+          await webhook.chargeDisputeClosed(forCharge(closedEvent, firstCharge, 'dp_first'));
+
+          const stillDisputed = await order.getTransactions({ where: { isDisputed: true } });
+          expect(stillDisputed).to.have.length(2);
+          await user.reload();
+          expect(user.data.features[FEATURE.ORDER]).to.eq(false);
+
+          await webhook.chargeDisputeClosed(forCharge(closedEvent, 'ch_second_month', 'dp_second'));
+          await user.reload();
+          expect(user.data.features[FEATURE.ORDER]).to.eq(true);
+        });
+      }
+    });
+
     it('creates a dispute fee DEBIT transaction for the host collective whenever a fee is charged', async () => {
       await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
       await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
@@ -282,6 +349,98 @@ describe('webhook', () => {
         tx => tx.kind === 'PAYMENT_PROCESSOR_DISPUTE_FEE' && tx.type === 'DEBIT',
       );
       expect(disputeFeeTransaction.amount).to.eql(-1500);
+    });
+
+    it('converts the dispute fee from Stripe units for zero-decimal currencies', async () => {
+      const chargeId = randStr('ch_');
+      const host = await fakeActiveHost({ currency: 'JPY' });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'JPY' });
+      const jpyOrder = await fakeOrder({
+        CreatedByUserId: user.id,
+        CollectiveId: collective.id,
+        totalAmount: 1000000,
+        currency: 'JPY',
+        PaymentMethodId: paymentMethod.id,
+      });
+      await fakeTransaction(
+        {
+          CreatedByUserId: user.id,
+          OrderId: jpyOrder.id,
+          CollectiveId: collective.id,
+          HostCollectiveId: host.id,
+          amount: 1000000,
+          currency: 'JPY',
+          hostCurrency: 'JPY',
+          kind: TransactionKind.CONTRIBUTION,
+          data: { charge: { id: chargeId } as Stripe.Charge },
+        },
+        { createDoubleEntry: true },
+      );
+
+      const createdEvent = cloneDeep(stripeMocks.webhook_dispute_created);
+      (createdEvent.data.object as Stripe.Dispute).charge = chargeId;
+      const closedEvent = cloneDeep(stripeMocks.webhook_dispute_lost);
+      const dispute = closedEvent.data.object as Stripe.Dispute;
+      dispute.charge = chargeId;
+      dispute.currency = 'jpy';
+      dispute.amount = 10000;
+      dispute.balance_transactions[0].fee_details[0].currency = 'jpy';
+      dispute.balance_transactions[0].fee_details[0].amount = 1500; // ¥1500: Stripe sends zero-decimal amounts unscaled
+
+      await webhook.chargeDisputeCreated(createdEvent);
+      await webhook.chargeDisputeClosed(closedEvent);
+
+      const transactions = await jpyOrder.getTransactions();
+      const disputeFeeTransaction = transactions.find(
+        tx => tx.kind === 'PAYMENT_PROCESSOR_DISPUTE_FEE' && tx.type === 'DEBIT',
+      );
+      expect(disputeFeeTransaction.currency).to.eql('JPY');
+      expect(disputeFeeTransaction.amount).to.eql(-150000);
+      expect(disputeFeeTransaction.amountInHostCurrency).to.eql(-150000);
+    });
+
+    describe('when Stripe did not charge a dispute fee', () => {
+      const withoutDisputeFee = (event: Stripe.Event, balanceTransactions?: Stripe.BalanceTransaction[]) => {
+        const result = cloneDeep(event);
+        const dispute = result.data.object as Stripe.Dispute;
+        dispute.balance_transactions =
+          balanceTransactions ?? dispute.balance_transactions.map(tx => ({ ...tx, fee: 0, fee_details: [] }));
+        return result;
+      };
+
+      const cases: [string, Stripe.BalanceTransaction[] | undefined][] = [
+        ['without a "Dispute fee" entry', undefined],
+        ['without balance transactions', []],
+      ];
+      for (const [label, balanceTransactions] of cases) {
+        describe(label, () => {
+          it('un-disputes all Transactions and lifts the Order limit when the dispute was won', async () => {
+            await order.update({ SubscriptionId: null });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            await webhook.chargeDisputeClosed(withoutDisputeFee(stripeMocks.webhook_dispute_won, balanceTransactions));
+
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.PAID);
+            const transactions = await order.getTransactions();
+            expect(transactions.map(tx => tx.isDisputed)).to.not.include(true);
+            expect(transactions.some(tx => tx.kind === TransactionKind.PAYMENT_PROCESSOR_DISPUTE_FEE)).to.be.false;
+            await user.reload();
+            expect(user.data.features[FEATURE.ORDER]).to.eq(true);
+          });
+
+          it('un-disputes all Transactions when the dispute was lost', async () => {
+            await order.update({ SubscriptionId: null });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            await webhook.chargeDisputeClosed(withoutDisputeFee(stripeMocks.webhook_dispute_lost, balanceTransactions));
+
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.REFUNDED);
+            const transactions = await order.getTransactions();
+            expect(transactions.map(tx => tx.isDisputed)).to.not.include(true);
+            expect(transactions.some(tx => tx.kind === TransactionKind.PAYMENT_PROCESSOR_DISPUTE_FEE)).to.be.false;
+          });
+        });
+      }
     });
   });
 
@@ -478,6 +637,39 @@ describe('webhook', () => {
         });
       });
 
+      describe('when the Order never went IN_REVIEW (review.opened was not processed)', () => {
+        it('cancels a recurring contribution and deactivates its Subscription', async () => {
+          await order.update({ status: OrderStatuses.ACTIVE });
+          await (await order.getSubscription()).activate();
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.CANCELLED);
+          expect((await order.getSubscription()).isActive).to.eql(false);
+          const transactions = await order.getTransactions();
+          expect(transactions.filter(tx => tx.isRefund)).to.have.length(2);
+        });
+
+        it('marks a one-time contribution REFUNDED', async () => {
+          await order.update({ SubscriptionId: null, status: OrderStatuses.PAID });
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.REFUNDED);
+        });
+
+        it('does not change a contribution that was already cancelled', async () => {
+          await order.update({ status: OrderStatuses.CANCELLED });
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.CANCELLED);
+        });
+      });
+
       it('limits Orders for User account', async () => {
         await webhook.reviewOpened(stripeMocks.webhook_review_opened);
         await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
@@ -608,6 +800,54 @@ describe('webhook', () => {
     });
 
     describe('stripePaymentIntentSucceeded()', () => {
+      it('reports succeeded payment intents that match no order to Sentry', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        set(event, 'data.object.id', randStr('pi_notfound'));
+        set(event, 'data.object.metadata', { orderId: `${order.id}` });
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Order for succeeded Payment Intent'));
+      });
+
+      it('does not report unmatched payment intents that were not created by us', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        set(event, 'data.object.id', randStr('pi_foreign'));
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        assert.notCalled(reportStub);
+      });
+
+      it('does not report payment intents already processed synchronously', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        sandbox.stub(common, 'createChargeTransactions').throws();
+        const paymentIntentId = randStr('pi_sync');
+        const chargeId = randStr('ch_sync');
+        await order.update({
+          status: OrderStatuses.PAID,
+          data: { previousStripePaymentIntents: [{ id: paymentIntentId }] },
+        });
+        await fakeTransaction({ OrderId: order.id, data: { charge: { id: chargeId } as Stripe.Charge } });
+        set(event, 'data.object.id', paymentIntentId);
+        set(event, 'data.object.charges.data[0].id', chargeId);
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        assert.notCalled(reportStub);
+        assert.notCalled(common.createChargeTransactions);
+      });
+
+      it('reports archived payment intents whose charge was never recorded', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        sandbox.stub(common, 'createChargeTransactions').throws();
+        const paymentIntentId = randStr('pi_sync');
+        await order.update({ data: { previousStripePaymentIntents: [{ id: paymentIntentId }] } });
+        set(event, 'data.object.id', paymentIntentId);
+        set(event, 'data.object.charges.data[0].id', randStr('ch_missing'));
+        set(event, 'data.object.metadata', { orderId: `${order.id}` });
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Order for succeeded Payment Intent'));
+      });
+
       it('returns if no order is found', async () => {
         sandbox.stub(common, 'createChargeTransactions').throws();
         set(event, 'data.object.id', 'pi_notfound');
@@ -1053,6 +1293,24 @@ describe('webhook', () => {
             dataValues: { id: order.id },
           },
           'Something went wrong with the payment, please contact support@opencollective.com.',
+        );
+      });
+
+      it('explains why the payment failed when the bank account was not verified with microdeposits in time', async () => {
+        sandbox.stub(libPayments, 'sendOrderFailedEmail').resolves();
+        set(event, 'data.object.last_payment_error', {
+          code: 'payment_method_microdeposit_verification_timeout',
+          message: 'Microdeposit verification timed out.',
+        });
+
+        await webhook.stripePaymentIntentFailed(event);
+        await order.reload();
+
+        expect(order.status).to.equal(OrderStatuses.ERROR);
+        assert.calledOnceWithMatch(
+          libPayments.sendOrderFailedEmail,
+          { dataValues: { id: order.id } },
+          sinon.match(/bank account was not verified within 10 days/),
         );
       });
 
@@ -1546,6 +1804,18 @@ describe('webhook', () => {
         await expense.reload();
         expect(expense.status).to.eql(ExpenseStatuses.PROCESSING);
       });
+
+      it('does not move a paid expense back to PROCESSING on a late event', async () => {
+        event.data.object.metadata = { expenseId: `${expense.id}` };
+        await webhook.stripePaymentIntentSucceeded(event);
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PAID);
+
+        await webhook.stripePaymentIntentProcessing(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PAID);
+      });
     });
 
     describe('paymentIntentFailed', () => {
@@ -1578,6 +1848,140 @@ describe('webhook', () => {
         await expense.reload();
         expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
         expect(metricsCountStub.called).to.be.false;
+      });
+
+      it('does not move a paid expense to ERROR on a late failure event', async () => {
+        await webhook.stripePaymentIntentProcessing(event);
+        await expense.reload();
+        await expense.update({ status: ExpenseStatuses.PAID });
+
+        await webhook.stripePaymentIntentFailed(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PAID);
+        expect(metricsCountStub.called).to.be.false;
+      });
+
+      it('keeps the payment intent as current when payment failed immediately, so it can be retried', async () => {
+        await webhook.stripePaymentIntentFailed(event);
+
+        await expense.reload();
+        expect(expense.data.stripePaymentIntent.id).to.eql(event.data.object.id);
+      });
+    });
+
+    describe('retry after a declined card', () => {
+      it('records the payment when the declined intent is retried and succeeds', async () => {
+        event.data.object.last_payment_error = { code: 'card_declined', message: 'Your card was declined.' };
+        await webhook.stripePaymentIntentFailed(event);
+        delete event.data.object.last_payment_error;
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PAID);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.have.been.calledOnce;
+      });
+
+      it('records the payment of an older intent of the expense, resolved from its metadata', async () => {
+        const previousIntentId = expense.data.stripePaymentIntent.id;
+        await expense.update({
+          data: {
+            stripePaymentIntent: { id: randStr('pi_fake') } as Stripe.PaymentIntent,
+            previousStripePaymentIntents: [{ id: previousIntentId } as Stripe.PaymentIntent],
+          },
+        });
+        event.account = 'testUserName';
+        event.data.object.metadata = { expenseId: `${expense.id}` };
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PAID);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.have.been.calledOnce;
+      });
+
+      for (const [label, account] of [
+        ['without an account', undefined],
+        ['for the platform account', config.stripe.accountId],
+      ]) {
+        it(`trusts the metadata of an unknown intent coming from the platform (${label})`, async () => {
+          await expense.update({ data: { stripePaymentIntent: { id: randStr('pi_fake') } as Stripe.PaymentIntent } });
+          event.account = account;
+          event.data.object.id = randStr('pi_platform');
+          event.data.object.metadata = { expenseId: `${expense.id}` };
+
+          await webhook.stripePaymentIntentSucceeded(event);
+
+          await expense.reload();
+          expect(expense.status).to.eql(ExpenseStatuses.PAID);
+          expect(transactions.createTransactionsFromPaidStripeExpense).to.have.been.calledOnce;
+        });
+      }
+
+      it('does not trust the metadata of an unknown intent coming from a connected account', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        await expense.update({ data: { stripePaymentIntent: { id: randStr('pi_fake') } as Stripe.PaymentIntent } });
+        event.account = 'testUserName';
+        event.data.object.id = randStr('pi_unknown');
+        event.data.object.metadata = { expenseId: `${expense.id}` };
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+        assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Expense for succeeded Payment Intent'));
+      });
+
+      it('does not record a second payment for an expense that is already paid', async () => {
+        const previousIntentId = expense.data.stripePaymentIntent.id;
+        await expense.update({
+          status: ExpenseStatuses.PAID,
+          data: { previousStripePaymentIntents: [{ id: previousIntentId } as Stripe.PaymentIntent] },
+        });
+        event.data.object.metadata = { expenseId: `${expense.id}` };
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+      });
+
+      it('does not record a second payment when another intent was recorded but the expense is not marked paid yet', async () => {
+        const previousIntentId = expense.data.stripePaymentIntent.id;
+        await expense.update({
+          data: { previousStripePaymentIntents: [{ id: previousIntentId } as Stripe.PaymentIntent] },
+        });
+        await fakeTransaction({
+          ExpenseId: expense.id,
+          CollectiveId: payee.id,
+          kind: TransactionKind.EXPENSE,
+          type: 'CREDIT',
+          isRefund: false,
+        });
+        event.data.object.metadata = { expenseId: `${expense.id}` };
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+      });
+
+      it('archives the current intent when an older one starts processing', async () => {
+        const olderIntentId = expense.data.stripePaymentIntent.id;
+        const currentIntentId = randStr('pi_current');
+        await expense.update({
+          data: {
+            stripePaymentIntent: { id: currentIntentId } as Stripe.PaymentIntent,
+            previousStripePaymentIntents: [{ id: olderIntentId } as Stripe.PaymentIntent],
+          },
+        });
+        event.data.object.metadata = { expenseId: `${expense.id}` };
+
+        await webhook.stripePaymentIntentProcessing(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PROCESSING);
+        expect(expense.data.stripePaymentIntent.id).to.eql(olderIntentId);
+        expect(expense.data.previousStripePaymentIntents.map(pi => pi.id)).to.include(currentIntentId);
       });
     });
   });

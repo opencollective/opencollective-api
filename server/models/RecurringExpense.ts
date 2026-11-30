@@ -83,7 +83,7 @@ class RecurringExpense extends ModelWithPublicId<
       throw new Error(`Could not find previous expense for RecurringExpense #${this.id}`);
     }
 
-    const draftKey = process.env.OC_ENV === 'e2e' || process.env.OC_ENV === 'ci' ? 'draft-key' : uuid();
+    const draftKey = uuid();
     const expenseFields = [
       'amount',
       'currency',

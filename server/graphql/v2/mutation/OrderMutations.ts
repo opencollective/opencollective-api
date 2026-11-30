@@ -367,7 +367,11 @@ const orderMutations = {
       const previousStatus = order.status;
       await sequelize.transaction(async transaction => {
         await order.update(
-          { status: OrderStatuses.CANCELLED, data: { ...order.data, previousStatus } },
+          {
+            status: OrderStatuses.CANCELLED,
+            // Drop pending async pause/reactivation so the batch cron does not revive the cancelled subscription
+            data: { ...omit(order.data, ['needsAsyncReactivation', 'needsAsyncPause']), previousStatus },
+          },
           { transaction },
         );
 
@@ -535,6 +539,11 @@ const orderMutations = {
       // Check 2FA
       await twoFactorAuthLib.enforceForAccount(req, order.fromCollective, { onlyAskOnLogin: true });
 
+      // Check before updating the details below, so a rejected payment method change doesn't leave a partial update
+      if (hasPaymentMethodChanged && isBalanceOnlyCollectiveType(order.fromCollective.type)) {
+        throw new ValidationFailed('Changing the payment method is not allowed for this contribution');
+      }
+
       // PayPal bills via the external subscription plan; amount/tier changes must go through PayPal approval.
       if (haveDetailsChanged && isPaypalSubscriptionPaymentMethod(order.paymentMethod) && !args.paypalSubscriptionId) {
         throw new ValidationFailed(
@@ -582,10 +591,6 @@ const orderMutations = {
       }
 
       if (hasPaymentMethodChanged) {
-        if (isBalanceOnlyCollectiveType(order.fromCollective.type)) {
-          throw new ValidationFailed('Changing the payment method is not allowed for this contribution');
-        }
-
         const previousOrderStatus = order.status;
         if (args.paypalSubscriptionId) {
           // Update from PayPal subscription ID
@@ -905,6 +910,10 @@ const orderMutations = {
           let baseAmount;
           if (!isNil(args.order.amount)) {
             baseAmount = getValueInCentsFromAmountInput(args.order.amount);
+            if (isNil(tax) && order.data?.tax) {
+              // The stored tax applies to the new amount
+              order.set('taxAmount', getTaxAmount(baseAmount, order.data.tax, order.currency));
+            }
           } else {
             baseAmount = existingBaseAmount;
           }
