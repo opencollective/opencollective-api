@@ -67,7 +67,7 @@ const main = async (): Promise<void> => {
           `Would update transaction ${creditTransaction.id} and ${debitTransaction.id}: ${oldFee} -> ${newFee}`,
         );
       } catch (e) {
-        console.warn(`Error validating transactions ${creditTransaction.TransactionGroup}: ${e.message}`);
+        console.warn(`Error validating transactions ${creditTransaction.TransactionGroup}: ${(e as Error).message}`);
       }
     } else {
       // Update transactions

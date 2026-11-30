@@ -60,6 +60,7 @@ import contributorsLoaders from './contributors';
 import conversationLoaders from './conversation';
 import { generateConvertToCurrencyLoader, generateFxRateLoader } from './currency-exchange-rate';
 import * as expenseLoaders from './expenses';
+import { generateFeatureProbesLoader } from './feature-probes';
 import { generateFiscalHostNoteByHostAndAccountLoader } from './fiscal-host-note';
 import { buildLoaderForAssociation, sortResults, sortResultsArray, sortResultsSimple } from './helpers';
 import locationLoaders from './location';
@@ -147,11 +148,11 @@ export const generateLoaders = req => {
     },
     UploadedFile: {
       ...context.loaders.UploadedFile,
-      byUrl: new DataLoader(async (urls: string[]) => {
+      byUrl: new DataLoader(async (urls: readonly string[]) => {
         const files = await UploadedFile.findAll({ where: { url: urls } });
         return sortResultsSimple(urls, files, file => file.getDataValue('url'));
       }),
-      byChecksum: new DataLoader(async (checksums: string[]) => {
+      byChecksum: new DataLoader(async (checksums: readonly string[]) => {
         const files = await UploadedFile.findAll({
           where: { data: { s3SHA256: { [Op.in]: checksums } } },
         });
@@ -219,6 +220,7 @@ export const generateLoaders = req => {
       byUserId: collectiveLoaders.byUserId(),
       mainProfileFromIncognito: collectiveLoaders.mainProfileFromIncognito(),
       isApproved: collectiveLoaders.isApproved(),
+      featureProbes: generateFeatureProbesLoader(),
       hostByCollectiveId: new DataLoader<number, Collective>(ids =>
         Collective.findAll({
           attributes: ['id'],
@@ -1204,6 +1206,7 @@ export const generateLoaders = req => {
       // Order - activities
       activities: orderLoaders.generateOrderActivitiesLoader(),
       totalContributed: orderLoaders.generateOrderTotalContributedLoader(),
+      lastChargedAt: orderLoaders.generateOrderLastChargedAtLoader(),
     },
     Member: {
       ...context.loaders.Member,
@@ -1377,19 +1380,21 @@ export const generateLoaders = req => {
       taxAmountForTransaction: transactionLoaders.generateTaxAmountForTransactionLoader(),
       relatedTransactions: transactionLoaders.generateRelatedTransactionsLoader(),
       relatedContributionTransaction: transactionLoaders.generateRelatedContributionTransactionLoader(),
-      balanceById: new DataLoader<number, { id: number; balance: number }>(async (transactionIds: number[]) => {
-        const transactionBalances = await sequelize.query<{ id: number; balance: number }>(
-          `SELECT      id, balance
+      balanceById: new DataLoader<number, { id: number; balance: number }>(
+        async (transactionIds: readonly number[]) => {
+          const transactionBalances = await sequelize.query<{ id: number; balance: number }>(
+            `SELECT      id, balance
           FROM        "TransactionBalances"
           WHERE       id in (:transactionIds)`,
-          {
-            type: QueryTypes.SELECT,
-            replacements: { transactionIds },
-          },
-        );
+            {
+              type: QueryTypes.SELECT,
+              replacements: { transactionIds },
+            },
+          );
 
-        return sortResultsSimple(transactionIds, transactionBalances);
-      }),
+          return sortResultsSimple(transactionIds, transactionBalances);
+        },
+      ),
     },
     TransactionsImport: {
       ...context.loaders.TransactionsImport,
@@ -1429,7 +1434,7 @@ export const generateLoaders = req => {
     },
     ExpenseItem: {
       ...context.loaders.ExpenseItem,
-      byUrl: new DataLoader(async (urls: string[]) => {
+      byUrl: new DataLoader(async (urls: readonly string[]) => {
         const items = await ExpenseItem.findAll({ where: { url: urls } });
         return sortResultsSimple(urls, items, file => file.getDataValue('url'));
       }),
@@ -1438,7 +1443,7 @@ export const generateLoaders = req => {
     },
     ExpenseAttachedFile: {
       ...context.loaders.ExpenseAttachedFile,
-      byUrl: new DataLoader(async (urls: string[]) => {
+      byUrl: new DataLoader(async (urls: readonly string[]) => {
         const files = await ExpenseAttachedFile.findAll({ where: { url: urls } });
         return sortResultsSimple(urls, files, file => file.getDataValue('url'));
       }),

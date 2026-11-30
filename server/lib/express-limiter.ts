@@ -47,12 +47,9 @@ export default function expressLimiter(redisClient: RedisClientType) {
 
       const lookups = lookup
         .map(item => {
-          return `${item}:${item.split('.').reduce(
-            (prev, cur) => {
-              return prev[cur];
-            },
-            req as unknown as Record<string, unknown>,
-          )}`;
+          return `${item}:${item.split('.').reduce<unknown>((prev, cur) => {
+            return (prev as Record<string, unknown>)[cur];
+          }, req)}`;
         })
         .join(':');
       const path = req.path;
@@ -106,11 +103,11 @@ export default function expressLimiter(redisClient: RedisClientType) {
 
     if (typeof opts.lookup === 'function') {
       const callableLookup = opts.lookup;
-      middleware = function (middleware, req, res, next) {
+      middleware = async function (middleware, req, res, next) {
         return callableLookup(req, res, opts, () => {
           return middleware(req, res, next);
         });
-      }.bind(this, middleware);
+      }.bind(null, middleware);
     }
 
     return middleware;

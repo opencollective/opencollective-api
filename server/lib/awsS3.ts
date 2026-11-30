@@ -75,7 +75,7 @@ export const uploadToS3 = async (
     } catch (err) {
       if (err) {
         logger.error('Error uploading file to S3: ', err);
-        reportErrorToSentry(err);
+        reportErrorToSentry(err as Error);
         throw err;
       }
     }
@@ -358,7 +358,10 @@ const getBucketCorsRules = async (bucket: string): Promise<CORSRule[]> => {
     const { CORSRules } = await s3.send(new GetBucketCorsCommand({ Bucket: bucket }));
     return CORSRules || [];
   } catch (e) {
-    if (e?.name === 'NoSuchCORSConfiguration' || e?.Code === 'NoSuchCORSConfiguration') {
+    if (
+      (e as Error)?.name === 'NoSuchCORSConfiguration' ||
+      (e as { Code?: string })?.Code === 'NoSuchCORSConfiguration'
+    ) {
       return [];
     }
     throw e;

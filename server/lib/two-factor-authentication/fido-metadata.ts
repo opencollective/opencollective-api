@@ -89,7 +89,7 @@ export async function updateCachedFidoMetadata() {
       cachedMetadata = newMetadata;
     });
   } catch (e) {
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 }
 

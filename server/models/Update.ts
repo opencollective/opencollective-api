@@ -90,7 +90,7 @@ class Update extends ModelWithPublicId<
    */
 
   // Edit an update
-  edit = async function (remoteUser, newUpdateData) {
+  edit = async function (this: Update, remoteUser, newUpdateData) {
     if (newUpdateData.TierId) {
       const tier = await Tier.findByPk(newUpdateData.TierId);
       if (!tier) {
@@ -127,7 +127,7 @@ class Update extends ModelWithPublicId<
   };
 
   // Publish update
-  publish = async function (remoteUser, notificationAudience) {
+  publish = async function (this: Update, remoteUser, notificationAudience) {
     this.publishedAt = new Date();
     this.notificationAudience = notificationAudience;
     this.collective = this.collective || (await Collective.findByPk(this.CollectiveId));
@@ -151,11 +151,11 @@ class Update extends ModelWithPublicId<
   };
 
   // Unpublish update
-  unpublish = async function (remoteUser) {
+  unpublish = async function (this: Update, remoteUser) {
     return this.update({ LastEditedByUserId: remoteUser.id, publishedAt: null });
   };
 
-  delete = async function (remoteUser) {
+  delete = async function (this: Update, remoteUser) {
     return sequelize.transaction(async transaction => {
       await Comment.destroy({ where: { UpdateId: this.id }, transaction });
       await Update.update(
@@ -168,27 +168,27 @@ class Update extends ModelWithPublicId<
   };
 
   // Returns the User model of the User that created this Update
-  getUser = function () {
+  getUser = function (this: Update) {
     return User.findByPk(this.CreatedByUserId);
   };
 
-  includeHostedAccountsInNotification = async function (notificationAudience) {
+  includeHostedAccountsInNotification = async function (this: Update, notificationAudience?) {
     this.collective = this.collective || (await this.getCollective());
     const audience = notificationAudience || this.notificationAudience || 'ALL';
     const audiencesForHostedAccounts = ['ALL', 'COLLECTIVE_ADMINS'];
     return Boolean(this.collective.hasMoneyManagement && audiencesForHostedAccounts.includes(audience));
   };
 
-  getTargetMembersRoles = function (notificationAudience) {
+  getTargetMembersRoles = function (this: Update, notificationAudience) {
     const audience = notificationAudience || this.notificationAudience || 'ALL';
     return audience === 'COLLECTIVE_ADMINS' ? ['__NONE__'] : UPDATE_TARGET_ROLES;
   };
 
-  isPlatformUpdate = function () {
+  isPlatformUpdate = function (this: Update) {
     return PlatformConstants.AllPlatformCollectiveIds.includes(this.CollectiveId);
   };
 
-  shouldNotify = function (notificationAudience = this.notificationAudience) {
+  shouldNotify = function (this: Update, notificationAudience = this.notificationAudience) {
     const audience = notificationAudience || this.notificationAudience || 'ALL';
     return !(audience === 'NO_ONE' || this.isChangelog || this.isPlatformUpdate());
   };
@@ -196,7 +196,7 @@ class Update extends ModelWithPublicId<
   /**
    * Get the member users to notify for this update.
    */
-  getUsersIdsToNotify = async function (): Promise<Array<number>> {
+  getUsersIdsToNotify = async function (this: Update): Promise<Array<number>> {
     const audience = this.notificationAudience || 'ALL';
 
     const shouldNotify = this.shouldNotify(audience);
@@ -222,7 +222,7 @@ class Update extends ModelWithPublicId<
    *
    * @argument notificationAudience - to override the update audience
    */
-  countUsersToNotify = async function (notificationAudience) {
+  countUsersToNotify = async function (this: Update, notificationAudience) {
     this.collective = this.collective || (await this.getCollective());
     const audience = notificationAudience || this.notificationAudience || 'ALL';
 
@@ -247,7 +247,7 @@ class Update extends ModelWithPublicId<
   /**
    * Gets a summary of who will be notified about this update
    */
-  getAudienceMembersStats = async function (audience) {
+  getAudienceMembersStats = async function (this: Update, audience) {
     const shouldNotify = this.shouldNotify(audience);
     if (!shouldNotify) {
       return {};
@@ -320,7 +320,7 @@ class Update extends ModelWithPublicId<
    * If there is a username suggested, we'll check that it's valid or increase it's count
    * Otherwise, we'll suggest something.
    */
-  generateSlug = function () {
+  generateSlug = function (this: Update) {
     if (!this.title) {
       return;
     }

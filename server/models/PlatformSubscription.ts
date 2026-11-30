@@ -734,7 +734,7 @@ class PlatformSubscription extends Model<
         },
       );
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
 
     return subscription;

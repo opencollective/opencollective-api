@@ -122,7 +122,7 @@ export const retrieveChargeWithRefund = async (chargeId, stripeAccount) => {
 };
 
 export const getSpendingLimitIntervalDates = (spendingLimitInterval: VirtualCardLimitIntervals) => {
-  const now = moment().utc(true);
+  const now = moment.utc();
 
   // Stripe spending limit intervals start on UTC midnight for daily, Sunday at midnight UTC for weekly and 1st of the month or year
   // https://stripe.com/docs/api/issuing/cards/object#issuing_card_object-spending_controls-spending_limits-interval
@@ -132,11 +132,14 @@ export const getSpendingLimitIntervalDates = (spendingLimitInterval: VirtualCard
         renewedOn: now.startOf('day').toISOString(),
         renewsOn: now.add(1, 'day').startOf('day').toISOString(),
       };
-    case VirtualCardLimitIntervals.WEEKLY:
+    case VirtualCardLimitIntervals.WEEKLY: {
+      // `.day(0)` is Sunday whatever the locale (`startOf('isoWeek')` would be Monday)
+      const startOfWeek = now.startOf('day').day(0);
       return {
-        renewedOn: now.startOf('isoWeek').toISOString(),
-        renewsOn: now.add(1, 'week').startOf('isoWeek').toISOString(),
+        renewedOn: startOfWeek.toISOString(),
+        renewsOn: startOfWeek.clone().add(1, 'week').toISOString(),
       };
+    }
     case VirtualCardLimitIntervals.MONTHLY:
       return {
         renewedOn: now.startOf('month').toISOString(),

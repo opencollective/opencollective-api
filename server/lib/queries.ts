@@ -817,7 +817,7 @@ const getTaxFormsOverTheLimit = (results: TaxFormResult[], idKey: 'expenseId' | 
 /**
  * @returns Set<number> - expenses IDs where a tax form is required
  */
-const getTaxFormsRequiredForExpenses = async (expenseIds: number[]): Promise<Set<number>> => {
+const getTaxFormsRequiredForExpenses = async (expenseIds: readonly number[]): Promise<Set<number>> => {
   const results = await sequelize.query<TaxFormResult>(
     `
     SELECT

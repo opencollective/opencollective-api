@@ -31,7 +31,7 @@ export const GraphQLStripeConnectedAccount = new GraphQLObjectType({
             value: issuingBalance.amount,
           };
         } catch (e) {
-          reportErrorToSentry(e);
+          reportErrorToSentry(e as Error);
           return null;
         }
       },

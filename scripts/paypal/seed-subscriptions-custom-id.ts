@@ -135,7 +135,9 @@ const main = async (): Promise<void> => {
       logger.info(`Set custom_id on subscription ${paypalSubscriptionId} (Order #${order.id})`);
     } catch (e) {
       failed++;
-      logger.warn(`Failed to set custom_id on subscription ${paypalSubscriptionId} (Order #${order.id}): ${e.message}`);
+      logger.warn(
+        `Failed to set custom_id on subscription ${paypalSubscriptionId} (Order #${order.id}): ${(e as Error).message}`,
+      );
     }
 
     await sleep(100); // Avoid rate limiting
