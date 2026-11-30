@@ -468,9 +468,9 @@ async function payExpense(
       await transferwise.cancelTransfer(connectedAccount, transfer.id);
     } catch (cancelError) {
       logger.error(`Wise: Error cancelling transfer ${transfer.id} for expense ${expense.id}`, cancelError);
-      reportErrorToSentry(cancelError, {
+      reportErrorToSentry(cancelError as Error, {
         feature: FEATURE.TRANSFERWISE,
-        extra: { expenseId: expense.id, transferId: transfer.id, originalError: e?.message },
+        extra: { expenseId: expense.id, transferId: transfer.id, originalError: (e as Error)?.message },
       });
     }
 
