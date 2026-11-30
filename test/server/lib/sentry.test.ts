@@ -138,6 +138,17 @@ describe('server/lib/sentry', () => {
       });
     });
 
+    it('redacts variables used within sensitive inputs, whatever their declared type', () => {
+      const operation = parse(
+        'mutation ($details: JSON, $account: AccountReferenceInput!) { createPayoutMethod(payoutMethod: { type: BANK_ACCOUNT, data: $details }, account: $account) { id } }',
+      ).definitions[0] as OperationDefinitionNode;
+      const result = SentryLib.formatGraphQLVariablesForSentry(
+        { details: { bankAddress: '1 Main St' }, account: { slug: 'test' } },
+        operation,
+      );
+      expect(JSON.parse(result)).to.deep.equal({ details: '[REDACTED]', account: { slug: 'test' } });
+    });
+
     it('truncates large variables', () => {
       const result = SentryLib.formatGraphQLVariablesForSentry({ description: 'x'.repeat(20_000) });
       expect(result).to.have.length.below(10_100);

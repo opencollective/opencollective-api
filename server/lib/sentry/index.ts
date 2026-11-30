@@ -12,7 +12,7 @@ import * as Sentry from '@sentry/node';
 import axios, { AxiosError } from 'axios';
 import config from 'config';
 import debugLib from 'debug';
-import { OperationDefinitionNode, TypeNode, visit } from 'graphql';
+import { ArgumentNode, ObjectFieldNode, OperationDefinitionNode, TypeNode, visit } from 'graphql';
 import { get, isEmpty, isEqual, pick } from 'lodash';
 
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
@@ -67,8 +67,17 @@ const SENSITIVE_VARIABLE_KEYS = ['formData'];
 // Keys whose `data` is sensitive (e.g. a payout method's `data` holds bank account details)
 const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument'];
 
-// Arguments typed as plain `JSON` that hold sensitive data: variables passed to them are redacted entirely
-const SENSITIVE_ARGUMENT_NAMES = ['formData'];
+// Arguments and input fields holding sensitive data. Any variable used within them in the operation (e.g.
+// `formData: $form` or `payoutMethod: { data: $details }`) is redacted entirely, whatever its name or declared type.
+const SENSITIVE_ARGUMENT_NAMES = [
+  'formData',
+  'payoutMethod',
+  'paymentMethod',
+  'bankAccount',
+  'creditCardInfo',
+  'paypalInfo',
+  'privateData',
+];
 
 // Top-level variable names are chosen by the client (e.g. `$input: PayoutMethodInput!`), so the key-based rules
 // above can't catch them: variables declared with one of these input types are redacted entirely.
@@ -92,13 +101,13 @@ const getSensitiveVariableNames = (operation?: OperationDefinitionNode): string[
     .filter(definition => SENSITIVE_INPUT_TYPES.includes(getNamedTypeName(definition.type)))
     .map(definition => definition.variable.name.value);
 
-  visit(operation, {
-    Argument(node) {
-      if (SENSITIVE_ARGUMENT_NAMES.includes(node.name.value) && node.value.kind === 'Variable') {
-        names.push(node.value.name.value);
-      }
-    },
-  });
+  const collectVariables = (node: ArgumentNode | ObjectFieldNode) => {
+    if (SENSITIVE_ARGUMENT_NAMES.includes(node.name.value)) {
+      visit(node.value, { Variable: variable => void names.push(variable.name.value) });
+    }
+  };
+
+  visit(operation, { Argument: collectVariables, ObjectField: collectVariables });
 
   return names;
 };
