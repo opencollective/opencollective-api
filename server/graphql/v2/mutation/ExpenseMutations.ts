@@ -749,7 +749,7 @@ const expenseMutations = {
         req,
       );
 
-      const draftKey = process.env.OC_ENV === 'e2e' || process.env.OC_ENV === 'ci' ? 'draft-key' : uuid();
+      const draftKey = uuid();
       const currency = expenseData.currency || collective.currency;
       const items = await prepareExpenseItemInputs(req, currency, expenseData.items, {
         expenseType: expenseData.type,
