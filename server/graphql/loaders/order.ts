@@ -49,7 +49,7 @@ export const PRIVATE_ORDER_ACTIVITIES = [
  * Load all public activities for an order
  */
 export const generateOrderActivitiesLoader = (): DataLoader<number, Activity[]> => {
-  return new DataLoader(async (orderIDs: number[]) => {
+  return new DataLoader(async (orderIDs: readonly number[]) => {
     const activities = await models.Activity.findAll({
       where: { OrderId: orderIDs, type: [...PRIVATE_ORDER_ACTIVITIES, ...PUBLIC_ORDER_ACTIVITIES] },
       order: [
@@ -63,7 +63,7 @@ export const generateOrderActivitiesLoader = (): DataLoader<number, Activity[]> 
 };
 
 export const generateOrderTotalContributedLoader = (): DataLoader<number, number> =>
-  new DataLoader(async (orderIds: number[]) => {
+  new DataLoader(async (orderIds: readonly number[]) => {
     // The main assumption here is that Order.Currency is always the same as the CONTRIBUTION transactions
     const totalAmountsPerOrderId = (await models.Transaction.findAll({
       attributes: ['OrderId', [sequelize.fn('SUM', sequelize.col('amount')), 'totalAmount']],
@@ -85,7 +85,7 @@ export const generateOrderTotalContributedLoader = (): DataLoader<number, number
  * Returns the date of the latest payment for each order, based on its CREDIT CONTRIBUTION transactions.
  */
 export const generateOrderLastChargedAtLoader = (): DataLoader<number, Date | null> =>
-  new DataLoader(async (orderIds: number[]) => {
+  new DataLoader(async (orderIds: readonly number[]) => {
     const results = (await models.Transaction.findAll({
       attributes: ['OrderId', [sequelize.fn('MAX', sequelize.col('createdAt')), 'lastChargedAt']],
       where: {

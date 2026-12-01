@@ -38,6 +38,7 @@ import {
   checkScope,
   isRemoteUserRoot,
 } from '../../common/scope-check';
+import { CostTier } from '../../cost/extensions';
 import { Forbidden, Unauthorized } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAccountingCategoryCollection } from '../collection/AccountingCategoryCollection';
@@ -680,8 +681,8 @@ export const getOrganizationFields = () => ({
       return models.TransactionsImport.aggregate('source', 'DISTINCT', {
         plain: false,
         where,
-      }).then((results: { DISTINCT: string }[]) => {
-        return results.map(({ DISTINCT }) => DISTINCT);
+      }).then((results: unknown) => {
+        return (results as { DISTINCT: string }[]).map(({ DISTINCT }) => DISTINCT);
       });
     },
   },
@@ -806,6 +807,8 @@ export const getOrganizationFields = () => ({
     },
   },
   offPlatformTransactionsStats: {
+    // Host-wide, batched by a loader
+    extensions: { cost: { weight: CostTier.Aggregate } },
     type: new GraphQLNonNull(GraphQLTransactionsImportStats),
     description: 'Returns stats for off platform transactions',
     async resolve(host, args, req) {
@@ -881,6 +884,7 @@ export const getOrganizationFields = () => ({
       Boolean(get(account, 'data.allowAddFundsFromAllAccounts') || get(account, 'data.isFirstPartyHost')),
   },
   contributionStats: {
+    extensions: { cost: { weight: CostTier.Report } },
     type: new GraphQLNonNull(GraphQLContributionStats),
     args: {
       account: {
@@ -977,6 +981,7 @@ export const getOrganizationFields = () => ({
     },
   },
   expenseStats: {
+    extensions: { cost: { weight: CostTier.Report } },
     type: new GraphQLNonNull(GraphQLExpenseStats),
     args: {
       account: {
@@ -1117,6 +1122,7 @@ export const getOrganizationFields = () => ({
   },
   manualPaymentProviders: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLManualPaymentProvider))),
+    extensions: { cost: { listSize: 20 } },
     description: 'Manual payment providers configured for this host',
     args: {
       type: {
@@ -1205,6 +1211,8 @@ export const getOrganizationFields = () => ({
   },
   accountingCategories: {
     type: new GraphQLNonNull(GraphQLAccountingCategoryCollection),
+    // Not paginated yet
+    extensions: { cost: { listSize: 200 } },
     description: 'List of accounting categories for this host',
     args: {
       kind: {
@@ -1249,6 +1257,7 @@ export const getOrganizationFields = () => ({
   },
   suggestedBalanceAccountingCategories: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLAccountingCategory))),
+    extensions: { cost: { listSize: 20 } },
     description:
       'Suggested balance/clearing accounting categories for a context: the rail the money moved through, then the bank accounts assigned to the account. Only computed for host admins and accountants.',
     args: {
@@ -1298,6 +1307,7 @@ export const getOrganizationFields = () => ({
   },
   contributionAccountingCategoryRules: {
     type: new GraphQLList(new GraphQLNonNull(GraphQLContributionAccountingCategoryRule)),
+    extensions: { cost: { listSize: 50 } },
     resolve(host, _, req) {
       if (!req?.remoteUser?.isAdmin(host.id)) {
         return [];

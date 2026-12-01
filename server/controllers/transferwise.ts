@@ -203,9 +203,9 @@ export async function payBatch(
     const statusCode = getErrorStatusCode(e);
     // Refused requests are expected, like too many 2FA attempts or an admin without 2FA on a host that requires it
     if (statusCode >= 500) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
     }
-    const message = e.message || 'An error occurred while processing the Wise batch payment.';
+    const message = (e as Error).message || 'An error occurred while processing the Wise batch payment.';
     // Sent as plain text: the message can hold text that comes from the request or from Wise
     res.status(statusCode).setHeader('Content-Type', 'text/plain').send(message).end();
   }

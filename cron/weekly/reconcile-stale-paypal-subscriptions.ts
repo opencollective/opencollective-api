@@ -256,8 +256,8 @@ export const run = async (options: RunOptions = {}): Promise<void> => {
       summary[await reconcileStaleContribution(order, { dryRun, hostsCache })]++;
     } catch (e) {
       summary.error++;
-      logger.error(`Error while reconciling order #${order.id}: ${e.message}`);
-      reportErrorToSentry(e, {
+      logger.error(`Error while reconciling order #${order.id}: ${(e as Error).message}`);
+      reportErrorToSentry(e as Error, {
         feature: FEATURE.PAYPAL_DONATIONS,
         extra: { orderId: order.id, paypalSubscriptionId: order.Subscription?.paypalSubscriptionId },
       });

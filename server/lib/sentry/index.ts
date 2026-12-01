@@ -12,6 +12,7 @@ import * as Sentry from '@sentry/node';
 import axios, { AxiosError } from 'axios';
 import config from 'config';
 import debugLib from 'debug';
+import { ArgumentNode, DocumentNode, ObjectFieldNode, OperationDefinitionNode, TypeNode, visit } from 'graphql';
 import { get, isEmpty, isEqual, pick } from 'lodash';
 
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
@@ -53,6 +54,111 @@ export const dbUserToSentryUser = (user: User): Sentry.User => {
       ip_address: get(user, 'data.lastSignInRequest.ip')?.toString(), // eslint-disable-line camelcase
     };
   }
+};
+
+// Matched against every key of the GraphQL variables, at any depth. `redactSensitiveFields` (used for
+// `event.request`) only knows exact top-level paths, which misses nested inputs.
+const SENSITIVE_VARIABLE_KEY_REGEX =
+  /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?(key|data)|account_?number|routing_?number|date_?of_?birth|^(cvc|cvv|ssn|tin|giin|otp|code|iban|swift|bic)$/i;
+
+// Keys whose whole value is sensitive (e.g. tax forms, manual payment providers' bank details)
+const SENSITIVE_VARIABLE_KEYS = ['formData', 'accountDetails'];
+
+// Keys whose `data` is sensitive (e.g. a payout method's `data` holds bank account details)
+const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument'];
+
+// Arguments and input fields holding sensitive data. Any variable used within them in the operation (e.g.
+// `formData: $form` or `payoutMethod: { data: $details }`) is redacted entirely, whatever its name or declared type.
+const SENSITIVE_ARGUMENT_NAMES = [
+  'formData',
+  'accountDetails',
+  'payoutMethod',
+  'paymentMethod',
+  'bankAccount',
+  'creditCardInfo',
+  'paypalInfo',
+  'privateData',
+];
+
+// Top-level variable names are chosen by the client (e.g. `$input: PayoutMethodInput!`), so the key-based rules
+// above can't catch them: variables declared with one of these input types are redacted entirely.
+const SENSITIVE_INPUT_TYPES = [
+  'PayoutMethodInput',
+  'PaymentMethodInput',
+  'CreditCardCreateInput',
+  'PaypalPaymentInput',
+  'VirtualCardInput',
+];
+
+const getNamedTypeName = (type: TypeNode): string =>
+  type.kind === 'NamedType' ? type.name.value : getNamedTypeName(type.type);
+
+const getSensitiveVariableNames = (operation?: OperationDefinitionNode, document?: DocumentNode): string[] => {
+  if (operation?.kind !== 'OperationDefinition') {
+    return [];
+  }
+
+  const names = (operation.variableDefinitions || [])
+    .filter(definition => SENSITIVE_INPUT_TYPES.includes(getNamedTypeName(definition.type)))
+    .map(definition => definition.variable.name.value);
+
+  const collectVariables = (node: ArgumentNode | ObjectFieldNode) => {
+    if (SENSITIVE_ARGUMENT_NAMES.includes(node.name.value)) {
+      visit(node.value, { Variable: variable => void names.push(variable.name.value) });
+    }
+  };
+
+  // Fragments are siblings of the operation in the document, so walk the whole document when we have it
+  const root = document?.kind === 'Document' ? document : operation;
+  visit(root, { Argument: collectVariables, ObjectField: collectVariables });
+
+  return names;
+};
+
+const MAX_VARIABLES_LENGTH = 10_000;
+
+export const redactGraphQLVariables = (value: unknown, parentKey?: string, depth = 0): unknown => {
+  if (depth > 20) {
+    return '[MAX DEPTH]';
+  } else if (Array.isArray(value)) {
+    return value.map(item => redactGraphQLVariables(item, parentKey, depth + 1));
+  } else if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, subValue]) => {
+        if (SENSITIVE_VARIABLE_KEY_REGEX.test(key) || SENSITIVE_VARIABLE_KEYS.includes(key)) {
+          return [key, '[REDACTED]'];
+        } else if (key === 'data' && SENSITIVE_VARIABLE_PARENT_KEYS.includes(parentKey)) {
+          return [key, '[REDACTED]'];
+        } else {
+          return [key, redactGraphQLVariables(subValue, key, depth + 1)];
+        }
+      }),
+    );
+  } else {
+    return value;
+  }
+};
+
+/** Returns the redacted GraphQL variables as a string, truncated to keep Sentry events small */
+export const formatGraphQLVariablesForSentry = (
+  variables: Record<string, unknown> | undefined,
+  operation?: OperationDefinitionNode,
+  document?: DocumentNode,
+): string | undefined => {
+  if (isEmpty(variables)) {
+    return undefined;
+  }
+
+  const sensitiveVariableNames = getSensitiveVariableNames(operation, document);
+  const redacted = Object.fromEntries(
+    Object.entries(redactGraphQLVariables(variables) as Record<string, unknown>).map(([key, value]) => [
+      key,
+      sensitiveVariableNames.includes(key) ? '[REDACTED]' : value,
+    ]),
+  );
+
+  const result = safeJsonStringify(redacted);
+  return result?.length > MAX_VARIABLES_LENGTH ? `${result.slice(0, MAX_VARIABLES_LENGTH)}… [TRUNCATED]` : result;
 };
 
 const stringifyExtra = (value: unknown) => {
@@ -233,11 +339,20 @@ export const reportErrorToSentry = (err: Error, params: CaptureErrorParams = {})
  * Publish a message directly to Sentry
  */
 export const reportMessageToSentry = (message: string, params: CaptureErrorParams = undefined) => {
-  withScopeFromCaptureErrorParams(params, () => {
+  // With `attachStacktrace`, Sentry groups messages by the stack of a synthetic exception. If we let
+  // Sentry create it, it happens deep inside `withScope` (~8 frames of Sentry/async-local-storage
+  // plumbing), so V8's default `Error.stackTraceLimit` (10) cuts off every caller: all messages end
+  // up with the exact same stack and are merged into a single catch-all issue titled `<anonymous>`
+  // (see OC-API-7CK). Creating it here keeps the caller frames, so each call site gets its own issue.
+  const syntheticException = new Error(message);
+  withScopeFromCaptureErrorParams(params, scope => {
     if (checkIfSentryConfigured()) {
-      Sentry.captureMessage(message, params?.severity || 'error');
+      scope.captureMessage(message, params?.severity || 'error', { syntheticException });
     } else {
-      const errorDetailsStr = safeJsonStringify(params);
+      // Like `reportErrorToSentry`, never log the raw request (headers, cookies, tokens)
+      const errorDetailsStr = safeJsonStringify(
+        params?.req ? { ...params, req: redactSensitiveDataFromRequest(simplifyReq(params.req)) } : params,
+      );
       const logMsg = `[Sentry fallback] ${message} (${errorDetailsStr})`;
       if (params?.severity === 'warning') {
         logger.warn(logMsg);
@@ -312,10 +427,12 @@ export const SentryGraphQLPlugin: ApolloServerPlugin = {
           debug('Reporting GraphQL error:', err.message);
           // Try to generate a User object for Sentry if logged in
           const req = ctx.contextValue as Express.Request;
+          const variables = formatGraphQLVariablesForSentry(ctx.request?.variables, ctx.operation, ctx.document);
           reportErrorToSentry(err, {
             handler: HandlerType.GQL,
             severity: 'error',
             tags: { kind: ctx.operation.operation },
+            extra: variables ? { variables } : undefined,
             req,
             breadcrumbs: err.path && [
               {

@@ -210,7 +210,7 @@ export const main = async () => {
         }
       }
     } catch (error) {
-      console.error(`[ERROR] Failed to process order ${order.id}:`, error.message);
+      console.error(`[ERROR] Failed to process order ${order.id}:`, (error as Error).message);
       errorCount++;
       logger.error(`Failed to resend order.processed email for order ${order.id}`, error);
     }

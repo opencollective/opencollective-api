@@ -71,10 +71,10 @@ export const executePayouts = async (
   try {
     return await executeRequest<PayoutRequestResult>(connectedAccount, request);
   } catch (e) {
-    if (e.statusCode) {
+    if ((e as { statusCode?: number }).statusCode) {
       // Try to parse and return PayoutError
       try {
-        const parsedError = JSON.parse(e.message);
+        const parsedError = JSON.parse((e as Error).message);
         if (parsedError !== null && typeof parsedError === 'object') {
           return parsedError;
         }

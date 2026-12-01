@@ -18,6 +18,7 @@ import { keyBy, mapValues } from 'lodash';
 import OAuthScopes from '../../constants/oauth-scopes';
 import { checkScope } from '../../graphql/common/scope-check';
 import { FieldsToGraphQLFieldConfigArgumentMap } from '../../graphql/common/typescript-helpers';
+import { CostTier, PARENT_LIMIT } from '../../graphql/cost/extensions';
 import { GraphQLAccountCollection } from '../../graphql/v2/collection/AccountCollection';
 import { CommentCollection } from '../../graphql/v2/collection/CommentCollection';
 import { GraphQLExpenseCollection } from '../../graphql/v2/collection/ExpenseCollection';
@@ -32,6 +33,7 @@ import { getCollectionArgs } from '../../graphql/v2/interface/Collection';
 import type { SearchQueryAccountsResolverArgs } from '../../graphql/v2/object/SearchResponse';
 import { GraphQLSearchResultScore } from '../../graphql/v2/object/SearchResultScore';
 
+import { PostgresSearchLimits } from './providers/postgres/input';
 import { SearchEntity, SearchEntityParams, SearchHit, SearchRequest } from './types';
 
 /**
@@ -48,7 +50,7 @@ type GraphQLSearchIndexStrategy = {
   // A function to encode the ID for use in the GraphQL API
   getGraphQLId: (hit: SearchHit) => string;
   // A function to get entity-specific parameters from the GraphQL arguments. By default, there are none.
-  prepareArguments?: (args: Record<string, unknown>) => Record<string, unknown>;
+  prepareArguments?(args: Record<string, unknown>): Record<string, unknown>;
   // Scopes to enforce to access private fields/entries
   oauthScopeForPrivateFields?: OAuthScopes;
   // Scopes required by some rows only (e.g. Comments on Expenses), passed to the provider when the request lacks them
@@ -131,6 +133,8 @@ const buildSearchResultsType = (entity: SearchEntity, name: string, collectionTy
   const strategy = GraphQLSearchResultsStrategy[entity];
   return {
     description: `Search results for ${name}`,
+    // A full-text search across the platform, or a whole host
+    extensions: { cost: { weight: CostTier.Report, maxLimit: PostgresSearchLimits.MAX_RESULTS_PER_PAGE } },
     args: {
       ...getCollectionArgs({ offset: 0, limit: 0 }),
       ...strategy.args,
@@ -138,7 +142,8 @@ const buildSearchResultsType = (entity: SearchEntity, name: string, collectionTy
     type: new GraphQLObjectType({
       name: `SearchResults${name}`,
       fields: {
-        collection: { type: new GraphQLNonNull(collectionType) },
+        // Holds the page of results of the parent
+        collection: { type: new GraphQLNonNull(collectionType), extensions: { cost: { listSize: PARENT_LIMIT } } },
         totalCountIsCapped: {
           type: new GraphQLNonNull(GraphQLBoolean),
           description:
@@ -150,6 +155,8 @@ const buildSearchResultsType = (entity: SearchEntity, name: string, collectionTy
         },
         scores: {
           type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLSearchResultScore))),
+          // One per result of the page
+          extensions: { cost: { listSize: PARENT_LIMIT } },
           description: 'Score of each result of the page, in the same order as the collection nodes',
         },
         highlights: {

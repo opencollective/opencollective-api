@@ -62,7 +62,7 @@ describe('webhook', () => {
         try {
           await webhook.webhook({ body, headers: {} } as any); // eslint-disable-line @typescript-eslint/no-explicit-any
         } catch (e) {
-          error = e;
+          error = e as Error;
         }
         expect(error).to.exist;
         expect(error.message).to.equal('Source of event not recognized');
@@ -133,10 +133,10 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeClosed()', () => {
-    let order, user, paymentMethod;
+    let order, user, paymentMethod, collective;
 
     beforeEach(async () => {
-      const collective = await fakeCollective({ hasMoneyManagement: true });
+      collective = await fakeCollective({ hasMoneyManagement: true });
       paymentMethod = await fakePaymentMethod({
         service: PAYMENT_METHOD_SERVICE.STRIPE,
         type: PAYMENT_METHOD_TYPE.CREDITCARD,
@@ -210,6 +210,31 @@ describe('webhook', () => {
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.PAID);
         });
+
+        for (const previousStatus of [
+          OrderStatuses.REFUNDED,
+          OrderStatuses.CANCELLED,
+          OrderStatuses.REJECTED,
+          OrderStatuses.EXPIRED,
+        ]) {
+          it(`restores an Order that was already ${previousStatus} instead of reviving it as PAID`, async () => {
+            await order.update({ SubscriptionId: null, status: previousStatus });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            // A redelivered event must not overwrite the saved status with DISPUTED
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+
+            // The open dispute stays visible through the DISPUTED status
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.DISPUTED);
+            expect(order.data.statusBeforeDispute).to.eql(previousStatus);
+            expect(await user.hasDisputedOrders()).to.be.true;
+
+            await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_won);
+            await order.reload();
+            expect(order.status).to.eql(previousStatus);
+            expect(order.data.statusBeforeDispute).to.be.undefined;
+          });
+        }
       });
 
       describe('when the User has other disputed Orders', () => {
@@ -271,7 +296,96 @@ describe('webhook', () => {
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.REFUNDED);
         });
+
+        it('restores an Order that was already REJECTED instead of marking it REFUNDED', async () => {
+          await order.update({ SubscriptionId: null, status: OrderStatuses.REJECTED });
+          await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+          await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.REJECTED);
+        });
+
+        for (const previousStatus of [OrderStatuses.CANCELLED, OrderStatuses.EXPIRED]) {
+          it(`marks an Order that was ${previousStatus} as REFUNDED, since the lost dispute refunds it`, async () => {
+            await order.update({ SubscriptionId: null, status: previousStatus });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
+
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.REFUNDED);
+            expect(order.data.statusBeforeDispute).to.be.undefined;
+            const transactions = await order.getTransactions();
+            expect(transactions.filter(tx => tx.isRefund).length).to.eql(2);
+          });
+        }
       });
+    });
+
+    describe('the dispute was an inquiry closed without escalating (warning_closed)', () => {
+      const inquiryClosed = () => {
+        const event = cloneDeep(stripeMocks.webhook_dispute_created) as Stripe.Event;
+        event.type = 'charge.dispute.closed';
+        (event.data.object as Stripe.Dispute).status = 'warning_closed';
+        return event;
+      };
+
+      it('un-disputes the Order and its Transactions, and lifts the Order limit', async () => {
+        await order.update({ SubscriptionId: null });
+        await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+        await webhook.chargeDisputeClosed(inquiryClosed());
+
+        await order.reload();
+        expect(order.status).to.eql(OrderStatuses.PAID);
+        const transactions = await order.getTransactions();
+        expect(transactions.map(tx => tx.isDisputed)).to.not.include(true);
+        await user.reload();
+        expect(await user.hasDisputedOrders()).to.be.false;
+        expect(user.data.features[FEATURE.ORDER]).to.eq(true);
+      });
+    });
+
+    describe('when another charge of the same recurring Order is still disputed', () => {
+      const forCharge = (event: Stripe.Event, chargeId: string, disputeId: string) => {
+        const result = cloneDeep(event);
+        (result.data.object as Stripe.Dispute).charge = chargeId;
+        (result.data.object as Stripe.Dispute).id = disputeId;
+        return result;
+      };
+
+      for (const [status, closedEvent] of [
+        ['won', stripeMocks.webhook_dispute_won],
+        ['lost', stripeMocks.webhook_dispute_lost],
+      ] as const) {
+        it(`keeps the Order limit when the first dispute is ${status}`, async () => {
+          await fakeTransaction(
+            {
+              CreatedByUserId: user.id,
+              OrderId: order.id,
+              HostCollectiveId: collective.id,
+              amount: 10,
+              kind: TransactionKind.CONTRIBUTION,
+              data: { charge: { id: 'ch_second_month' } as Stripe.Charge },
+            },
+            { createDoubleEntry: true },
+          );
+          const firstCharge = (stripeMocks.webhook_dispute_created.data.object as Stripe.Dispute).charge as string;
+          await webhook.chargeDisputeCreated(forCharge(stripeMocks.webhook_dispute_created, firstCharge, 'dp_first'));
+          await webhook.chargeDisputeCreated(
+            forCharge(stripeMocks.webhook_dispute_created, 'ch_second_month', 'dp_second'),
+          );
+          await webhook.chargeDisputeClosed(forCharge(closedEvent, firstCharge, 'dp_first'));
+
+          const stillDisputed = await order.getTransactions({ where: { isDisputed: true } });
+          expect(stillDisputed).to.have.length(2);
+          await user.reload();
+          expect(user.data.features[FEATURE.ORDER]).to.eq(false);
+
+          await webhook.chargeDisputeClosed(forCharge(closedEvent, 'ch_second_month', 'dp_second'));
+          await user.reload();
+          expect(user.data.features[FEATURE.ORDER]).to.eq(true);
+        });
+      }
     });
 
     it('creates a dispute fee DEBIT transaction for the host collective whenever a fee is charged', async () => {
@@ -283,6 +397,54 @@ describe('webhook', () => {
         tx => tx.kind === 'PAYMENT_PROCESSOR_DISPUTE_FEE' && tx.type === 'DEBIT',
       );
       expect(disputeFeeTransaction.amount).to.eql(-1500);
+    });
+
+    it('converts the dispute fee from Stripe units for zero-decimal currencies', async () => {
+      const chargeId = randStr('ch_');
+      const host = await fakeActiveHost({ currency: 'JPY' });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'JPY' });
+      const jpyOrder = await fakeOrder({
+        CreatedByUserId: user.id,
+        CollectiveId: collective.id,
+        totalAmount: 1000000,
+        currency: 'JPY',
+        PaymentMethodId: paymentMethod.id,
+      });
+      await fakeTransaction(
+        {
+          CreatedByUserId: user.id,
+          OrderId: jpyOrder.id,
+          CollectiveId: collective.id,
+          HostCollectiveId: host.id,
+          amount: 1000000,
+          currency: 'JPY',
+          hostCurrency: 'JPY',
+          kind: TransactionKind.CONTRIBUTION,
+          data: { charge: { id: chargeId } as Stripe.Charge },
+        },
+        { createDoubleEntry: true },
+      );
+
+      const createdEvent = cloneDeep(stripeMocks.webhook_dispute_created);
+      (createdEvent.data.object as Stripe.Dispute).charge = chargeId;
+      const closedEvent = cloneDeep(stripeMocks.webhook_dispute_lost);
+      const dispute = closedEvent.data.object as Stripe.Dispute;
+      dispute.charge = chargeId;
+      dispute.currency = 'jpy';
+      dispute.amount = 10000;
+      dispute.balance_transactions[0].fee_details[0].currency = 'jpy';
+      dispute.balance_transactions[0].fee_details[0].amount = 1500; // ¥1500: Stripe sends zero-decimal amounts unscaled
+
+      await webhook.chargeDisputeCreated(createdEvent);
+      await webhook.chargeDisputeClosed(closedEvent);
+
+      const transactions = await jpyOrder.getTransactions();
+      const disputeFeeTransaction = transactions.find(
+        tx => tx.kind === 'PAYMENT_PROCESSOR_DISPUTE_FEE' && tx.type === 'DEBIT',
+      );
+      expect(disputeFeeTransaction.currency).to.eql('JPY');
+      expect(disputeFeeTransaction.amount).to.eql(-150000);
+      expect(disputeFeeTransaction.amountInHostCurrency).to.eql(-150000);
     });
 
     describe('when Stripe did not charge a dispute fee', () => {
@@ -520,6 +682,39 @@ describe('webhook', () => {
 
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.REFUNDED);
+        });
+      });
+
+      describe('when the Order never went IN_REVIEW (review.opened was not processed)', () => {
+        it('cancels a recurring contribution and deactivates its Subscription', async () => {
+          await order.update({ status: OrderStatuses.ACTIVE });
+          await (await order.getSubscription()).activate();
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.CANCELLED);
+          expect((await order.getSubscription()).isActive).to.eql(false);
+          const transactions = await order.getTransactions();
+          expect(transactions.filter(tx => tx.isRefund)).to.have.length(2);
+        });
+
+        it('marks a one-time contribution REFUNDED', async () => {
+          await order.update({ SubscriptionId: null, status: OrderStatuses.PAID });
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.REFUNDED);
+        });
+
+        it('does not change a contribution that was already cancelled', async () => {
+          await order.update({ status: OrderStatuses.CANCELLED });
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.CANCELLED);
         });
       });
 

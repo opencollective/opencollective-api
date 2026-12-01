@@ -70,7 +70,7 @@ const createPayoutMethodExpenseActivities = async (
       }
     }
   } catch (e) {
-    reportErrorToSentry(e, { extra: { payoutMethodId: oldSnapshot.id } });
+    reportErrorToSentry(e as Error, { extra: { payoutMethodId: oldSnapshot.id } });
   }
 };
 
@@ -255,7 +255,11 @@ const payoutMethodMutations = {
         try {
           await handleKycPayoutMethodEdited(oldPayoutMethodDataValues, updatedPayoutMethod);
         } catch (e) {
-          reportErrorToSentry(e, { req, user: req.remoteUser, extra: { payoutMethodId: updatedPayoutMethod.id } });
+          reportErrorToSentry(e as Error, {
+            req,
+            user: req.remoteUser,
+            extra: { payoutMethodId: updatedPayoutMethod.id },
+          });
         }
         // Surface the edit in related expense threads (best-effort, no email, after the response).
         // Skip when nothing actually changed (e.g. saving without edits).
@@ -291,7 +295,7 @@ const payoutMethodMutations = {
         try {
           await handleKycPayoutMethodReplaced(payoutMethod, newPayoutMethod);
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             req,
             user: req.remoteUser,
             extra: { oldPayoutMethodId: payoutMethod.id, newPayoutMethodId: newPayoutMethod.id },

@@ -211,7 +211,10 @@ export const createGoCardlessLink = async (
     try {
       requisition = await client.requisition.createRequisition(requisitionParams);
     } catch (error) {
-      if (error.response?.data?.account_selection?.summary === 'Account selection not supported') {
+      if (
+        (error as { response?: { data?: { account_selection?: { summary?: string } } } }).response?.data
+          ?.account_selection?.summary === 'Account selection not supported'
+      ) {
         requisition = await client.requisition.createRequisition({ ...requisitionParams, accountSelection: false });
       } else {
         throw error;
@@ -224,7 +227,7 @@ export const createGoCardlessLink = async (
 
     return requisition;
   } catch (error) {
-    reportErrorToSentry(error, {
+    reportErrorToSentry(error as Error, {
       user: remoteUser,
       extra: {
         CollectiveId: host.id,
@@ -434,7 +437,7 @@ export const disconnectGoCardlessAccount = async (connectedAccount: ConnectedAcc
     await client.requisition.deleteRequisition(connectedAccount.clientId);
   } catch (error) {
     // Ignore 404 errors, they are expected when the requisition is already deleted from somewhere else
-    if (error.response?.status === 404) {
+    if ((error as { response?: { status?: number } }).response?.status === 404) {
       return;
     } else {
       throw error;

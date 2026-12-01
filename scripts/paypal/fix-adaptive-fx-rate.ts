@@ -89,7 +89,7 @@ const main = async (): Promise<void> => {
       await models.Transaction.validate(debit, { validateOppositeTransaction: false });
       await models.Transaction.validate(credit, { validateOppositeTransaction: false });
     } catch (e) {
-      console.error(`Failed to validate transaction group ${group}: ${e.message}`);
+      console.error(`Failed to validate transaction group ${group}: ${(e as Error).message}`);
     }
 
     // Save

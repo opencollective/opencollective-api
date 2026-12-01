@@ -32,6 +32,7 @@ import {
   isRemoteUserRoot,
   requireSessionToken,
 } from '../../common/scope-check';
+import { CostTier } from '../../cost/extensions';
 import { BadRequest, ContentNotReady, Forbidden, Unauthorized } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLConversationCollection } from '../collection/ConversationCollection';
@@ -108,6 +109,7 @@ import {
 } from '../query/collection/ExpensesCollectionQuery';
 import { OrdersCollectionArgs, OrdersCollectionResolver } from '../query/collection/OrdersCollectionQuery';
 import {
+  TRANSACTIONS_COLLECTION_COST_EXTENSIONS,
   TransactionsCollectionArgs,
   TransactionsCollectionResolver,
 } from '../query/collection/TransactionsCollectionQuery';
@@ -253,6 +255,7 @@ const accountFieldsDefinition = () => ({
   },
   socialLinks: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLSocialLink))),
+    extensions: { cost: { listSize: 20 } },
     async resolve(collective: Collective, _, req) {
       return req.loaders.SocialLink.byCollectiveId.load(collective.id);
     },
@@ -434,12 +437,15 @@ const accountFieldsDefinition = () => ({
   memberInvitations: {
     description: 'Get pending member invitations for this account',
     type: new GraphQLList(GraphQLMemberInvitation),
+    extensions: { cost: { listSize: 50 } },
     args: {
       role: { type: new GraphQLList(GraphQLMemberRole) },
     },
   },
   legalDocuments: {
     type: new GraphQLList(GraphQLLegalDocument),
+    // One per type and year
+    extensions: { cost: { listSize: 20 } },
     description: 'The legal documents associated with this account',
     args: {
       type: {
@@ -520,6 +526,7 @@ const accountFieldsDefinition = () => ({
     args: {
       ...TransactionsCollectionArgs,
     },
+    extensions: TRANSACTIONS_COLLECTION_COST_EXTENSIONS,
   },
   orders: {
     type: new GraphQLNonNull(GraphQLOrderCollection),
@@ -565,6 +572,7 @@ const accountFieldsDefinition = () => ({
     },
   },
   expensesTags: {
+    extensions: { cost: { weight: CostTier.Aggregate } },
     type: new GraphQLList(GraphQLTagStats),
     description: 'Returns expense tags for collective sorted by popularity',
     args: {
@@ -593,6 +601,7 @@ const accountFieldsDefinition = () => ({
   },
   payoutMethods: {
     type: new GraphQLList(new GraphQLNonNull(GraphQLPayoutMethod)),
+    extensions: { cost: { listSize: 20 } },
     description: 'The list of payout methods that this account can use to get paid',
     args: {
       includeArchived: {
@@ -604,6 +613,7 @@ const accountFieldsDefinition = () => ({
   },
   paymentMethods: {
     type: new GraphQLList(GraphQLPaymentMethod),
+    extensions: { cost: { listSize: 100 } },
     description: 'The list of payment methods that this account can use to pay for Orders',
     args: {
       type: {
@@ -628,11 +638,13 @@ const accountFieldsDefinition = () => ({
   },
   paymentMethodsWithPendingConfirmation: {
     type: new GraphQLList(GraphQLPaymentMethod),
+    extensions: { cost: { listSize: 10 } },
     description:
       'The list of payment methods for this account that are pending a client confirmation (3D Secure / SCA)',
   },
   connectedAccounts: {
     type: new GraphQLList(GraphQLConnectedAccount),
+    extensions: { cost: { listSize: 20 } },
     description: 'The list of connected accounts (Stripe, PayPal, etc ...)',
     args: {
       service: {
@@ -938,6 +950,7 @@ const accountFieldsDefinition = () => ({
           'Order of the results. When not provided, children are grouped by type (Collectives/Organizations, then Projects, then Events, then internal Platform accounts) and sorted by createdAt DESC within each group.',
       },
     },
+    extensions: { cost: { maxLimit: 100 } },
     async resolve(account: Collective, args) {
       if (args.limit > 100) {
         throw new BadRequest('Cannot fetch more than 100 accounts at the same time, please adjust the limit');
@@ -1022,6 +1035,8 @@ const accountFieldsDefinition = () => ({
   },
   activitySubscriptions: {
     type: new GraphQLList(GraphQLActivitySubscription),
+    // One per activity type and channel
+    extensions: { cost: { listSize: 50 } },
     description: 'List of activities that the logged-in user is subscribed for this collective',
     args: {
       channel: {
@@ -1135,6 +1150,7 @@ const accountFieldsDefinition = () => ({
     },
   },
   transactionReports: {
+    extensions: { cost: { weight: CostTier.Report } },
     type: GraphQLTransactionReports,
     description: 'EXPERIMENTAL (this may change or be removed)',
     args: {
@@ -1287,6 +1303,8 @@ const accountFieldsDefinition = () => ({
     },
   },
   communityStats: {
+    // Batched by a loader
+    extensions: { cost: { weight: CostTier.Query } },
     type: GraphQLCommunityStats,
     description: 'Various stats about how this account is connected to the rest of the community',
     args: {
@@ -1378,6 +1396,7 @@ const accountTransactions = {
   args: {
     ...omit(TransactionsCollectionArgs, ['account']),
   },
+  extensions: TRANSACTIONS_COLLECTION_COST_EXTENSIONS,
   async resolve(collective: Collective, args, req) {
     return TransactionsCollectionResolver({ ...args, account: { legacyId: collective.id } }, req);
   },
@@ -1578,6 +1597,7 @@ export const AccountFields = {
     },
   },
   expensesTags: {
+    extensions: { cost: { weight: CostTier.Aggregate } },
     type: new GraphQLList(GraphQLTagStats),
     description: 'Returns expense tags for collective sorted by popularity',
     args: {
@@ -1589,6 +1609,7 @@ export const AccountFields = {
   },
   payoutMethods: {
     type: new GraphQLList(new GraphQLNonNull(GraphQLPayoutMethod)),
+    extensions: { cost: { listSize: 20 } },
     description:
       'The list of payout methods that this collective can use to get paid. In most cases, admin only and scope: "expenses".',
     args: {
@@ -1622,6 +1643,7 @@ export const AccountFields = {
   },
   paymentMethods: {
     type: new GraphQLList(GraphQLPaymentMethod),
+    extensions: { cost: { listSize: 100 } },
     args: {
       type: {
         type: new GraphQLList(GraphQLPaymentMethodType),
@@ -1671,6 +1693,7 @@ export const AccountFields = {
   },
   paymentMethodsWithPendingConfirmation: {
     type: new GraphQLList(GraphQLPaymentMethod),
+    extensions: { cost: { listSize: 10 } },
     description:
       'The list of payment methods for this account that are pending a client confirmation (3D Secure / SCA)',
     async resolve(collective, _, req) {
@@ -1700,6 +1723,7 @@ export const AccountFields = {
   },
   connectedAccounts: {
     type: new GraphQLList(GraphQLConnectedAccount),
+    extensions: { cost: { listSize: 20 } },
     description: 'The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".',
     // Only for admins, no pagination
     args: {

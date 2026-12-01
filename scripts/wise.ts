@@ -174,7 +174,7 @@ program.command('check-host <hostSlug> [since] [until]').action(async (hostSlug,
     ],
   });
 
-  const problems = [['ExpenseId', 'CollectiveSlug', 'CreatedAt', 'Problem', 'Actual', 'Expected']];
+  const problems: unknown[][] = [['ExpenseId', 'CollectiveSlug', 'CreatedAt', 'Problem', 'Actual', 'Expected']];
   console.log(`Found ${expenses.length} expenses...`);
   for (const expense of expenses) {
     const transfer = await transferwiseLib.getTransfer(connectedAccount, expense.data.transfer['id']);
@@ -183,8 +183,15 @@ program.command('check-host <hostSlug> [since] [until]').action(async (hostSlug,
       checkPaymentProcessorFee({ expense, quote });
       console.log(`✅ Expense #${expense.id} for ${expense.collective.slug}`);
     } catch (e) {
-      problems.push([expense.id, expense.collective.slug, expense.createdAt, e.message, e.actual, e.expected]);
-      console.log(`❌ Expense #${expense.id} for ${expense.collective.slug} failed check: ${e.message}`);
+      problems.push([
+        expense.id,
+        expense.collective.slug,
+        expense.createdAt,
+        (e as Error).message,
+        (e as { actual?: unknown }).actual,
+        (e as { expected?: unknown }).expected,
+      ]);
+      console.log(`❌ Expense #${expense.id} for ${expense.collective.slug} failed check: ${(e as Error).message}`);
     }
   }
 
@@ -215,7 +222,7 @@ program.command('check-tokens <hostSlug> [env]').action(async hostSlug => {
       console.log(`Found ${profiles.length} profiles`);
       console.dir(profiles, { depth: null });
     } catch (e) {
-      console.error(`Error while checking token #${connectedAccount.id}: ${e.message}`);
+      console.error(`Error while checking token #${connectedAccount.id}: ${(e as Error).message}`);
     }
     console.log('\n');
   }

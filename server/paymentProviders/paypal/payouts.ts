@@ -243,10 +243,13 @@ export const payExpensesBatch = async (expenses: Expense[]): Promise<Expense[]> 
       'PayPal Payouts response failed to return batch_header',
     );
   } catch (error) {
-    reportErrorToSentry(error, { feature: FEATURE.PAYPAL_PAYOUTS });
+    reportErrorToSentry(error as Error, { feature: FEATURE.PAYPAL_PAYOUTS });
     // Parsed PayPal error responses are persisted as-is so their structured `details` items reach
     // host admins. Anything else is stringified.
-    const activityError = parsedErrorResponse ?? { message: error.message, details: safeJsonStringify(error) };
+    const activityError = parsedErrorResponse ?? {
+      message: (error as Error).message,
+      details: safeJsonStringify(error),
+    };
     const updateExpenses = expenses.map(async e => {
       await e.update({ status: status.ERROR, data: { ...e.data, error } });
       const user = await models.User.findByPk(e.lastEditedById);
@@ -311,7 +314,7 @@ const fetchPayoutItemError = async (
     return { error: payoutItem?.errors ?? getStatusDerivedError(item), payoutItem: payoutItem ?? item };
   } catch (e) {
     logger.error(`PayPal: failed to fetch payout item ${item.payout_item_id} for expense #${expense.id}`, e);
-    reportErrorToSentry(e, {
+    reportErrorToSentry(e as Error, {
       feature: FEATURE.PAYPAL_PAYOUTS,
       extra: { expenseId: expense.id, payoutItemId: item.payout_item_id },
     });
@@ -456,7 +459,7 @@ export const checkBatchStatus = async (batch: Expense[]): Promise<Expense[]> => 
         }
         await checkBatchItemStatus(item, expense, host);
       } catch (e) {
-        reportErrorToSentry(e, { feature: FEATURE.PAYPAL_PAYOUTS });
+        reportErrorToSentry(e as Error, { feature: FEATURE.PAYPAL_PAYOUTS });
       }
     };
 
@@ -464,7 +467,7 @@ export const checkBatchStatus = async (batch: Expense[]): Promise<Expense[]> => 
       await checkExpense(expense);
     }
   } catch (error) {
-    reportErrorToSentry(error, { feature: FEATURE.PAYPAL_PAYOUTS });
+    reportErrorToSentry(error as Error, { feature: FEATURE.PAYPAL_PAYOUTS });
     throw new Error('There was an error fetching the batch info.');
   }
   return batch;

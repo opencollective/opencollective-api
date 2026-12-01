@@ -261,14 +261,14 @@ export async function run(
         try {
           await PlatformSubscription.chargeExpense(expense);
         } catch (err) {
-          logger.error(`Error while charging platform expense #${expense.id} to #${orgId}: ${err.message}`);
+          logger.error(`Error while charging platform expense #${expense.id} to #${orgId}: ${(err as Error).message}`);
           await notify.collective(newExpenseActivity, {
             template: 'platform.billing.new.expense',
           });
         }
       }
     } catch (e) {
-      reportErrorToSentry(e, {
+      reportErrorToSentry(e as Error, {
         extra: {
           organizationId: orgId,
         },

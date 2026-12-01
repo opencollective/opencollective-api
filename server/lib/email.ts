@@ -15,6 +15,7 @@ import type User from '../models/User';
 import templates, { EmailTemplates } from './emailTemplates';
 import { timingSafeEqualString } from './encryption';
 import logger from './logger';
+import { redactSecrets, redactSecretsFromError, redactSecretsFromString } from './redact-secrets';
 import { reportErrorToSentry } from './sentry';
 import { isEmailInternal, sha512 } from './utils';
 
@@ -232,9 +233,9 @@ const sendMessage = (
       return mailer.sendMail({ from, cc, to, bcc, subject, text, html, headers, attachments }, (err, info) => {
         if (err) {
           debug('>>> mailer.sendMail error', err);
-          reportErrorToSentry(err, {
+          reportErrorToSentry(redactSecretsFromError(err), {
             transactionName: 'emailLib.sendMessage',
-            extra: { recipients, subject, html, options },
+            extra: redactSecrets({ recipients, subject, html, options }) as Record<string, unknown>,
           });
           if (isDev && err.message.includes('ECONNREFUSED')) {
             return resolve();
@@ -386,12 +387,11 @@ const generateEmailFromTemplateAndSend = async (
     debug(`Sending email to: ${recipient} subject: ${attributes.subject}`);
     return emailLib.sendMessage(recipient, attributes.subject, attributes.body, options);
   } catch (err) {
-    logger.error(err.message);
-    logger.debug(err);
-    reportErrorToSentry(err, {
+    logger.error(redactSecretsFromString((err as Error).message));
+    reportErrorToSentry(redactSecretsFromError(err as Error), {
       severity: 'error',
       domain: ENGINEERING_DOMAINS.EMAIL_NOTIFICATIONS,
-      extra: { template, recipient, data, options },
+      extra: redactSecrets({ template, recipient, data, options }) as Record<string, unknown>,
     });
   }
 };

@@ -24,6 +24,7 @@ import { AccountingCategory, Collective, Expense, PaymentMethod, sequelize } fro
 import Order from '../../../../models/Order';
 import Transaction, { MERCHANT_ID_PATHS } from '../../../../models/Transaction';
 import { checkScope, enforceScope, isRemoteUserRoot } from '../../../common/scope-check';
+import { searchCollectionWeight } from '../../../cost/argument-costs';
 import { BadRequest, Forbidden, NotFound } from '../../../errors';
 import {
   type AnyPaymentMethodType,
@@ -73,6 +74,14 @@ const LEDGER_ORDERED_TRANSACTIONS_FIELDS = {
 };
 
 const { PLATFORM_TIP, HOST_FEE_SHARE } = TransactionKind;
+
+/** Transactions accept larger pages than the default maximum (`DEFAULT_MAX_LIMIT`) */
+const TRANSACTIONS_COLLECTION_MAX_LIMIT = 10_000;
+
+/** For fields that use `TransactionsCollectionArgs` */
+export const TRANSACTIONS_COLLECTION_COST_EXTENSIONS = {
+  cost: { weight: searchCollectionWeight, maxLimit: TRANSACTIONS_COLLECTION_MAX_LIMIT },
+};
 
 export const TransactionsCollectionArgs = {
   limit: collectionLimitArg(100),
@@ -265,7 +274,7 @@ export const TransactionsCollectionResolver = async (
   if (isNil(args.offset) || args.offset < 0) {
     args.offset = 0;
   }
-  if (args.limit > 10000 && !isRemoteUserRoot(req)) {
+  if (args.limit > TRANSACTIONS_COLLECTION_MAX_LIMIT && !isRemoteUserRoot(req)) {
     throw new Error('Cannot fetch more than 10,000 transactions at the same time, please adjust the limit');
   }
 
@@ -908,6 +917,7 @@ const TransactionsCollectionQuery = {
     },
     ...TransactionsCollectionArgs,
   },
+  extensions: TRANSACTIONS_COLLECTION_COST_EXTENSIONS,
   async resolve(_: void, args, req: express.Request): Promise<GraphQLTransactionsCollectionReturnType> {
     return TransactionsCollectionResolver(args, req);
   },

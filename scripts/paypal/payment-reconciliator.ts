@@ -601,7 +601,7 @@ const findRefundedContributions = async (_, commander) => {
       console.log(JSON.stringify(paypalTransactions, null, 2));
     } catch (e) {
       hasError = true;
-      logger.error(`Failed to check refunded contributions for ${hostSlug}: ${e.message}`);
+      logger.error(`Failed to check refunded contributions for ${hostSlug}: ${(e as Error).message}`);
     }
 
     if (!hasError) {

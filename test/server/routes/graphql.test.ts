@@ -4,8 +4,13 @@ import { after, afterEach, before, beforeEach, describe, it } from 'mocha';
 import sinon from 'sinon';
 import supertest from 'supertest';
 
+import PlatformConstants from '../../../server/constants/platform';
+import * as QueryCostLib from '../../../server/graphql/cost';
 import * as SentryLib from '../../../server/lib/sentry';
+import * as SentryMetricsLib from '../../../server/lib/sentry/metrics';
+import { fakeOrganization, fakeUser } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
+import { resetTestDB } from '../../utils';
 
 const nestFields = (fields: string[]) => {
   if (!fields.length) {
@@ -377,6 +382,359 @@ describe('GraphQL Armor Protection Tests', () => {
 
       expect(response.status).to.equal(200);
       expect(getStructuralLimitsReports()).to.have.length(0);
+    });
+  });
+});
+
+describe('GraphQL query cost (opencollective/opencollective#9081)', () => {
+  let app, sandbox, reportMessageToSentry, reportErrorToSentry, recordGraphQLQueryCost;
+
+  // Cost: 10 (paginated field) + 1 (nodes) + 50 (limit) x 1 (id) = 61
+  const v2Query = 'query CostlyAccounts { accounts(limit: 50) { nodes { id } } }';
+  // Cost: 1 (Collective) + 1 (id) + 1 (slug)
+  const v1Query = 'query CostlyCollective { Collective(slug: "test") { id slug } }';
+
+  // The internal API key bypasses the per-IP rate limit (10/min), which later test files would hit otherwise
+  const post = (path: string) => supertest(app).post(path).query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
+
+  const getCostReports = () =>
+    reportMessageToSentry.getCalls().filter(call => call.args[0] === 'GraphQL query cost exceeded');
+
+  before(async () => {
+    app = await startTestServer();
+  });
+
+  after(async () => {
+    await stopTestServer();
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    reportMessageToSentry = sandbox.stub(SentryLib, 'reportMessageToSentry');
+    reportErrorToSentry = sandbox.stub(SentryLib, 'reportErrorToSentry');
+    recordGraphQLQueryCost = sandbox.stub(SentryMetricsLib, 'recordGraphQLQueryCost');
+    sandbox.stub(config.graphql.cost, 'max').value(50);
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
+  it('defaults to log-only mode', () => {
+    sandbox.restore();
+    expect(config.graphql.cost.reject).to.be.false;
+    expect(config.graphql.cost.max).to.equal(50_000_000);
+  });
+
+  describe('log-only mode', () => {
+    it('returns the data and reports once to Sentry when over the maximum', async () => {
+      const response = await post('/graphql/v2')
+        .set('oc-application', 'test-client')
+        .send({ query: v2Query })
+        .expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(response.body.data.accounts.nodes).to.be.an('array');
+
+      const reports = getCostReports();
+      expect(reports).to.have.length(1);
+      const { tags, extra, transactionName } = reports[0].args[1];
+      expect(tags).to.deep.equal({ mode: 'log-only', client: 'test-client', apiVersion: 'v2' });
+      expect(transactionName).to.equal('GraphQL query cost exceeded: CostlyAccounts');
+      expect(extra).to.deep.include({ operationName: 'CostlyAccounts', operationType: 'query', cost: 61, max: 50 });
+      expect(extra.fields).to.deep.equal([{ responseKey: 'accounts', fieldName: 'accounts', cost: 61 }]);
+      expect(extra.client).to.deep.include({ id: 'test-client', application: 'test-client' });
+
+      expect(recordGraphQLQueryCost).to.have.been.calledOnceWith({
+        cost: 61,
+        apiVersion: 'v2',
+        operationName: 'CostlyAccounts',
+        operationType: 'query',
+        client: 'test-client',
+        overMax: true,
+      });
+    });
+
+    it('records the cost without reporting when under the maximum', async () => {
+      sandbox.stub(config.graphql.cost, 'max').value(61);
+      const response = await post('/graphql/v2').send({ query: v2Query }).expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(getCostReports()).to.have.length(0);
+      expect(recordGraphQLQueryCost).to.have.been.calledOnceWith(
+        sinon.match({ cost: 61, operationName: 'CostlyAccounts', client: 'unknown', overMax: false }),
+      );
+    });
+
+    it('runs on GraphQL V1', async () => {
+      sandbox.stub(config.graphql.cost, 'max').value(1);
+      await post('/graphql/v1').send({ query: v1Query }).expect(200);
+
+      expect(getCostReports()).to.have.length(1);
+      expect(recordGraphQLQueryCost).to.have.been.calledOnceWith(
+        sinon.match({ cost: 3, apiVersion: 'v1', operationName: 'CostlyCollective', overMax: true }),
+      );
+    });
+
+    it('does not break the request when the analyzer throws', async () => {
+      sandbox.stub(config.graphql.cost, 'reject').value(true);
+      sandbox.stub(QueryCostLib, 'getQueryCost').throws(new Error('Analyzer crashed'));
+      const response = await post('/graphql/v2').send({ query: v2Query }).expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(response.body.data.accounts.nodes).to.be.an('array');
+      expect(reportErrorToSentry).to.have.been.calledOnce;
+      expect(reportErrorToSentry.firstCall.args[0].message).to.equal('Analyzer crashed');
+      expect(getCostReports()).to.have.length(0);
+    });
+
+    it('reports the cost functions that failed, without breaking the request (opencollective/opencollective#9088)', async () => {
+      sandbox.stub(config.graphql.cost, 'reject').value(true);
+      sandbox.stub(config.graphql.cost, 'max').value(1000);
+      const costFunctionErrors = [
+        { coordinate: 'Query.accounts', responseKey: 'accounts', property: 'weight', message: 'Threw: Oops' },
+      ];
+      sandbox.stub(QueryCostLib, 'getQueryCost').returns({
+        cost: 61,
+        operationName: 'CostlyAccounts',
+        operationType: 'query',
+        fields: [],
+        visitedNodes: 3,
+        limitViolations: [],
+        costFunctionErrors,
+      });
+      const response = await post('/graphql/v2').send({ query: v2Query }).expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      const reports = reportMessageToSentry
+        .getCalls()
+        .filter(call => call.args[0].startsWith('GraphQL cost function failed'));
+      expect(reports).to.have.length(1);
+      expect(reports[0].args[0]).to.equal('GraphQL cost function failed: Query.accounts');
+      expect(reports[0].args[1]).to.deep.include({ severity: 'error' });
+      expect(reports[0].args[1].extra).to.deep.equal({ operationName: 'CostlyAccounts', costFunctionErrors });
+      expect(getCostReports()).to.have.length(0);
+      expect(recordGraphQLQueryCost).to.have.been.calledOnceWith(sinon.match({ cost: 61, overMax: false }));
+    });
+
+    it('does not break the request when the analysis fails', async () => {
+      sandbox.stub(config.graphql.cost, 'reject').value(true);
+      sandbox.stub(QueryCostLib, 'getQueryCost').returns({
+        cost: Infinity,
+        operationName: null,
+        operationType: null,
+        fields: [],
+        visitedNodes: 0,
+        error: 'Oops',
+      });
+      const response = await post('/graphql/v2').send({ query: v2Query }).expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(reportErrorToSentry).to.have.been.calledOnce;
+      expect(reportErrorToSentry.firstCall.args[0].message).to.equal('GraphQL query cost analysis failed: Oops');
+      expect(getCostReports()).to.have.length(0);
+      expect(recordGraphQLQueryCost).to.not.have.been.called;
+    });
+  });
+
+  describe('rejection mode', () => {
+    beforeEach(() => {
+      sandbox.stub(config.graphql.cost, 'reject').value(true);
+    });
+
+    it('rejects with a 400 stating the cost and the maximum', async () => {
+      const response = await post('/graphql/v2').send({ query: v2Query }).expect(400);
+
+      expect(response.body.data).to.not.exist;
+      expect(response.body.errors).to.have.length(1);
+      expect(response.body.errors[0].message).to.equal('Query cost of 61 exceeds the maximum of 50.');
+      expect(response.body.errors[0].extensions).to.deep.include({
+        code: 'GRAPHQL_VALIDATION_FAILED',
+        cost: 61,
+        maxCost: 50,
+      });
+
+      const reports = getCostReports();
+      expect(reports).to.have.length(1);
+      expect(reports[0].args[1].tags.mode).to.equal('reject');
+    });
+
+    it('rejects on GraphQL V1', async () => {
+      sandbox.stub(config.graphql.cost, 'max').value(1);
+      const response = await post('/graphql/v1').send({ query: v1Query }).expect(400);
+      expect(response.body.errors[0].message).to.equal('Query cost of 3 exceeds the maximum of 1.');
+    });
+
+    it('rejects nested limits multiplying above the default maximum', async () => {
+      sandbox.stub(config.graphql.cost, 'max').value(50_000_000);
+      const nested = buildDeepQuery('childrenAccounts.nodes', 8);
+      const query = `query DeeplyNested { accounts(limit: 1000) { nodes { ${nested} } } }`;
+      const response = await post('/graphql/v2').send({ query }).expect(400);
+      expect(response.body.errors[0].message).to.match(/^Query cost of \d+ exceeds the maximum of 50000000\.$/);
+    });
+
+    it('accepts queries under the maximum', async () => {
+      sandbox.stub(config.graphql.cost, 'max').value(61);
+      const response = await post('/graphql/v2').send({ query: v2Query }).expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(getCostReports()).to.have.length(0);
+    });
+  });
+});
+
+describe('GraphQL max limit (opencollective/opencollective#9087)', () => {
+  let app, sandbox, reportMessageToSentry, rootUser, user;
+
+  const rootQuery = 'query BigPage { accounts(limit: 1001) { totalCount } }';
+  const nestedQuery =
+    'query NestedPage($limit: Int!) { accounts(limit: 1) { nodes { transactions(limit: $limit) { totalCount } } } }';
+
+  // The internal API key bypasses the per-IP rate limit (10/min), which later test files would hit otherwise
+  const post = (path: string) => supertest(app).post(path).query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
+
+  const getLimitReports = () =>
+    reportMessageToSentry.getCalls().filter(call => call.args[0] === 'GraphQL limit exceeded');
+
+  before(async () => {
+    await resetTestDB();
+    app = await startTestServer();
+    user = await fakeUser();
+    rootUser = await fakeUser({ data: { isRoot: true } });
+    const platform = await fakeOrganization({ id: PlatformConstants.PlatformCollectiveId, name: 'Platform' });
+    await platform.addUserWithRole(rootUser, 'ADMIN');
+  });
+
+  after(async () => {
+    await stopTestServer();
+  });
+
+  beforeEach(() => {
+    sandbox = sinon.createSandbox();
+    reportMessageToSentry = sandbox.stub(SentryLib, 'reportMessageToSentry');
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
+  it('defaults to log-only mode', () => {
+    expect(config.graphql.cost.maxLimit.reject).to.be.false;
+  });
+
+  describe('log-only mode', () => {
+    it('returns the data and reports once to Sentry, naming the field', async () => {
+      const response = await post('/graphql/v2')
+        .set('oc-application', 'test-client')
+        .send({ query: rootQuery })
+        .expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(response.body.data.accounts.totalCount).to.be.a('number');
+
+      const reports = getLimitReports();
+      expect(reports).to.have.length(1);
+      const { tags, extra, transactionName } = reports[0].args[1];
+      expect(tags).to.deep.equal({ mode: 'log-only', client: 'test-client', apiVersion: 'v2' });
+      expect(transactionName).to.equal('GraphQL limit exceeded: BigPage');
+      expect(extra).to.deep.include({ operationName: 'BigPage', operationType: 'query' });
+      expect(extra.limitViolations).to.deep.equal([
+        { coordinate: 'Query.accounts', responseKey: 'accounts', limit: 1001, maxLimit: 1000, source: 'literal' },
+      ]);
+    });
+
+    it('reports nested limits passed as variables', async () => {
+      await post('/graphql/v2')
+        .send({ query: nestedQuery, variables: { limit: 10_001 } })
+        .expect(200);
+
+      const reports = getLimitReports();
+      expect(reports).to.have.length(1);
+      expect(reports[0].args[1].extra.limitViolations).to.deep.equal([
+        {
+          coordinate: 'Account.transactions',
+          responseKey: 'transactions',
+          limit: 10_001,
+          maxLimit: 10_000,
+          source: 'variable',
+        },
+      ]);
+    });
+
+    it('does not report limits up to the maximum of the field', async () => {
+      const response = await post('/graphql/v2')
+        .send({ query: nestedQuery, variables: { limit: 10_000 } })
+        .expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(getLimitReports()).to.have.length(0);
+    });
+  });
+
+  describe('rejection mode', () => {
+    beforeEach(() => {
+      sandbox.stub(config.graphql.cost.maxLimit, 'reject').value(true);
+    });
+
+    it('rejects with a 400 naming the field and its maximum', async () => {
+      const response = await post('/graphql/v2').send({ query: rootQuery }).expect(400);
+
+      expect(response.body.data).to.not.exist;
+      expect(response.body.errors).to.have.length(1);
+      expect(response.body.errors[0].message).to.equal(
+        'The limit of 1001 on "Query.accounts" exceeds its maximum of 1000, please adjust the limit.',
+      );
+      expect(response.body.errors[0].extensions).to.deep.include({
+        code: 'GRAPHQL_VALIDATION_FAILED',
+        limitViolations: [{ coordinate: 'Query.accounts', limit: 1001, maxLimit: 1000 }],
+      });
+
+      const reports = getLimitReports();
+      expect(reports).to.have.length(1);
+      expect(reports[0].args[1].tags.mode).to.equal('reject');
+    });
+
+    it('rejects nested limits passed as variables', async () => {
+      const response = await post('/graphql/v2')
+        .send({ query: nestedQuery, variables: { limit: 10_001 } })
+        .expect(400);
+
+      expect(response.body.errors[0].message).to.equal(
+        'The limit of 10001 on "Account.transactions" exceeds its maximum of 10000, please adjust the limit.',
+      );
+    });
+
+    it('accepts limits up to the maximum of the field', async () => {
+      const response = await post('/graphql/v2')
+        .send({ query: nestedQuery, variables: { limit: 10_000 } })
+        .expect(200);
+
+      expect(response.body.errors).to.not.exist;
+    });
+
+    it('does not depend on the cost rejection setting', async () => {
+      expect(config.graphql.cost.reject).to.be.false;
+      await post('/graphql/v2').send({ query: rootQuery }).expect(400);
+    });
+
+    it('rejects authenticated users', async () => {
+      await post('/graphql/v2').set('Authorization', `Bearer ${user.jwt()}`).send({ query: rootQuery }).expect(400);
+    });
+
+    it('exempts root users', async () => {
+      const response = await post('/graphql/v2')
+        .set('Authorization', `Bearer ${rootUser.jwt()}`)
+        .send({ query: rootQuery })
+        .expect(200);
+
+      expect(response.body.errors).to.not.exist;
+      expect(getLimitReports()).to.have.length(0);
+    });
+
+    it('does not check GraphQL V1', async () => {
+      // Fails in the resolver (no account given), after the checks
+      await post('/graphql/v1').send({ query: '{ allMembers(limit: 2000) { id } }' }).expect(200);
+      expect(getLimitReports()).to.have.length(0);
     });
   });
 });

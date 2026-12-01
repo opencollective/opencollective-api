@@ -29,8 +29,8 @@ export const requestPlaidAccountSync = async (connectedAccount: ConnectedAccount
     if (getPlaidErrorData(e)?.error_code === 'ITEM_LOGIN_REQUIRED') {
       throw new Error('The login details of this item have changed. Please reconnect the account.');
     } else {
-      reportErrorToSentry(e, { extra: { connectedAccountId: connectedAccount.id } });
-      throw new Error(`Failed to request a bank account sync: ${e.message}`);
+      reportErrorToSentry(e as Error, { extra: { connectedAccountId: connectedAccount.id } });
+      throw new Error(`Failed to request a bank account sync: ${(e as Error).message}`);
     }
   }
 };
@@ -193,7 +193,7 @@ const syncTransactionsImport = async (
           // happen (they don't actually insert the transactions). But it still provides
           // an extra layer of protection in case another process tries to insert the same
           // transaction at the same time, so it doesn't hurt to keep it.
-          if (!isRetryingAfterAnInsertConflict && e.name === 'SequelizeUniqueConstraintError') {
+          if (!isRetryingAfterAnInsertConflict && (e as Error).name === 'SequelizeUniqueConstraintError') {
             if (options.log) {
               logger.warn('One of the transactions already exists in the database, retrying');
             }
@@ -225,7 +225,7 @@ const syncTransactionsImport = async (
     // Record the error + sync attempt in the transaction import
     const newImportData = cloneDeep(transactionsImport.data) || {};
     update(newImportData, 'plaid.syncAttempt', syncAttempt => (syncAttempt || 0) + 1);
-    set(newImportData, 'plaid.lastSyncErrorMessage', e.message);
+    set(newImportData, 'plaid.lastSyncErrorMessage', (e as Error).message);
     await transactionsImport.update({ data: newImportData });
     throw e;
   }

@@ -40,7 +40,7 @@ const updateKeysCache = async (keys: readonly string[]): Promise<Record<string, 
   try {
     await sessionCache.set('plaid:webhook-keys', newCache);
   } catch (e) {
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 
   return newCache;
@@ -79,7 +79,7 @@ export const verifyPlaidWebhookRequest = async (req: Request) => {
   try {
     keysFromCache = (await sessionCache.get('plaid:webhook-keys')) || {};
   } catch (e) {
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 
   if (!keysFromCache[currentKeyID]) {
