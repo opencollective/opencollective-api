@@ -41,12 +41,12 @@ export function OSCValidator(repositoryInfo: RepositoryInfo): ValidatedRepositor
     lastCommitDate: {
       value: lastCommitDate,
       // within the past year
-      isValid: lastCommitDate && moment(lastCommitDate) > moment().subtract(12, 'months'),
+      isValid: Boolean(lastCommitDate) && moment(lastCommitDate) > moment().subtract(12, 'months'),
     },
     collaboratorsCount: {
       value: collaboratorsCount,
       // at least 2 collaborators
-      isValid: collaboratorsCount && collaboratorsCount >= 2,
+      isValid: Boolean(collaboratorsCount) && collaboratorsCount >= 2,
     },
     starsCount: {
       value: starsCount,
