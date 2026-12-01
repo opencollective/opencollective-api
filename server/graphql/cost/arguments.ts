@@ -104,6 +104,27 @@ export const findArgumentValue = (
   return getSchemaDefault(argDefinition);
 };
 
+/**
+ * Values of the variables used inside literals: the request variables, and the defaults of the variable definitions
+ * for the ones the request does not provide. A variable explicitly set to `null` stays `null`.
+ */
+const getVariablesForLiterals = ({
+  variables,
+  variableDefinitions,
+}: ResolveArgumentOptions): Record<string, unknown> => {
+  const values: Record<string, unknown> = {};
+  for (const [name, definition] of variableDefinitions ?? []) {
+    if (definition.defaultValue && !hasVariable(variables, name)) {
+      try {
+        values[name] = valueFromASTUntyped(definition.defaultValue);
+      } catch {
+        // Leave it out
+      }
+    }
+  }
+  return isPlainObject(variables) ? { ...values, ...variables } : values;
+};
+
 /** Schema defaults are internal values: give enums back their name, as a client would send them */
 const toExternalDefault = (argDefinition: GraphQLArgument, value: unknown): unknown => {
   const type = getNullableType(argDefinition.type);
@@ -124,15 +145,16 @@ export const resolveFieldArguments = (
   options: ResolveArgumentOptions = {},
 ): Record<string, unknown> => {
   const args: Record<string, unknown> = {};
+  let variablesForLiterals: Record<string, unknown> | undefined;
   for (const argDefinition of fieldDefinition.args) {
     try {
       const found = findArgumentValue(fieldNode, argDefinition, argDefinition.name, options);
       if (found.source === 'missing') {
         continue;
       } else if ('literal' in found) {
-        // Variables nested in a literal (`account: { slug: $slug }`) are replaced by their value
-        const variables = isPlainObject(options.variables) ? options.variables : undefined;
-        args[argDefinition.name] = valueFromASTUntyped(found.literal, variables);
+        // Variables nested in a literal (`account: { slug: $slug }`) are replaced by their value, or their default
+        variablesForLiterals ??= getVariablesForLiterals(options);
+        args[argDefinition.name] = valueFromASTUntyped(found.literal, variablesForLiterals);
       } else if (found.source === 'schemaDefault') {
         args[argDefinition.name] = toExternalDefault(argDefinition, found.value);
       } else {
