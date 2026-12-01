@@ -111,9 +111,14 @@ export const getTimeSeriesListSize =
   };
 
 /**
- * `listSize` of a metrics source field (`Host.metrics.*`): the `rows` are capped by `input.limit` when set. Without it,
- * a query with no `groupBy` returns one row per bucket, or a single row without a bucket. An unknown `input` (a
- * variable missing from the CI report) counts as `maxRows`.
+ * `listSize` of a metrics source field (`Host.metrics.*`), following the query builders
+ * (`server/lib/metrics/internal/builder-*.ts`):
+ * - Without `groupBy`: one row per bucket (a single row without a bucket), capped by `input.limit`.
+ * - With `groupBy`: `input.limit` picks the top groups, and each of them has one row per bucket. Without a limit, any
+ *   number of groups: `maxRows`.
+ *
+ * The builders only apply a truthy limit: `limit: 0` returns every row, like no limit. The result is capped at
+ * `maxRows`, and an unknown `input` (a variable missing from the CI report) counts as `maxRows`.
  */
 export const getMetricsListSize =
   (maxRows: number) =>
@@ -122,22 +127,24 @@ export const getMetricsListSize =
       return maxRows;
     }
     const input = args.input as Record<string, unknown>;
-    const { limit } = input;
-    if (typeof limit === 'number' && Number.isInteger(limit) && limit >= 0) {
-      return Math.min(limit, maxRows);
-    } else if (isArgumentSet(input.groupBy)) {
-      return maxRows;
-    } else if (!isArgumentSet(input.bucket)) {
-      return 1;
+    const limit =
+      typeof input.limit === 'number' && Number.isInteger(input.limit) && input.limit > 0 ? input.limit : null;
+    const buckets = isArgumentSet(input.bucket) ? countMetricsBuckets(input) : 1;
+    if (isArgumentSet(input.groupBy)) {
+      return limit === null ? maxRows : Math.min(maxRows, limit * buckets);
     }
-
-    const dateRange =
-      input.dateRange && typeof input.dateRange === 'object' ? (input.dateRange as Record<string, unknown>) : {};
-    const from = parseDateArgument(dateRange.from);
-    const to = parseDateArgument(dateRange.to) ?? new Date();
-    const periods = countPeriods(from, to, input.bucket);
-    return Math.min(maxRows, Math.max(1, periods));
+    return Math.min(maxRows, limit ?? Infinity, buckets);
   };
+
+/** Number of buckets in the date range of a metrics query, at least 1 */
+const countMetricsBuckets = (input: Record<string, unknown>): number => {
+  const dateRange =
+    input.dateRange && typeof input.dateRange === 'object' ? (input.dateRange as Record<string, unknown>) : {};
+  const from = parseDateArgument(dateRange.from);
+  const to = parseDateArgument(dateRange.to) ?? new Date();
+  const periods = countPeriods(from, to, input.bucket);
+  return Number.isFinite(periods) ? Math.max(1, periods) : Infinity;
+};
 
 /**
  * `listSize` of a field that returns one item per item of a list argument. When the argument is unknown (a required
@@ -184,7 +191,7 @@ export const getHostAmountWeight = (args: Args): number =>
  * Weight of a collection that takes a `searchTerm`: a search matches text columns (often with `ILIKE` across joined
  * tables) rather than an index on the filters, so it moves the collection one tier up.
  */
-export const getSearchCollectionWeight =
+const getSearchCollectionWeight =
   (baseTier: number) =>
   (args: Args): number => {
     if (!isArgumentSet(args.searchTerm)) {
@@ -193,6 +200,13 @@ export const getSearchCollectionWeight =
     const tiers = Object.values(CostTier) as number[];
     return tiers.find(tier => tier > baseTier) ?? baseTier;
   };
+
+/**
+ * Weight of `Query.tagStats`. Without `searchTerm`, it reads the pre-aggregated `CollectiveTagStats` view: `Query`.
+ * With it, it scans the tags of every collective, of the platform or of a host: `Report`.
+ */
+export const getTagStatsWeight = (args: Args): number =>
+  isArgumentSet(args.searchTerm) ? CostTier.Report : CostTier.Query;
 
 /** Weight of a paginated collection that takes a `searchTerm`, see `getSearchCollectionWeight` */
 export const searchCollectionWeight = getSearchCollectionWeight(CostTier.Query);

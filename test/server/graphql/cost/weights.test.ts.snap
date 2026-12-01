@@ -59,7 +59,7 @@ Query.accounts: Query to Aggregate (arguments)
 Query.expenseTagStats: Aggregate
 Query.expenses: Query to Aggregate (arguments)
 Query.orders: Query to Aggregate (arguments)
-Query.tagStats: Aggregate to Report (arguments)
+Query.tagStats: Query to Report (arguments)
 Query.transactions: Query to Aggregate (arguments)
 SearchResults.accounts: Report
 SearchResults.comments: Report

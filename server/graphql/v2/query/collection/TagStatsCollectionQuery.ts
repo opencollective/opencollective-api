@@ -4,14 +4,13 @@ import { pick } from 'lodash';
 
 import { assertCanSeeAccount } from '../../../../lib/private-accounts';
 import { getColletiveTagFrequencies } from '../../../../lib/sql-search';
-import { getSearchCollectionWeight } from '../../../cost/argument-costs';
-import { CostTier } from '../../../cost/extensions';
+import { getTagStatsWeight } from '../../../cost/argument-costs';
 import { GraphQLTagStatsCollection } from '../../collection/TagStatsCollection';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
 const TagStatsCollectionQuery = {
   type: new GraphQLNonNull(GraphQLTagStatsCollection),
-  // Counts the tags of all the collectives, or of all the accounts of a host. Slower with `searchTerm`.
-  extensions: { cost: { weight: getSearchCollectionWeight(CostTier.Aggregate) } },
+  // Reads a pre-aggregated view, or scans the tags of every collective with `searchTerm`
+  extensions: { cost: { weight: getTagStatsWeight } },
   args: {
     searchTerm: {
       type: GraphQLString,
