@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import { generateSecret, generateSync } from 'otplib';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { activities as ACTIVITY, roles } from '../../../../../server/constants';
 import { CollectiveType } from '../../../../../server/constants/collectives';
@@ -18,7 +18,7 @@ import { crypto } from '../../../../../server/lib/encryption';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
 import * as webauthn from '../../../../../server/lib/two-factor-authentication/webauthn';
 import * as yubikeyOtp from '../../../../../server/lib/two-factor-authentication/yubikey-otp';
-import models, { sequelize } from '../../../../../server/models';
+import models, { sequelize, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -139,7 +139,7 @@ const duplicateAccountMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/AccountMutations', () => {
-  let adminUser, secondAdminUser, randomUser, hostAdminUser, backerUser, collective;
+  let adminUser: User, secondAdminUser: User, randomUser: User, hostAdminUser: User, backerUser: User, collective;
 
   const TWO_FACTOR_TOKEN_REJECTION_MESSAGE = 'A session token is required to manage two-factor authentication.';
 
@@ -680,7 +680,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let user;
+    let user: User;
     const secret = generateSecret({ length: 64 });
 
     beforeEach(async () => {
@@ -869,7 +869,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
   });
 
   describe('editAccountFreezeStatus', () => {
-    let sandbox, sendEmailSpy;
+    let sandbox: SinonSandbox, sendEmailSpy;
     const editAccountFreezeStatusMutation = gql`
       mutation EditAccountFreezeStatus(
         $account: AccountReferenceInput!
@@ -1639,7 +1639,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     const message = 'Hello collective, I am reaching out to you for testing purposes.';
 
-    let sandbox, sendEmailSpy, collectiveWithContact, collectiveWithoutContact;
+    let sandbox: SinonSandbox, sendEmailSpy, collectiveWithContact, collectiveWithoutContact;
 
     before(async () => {
       await resetCaches();

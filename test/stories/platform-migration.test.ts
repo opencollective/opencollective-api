@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { GraphQLError } from 'graphql';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import Stripe from 'stripe';
 
 import { PAYMENT_METHOD_SERVICE } from '../../server/constants/paymentMethods';
@@ -16,7 +16,7 @@ import { fakeActiveHost, fakeCollective, fakeOrganization, fakeUser, randStr } f
 import { graphqlQueryV2, resetTestDB } from '../utils';
 
 describe('platform constants', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
   beforeEach(() => {
     sandbox = createSandbox();
   });
@@ -31,7 +31,7 @@ describe('platform constants', () => {
 });
 
 describe('platform transactions', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
   beforeEach(async () => {
     sandbox = createSandbox();
     stubStripePayments(sandbox);

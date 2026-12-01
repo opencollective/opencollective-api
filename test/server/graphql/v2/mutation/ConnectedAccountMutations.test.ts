@@ -9,7 +9,7 @@ import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import * as GoCardlessConnect from '../../../../../server/lib/gocardless/connect';
 import * as paypal from '../../../../../server/lib/paypal';
 import * as PlaidConnect from '../../../../../server/lib/plaid/connect';
-import models from '../../../../../server/models';
+import models, { ConnectedAccount, User } from '../../../../../server/models';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
@@ -188,7 +188,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         }
       }
     `;
-    let user, collective;
+    let user: User, collective;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeActiveHost({
@@ -361,7 +361,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       }
     `;
 
-    let user, collective, connectedAccount;
+    let user: User, collective, connectedAccount: ConnectedAccount;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective({

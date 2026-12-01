@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { expect } from 'chai';
 import { before } from 'mocha';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox } from 'sinon';
 
 import { activities } from '../../../server/constants';
 import channels from '../../../server/constants/channels';
@@ -10,6 +10,7 @@ import emailLib from '../../../server/lib/email';
 import notifyLib from '../../../server/lib/notifications';
 import { notify, notifyByEmail } from '../../../server/lib/notifications/email';
 import slackLib from '../../../server/lib/slack';
+import { Activity, User } from '../../../server/models';
 import { CommentType } from '../../../server/models/Comment';
 import {
   fakeActiveHost,
@@ -44,7 +45,7 @@ const generateCollectiveActivity = async (collective, activityType, fromCollecti
 };
 
 describe('server/lib/notification', () => {
-  let sandbox, axiosPostStub, slackPostActivityOnPublicChannelStub;
+  let sandbox: SinonSandbox, axiosPostStub, slackPostActivityOnPublicChannelStub;
 
   before(async () => {
     await resetTestDB();
@@ -123,7 +124,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifySubscribers', () => {
-    let collective, fromCollective, activity, sendEmailSpy;
+    let collective, fromCollective, activity: Activity, sendEmailSpy;
 
     before(async () => {
       collective = await fakeCollective();
@@ -604,7 +605,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT', () => {
-    let sendEmailSpy, host, hostAdmin, otherHostAdmin, collective;
+    let sendEmailSpy, host, hostAdmin: User, otherHostAdmin: User, collective;
 
     beforeEach(async () => {
       sendEmailSpy = sandbox.stub(emailLib, 'send').resolves();

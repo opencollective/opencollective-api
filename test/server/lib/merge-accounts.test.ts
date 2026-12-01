@@ -6,7 +6,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import { REACTION_EMOJI } from '../../../server/constants/reaction-emoji';
 import { getMovableItemsCounts, mergeAccounts, simulateMergeAccounts } from '../../../server/lib/merge-accounts';
-import models from '../../../server/models';
+import models, { Collective, User } from '../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../server/models/LegalDocument';
 import { MigrationLogDataForMergeAccounts, MigrationLogType } from '../../../server/models/MigrationLog';
 import * as Faker from '../../test-helpers/fake-data';
@@ -134,7 +134,12 @@ const sumCounts = (count1, count2) => {
 
 describe('server/lib/merge-accounts', () => {
   describe('Full scenario', () => {
-    let fromUser, toUser, fromOrganization, toOrganization, fromCollective, toCollective;
+    let fromUser: User | null,
+      toUser: User | null,
+      fromOrganization: Collective | null,
+      toOrganization: Collective | null,
+      fromCollective: Collective | null,
+      toCollective: Collective | null;
 
     before(async () => {
       await resetTestDB();

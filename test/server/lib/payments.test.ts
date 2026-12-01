@@ -2,7 +2,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import type Stripe from 'stripe';
 
 import { activities } from '../../../server/constants';
@@ -26,7 +26,7 @@ import {
 } from '../../../server/lib/payments';
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import type { PaymentMethod } from '../../../server/models';
+import type { Order, PaymentMethod, User } from '../../../server/models';
 import models from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
@@ -77,7 +77,7 @@ const SNAPSHOT_COLUMNS = [
 ];
 
 describe('server/lib/payments', () => {
-  let host, user, user2, collective, order, collective2, sandbox, emailSendSpy, metricsCountStub;
+  let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy, metricsCountStub;
 
   before(() => {
     nock('https://data.fixer.io', { encodedQueryParams: true })
@@ -328,7 +328,7 @@ describe('server/lib/payments', () => {
         });
 
         describe('recurringly', () => {
-          let order2;
+          let order2: Order;
 
           beforeEach(() =>
             models.Order.create({
@@ -1462,7 +1462,7 @@ describe('server/lib/payments', () => {
   });
 
   describe('getHostFeePercent', () => {
-    let testHost, testCollective, testParent, testOrder, testPaymentMethod;
+    let testHost, testCollective, testParent, testOrder, testPaymentMethod: PaymentMethod;
 
     beforeEach(async () => {
       // Create a host with default settings
@@ -1902,8 +1902,8 @@ describe('server/lib/payments', () => {
   });
 
   describe('applyContributionAccountingCategoryRules', () => {
-    let sandbox;
-    let user, collective;
+    let sandbox: SinonSandbox;
+    let user: User, collective;
     beforeEach(async () => {
       sandbox = createSandbox();
       user = await fakeUser();

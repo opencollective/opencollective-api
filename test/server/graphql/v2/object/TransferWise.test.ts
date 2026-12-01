@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import transferwise from '../../../../../server/paymentProviders/transferwise';
 import { fakeActiveHost, fakeConnectedAccount, fakeUser } from '../../../../test-helpers/fake-data';
@@ -22,7 +22,7 @@ const transferWiseQuery = gql`
 `;
 
 describe('server/graphql/v2/object/TransferWise', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(resetTestDB);
   beforeEach(() => {

@@ -4,7 +4,8 @@ import gql from 'fake-tag';
 import POLICIES from '../../../../../server/constants/policies';
 import roles from '../../../../../server/constants/roles';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
+import { Expense, User } from '../../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -23,13 +24,13 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
 
   describe('Permissions', () => {
     let expense,
-      draftExpense,
-      ownerUser,
-      collectiveAdminUser,
-      hostAdminUser,
-      hostAccountantUser,
-      randomUser,
-      payoutMethod;
+      draftExpense: Expense,
+      ownerUser: User,
+      collectiveAdminUser: User,
+      hostAdminUser: User,
+      hostAccountantUser: User,
+      randomUser: User,
+      payoutMethod: PayoutMethod;
 
     const expenseQuery = gql`
       query Expense($id: Int!, $draftKey: String) {
@@ -522,7 +523,7 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
   });
 
   describe('query comments', () => {
-    let collective, expense, collectiveAdmin;
+    let collective, expense: Expense, collectiveAdmin: User;
     const expenseQuery = gql`
       query Expense($id: Int!, $limit: Int, $offset: Int) {
         expense(expense: { legacyId: $id }) {

@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox } from 'sinon';
 
 import { run as runCronJob } from '../../../cron/10mn/00-handle-batch-subscriptions-update';
 import { activities } from '../../../server/constants';
@@ -70,7 +70,7 @@ const fakeStripeSubscriptionOrder = async (collective: Collective, orderData: Or
 };
 
 describe('cron/10mn/00-handle-batch-subscriptions-update', () => {
-  let sandbox, host;
+  let sandbox: SinonSandbox, host;
 
   beforeEach(async () => {
     await resetTestDB();

@@ -1,16 +1,16 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import MemberRoles from '../../../server/constants/roles';
 import emailLib from '../../../server/lib/email';
 import { processHostOnBoardingTemplate, processOnBoardingTemplate } from '../../../server/lib/onboarding';
-import models from '../../../server/models';
+import models, { User } from '../../../server/models';
 import { fakeActiveHost, fakeCollective, fakeUser } from '../../test-helpers/fake-data';
 import * as utils from '../../utils';
 
 describe('server/lib/onboarding', () => {
-  let admins, sandbox, emailLibSendMessageSpy;
+  let admins: [User, User], sandbox: SinonSandbox, emailLibSendMessageSpy;
 
   before(async () => {
     await utils.resetTestDB();

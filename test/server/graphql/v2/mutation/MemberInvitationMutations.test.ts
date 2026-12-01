@@ -2,13 +2,13 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { omit } from 'lodash';
 import { describe, it } from 'mocha';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../../server/constants/activities';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models from '../../../../../server/models';
+import models, { MemberInvitation, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -18,8 +18,8 @@ import {
 } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
 
-let collectiveAdminUser, collective;
-let sandbox, sendEmailSpy;
+let collectiveAdminUser: User, collective;
+let sandbox: SinonSandbox, sendEmailSpy;
 
 describe('MemberInvitationMutations', () => {
   before(async () => {
@@ -579,7 +579,7 @@ describe('MemberInvitationMutations', () => {
       }
     `;
 
-    let invitation;
+    let invitation: MemberInvitation;
 
     before(async () => {
       invitation = await fakeMemberInvitation({
@@ -991,7 +991,7 @@ describe('MemberInvitationMutations', () => {
       }
     `;
 
-    let admin, lockedCollective;
+    let admin: User, lockedCollective;
 
     beforeEach(async () => {
       admin = await fakeUser();

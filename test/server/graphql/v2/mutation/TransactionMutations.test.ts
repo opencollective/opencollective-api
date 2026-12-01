@@ -16,7 +16,7 @@ import * as TransactionMutationHelpers from '../../../../../server/graphql/commo
 import emailLib from '../../../../../server/lib/email';
 import { calcFee, executeOrder } from '../../../../../server/lib/payments';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, extractFees } from '../../../../../server/lib/stripe';
-import models from '../../../../../server/models';
+import models, { Transaction, User } from '../../../../../server/models';
 import stripeMocks from '../../../../mocks/stripe';
 import {
   fakeActiveHost,
@@ -81,14 +81,14 @@ const snapshotTransactionsForRefund = async transactions => {
 
 describe('server/graphql/v2/mutation/TransactionMutations', () => {
   let sandbox,
-    collectiveAdminUser,
-    hostAdminUser,
-    randomUser,
+    collectiveAdminUser: User,
+    hostAdminUser: User,
+    randomUser: User,
     collective,
     order1,
     order2,
-    transaction1,
-    transaction2,
+    transaction1: Transaction | null,
+    transaction2: Transaction | null,
     sendEmailSpy,
     refundTransactionSpy;
 

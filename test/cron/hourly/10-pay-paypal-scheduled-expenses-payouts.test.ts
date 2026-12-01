@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { run as payPaypalScheduledExpenses } from '../../../cron/hourly/10-pay-paypal-scheduled-expenses-payouts';
 import activities from '../../../server/constants/activities';
@@ -7,7 +7,7 @@ import status from '../../../server/constants/expense-status';
 import MemberRoles from '../../../server/constants/roles';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
 import * as LibCurrency from '../../../server/lib/currency';
-import models, { sequelize } from '../../../server/models';
+import models, { Expense, sequelize } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import * as paypal from '../../../server/paymentProviders/paypal/payouts';
 import {
@@ -23,7 +23,7 @@ import * as utils from '../../utils';
 
 describe('cron/hourly/10-pay-paypal-scheduled-expenses-payouts', () => {
   const sandbox = createSandbox();
-  let payExpensesBatch;
+  let payExpensesBatch: SinonStub<[expenses: Expense[]], Promise<Expense[]>>;
 
   afterEach(sandbox.restore);
   beforeEach(utils.resetTestDB);

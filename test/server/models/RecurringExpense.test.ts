@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import emailLib from '../../../server/lib/email';
 import models from '../../../server/models';
@@ -8,7 +8,7 @@ import { fakeExpense, fakeRecurringExpense } from '../../test-helpers/fake-data'
 import * as utils from '../../utils';
 
 describe('server/models/RecurringExpense', () => {
-  let sandbox, emailSendMessageSpy;
+  let sandbox: SinonSandbox, emailSendMessageSpy;
   let expense, recurringExpense;
 
   beforeEach(async () => {

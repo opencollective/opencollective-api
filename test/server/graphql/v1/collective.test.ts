@@ -10,7 +10,7 @@ import * as expenses from '../../../../server/graphql/common/expenses';
 import cache from '../../../../server/lib/cache';
 import * as ContributorsLib from '../../../../server/lib/contributors';
 import * as currency from '../../../../server/lib/currency';
-import models from '../../../../server/models';
+import models, { Collective, User } from '../../../../server/models';
 import * as store from '../../../stores';
 import {
   fakeActiveHost,
@@ -455,7 +455,7 @@ describe('server/graphql/v1/collective', () => {
       }
     `;
 
-    let brusselsTogetherHostAdmin;
+    let brusselsTogetherHostAdmin: User;
 
     beforeEach(async () => {
       // Given some users
@@ -720,7 +720,7 @@ describe('server/graphql/v1/collective', () => {
   });
 
   describe('edits', () => {
-    let pubnubCollective, pubnubAdmin;
+    let pubnubCollective: Collective, pubnubAdmin: User;
 
     beforeEach(async () => {
       pubnubAdmin = (await store.newUser('pubnub admin')).user;
@@ -1155,8 +1155,14 @@ describe('server/graphql/v1/allMembers - private collectives visibility', () => 
   // Extracts the slugs of the collectives the memberships belong to.
   const getCollectiveSlugs = result => (result.data.allMembers || []).map(m => m.collective?.slug);
 
-  let rootAdmin, hostAdmin, collectiveAdmin, collectiveAccountant, otherPrivateAdmin, randomUser, publicBacker;
-  let privateOrgAdmin;
+  let rootAdmin: User,
+    hostAdmin: User,
+    collectiveAdmin: User,
+    collectiveAccountant: User,
+    otherPrivateAdmin: User,
+    randomUser: User,
+    publicBacker: User;
+  let privateOrgAdmin: User;
   let privateHost, privateCollective, publicCollective, privateOrg;
 
   before(async () => {

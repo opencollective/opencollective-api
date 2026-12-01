@@ -2,16 +2,16 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { flatten } from 'lodash';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import { PlatformSubscriptionTiers, PlatformSubscriptionTierTypes } from '../../../../../server/constants/plans';
 import MemberRoles from '../../../../../server/constants/roles';
 import SQLQueries from '../../../../../server/lib/queries';
-import models, { PlatformSubscription } from '../../../../../server/models';
+import models, { HostApplication, PlatformSubscription, User } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { BillingMonth } from '../../../../../server/models/PlatformSubscription';
-import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
+import VirtualCard, { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -246,8 +246,8 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let sandbox;
-    let host, hostAdmin, payee, otherPayee;
+    let sandbox: SinonSandbox;
+    let host, hostAdmin: User, payee, otherPayee;
 
     const setup = async () => {
       hostAdmin = await fakeUser();
@@ -449,7 +449,7 @@ describe('server/graphql/v2/object/Host', () => {
     });
 
     describe('filter virtual cards by expense date', async () => {
-      let hostAdmin, host, vc1, vc2, vc3;
+      let hostAdmin: User, host, vc1: VirtualCard, vc2: VirtualCard, vc3: VirtualCard;
       before(async () => {
         hostAdmin = await fakeUser();
         host = await fakeActiveHost({ admin: hostAdmin });
@@ -635,7 +635,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin,
+    let hostAdmin: User,
       host,
       account,
       collectiveA,
@@ -886,7 +886,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin, host, account, application, otherHostApplication;
+    let hostAdmin: User, host, account, application: HostApplication, otherHostApplication: HostApplication;
     before(async () => {
       await resetTestDB();
       hostAdmin = await fakeUser();
@@ -960,7 +960,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin, host, hostedAccount;
+    let hostAdmin: User, host, hostedAccount;
     before(async () => {
       await resetTestDB();
       hostAdmin = await fakeUser();
@@ -1453,7 +1453,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let host, hostAccountant, randomUser;
+    let host, hostAccountant: User, randomUser: User;
     before(async () => {
       const hostAdmin = await fakeUser();
       host = await fakeActiveHost({ admin: hostAdmin });

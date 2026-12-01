@@ -19,6 +19,7 @@ import {
   rejectOAuthAndPersonalTokenAuth,
   requireSessionToken,
 } from '../../../../server/graphql/common/scope-check';
+import { User, UserToken } from '../../../../server/models';
 import {
   fakeApplication,
   fakeComment,
@@ -33,7 +34,7 @@ import {
 import { makeRequest } from '../../../utils';
 
 describe('server/graphql/common/scope-check', () => {
-  let req, userToken, application, userOwningTheToken, randomUser;
+  let req, userToken: UserToken, application, userOwningTheToken, randomUser: User;
 
   before(async () => {
     application = await fakeApplication({ type: 'oAuth' });

@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import {
   filterMigrateActions,
@@ -13,7 +13,7 @@ import FEATURE from '../../../server/constants/feature';
 import { PlatformSubscriptionTiers } from '../../../server/constants/plans';
 import PlatformConstants from '../../../server/constants/platform';
 import emailLib from '../../../server/lib/email';
-import models, { Collective, PlatformSubscription } from '../../../server/models';
+import models, { Collective, PlatformSubscription, User } from '../../../server/models';
 import { fakeOrganization, fakeTransaction, fakeUser, randStr } from '../../test-helpers/fake-data';
 import { resetTestDB, waitForCondition } from '../../utils';
 
@@ -197,8 +197,8 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
 
   describe('live run - default (discover-1) assignment', () => {
     let host;
-    let hostAdmin;
-    let sandbox;
+    let hostAdmin: User;
+    let sandbox: SinonSandbox;
     let sendEmailSpy;
 
     before(async () => {

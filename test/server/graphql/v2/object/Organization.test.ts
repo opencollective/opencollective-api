@@ -30,7 +30,7 @@ describe('server/graphql/v2/object/Organization', () => {
   before(resetTestDB);
 
   describe('canBeVendorOf', () => {
-    let hostAdmin, host, organization, user;
+    let hostAdmin: User, host, organization, user: User;
 
     beforeEach(async () => {
       hostAdmin = await fakeUser();
@@ -370,8 +370,8 @@ describe('server/graphql/v2/object/Organization', () => {
     }
 
     describe('visibility policies', () => {
-      let hostAdmin, host, collectiveAdmin, collective, collectiveProject, hostProject;
-      let projectOnlyAdmin, foreignHostAdmin;
+      let hostAdmin: User, host, collectiveAdmin: User, collective, collectiveProject, hostProject;
+      let projectOnlyAdmin: User, foreignHostAdmin: User;
 
       before(async () => {
         hostAdmin = await fakeUser();

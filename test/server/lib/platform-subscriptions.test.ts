@@ -6,7 +6,7 @@ import {
   selectPlatformPayoutMethod,
 } from '../../../server/lib/platform-subscriptions';
 import { ExpenseStatus, ExpenseType } from '../../../server/models/Expense';
-import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -18,7 +18,12 @@ import {
 import { resetTestDB } from '../../utils';
 
 describe('server/lib/platform-subscriptions', () => {
-  let platform, stripePayoutMethod, bankPayoutMethod, paypalPayoutMethod, otherPayoutMethod, platformPayoutMethods;
+  let platform,
+    stripePayoutMethod: PayoutMethod,
+    bankPayoutMethod: PayoutMethod,
+    paypalPayoutMethod: PayoutMethod,
+    otherPayoutMethod: PayoutMethod,
+    platformPayoutMethods;
 
   before(async () => {
     await resetTestDB();

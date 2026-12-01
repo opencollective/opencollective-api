@@ -6,7 +6,7 @@ import { CollectiveType } from '../../../../server/constants/collectives';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import * as LibCurrency from '../../../../server/lib/currency';
 import { executeOrder } from '../../../../server/lib/payments';
-import type { Transaction } from '../../../../server/models';
+import type { Collective, PaymentMethod, Transaction, User } from '../../../../server/models';
 import models from '../../../../server/models';
 import prepaid from '../../../../server/paymentProviders/opencollective/prepaid';
 import * as store from '../../../stores';
@@ -21,9 +21,9 @@ describe('server/paymentProviders/opencollective/prepaid', () => {
   const PREPAID_INITIAL_BALANCE = 5000;
   const CURRENCY = 'USD';
   let user = null;
-  let hostCollective = null;
-  let targetCollective = null;
-  let prepaidPm = null;
+  let hostCollective: Collective | null = null;
+  let targetCollective: Collective | null = null;
+  let prepaidPm: PaymentMethod | null = null;
   let hostAdmin = null;
 
   before(async () => {
@@ -143,7 +143,7 @@ describe('server/paymentProviders/opencollective/prepaid', () => {
 });
 
 describe('server/paymentProviders/opencollective/prepaid (cross-currency)', () => {
-  let sandbox, user, hostCollective, targetCollective, prepaidPm;
+  let sandbox, user: User, hostCollective, targetCollective: Collective, prepaidPm: PaymentMethod;
 
   before(async () => {
     sandbox = sinon.createSandbox();
@@ -274,7 +274,7 @@ describe('server/paymentProviders/opencollective/prepaid (2)', () => {
     }); /* End of "#getBalance" */
 
     describe('#processOrder', () => {
-      let user, user2, userCollective, hostCollective, collective;
+      let user, user2: User, userCollective, hostCollective, collective;
 
       beforeEach(async () => {
         await utils.resetTestDB();

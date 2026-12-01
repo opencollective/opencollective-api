@@ -9,7 +9,7 @@ import type Stripe from 'stripe';
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import stripe from '../../../../server/lib/stripe';
-import models from '../../../../server/models';
+import models, { PaymentMethod, User } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import {
   fakeCollective,
@@ -29,7 +29,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, user;
+    let collective, user: User;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective();
@@ -66,7 +66,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, platformPaymentMethod;
+    let collective, platformPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
 
@@ -165,7 +165,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, paymentMethod, user;
+    let collective, paymentMethod: PaymentMethod, user: User;
     beforeEach(async () => {
       collective = await fakeCollective();
       user = await fakeUser();
@@ -396,7 +396,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, otherAccountPaymentMethod;
+    let collective, otherAccountPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
       await fakeConnectedAccount({

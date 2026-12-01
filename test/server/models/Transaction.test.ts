@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import { get } from 'lodash';
 import type { Order } from 'sequelize';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import type Stripe from 'stripe';
 
 import { activities } from '../../../server/constants';
@@ -13,7 +13,7 @@ import { TransactionTypes } from '../../../server/constants/transactions';
 import * as LibActivities from '../../../server/lib/activities';
 import { createRefundTransaction } from '../../../server/lib/payments';
 import { getHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import type { Transaction as TransactionModel } from '../../../server/models';
+import type { Transaction as TransactionModel, User } from '../../../server/models';
 import models, { Op } from '../../../server/models';
 import type { Transfer } from '../../../server/types/transferwise';
 
@@ -62,7 +62,7 @@ const SNAPSHOT_COLUMNS_WITH_DEBT = [
 ];
 
 describe('server/models/Transaction', () => {
-  let sandbox, user, host, inc, collective, defaultTransactionData;
+  let sandbox: SinonSandbox, user: User, host, inc, collective, defaultTransactionData;
 
   beforeEach(async () => {
     await utils.resetTestDB();

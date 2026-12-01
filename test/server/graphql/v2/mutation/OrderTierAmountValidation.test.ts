@@ -5,6 +5,7 @@ import OrderStatuses from '../../../../../server/constants/order-status';
 import PlatformConstants from '../../../../../server/constants/platform';
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
+import { Tier, User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeHost,
@@ -140,7 +141,15 @@ const MOVE_ORDERS_MUTATION = gql`
  * (or change the amount of a tiered order).
  */
 describe('Order amount vs. tier validation', () => {
-  let user, host, hostAdmin, collective, sameHostAccount, contributor, fixedTier, flexibleTier, rootUser;
+  let user: User,
+    host,
+    hostAdmin: User,
+    collective,
+    sameHostAccount,
+    contributor: User,
+    fixedTier: Tier,
+    flexibleTier: Tier,
+    rootUser: User;
 
   before(async () => {
     await resetTestDB();
