@@ -29,7 +29,7 @@ export type CaptureErrorParams = {
   tags?: Record<string, string>;
   extra?: Record<string, unknown>;
   breadcrumbs?: Sentry.Breadcrumb[];
-  user?: Sentry.User | User;
+  user?: Sentry.User | User | null;
   handler?: HandlerType | `${HandlerType}`;
   feature?: FEATURE;
   domain?: ENGINEERING_DOMAINS;
