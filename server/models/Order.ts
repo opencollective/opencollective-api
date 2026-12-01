@@ -402,7 +402,7 @@ class Order extends ModelWithPublicId<
   // Class methods
   declare getOrCreateMembers: () => Promise<[Member, Member]>;
   declare getUser: () => Promise<User | undefined>;
-  declare getSubscriptionForUser: (user: User) => Promise<Subscription | null>;
+  declare getSubscriptionForUser: (user: User) => Promise<Subscription | null> | null;
   declare markAsPaid: (user: User) => Promise<Order>;
   declare getTotalTransactions: () => Promise<number> | number;
   declare getUserForActivity: () => Promise<User | undefined>;
@@ -481,7 +481,7 @@ class Order extends ModelWithPublicId<
     }
   }
 
-  static isValidPausedBy(pausedBy: string): pausedBy is Order['data']['pausedBy'] {
+  static isValidPausedBy(pausedBy: string): pausedBy is NonNullable<Order['data']['pausedBy']> {
     return ['HOST', 'PLATFORM', 'USER', 'COLLECTIVE'].includes(pausedBy);
   }
 
@@ -745,7 +745,7 @@ Order.init(
       validate: {
         validateTags,
       },
-      set(tags: string[] | undefined) {
+      set(tags: string[] | null) {
         this.setDataValue('tags', sanitizeTags(tags));
       },
     },
@@ -991,10 +991,12 @@ Order.prototype.getOrCreateMembers = async function () {
 
   // Register user as backer of Open Collective, unless the tip is recorded on the host's own platform-tips account
   let platformTipMember;
-  const host = this.platformTipAmount && (await this.collective.getHostCollective({ returnEvenIfNotApproved: true }));
+  const host = this.platformTipAmount
+    ? await this.collective.getHostCollective({ returnEvenIfNotApproved: true })
+    : null;
   if (this.platformTipAmount && !host?.hasNewPlatformTipsLedger()) {
     const platform = await Collective.findByPk(PlatformConstants.PlatformCollectiveId);
-    platformTipMember = await platform.findOrAddUserWithRole(
+    platformTipMember = await platform!.findOrAddUserWithRole(
       { id: this.CreatedByUserId, CollectiveId: this.FromCollectiveId },
       roles.BACKER,
       {},
@@ -1022,8 +1024,8 @@ Order.prototype.getUser = function () {
   }
   return User.findByPk(this.CreatedByUserId).then(user => {
     this.createdByUser = user;
-    debug('getUser', user.dataValues);
-    return user.populateRoles();
+    debug('getUser', user!.dataValues);
+    return user!.populateRoles();
   });
 };
 
@@ -1085,19 +1087,20 @@ Order.prototype.populate = function (
 ) {
   return Promise.all(
     foreignKeys.map(fk => {
+      const self = this as unknown as Record<string, unknown>;
       const attribute = (fk.substr(0, 1).toLowerCase() + fk.substr(1)).replace(/Id$/, '');
       const model = fk.replace(/(from|to|createdby)/i, '').replace(/Id$/, '');
       const promise = () => {
-        if (this[attribute]) {
-          return Promise.resolve(this[attribute]);
+        if (self[attribute]) {
+          return Promise.resolve(self[attribute]);
         }
-        if (!this[fk]) {
+        if (!self[fk]) {
           return Promise.resolve(null);
         }
-        return models[model].findByPk(this[fk]);
+        return models[model].findByPk(self[fk] as number);
       };
       return promise().then(obj => {
-        this[attribute] = obj;
+        self[attribute] = obj;
       });
     }),
   ).then(() => this);

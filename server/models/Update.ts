@@ -47,6 +47,8 @@ const UPDATE_TARGET_ROLES = [
   MemberRoles.ATTENDEE,
 ];
 
+type UpdateNotificationAudience = (typeof UPDATE_NOTIFICATION_AUDIENCE)[keyof typeof UPDATE_NOTIFICATION_AUDIENCE];
+
 class Update extends ModelWithPublicId<
   EntityShortIdPrefix.Update,
   InferAttributes<Update>,
@@ -68,7 +70,7 @@ class Update extends ModelWithPublicId<
   declare public image: string;
   declare public isPrivate: boolean;
   declare public isChangelog: boolean;
-  declare public notificationAudience: (typeof UPDATE_NOTIFICATION_AUDIENCE)[keyof typeof UPDATE_NOTIFICATION_AUDIENCE];
+  declare public notificationAudience: UpdateNotificationAudience;
   declare public tags: string[];
 
   declare public publishedAt: Date;
@@ -90,7 +92,11 @@ class Update extends ModelWithPublicId<
    */
 
   // Edit an update
-  edit = async function (this: Update, remoteUser, newUpdateData) {
+  edit = async function (
+    this: Update,
+    remoteUser: User,
+    newUpdateData: { TierId?: number; notificationAudience?: UpdateNotificationAudience } & Record<string, unknown>,
+  ) {
     if (newUpdateData.TierId) {
       const tier = await Tier.findByPk(newUpdateData.TierId);
       if (!tier) {
@@ -127,11 +133,11 @@ class Update extends ModelWithPublicId<
   };
 
   // Publish update
-  publish = async function (this: Update, remoteUser, notificationAudience) {
+  publish = async function (this: Update, remoteUser: User, notificationAudience: UpdateNotificationAudience) {
     this.publishedAt = new Date();
     this.notificationAudience = notificationAudience;
-    this.collective = this.collective || (await Collective.findByPk(this.CollectiveId));
-    this.fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId));
+    this.collective = this.collective || (await Collective.findByPk(this.CollectiveId))!;
+    this.fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId))!;
 
     await Activity.create({
       type: activities.COLLECTIVE_UPDATE_PUBLISHED,
@@ -151,11 +157,11 @@ class Update extends ModelWithPublicId<
   };
 
   // Unpublish update
-  unpublish = async function (this: Update, remoteUser) {
+  unpublish = async function (this: Update, remoteUser: User) {
     return this.update({ LastEditedByUserId: remoteUser.id, publishedAt: null });
   };
 
-  delete = async function (this: Update, remoteUser) {
+  delete = async function (this: Update, remoteUser: User) {
     return sequelize.transaction(async transaction => {
       await Comment.destroy({ where: { UpdateId: this.id }, transaction });
       await Update.update(
@@ -172,14 +178,17 @@ class Update extends ModelWithPublicId<
     return User.findByPk(this.CreatedByUserId);
   };
 
-  includeHostedAccountsInNotification = async function (this: Update, notificationAudience?) {
+  includeHostedAccountsInNotification = async function (
+    this: Update,
+    notificationAudience?: UpdateNotificationAudience,
+  ) {
     this.collective = this.collective || (await this.getCollective());
     const audience = notificationAudience || this.notificationAudience || 'ALL';
     const audiencesForHostedAccounts = ['ALL', 'COLLECTIVE_ADMINS'];
     return Boolean(this.collective.hasMoneyManagement && audiencesForHostedAccounts.includes(audience));
   };
 
-  getTargetMembersRoles = function (this: Update, notificationAudience) {
+  getTargetMembersRoles = function (this: Update, notificationAudience?: UpdateNotificationAudience) {
     const audience = notificationAudience || this.notificationAudience || 'ALL';
     return audience === 'COLLECTIVE_ADMINS' ? ['__NONE__'] : UPDATE_TARGET_ROLES;
   };
@@ -222,7 +231,7 @@ class Update extends ModelWithPublicId<
    *
    * @argument notificationAudience - to override the update audience
    */
-  countUsersToNotify = async function (this: Update, notificationAudience) {
+  countUsersToNotify = async function (this: Update, notificationAudience?: UpdateNotificationAudience) {
     this.collective = this.collective || (await this.getCollective());
     const audience = notificationAudience || this.notificationAudience || 'ALL';
 
@@ -247,7 +256,10 @@ class Update extends ModelWithPublicId<
   /**
    * Gets a summary of who will be notified about this update
    */
-  getAudienceMembersStats = async function (this: Update, audience) {
+  getAudienceMembersStats = async function (
+    this: Update,
+    audience?: UpdateNotificationAudience,
+  ): Promise<Record<string, number>> {
     const shouldNotify = this.shouldNotify(audience);
     if (!shouldNotify) {
       return {};
@@ -264,7 +276,7 @@ class Update extends ModelWithPublicId<
       },
     );
 
-    return result.reduce((stats, { type, count }) => {
+    return result.reduce<Record<string, number>>((stats, { type, count }) => {
       stats[type] = count;
       return stats;
     }, {});
@@ -329,7 +341,7 @@ class Update extends ModelWithPublicId<
     /*
      * Checks a given slug in a list and if found, increments count and recursively checks again
      */
-    const slugSuggestionHelper = (slugToCheck, slugList, count) => {
+    const slugSuggestionHelper = (slugToCheck: string, slugList: string[], count: number): string => {
       const slug = count > 0 ? `${slugToCheck}${count}` : slugToCheck;
       if (slugList.indexOf(slug) === -1) {
         return slug;
@@ -561,8 +573,8 @@ Update.init(
           // TODO(InconsistentActivities): Should have HostCollectiveId
           data: {
             update: instance.activity,
-            collective: collective.activity,
-            fromCollective: fromCollective.activity,
+            collective: collective!.activity,
+            fromCollective: fromCollective!.activity,
           },
         });
       },
