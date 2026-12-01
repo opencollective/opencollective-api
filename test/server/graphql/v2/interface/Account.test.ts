@@ -683,6 +683,41 @@ describe('server/graphql/v2/interface/Account', () => {
       expect(all.data.account.members.totalCount).to.equal(6);
     });
 
+    it('orders members with the same date by id and exposes legacyId', async () => {
+      const collective = await fakeCollective();
+      const createdAt = new Date('2020-01-01T00:00:00Z');
+      const members = [];
+      for (let i = 0; i < 3; i++) {
+        const backer = await fakeOrganization();
+        members.push(
+          await fakeMember({
+            CollectiveId: collective.id,
+            MemberCollectiveId: backer.id,
+            role: MemberRoles.BACKER,
+            createdAt,
+          }),
+        );
+      }
+
+      const membersQuery = gql`
+        query MembersLegacyId($slug: String!, $direction: OrderDirection!) {
+          account(slug: $slug) {
+            members(role: [BACKER], orderBy: { field: CREATED_AT, direction: $direction }) {
+              nodes {
+                legacyId
+              }
+            }
+          }
+        }
+      `;
+      const ids = members.map(m => m.id);
+      const asc = await graphqlQueryV2(membersQuery, { slug: collective.slug, direction: 'ASC' });
+      expect(asc.errors).to.not.exist;
+      expect(asc.data.account.members.nodes.map(n => n.legacyId)).to.deep.equal(ids);
+      const desc = await graphqlQueryV2(membersQuery, { slug: collective.slug, direction: 'DESC' });
+      expect(desc.data.account.members.nodes.map(n => n.legacyId)).to.deep.equal([...ids].reverse());
+    });
+
     it('breaks ties between equal totals with orderBy', async () => {
       const collective = await fakeCollective();
       const backers = [];

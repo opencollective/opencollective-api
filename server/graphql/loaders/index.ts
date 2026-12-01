@@ -958,6 +958,29 @@ export const generateLoaders = req => {
         ),
       ),
 
+      // Tier - contributorsCount: distinct accounts with a non-refunded contribution to the tier,
+      // counted like AccountStats.contributorsCount
+      contributorsCount: new DataLoader<number, number>(async (ids: readonly number[]) => {
+        const results = await sequelize.query<{ TierId: number; count: number }>(
+          `SELECT o."TierId", COUNT(DISTINCT t."FromCollectiveId")::int AS count
+          FROM "Transactions" t
+          INNER JOIN "Orders" o ON o.id = t."OrderId"
+          WHERE o."TierId" IN (:ids)
+          AND t.type = :type
+          AND t.kind IN (:kinds)
+          AND t."RefundTransactionId" IS NULL
+          AND t."isRefund" IS NOT TRUE
+          AND t."deletedAt" IS NULL
+          GROUP BY o."TierId"`,
+          {
+            type: QueryTypes.SELECT,
+            replacements: { ids, type: TransactionTypes.CREDIT, kinds: ['CONTRIBUTION', 'ADDED_FUNDS'] },
+          },
+        );
+        const countByTierId = new Map(results.map(result => [result.TierId, result.count]));
+        return ids.map(id => countByTierId.get(id) || 0);
+      }),
+
       // Tier - totalOrders
       totalOrders: new DataLoader<number, number>(async ids => {
         const results = (await Order.findAll({
