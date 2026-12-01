@@ -13,13 +13,14 @@ import axios, { AxiosError } from 'axios';
 import config from 'config';
 import debugLib from 'debug';
 import { ArgumentNode, DocumentNode, ObjectFieldNode, OperationDefinitionNode, TypeNode, visit } from 'graphql';
-import { get, isEmpty, isEqual, pick } from 'lodash';
+import { cloneDeep, get, isEmpty, isEqual, pick } from 'lodash';
 
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
 import FEATURE from '../../constants/feature';
 import { User } from '../../models';
 import logger from '../logger';
 import { safeJsonStringify, sanitizeObjectForJSON } from '../safe-json-stringify';
+import { redactSensitiveFields } from '../utils';
 
 import { checkIfSentryConfigured, HandlerType, redactSensitiveDataFromRequest } from './init';
 const debug = debugLib('sentry');
@@ -281,29 +282,42 @@ const withScopeFromCaptureErrorParams = (
   });
 };
 
-const simplifyReq = req =>
-  !req
-    ? undefined
-    : pick(req, [
-        'ip',
-        'method',
-        'url',
-        'isGraphQL',
-        'query',
-        'params',
-        'session',
-        'jwtPayload',
-        'path',
-        'cacheKey',
-        'cacheSlug',
-        'startAt',
-        'endAt',
-        'remoteUser.id',
-        'userToken.id',
-        'personalToken.id',
-        'clientApp.id',
-        'rawBody',
-      ]);
+/**
+ * The parts of a request worth logging when Sentry is not configured, without credentials: the query string is
+ * dropped from the URL and redacted in `query` (`?access_token=...`). The session and the raw body are left out.
+ */
+const simplifyReq = req => {
+  if (!req) {
+    return undefined;
+  }
+
+  const simplified = pick(req, [
+    'ip',
+    'method',
+    'url',
+    'isGraphQL',
+    'query',
+    'params',
+    'jwtPayload',
+    'path',
+    'cacheKey',
+    'cacheSlug',
+    'startAt',
+    'endAt',
+    'remoteUser.id',
+    'userToken.id',
+    'personalToken.id',
+    'clientApp.id',
+  ]);
+  if (typeof simplified.url === 'string') {
+    simplified.url = simplified.url.split('?')[0];
+  }
+  if (simplified.query && typeof simplified.query === 'object') {
+    // `redactSensitiveFields` redacts in place
+    simplified.query = redactSensitiveFields(cloneDeep(simplified.query));
+  }
+  return simplified;
+};
 
 /**
  * Helper to capture an error on Sentry

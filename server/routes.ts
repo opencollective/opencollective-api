@@ -6,7 +6,6 @@ import { expressMiddleware } from '@as-integrations/express5';
 import { ApolloArmor } from '@escape.tech/graphql-armor';
 import config from 'config';
 import type express from 'express';
-import { print as convertASTToString } from 'graphql';
 import graphqlUploadExpress from 'graphql-upload/graphqlUploadExpress.mjs';
 import { get } from 'lodash';
 import multer from 'multer';
@@ -22,6 +21,7 @@ import * as transferwise from './controllers/transferwise';
 import * as users from './controllers/users';
 import { paypalWebhook, plaidWebhook, stripeWebhook, transferwiseWebhook } from './controllers/webhooks';
 import { getGraphqlCacheProperties } from './graphql/cache';
+import { getQueryForReport } from './graphql/common/query-for-report';
 import { queryCostPlugin } from './graphql/cost/plugin';
 import { formatGraphQLError } from './graphql/format-error';
 import {
@@ -224,8 +224,8 @@ export default async (app: express.Application) => {
       transactionName: `GraphQL complexity too high (${checkName}): ${queryName}`,
       extra: {
         message: err.message,
-        body: document?.loc?.source?.body || '',
-        query: document ? convertASTToString(document) : '',
+        // Without its literals, which can hold secrets
+        query: getQueryForReport(document?.loc?.source?.body),
       },
     });
   };

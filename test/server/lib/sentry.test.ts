@@ -271,5 +271,27 @@ describe('server/lib/sentry', () => {
       expect(logged).to.include('1.2.3.4');
       expect(logged).to.not.include('secret-token');
     });
+
+    it('does not log credentials from the URL, the session or the raw body when Sentry is not configured', () => {
+      sandbox.stub(config, 'sentry').value({});
+      const warnStub = sandbox.stub(logger, 'warn');
+      const req = {
+        ip: '1.2.3.4',
+        url: '/graphql/v2?access_token=url-secret&foo=bar',
+        path: '/graphql/v2',
+        query: { access_token: 'query-secret', foo: 'bar' }, // eslint-disable-line camelcase
+        session: { token: 'session-secret' },
+        rawBody: '{"password":"body-secret"}',
+      };
+      SentryLib.reportMessageToSentry('Test message', { severity: 'warning', req: req as unknown as Express.Request });
+
+      const logged = warnStub.firstCall.args[0];
+      expect(logged).to.include('/graphql/v2');
+      expect(logged).to.include('bar');
+      for (const secret of ['url-secret', 'query-secret', 'session-secret', 'body-secret']) {
+        expect(logged).to.not.include(secret);
+      }
+      expect(req.query.access_token).to.eq('query-secret'); // The request itself is not modified
+    });
   });
 });
