@@ -271,6 +271,17 @@ describe('server/lib/currency', () => {
       expect(requests[0].searchParams.get('base')).to.eq('EUR');
     });
 
+    it('falls back to the Fixer historical rates when the stored rates are stale', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T10:00:00.000Z' });
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'NZD', rate: 1.6, createdAt: '2022-03-01T10:00:00.000Z' });
+      nockFixer('/2022-03-10', url => [200, { base: url.searchParams.get('base'), rates: { NZD: 1.9 } }]);
+
+      const rates = await CurrencyLib.fetchFxRates('EUR', ['NZD'], '2022-03-10');
+
+      expect(rates).to.deep.eq({ NZD: 1.9 });
+      expect(requests).to.have.length(1);
+    });
+
     it('makes one request for the latest rates of different base currencies', async () => {
       nockFixer('/latest', replyWithUsdRates, 5);
 

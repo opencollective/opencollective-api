@@ -23,7 +23,7 @@ import {
   SupportedCurrency,
   ZERO_DECIMAL_CURRENCIES,
 } from '../constants/currencies';
-import models from '../models';
+import models, { Op } from '../models';
 
 import cache from './cache';
 import logger from './logger';
@@ -137,6 +137,8 @@ export const getRatesFromDb = async (
 
 const LATEST_USD_RATES_CACHE_KEY = 'fx-latest-usd-rates';
 const LATEST_USD_RATES_TTL = 60 * 60; // 1 hour
+// A stored rate older than this before the requested date is stale: the daily job missed a day
+const PAST_RATE_MAX_AGE_HOURS = 48;
 
 /**
  * One request to Fixer. Throws when Fixer answers with an error: the caller decides on the fallback.
@@ -229,6 +231,21 @@ const getPastRatesFromDb = async (
   try {
     // Fixer's rate for a day is the one at the end of it
     const at = date.includes('T') ? new Date(date) : moment.utc(date).endOf('day').toDate();
+    // `fx_rate` takes the latest rate before `at`, however old: if the daily job missed some days,
+    // ask Fixer rather than use a stale rate
+    const currencies = uniq([fromCurrency, ...toCurrencies]).filter(currency => currency !== 'USD');
+    const recentCount = await models.UsdExchangeRate.count({
+      distinct: true,
+      col: 'currency',
+      where: {
+        currency: currencies,
+        createdAt: { [Op.gt]: moment(at).subtract(PAST_RATE_MAX_AGE_HOURS, 'hours').toDate(), [Op.lte]: at },
+      },
+    });
+    if (recentCount < currencies.length) {
+      return null;
+    }
+
     const rows = await models.UsdExchangeRate.getMany(fromCurrency, toCurrencies, at);
     const result = {};
     rows.forEach(row => (result[row.to] = row.rate));
