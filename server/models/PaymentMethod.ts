@@ -94,7 +94,7 @@ class PaymentMethod extends ModelWithPublicId<
 
   // Instance methods
   declare getCollective: () => Promise<Collective>;
-  declare getOrders: (unknown) => Promise<Order[]>;
+  declare getOrders: (options?: unknown) => Promise<Order[]>;
   declare getBalanceForUser: (user: User) => Promise<{ amount: number; currency: SupportedCurrency }>;
   declare canBeUsedForOrder: (order: Order, user: User) => Promise<boolean>;
   declare isConfirmed: () => boolean;
@@ -404,7 +404,7 @@ PaymentMethod.prototype.canBeUsedForOrder = async function (order, user) {
   }
 
   // quick helper to get the name of a collective given its id to format better error messages
-  const fetchCollectiveName = CollectiveId => {
+  const fetchCollectiveName = (CollectiveId: number) => {
     return (
       CollectiveId &&
       Collective.findOne({
@@ -508,7 +508,7 @@ PaymentMethod.prototype.updateBalance = async function () {
     throw new Error('Can only update balance for paypal preapproved cards');
   }
   const paymentProvider = findPaymentMethodProvider(this);
-  return await paymentProvider.updateBalance(this);
+  return await paymentProvider.updateBalance!(this);
 };
 
 PaymentMethod.prototype.isPaypalPayment = async function () {

@@ -51,7 +51,7 @@ Location.init(
       allowNull: true,
       validate: {
         len: [2, 2],
-        isCountryISO(value) {
+        isCountryISO(value: string | null | undefined) {
           if (!(isNil(value) || validator.isISO31661Alpha2(value))) {
             throw new Error('Invalid Country ISO.');
           }
@@ -62,7 +62,7 @@ Location.init(
       type: DataTypes.JSONB,
       allowNull: true,
       validate: {
-        validate(data) {
+        validate(data: { type?: string; coordinates?: unknown[] } | null | undefined) {
           if (!data) {
             return;
           } else if (data.type !== 'Point' || !data.coordinates || data.coordinates.length !== 2) {

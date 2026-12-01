@@ -43,10 +43,10 @@ class Conversation extends ModelWithPublicId<
 
   static createWithComment = async function (
     user: User,
-    collective,
+    collective: Collective,
     title: string,
     html: string,
-    tags = null,
+    tags: string[] | null = null,
   ): Promise<Conversation> {
     // Use a transaction to make sure conversation is not created if comment creation fails
     const conversation = await sequelize.transaction(async t => {
@@ -109,7 +109,7 @@ class Conversation extends ModelWithPublicId<
     return conversation;
   };
 
-  static getMostPopularTagsForCollective = async function (collectiveId, limit = 100) {
+  static getMostPopularTagsForCollective = async function (collectiveId: number, limit = 100) {
     return sequelize.query(
       `
       SELECT UNNEST(tags) AS id, UNNEST(tags) AS tag, COUNT(id)
@@ -139,7 +139,7 @@ class Conversation extends ModelWithPublicId<
       where: { ConversationId: this.id, isActive: true },
     });
 
-    return followers.map(f => f.user);
+    return followers.map(f => f.user!); // `required: true` include
   };
 
   // Getters
