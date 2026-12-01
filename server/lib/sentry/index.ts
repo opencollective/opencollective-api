@@ -281,29 +281,39 @@ const withScopeFromCaptureErrorParams = (
   });
 };
 
-const simplifyReq = req =>
-  !req
-    ? undefined
-    : pick(req, [
-        'ip',
-        'method',
-        'url',
-        'isGraphQL',
-        'query',
-        'params',
-        'session',
-        'jwtPayload',
-        'path',
-        'cacheKey',
-        'cacheSlug',
-        'startAt',
-        'endAt',
-        'remoteUser.id',
-        'userToken.id',
-        'personalToken.id',
-        'clientApp.id',
-        'rawBody',
-      ]);
+/**
+ * The parts of a request worth logging when Sentry is not configured. Request values can hold credentials in places
+ * that cannot all be known in advance (an API key as a path segment, a GraphQL variable with any name), so only the
+ * shape of the request is kept: the route pattern rather than the URL, and the names of the parameters without their
+ * values. The session, the JWT and the raw body are left out.
+ */
+const simplifyReq = req => {
+  if (!req) {
+    return undefined;
+  }
+
+  const simplified: Record<string, unknown> = pick(req, [
+    'ip',
+    'method',
+    'isGraphQL',
+    'startAt',
+    'endAt',
+    'remoteUser.id',
+    'userToken.id',
+    'personalToken.id',
+    'clientApp.id',
+  ]);
+  const route = req.route?.path;
+  if (typeof route === 'string') {
+    simplified.route = route; // e.g. `/graphql/:version?/:apiKey?`
+  }
+  for (const key of ['query', 'params']) {
+    if (req[key] && typeof req[key] === 'object') {
+      simplified[`${key}Keys`] = Object.keys(req[key]);
+    }
+  }
+  return simplified;
+};
 
 /**
  * Helper to capture an error on Sentry
