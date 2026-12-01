@@ -33,7 +33,7 @@ export interface ValidatedRepositoryInfo {
   };
 }
 
-export function OSCValidator(repositoryInfo?: RepositoryInfo): ValidatedRepositoryInfo {
+export function OSCValidator(repositoryInfo: RepositoryInfo): ValidatedRepositoryInfo {
   const { lastCommitDate, collaboratorsCount, starsCount, isFork, isOwnedByOrg, isAdmin, licenseSpdxId } =
     repositoryInfo;
 
@@ -75,7 +75,7 @@ export function OSCValidator(repositoryInfo?: RepositoryInfo): ValidatedReposito
     },
   };
 
-  const allValidationsPassed = Object.keys(fields).every(key => fields[key].isValid);
+  const allValidationsPassed = (Object.keys(fields) as (keyof typeof fields)[]).every(key => fields[key].isValid);
 
   return { allValidationsPassed, fields };
 }

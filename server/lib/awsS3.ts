@@ -71,7 +71,7 @@ export const uploadToS3 = async (
     try {
       const command = new PutObjectCommand(params);
       const result = (await s3.send(command)) as PutObjectCommandOutput;
-      return { s3Data: result, url: getS3URL(params.Bucket, params.Key) };
+      return { s3Data: result, url: getS3URL(params.Bucket!, params.Key!) };
     } catch (err) {
       if (err) {
         logger.error('Error uploading file to S3: ', err);
@@ -80,7 +80,7 @@ export const uploadToS3 = async (
       }
     }
   } else if (config.env === 'development') {
-    const filePath = path.resolve('/tmp', params.Key);
+    const filePath = path.resolve('/tmp', params.Key!);
     if (!filePath.startsWith('/tmp')) {
       throw new Error('Invalid file path');
     }
@@ -88,7 +88,7 @@ export const uploadToS3 = async (
     const isBuffer = params.Body instanceof Buffer;
     fs.writeFile(
       filePath,
-      isBuffer ? new Uint8Array(params.Body as Buffer) : params.Body.toString('utf8'),
+      isBuffer ? new Uint8Array(params.Body as Buffer) : params.Body!.toString('utf8'),
       logger.info,
     );
     return { url: `file://${filePath}` };

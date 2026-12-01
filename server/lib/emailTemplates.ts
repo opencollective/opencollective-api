@@ -6,7 +6,7 @@ import handlebars from './handlebars';
  * Loads all the email templates
  */
 
-const templates = {};
+const templates: Record<string, handlebars.TemplateDelegate> = {};
 
 export const templateNames = [
   'order.canceled.archived.collective',
