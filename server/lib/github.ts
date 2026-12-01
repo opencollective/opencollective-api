@@ -255,7 +255,7 @@ export async function checkGithubStars(githubHandle: string, accessToken?: strin
   } else {
     // An organization GitHub Handle
     const allRepos = await getAllOrganizationPublicRepos(githubHandle, accessToken).catch(() => null);
-    const repoWith100stars = allRepos.find(repo => repo.stargazers_count >= config.githubFlow.minNbStars);
+    const repoWith100stars = allRepos?.find(repo => repo.stargazers_count >= config.githubFlow.minNbStars);
     if (!repoWith100stars) {
       throw new Error(
         `The organization need at least one repository with ${config.githubFlow.minNbStars} GitHub stars.`,
