@@ -379,19 +379,29 @@ jobs:
             exit 0
           fi
 
-          (cd opencollective-frontend && npx tsx scripts/extract-graphql-operations.ts "${out}/operations")
+          # A frontend that cannot extract its operations is not a problem of this branch: report it and skip
+          if ! (cd opencollective-frontend && npx tsx scripts/extract-graphql-operations.ts "${out}/operations"); then
+            message="Could not extract the operations of the frontend revision ${FRONTEND_REF}, skipping the report."
+            echo "::warning title=GraphQL query cost::${message}"
+            echo "${message}" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
           args=("${out}/operations" --variables "${out}/operations/variables.json")
 
-          # Baseline: the same operations against the schema of the base branch, if it has the command
+          # Baseline: the same operations against the schema of the base branch, if it has the command. Optional: if
+          # its dependencies or its report fail, the report of this branch still runs, without the comparison.
           baseline=()
           compared_to="not computed"
-          if [ -f api-base/scripts/graphql-cost.ts ]; then
+          install_base() {
             if cmp -s package-lock.json api-base/package-lock.json; then
               ln -s "${PWD}/node_modules" api-base/node_modules
             else
               (cd api-base && npm ci --prefer-offline --no-audit --no-fund)
             fi
-            if (cd api-base && npm run graphql:cost -- "${args[@]}" --json "${out}/base.json" --markdown /dev/null); then
+          }
+          if [ -f api-base/scripts/graphql-cost.ts ]; then
+            if install_base \
+              && (cd api-base && npm run graphql:cost -- "${args[@]}" --json "${out}/base.json" --markdown /dev/null); then
               baseline=(--baseline "${out}/base.json")
               compared_to="compared to the schema of ${BASE_REF}"
             else

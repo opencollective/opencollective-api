@@ -215,6 +215,66 @@ describe('server/graphql/cost/report', () => {
       expect(report.operations[0].error).to.eq('Too large to analyze (MAX_DEPTH)');
       expect(getOperationsOverMax(report).map(operation => operation.name)).to.deep.eq(['Deep']);
     });
+
+    it('counts operations that do not match the schema as not analyzable, rather than free', () => {
+      const report = getReport([
+        { path: 'typo.ts', content: 'query Typo { account { id definitelyMissing } }' },
+        { path: 'subscription.ts', content: 'subscription Unsupported { account { id } }' },
+      ]);
+      const byName = Object.fromEntries(report.operations.map(operation => [operation.name, operation]));
+      expect(byName.Typo).to.deep.include({ cost: null, maxLimitCost: null });
+      expect(byName.Typo.error).to.eq(
+        'Invalid against the schema: Cannot query field "definitelyMissing" on type "Account".',
+      );
+      expect(byName.Unsupported).to.deep.include({ cost: null, maxLimitCost: null });
+      expect(byName.Unsupported.error).to.eq(
+        'Invalid against the schema: The subscription operation is not supported by the schema.',
+      );
+      expect(getOperationsOverMax(report).map(operation => operation.name)).to.deep.eq(['Typo', 'Unsupported']);
+    });
+
+    it('reports an operation the analyzer cannot find with a null cost', () => {
+      const report = getCostReport(
+        buildSchema(),
+        [{ name: 'Renamed', type: 'query', source: 'a.ts', document: parse('query Other { account { id } }') }],
+        { max: 1_000_000 },
+      );
+      expect(report.operations[0]).to.deep.include({
+        cost: null,
+        maxLimitCost: null,
+        error: 'Unknown operation "Renamed"',
+      });
+    });
+
+    it('reports the cost functions that only fail with every limit at the maximum', () => {
+      const Item = new GraphQLObjectType({ name: 'Item', fields: { id: { type: GraphQLID } } });
+      const failingWeight = (args: { limit?: unknown }) => {
+        if (typeof args.limit === 'number' && args.limit > 100) {
+          throw new Error('limit too high');
+        }
+        return CostTier.Query;
+      };
+      const schema = new GraphQLSchema({
+        query: new GraphQLObjectType({
+          name: 'Query',
+          fields: {
+            items: {
+              type: new GraphQLList(Item),
+              args: { limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 10 } },
+              extensions: { cost: { weight: failingWeight } },
+            },
+          },
+        }),
+      });
+      const report = getReport(
+        [{ path: 'items.ts', content: 'query Items($limit: Int! = 10) { items(limit: $limit) { id } }' }],
+        {},
+        schema,
+      );
+      expect(report.errors).to.deep.eq([
+        'items.ts: operation "Items": the weight function of "Query.items" failed with every limit at the maximum, its fallback was counted instead: Threw: limit too high',
+      ]);
+    });
   });
 
   describe('compareWithBaseline', () => {
