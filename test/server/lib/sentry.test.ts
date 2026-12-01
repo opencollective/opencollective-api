@@ -293,5 +293,26 @@ describe('server/lib/sentry', () => {
       }
       expect(req.query.access_token).to.eq('query-secret'); // The request itself is not modified
     });
+
+    it('redacts nested query parameters and GraphQL GET requests in the fallback log', () => {
+      sandbox.stub(config, 'sentry').value({});
+      const warnStub = sandbox.stub(logger, 'warn');
+      const req = {
+        url: '/graphql/v2?query=...',
+        query: {
+          filter: { token: 'nested-secret', slug: 'visible-slug' },
+          query: 'mutation { setPassword(password: "literal-secret") { id } }',
+          variables: JSON.stringify({ input: { password: 'variable-secret' }, slug: 'visible-variable' }),
+        },
+      };
+      SentryLib.reportMessageToSentry('Test message', { severity: 'warning', req: req as unknown as Express.Request });
+
+      const logged = warnStub.firstCall.args[0];
+      expect(logged).to.include('visible-slug');
+      expect(logged).to.include('visible-variable');
+      for (const secret of ['nested-secret', 'literal-secret', 'variable-secret']) {
+        expect(logged).to.not.include(secret);
+      }
+    });
   });
 });
