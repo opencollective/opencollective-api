@@ -87,7 +87,11 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * @param {object} `payload` - data to attach to the token
    * @param {Number} `expiration` - expiration period in seconds
    */
-  jwt = function (this: User, payload = undefined, expiration = undefined) {
+  jwt = function (
+    this: User,
+    payload?: Record<string, unknown> & { scope?: string; sessionId?: string },
+    expiration?: number,
+  ) {
     expiration = expiration || auth.TOKEN_EXPIRATION_LOGIN;
     payload = payload || {};
     payload.email = this.email; // Include email to easily invalidate all token types when email change
