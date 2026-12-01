@@ -134,10 +134,115 @@ export const getRatesFromDb = async (
   return result;
 };
 
+const LATEST_USD_RATES_CACHE_KEY = 'fx-latest-usd-rates';
+const LATEST_USD_RATES_TTL = 60 * 60; // 1 hour
+
 /**
- * Fetches the rates from Fixer. When Fixer fails, falls back to the latest rates stored in the DB,
- * unless `fallbackToDb` is false: the job that records the rates must not save stored rates again
- * as new ones, which would hide the failure.
+ * One request to Fixer. Throws when Fixer answers with an error: the caller decides on the fallback.
+ * The access key is part of searchParams: it must never be logged or sent to Sentry.
+ */
+const requestFixerRates = async (
+  fromCurrency: string,
+  toCurrencies: readonly string[],
+  date: string,
+): Promise<Record<string, number>> => {
+  const searchParams = new URLSearchParams();
+  searchParams.append('access_key', config.fixer.accessKey);
+  searchParams.append('base', fromCurrency);
+  searchParams.append('symbols', toCurrencies.join(','));
+
+  // Fixer doesn't support time
+  const simplifiedDate = date === 'latest' ? date : date.split('T')[0];
+  logger.info(`Fixer request: base=${fromCurrency} date=${simplifiedDate} symbols=${toCurrencies.length}`);
+  const res = await fetch(`https://data.fixer.io/${simplifiedDate}?${searchParams.toString()}`);
+  const json = await res.json();
+  if (json.error) {
+    // Fixer is often briefly unavailable and the caller falls back to the DB: a warning, not an error.
+    reportMessageToSentry(`FX Rate query issue: ${json.error.info}`, {
+      severity: 'warning',
+      extra: { fromCurrency, toCurrencies, date: simplifiedDate },
+    });
+    throw new Error('We are unable to fetch some currencies FX rate at the moment');
+  }
+
+  const rates = {};
+  keys(json.rates).forEach(to => {
+    rates[to] = parseFloat(json.rates[to]);
+  });
+  return rates;
+};
+
+let latestUsdRatesRequest: Promise<Record<string, number>> | null = null;
+
+/**
+ * The latest rates from USD to every supported currency, shared by all the "latest" lookups: one Fixer
+ * request per hour whatever the currency pairs asked. Concurrent callers share the same request.
+ */
+const getLatestUsdRates = async (): Promise<Record<string, number>> => {
+  const fromCache = await cache.get(LATEST_USD_RATES_CACHE_KEY);
+  if (fromCache) {
+    return fromCache;
+  }
+
+  if (!latestUsdRatesRequest) {
+    latestUsdRatesRequest = (async () => {
+      const rates = await requestFixerRates('USD', SUPPORTED_CURRENCIES, 'latest');
+      if (keys(rates).length === 0) {
+        throw new Error('Fixer returned no rates');
+      }
+      rates.USD = 1;
+      await cache.set(LATEST_USD_RATES_CACHE_KEY, rates, LATEST_USD_RATES_TTL);
+      return rates;
+    })().finally(() => {
+      latestUsdRatesRequest = null;
+    });
+  }
+  return latestUsdRatesRequest;
+};
+
+/** Computes the rates from `fromCurrency` to `toCurrencies` out of rates from USD. Returns null if some are missing. */
+const computeRatesFromUsd = (
+  usdRates: Record<string, number>,
+  fromCurrency: string,
+  toCurrencies: readonly string[],
+): ResultCurrencyMap | null => {
+  const isValid = (rate: number) => Number.isFinite(rate) && rate > 0;
+  if (!isValid(usdRates[fromCurrency]) || !toCurrencies.every(to => isValid(usdRates[to]))) {
+    return null;
+  }
+  return zipObject(
+    toCurrencies,
+    toCurrencies.map(to => usdRates[to] / usdRates[fromCurrency]),
+  );
+};
+
+/**
+ * The rates we recorded for a past date, without logging or reporting anything when some are missing.
+ * Returns null when the DB doesn't have all of them.
+ */
+const getPastRatesFromDb = async (
+  fromCurrency: string,
+  toCurrencies: string[],
+  date: string,
+): Promise<ResultCurrencyMap | null> => {
+  try {
+    // Fixer's rate for a day is the one at the end of it
+    const at = date.includes('T') ? new Date(date) : moment.utc(date).endOf('day').toDate();
+    const rows = await models.UsdExchangeRate.getMany(fromCurrency, toCurrencies, at);
+    const result = {};
+    rows.forEach(row => (result[row.to] = row.rate));
+    return toCurrencies.every(to => has(result, to)) ? result : null;
+  } catch (error) {
+    debug(`Unable to get past FX rates from the DB: ${(error as Error).message}`);
+    return null;
+  }
+};
+
+/**
+ * Fetches the rates from Fixer. Past dates are served from the rates stored in the DB when possible,
+ * and latest ones from a USD rates request shared by all pairs. When Fixer fails, falls back to the
+ * latest rates stored in the DB, unless `fallbackToDb` is false: the job that records the rates must
+ * not save stored rates again as new ones, which would hide the failure.
  */
 export async function fetchFxRates(
   fromCurrency: SupportedCurrency,
@@ -155,29 +260,31 @@ export async function fetchFxRates(
   if (!useFixerApi) {
     showFixerWarning();
   } else {
-    // Try to fetch the FX rates from fixer.io
-    const searchParams = new URLSearchParams();
-    searchParams.append('access_key', config.fixer.accessKey);
-    searchParams.append('base', fromCurrency);
-    searchParams.append('symbols', toCurrencies.join(','));
+    const isLatest = date === 'latest' || moment.utc(date).isSame(moment.utc(), 'day');
+    const isPastDate = !isLatest && moment.utc(date).isBefore(moment.utc(), 'day');
 
-    try {
-      // Fixer doesn't support time
-      const simplifiedDate = date === 'latest' ? date : date.split('T')[0];
-      const res = await fetch(`https://data.fixer.io/${simplifiedDate}?${searchParams.toString()}`);
-      const json = await res.json();
-      if (json.error) {
-        // Fixer is often briefly unavailable and the caller falls back to the DB: a warning, not an error.
-        // The access key is part of searchParams: never send them to Sentry.
-        reportMessageToSentry(`FX Rate query issue: ${json.error.info}`, {
-          severity: 'warning',
-          extra: { fromCurrency, toCurrencies, date: simplifiedDate },
-        });
-        throw new Error('We are unable to fetch some currencies FX rate at the moment');
+    if (isPastDate) {
+      const fromDb = await getPastRatesFromDb(fromCurrency, toCurrencies, date);
+      if (fromDb) {
+        return fromDb;
       }
-      const rates = {};
-      keys(json.rates).forEach(to => {
-        rates[to] = parseFloat(json.rates[to]);
+    }
+
+    if (isLatest) {
+      try {
+        const computed = computeRatesFromUsd(await getLatestUsdRates(), fromCurrency, toCurrencies);
+        if (computed) {
+          return computed;
+        }
+      } catch (error) {
+        logger.warn(`Unable to fetch the shared USD FX rates with Fixer API: ${(error as Error).message}`);
+      }
+    }
+
+    // Try to fetch the FX rates of this pair from fixer.io
+    try {
+      const rates = await requestFixerRates(fromCurrency, toCurrencies, date);
+      Object.keys(rates).forEach(to => {
         const cacheTtl = date === 'latest' ? 60 * 60 /* 60 minutes */ : null; /* no expiration */
         cache.set(`${date}-${fromCurrency}-${to}`, rates[to], cacheTtl);
       });
