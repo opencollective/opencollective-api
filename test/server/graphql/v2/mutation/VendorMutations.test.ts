@@ -1145,6 +1145,22 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       );
     });
 
+    it('keeps original props and existing data when converting an organization with existing data', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser, data: { foo: 'bar' } });
+      const result = await graphqlQueryV2(
+        convertOrganizationToVendorMutation,
+        { organization: { legacyId: organization.id }, host: { legacyId: host.id } },
+        hostAdminUser,
+      );
+      expect(result.errors).to.not.exist;
+
+      const reloaded = await models.Collective.findByPk(organization.id);
+      expect(reloaded.data?.foo).to.equal('bar');
+      expect((reloaded.data?.originalOrganizationProps as Record<string, unknown>)?.type).to.equal(
+        CollectiveType.ORGANIZATION,
+      );
+    });
+
     it('removes all members and member invitations after conversion', async () => {
       const orgMember = await fakeUser();
       const invitedUser = await fakeUser();

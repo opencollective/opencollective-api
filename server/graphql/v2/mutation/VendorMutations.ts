@@ -486,15 +486,22 @@ const vendorMutations = {
         new ValidationFailed(`Cannot convert an organization with admins that are not admins of the new host`),
       );
 
+      const originalOrganizationProps = pick(organization.toJSON(), [
+        'type',
+        'slug',
+        'CreatedByUserId',
+        'isActive',
+        'ParentCollectiveId',
+      ]);
       const vendorData = {
         type: CollectiveType.VENDOR,
         slug: `${host.id}-${organization.slug}-${uuid().substr(0, 8)}`,
         CreatedByUserId: req.remoteUser.id,
         isActive: false,
         ParentCollectiveId: host.id,
-        data: organization.data || {},
+        // New object: mutating the existing one would hide the change from Sequelize
+        data: { ...organization.data, originalOrganizationProps },
       };
-      vendorData.data['originalOrganizationProps'] = pick(organization.toJSON(), Object.keys(vendorData));
 
       await organization.update(vendorData);
       await Promise.all([
