@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import config from 'config';
 import debug from 'debug';
 import { Request } from 'express';
-import { graphql } from 'graphql';
+import { ExecutionResult, graphql, GraphQLSchema } from 'graphql';
 import Upload from 'graphql-upload/Upload.mjs';
 import { cloneDeep, get, groupBy, isArray, omit, values } from 'lodash';
 import { markdownTable } from 'markdown-table';
@@ -27,7 +27,7 @@ import logger from '../server/lib/logger';
 /* Server code being used */
 import stripe, { convertToStripeAmount } from '../server/lib/stripe';
 import { formatCurrency } from '../server/lib/utils';
-import models, { sequelize, UserToken } from '../server/models';
+import models, { PersonalToken, sequelize, User, UserToken } from '../server/models';
 
 /* Test data */
 import jsonData from './mocks/data';
@@ -115,13 +115,22 @@ export const stringify = json => {
     .replace(/\n|>>>>+/g, '');
 };
 
+/**
+ * GraphQL responses are not typed in API tests: callers read `result.data` freely.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type GraphQLTestResult = ExecutionResult<any>;
+
+/** The JWT payload of a test request; tests usually only set the fields they need */
+type TestJwtPayload = Partial<NonNullable<Request['jwtPayload']>>;
+
 export const makeRequest = (
-  remoteUser = undefined,
-  query = undefined,
-  jwtPayload = undefined,
-  headers = {},
-  userToken = undefined,
-  personalToken = undefined,
+  remoteUser?: User | null,
+  query?: string,
+  jwtPayload?: TestJwtPayload | null,
+  headers: Record<string, string> | null = {},
+  userToken?: UserToken | null,
+  personalToken?: PersonalToken | null,
 ) => {
   // Build `req` first so `generateLoaders(req)` can close over the same object; loaders such as
   // `canSeePrivateAccount` call `req.loaders.Collective.byId` when they run.
@@ -313,15 +322,15 @@ export const waitForEmail = async (
  * @param {object} schema - Schema to which queries and mutations will be served against. Schema v1 by default.
  */
 export const graphqlQuery = async (
-  query,
-  variables = null,
-  remoteUser = null,
-  schema = schemaV1,
-  jwtPayload = null,
-  headers = null,
-  userToken = null,
-  personalToken = null,
-) => {
+  query: string,
+  variables: Record<string, unknown> | null = null,
+  remoteUser: User | null = null,
+  schema: GraphQLSchema = schemaV1,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> | null = null,
+  userToken: UserToken | null = null,
+  personalToken: PersonalToken | null = null,
+): Promise<GraphQLTestResult> => {
   const prepare = () => {
     if (remoteUser) {
       remoteUser.rolesByCollectiveId = null; // force refetching the roles
@@ -355,13 +364,13 @@ export const graphqlQuery = async (
  * @param {object} remoteUser - The user to add to the context. It is not required.
  */
 export async function graphqlQueryV2(
-  query,
-  variables,
-  remoteUser = null,
-  jwtPayload = null,
-  headers = {},
-  userToken = undefined,
-  personalToken = undefined,
+  query: string,
+  variables?: Record<string, unknown> | null,
+  remoteUser: User | null = null,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> = {},
+  userToken?: UserToken | null,
+  personalToken?: PersonalToken | null,
 ) {
   return graphqlQuery(query, variables, remoteUser, schemaV2, jwtPayload, headers, userToken, personalToken);
 }
@@ -373,11 +382,11 @@ export async function graphqlQueryV2(
  * @param {object} userToken - The user token to add to the context.
  */
 export async function oAuthGraphqlQueryV2(
-  query,
-  variables,
-  userToken: UserToken = null,
-  jwtPayload = null,
-  headers = {},
+  query: string,
+  variables: Record<string, unknown> | null | undefined,
+  userToken: UserToken | null = null,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> = {},
 ) {
   return graphqlQuery(query, variables, userToken?.user, schemaV2, jwtPayload, headers, userToken);
 }
@@ -388,7 +397,13 @@ export async function oAuthGraphqlQueryV2(
  * @param {object} variables - Variables to use in the queries and mutations. Example: { id: 1 }
  * @param {object} personalToken - The personal token to add to the context.
  */
-export async function personalTokenGraphqlQueryV2(query, variables, personalToken, jwtPayload = null, headers = {}) {
+export async function personalTokenGraphqlQueryV2(
+  query: string,
+  variables: Record<string, unknown> | null | undefined,
+  personalToken: PersonalToken,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> = {},
+) {
   return graphqlQuery(query, variables, personalToken.user, schemaV2, jwtPayload, headers, null, personalToken);
 }
 

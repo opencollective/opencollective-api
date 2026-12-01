@@ -51,7 +51,11 @@ async function processCollective(collective: Collective, template: string) {
   );
 }
 
-export async function processOnBoardingTemplate(template, startsAt, filter = null) {
+export async function processOnBoardingTemplate(
+  template,
+  startsAt,
+  filter: ((collective: Collective) => boolean | Promise<boolean>) | null = null,
+) {
   const endsAt = new Date(startsAt.getFullYear(), startsAt.getMonth(), startsAt.getDate() + 1);
   logger.info(`\n>>> ${template} (from ${startsAt.toString()} to ${endsAt.toString()})`);
   try {

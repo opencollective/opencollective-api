@@ -22,9 +22,9 @@ const errors = {
   ValidationFailed: function (
     this: LegacyErrorInstance,
     type = 'validation_failed',
-    fields = undefined,
+    fields?: unknown,
     msg = 'Missing required fields',
-    data = undefined,
+    data?: unknown,
   ) {
     this.code = 400;
     this.type = type;
@@ -33,7 +33,7 @@ const errors = {
     this.data = data;
   },
 
-  Unauthorized: function (this: LegacyErrorInstance, msg = undefined) {
+  Unauthorized: function (this: LegacyErrorInstance, msg?: string) {
     this.code = 401;
     this.type = 'unauthorized';
     this.message = msg;
