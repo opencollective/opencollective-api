@@ -32,13 +32,13 @@ if (process.env.PGSSLMODE === 'require') {
 
 if (config.database.options.logging) {
   if (config.env === 'production') {
-    config.database.options.logging = (query, executionTime) => {
+    config.database.options.logging = (query: string, executionTime: number) => {
       if (executionTime > 50) {
         debug(query.replace(/(\n|\t| +)/g, ' ').slice(0, 100), '|', executionTime, 'ms');
       }
     };
   } else {
-    config.database.options.logging = (query, executionTime) => {
+    config.database.options.logging = (query: string, executionTime: number) => {
       debug(
         '\n-------------------- <query> --------------------\n',
         query,
@@ -57,7 +57,7 @@ if (config.database.options.pool) {
   }
 }
 
-const sequelize = new Sequelize(dbConfig.database, dbConfig.username, dbConfig.password, {
+const sequelize = new Sequelize(dbConfig.database!, dbConfig.username, dbConfig.password, {
   host: dbConfig.host,
   port: dbConfig.port,
   dialect: dbConfig.dialect,
@@ -116,7 +116,11 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
   // Read the comment stored by the runHooks patch (ORM calls) or fall back to
   // a live stack capture for direct sequelize.query() calls from app code.
   const originalQuery = Sequelize.prototype.query;
-  Sequelize.prototype.query = function (this: Sequelize, sql, options) {
+  Sequelize.prototype.query = function (
+    this: Sequelize,
+    sql: Parameters<typeof originalQuery>[0],
+    options?: Parameters<typeof originalQuery>[1],
+  ) {
     try {
       const sqlText = typeof sql === 'string' ? sql : (sql as { query?: string })?.query;
       if (typeof sqlText === 'string' && !sqlText.startsWith('/*')) {

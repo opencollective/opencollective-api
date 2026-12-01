@@ -91,9 +91,10 @@ export class KlippaOCRService implements ExpenseOCRService {
       failedLimit = 'hour';
     } else {
       // Check rate limit in DB
-      ocrStats = await this.getUserKlippaOCRStats();
-      type statType = keyof typeof ocrStats;
-      const checkLimit = (key: statType) => (ocrStats[key] || 0) + nbFilesToParse <= limitsPerUser[key];
+      // A `COUNT(*)` query without `GROUP BY` always returns a row
+      ocrStats = (await this.getUserKlippaOCRStats())!;
+      type statType = keyof NonNullable<typeof ocrStats>;
+      const checkLimit = (key: statType) => (ocrStats![key] || 0) + nbFilesToParse <= limitsPerUser[key];
       failedLimit = Object.keys(ocrStats).find(key => !checkLimit(key as statType));
     }
 
@@ -108,7 +109,7 @@ export class KlippaOCRService implements ExpenseOCRService {
     }
   }
 
-  private getUserKlippaOCRStats(): Promise<{ month: number; week: number; day: number; hour: number }> {
+  private getUserKlippaOCRStats(): Promise<{ month: number; week: number; day: number; hour: number } | null> {
     // All the fields returned by this query must match `config/default.json` -> config.limits.klippa.perUser
     return sequelize.query(
       `

@@ -31,7 +31,7 @@ function rowToModel<T extends Model>(row: object, ModelClass: ModelStatic<T>): T
   const attrs: Record<string, unknown> = {};
   for (const key of Object.keys(row)) {
     if (Object.prototype.hasOwnProperty.call(rawAttrs, key)) {
-      attrs[key] = row[key];
+      attrs[key] = (row as Record<string, unknown>)[key];
     }
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- building from plain Kysely row
@@ -69,7 +69,7 @@ export function kyselyToSequelizeModels<T extends Model>(ModelClass: ModelStatic
 export function compileToInlineSQL(query: Compilable): string {
   const { sql, parameters } = query.compile();
   const placeholders = Array.from(sql.matchAll(/\$(\d+)/g));
-  const isExpected = (placeholder: RegExpMatchArray, index: number) =>
+  const isExpected = (placeholder: RegExpExecArray, index: number) =>
     placeholder[1] === String(index + 1) && !/[\w$&']/.test(sql.charAt(placeholder.index - 1));
   if (placeholders.length !== parameters.length || !placeholders.every(isExpected)) {
     throw new Error('compileToInlineSQL: the placeholders of the query do not match its parameters');

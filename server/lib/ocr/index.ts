@@ -12,7 +12,7 @@ import { KlippaOCRService } from './klippa/KlippaOCRService';
 import type { ExpenseOCRParseResult, ExpenseOCRService } from './ExpenseOCRService';
 import { MockExpenseOCRService } from './MockExpenseOCRService';
 
-export const getExpenseOCRParser = (user: User): ExpenseOCRService => {
+export const getExpenseOCRParser = (user: User): ExpenseOCRService | null => {
   if (config.klippa.enabled && config.klippa.apiKey) {
     return new KlippaOCRService(config.klippa.apiKey, user);
   } else if (config.env !== 'production') {
@@ -49,7 +49,7 @@ const processFile = async (parser: ExpenseOCRService, uploadedFile: UploadedFile
  */
 const updateExpenseParsingResultWithCurrency = async (
   result: ExpenseOCRParseResult,
-  targetCurrency: SupportedCurrency,
+  targetCurrency: SupportedCurrency | undefined,
 ): Promise<ParseUploadedFileResult> => {
   if (!targetCurrency) {
     return { success: true, expense: result };
@@ -124,9 +124,9 @@ const updateExpenseParsingResultWithCurrency = async (
  * Runs OCR on the document and updates the uploaded file with the result.
  */
 export const runOCRForExpenseFile = async (
-  parser: ExpenseOCRService,
+  parser: ExpenseOCRService | null,
   uploadedFile: UploadedFile,
-  { timeoutInMs = undefined, currency = undefined } = {},
+  { timeoutInMs = undefined, currency = undefined }: { timeoutInMs?: number; currency?: SupportedCurrency } = {},
 ): Promise<ParseUploadedFileResult> => {
   if (!parser) {
     return { success: false, message: 'OCR parsing is not available' };
@@ -177,8 +177,8 @@ export const userCanUseOCR = async (user: User | undefined | null): Promise<bool
 export const lookForParserDataInCache = async (
   parser: ExpenseOCRService,
   uploadedFile: UploadedFile,
-): Promise<ExpenseOCRParseResult | null> => {
-  let fileWithExistingData;
+): Promise<ExpenseOCRParseResult | null | undefined> => {
+  let fileWithExistingData: UploadedFile | undefined;
   if (get(uploadedFile.data, 'ocrData.parser') === parser.PARSER_ID && get(uploadedFile.data, 'ocrData.result')) {
     fileWithExistingData = uploadedFile;
   } else if (get(uploadedFile.data, 's3SHA256')) {
@@ -189,7 +189,7 @@ export const lookForParserDataInCache = async (
       order: [['id', 'DESC']],
       where: {
         data: {
-          s3SHA256: uploadedFile.data.s3SHA256,
+          s3SHA256: uploadedFile.data!.s3SHA256,
           ocrData: { parser: parser.PARSER_ID },
         },
       },
@@ -199,7 +199,7 @@ export const lookForParserDataInCache = async (
   }
 
   if (fileWithExistingData) {
-    const data: ExpenseOCRParseResult = fileWithExistingData.data.ocrData.result;
+    const data: ExpenseOCRParseResult = fileWithExistingData.data!.ocrData!.result;
     data.date = !data.date ? null : new Date(data.date);
     data.items = !data.items
       ? null

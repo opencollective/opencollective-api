@@ -210,7 +210,7 @@ const parseError = (
 
 export async function getToken(connectedAccount: ConnectedAccount, refresh = false): Promise<string> {
   // OAuth token, require us to refresh every 12 hours
-  const checkTokenIsExpired = connectedAccount => {
+  const checkTokenIsExpired = (connectedAccount: ConnectedAccount) => {
     if (!isProduction && connectedAccount.refreshToken === null) {
       return false;
     } else if (refresh) {
@@ -294,7 +294,7 @@ export async function getToken(connectedAccount: ConnectedAccount, refresh = fal
 }
 
 export const requestDataAndThrowParsedError = async <T extends { data?: Record<string, unknown> } = AxiosResponse>(
-  fn: (url, data?, options?) => Promise<AxiosResponse<T>>,
+  fn: (url: string, data?, options?) => Promise<AxiosResponse<T>>,
   url: string,
   {
     data,
@@ -340,7 +340,7 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
     const signatureFailed = error?.response?.headers?.['x-2fa-approval-result'] === 'REJECTED';
     const hadSignature = options.headers?.['X-Signature'];
     if (signatureFailed && !hadSignature) {
-      const ott = error.response.headers['x-2fa-approval'];
+      const ott = error.response!.headers['x-2fa-approval'];
       const signature = signString(ott);
       options.headers = { ...options.headers, 'X-Signature': signature, 'x-2fa-approval': ott };
       return requestDataAndThrowParsedError(
@@ -557,7 +557,7 @@ export const getProfile = async (connectedAccount: ConnectedAccount, profileId: 
   ).then(normalizeProfile);
 };
 
-export const listTransfers = async (connectedAccount: ConnectedAccount, params) => {
+export const listTransfers = async (connectedAccount: ConnectedAccount, params: Record<string, unknown>) => {
   return requestDataAndThrowParsedError(
     axiosClient.get,
     `/v1/transfers`,
@@ -847,7 +847,7 @@ export const fundBatchGroup = async (
   batchGroupId: string,
   x2faApproval?: string,
 ): Promise<BatchGroup | OTTResponse> => {
-  const headers = { Authorization: `Bearer ${token}` };
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (x2faApproval) {
     headers['x-2fa-approval'] = x2faApproval;
   }
@@ -908,12 +908,12 @@ export const formatAccountDetails = (
 
   const separator = asSafeHTML ? '<br />' : '\n';
   const ignoredKeys = ['type', 'isManualBankTransfer', 'currency'];
-  const labels = {
+  const labels: Record<string, string> = {
     abartn: 'Routing Number: ',
     firstLine: '',
   };
 
-  const formatKey = s => {
+  const formatKey = (s: string) => {
     if (labels[s] !== undefined) {
       return labels[s];
     }
@@ -927,7 +927,7 @@ export const formatAccountDetails = (
     return asSafeHTML ? escape(String(value)) : String(value);
   };
 
-  const renderObject = (object, prefix = '', isTopLevel = true) =>
+  const renderObject = (object: object, prefix = '', isTopLevel = true): string[] =>
     Object.entries(object)
       .sort(a => (typeof a[1] === 'object' ? 1 : -1))
       .reduce((acc, [key, value]) => {
@@ -948,7 +948,7 @@ export const formatAccountDetails = (
         const escapedValue = escapeValue(value);
         const keyLabel = asSafeHTML && isTopLevel ? `<strong>${escapedKey}</strong>` : escapedKey;
         return [...acc, `${prefix}${keyLabel}${escapedValue}`];
-      }, []);
+      }, [] as string[]);
 
   const lines = renderObject(payoutMethodData);
 
