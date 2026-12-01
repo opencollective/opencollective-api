@@ -20,7 +20,7 @@ import { getPlaidClient, getPlaidErrorData } from './client';
  */
 export const requestPlaidAccountSync = async (connectedAccount: ConnectedAccount): Promise<void> => {
   try {
-    await getPlaidClient().transactions.refresh({
+    await getPlaidClient()!.transactions.refresh({
       /* eslint-disable camelcase */
       access_token: connectedAccount.token,
       /* eslint-enable camelcase */
@@ -94,7 +94,7 @@ const syncTransactionsImport = async (
   try {
     while (hasMore) {
       // See https://plaid.com/docs/api/products/transactions/#transactionssync
-      const data = await getPlaidClient().transactions.sync({
+      const data = await getPlaidClient()!.transactions.sync({
         /* eslint-disable camelcase */
         access_token: connectedAccount.token,
         cursor: cursor,
@@ -142,7 +142,8 @@ const syncTransactionsImport = async (
         }
 
         for (const row of existingRows) {
-          const transaction = nonPendingModifiedTransactions.find(tr => tr.transaction_id === row.sourceId);
+          // `existingRows` were fetched by `sourceId` from this same list, so there is always a match
+          const transaction = nonPendingModifiedTransactions.find(tr => tr.transaction_id === row.sourceId)!;
           const previousData = row.rawValue;
           await row.update({
             description: transaction.name?.substring(0, 255), // Comply with Transactions table description column length limit

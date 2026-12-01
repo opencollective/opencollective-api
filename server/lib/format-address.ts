@@ -12,7 +12,7 @@ type Options = {
 export async function formatAddress(
   { country, structured }: Location,
   { includeCountry = false, lineDivider = ', ' }: Options = {},
-): Promise<string> {
+): Promise<string | null> {
   if (!structured) {
     return null;
   }

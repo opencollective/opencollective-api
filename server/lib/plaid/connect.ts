@@ -135,7 +135,7 @@ export const generatePlaidLinkToken = async (
   /* eslint-enable camelcase */
 
   try {
-    const PlaidClient = getPlaidClient();
+    const PlaidClient = getPlaidClient()!;
     const tokenResponse = await PlaidClient.link.createToken(linkTokenConfig);
 
     // Bind the link token to whoever initiated it, so that nobody else can claim the resulting
@@ -173,7 +173,7 @@ export const connectPlaidAccount = async (
   // Exchange Plaid public token
   let exchangeTokenResponse: Plaid.ItemPublicTokenExchangeResponse;
   try {
-    const PlaidClient = getPlaidClient();
+    const PlaidClient = getPlaidClient()!;
     exchangeTokenResponse = await PlaidClient.item.exchangePublicToken({
       /* eslint-disable camelcase */
       public_token: publicToken,
@@ -251,7 +251,7 @@ export const disconnectPlaidAccount = async (connectedAccount: ConnectedAccount)
     throw new Error('Only Plaid accounts can be disconnected');
   }
 
-  const PlaidClient = getPlaidClient();
+  const PlaidClient = getPlaidClient()!;
   try {
     await PlaidClient.item.remove({
       /* eslint-disable camelcase */
@@ -283,7 +283,7 @@ export const refreshPlaidSubAccounts = async (
     throw new Error('The connected account does not match the transactions import');
   }
 
-  const PlaidClient = getPlaidClient();
+  const PlaidClient = getPlaidClient()!;
   const data = await PlaidClient.accounts.get({ access_token: connectedAccount.token }); // eslint-disable-line camelcase
   const availableAccounts = data.accounts.map(account => ({
     accountId: account.account_id,

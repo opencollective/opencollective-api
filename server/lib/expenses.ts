@@ -40,7 +40,7 @@ export const getExpenseHost = async (
     }
   }
 
-  const parent = collective.ParentCollectiveId && (await getCollectiveById(collective.ParentCollectiveId));
+  const parent = collective.ParentCollectiveId ? await getCollectiveById(collective.ParentCollectiveId) : null;
   return parent?.HostCollectiveId && (await isApproved(parent.id))
     ? parent.host || getCollectiveById(parent.HostCollectiveId)
     : null;

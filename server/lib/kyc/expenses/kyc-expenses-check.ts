@@ -25,11 +25,14 @@ export async function expenseKycStatus(
     return null;
   }
 
-  const payee = expense.fromCollective?.type
-    ? expense.fromCollective
-    : await (loaders
-        ? loaders.Collective.byId.load(expense.FromCollectiveId)
-        : Collective.findByPk(expense.FromCollectiveId));
+  // The payee always exists: expenses have a non-null FromCollectiveId
+  const payee = (
+    expense.fromCollective?.type
+      ? expense.fromCollective
+      : await (loaders
+          ? loaders.Collective.byId.load(expense.FromCollectiveId)
+          : Collective.findByPk(expense.FromCollectiveId))
+  )!;
 
   let host =
     expense.host ||
