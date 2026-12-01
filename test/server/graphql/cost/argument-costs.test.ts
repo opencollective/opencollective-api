@@ -227,6 +227,14 @@ describe('server/graphql/cost argument-dependent costs', () => {
       expect(resolve(query, { variables: { slug: 'b' } })).to.deep.eq({ filter: { slug: 'b' }, period: 'DAY' });
     });
 
+    it('uses the variable defaults inside literals, unless the request sets the variable', () => {
+      const query = 'query ($slug: String = "a") { echo(filter: { slug: $slug }) }';
+      expect(resolve(query)).to.deep.eq({ filter: { slug: 'a' }, period: 'DAY' });
+      expect(resolve(query, { variables: {} })).to.deep.eq({ filter: { slug: 'a' }, period: 'DAY' });
+      expect(resolve(query, { variables: { slug: 'b' } })).to.deep.eq({ filter: { slug: 'b' }, period: 'DAY' });
+      expect(resolve(query, { variables: { slug: null } })).to.deep.eq({ filter: { slug: null }, period: 'DAY' });
+    });
+
     it('takes variables as they are, without coercion', () => {
       const query = 'query ($filter: Filter, $flag: Boolean) { echo(filter: $filter, flag: $flag) }';
       expect(resolve(query, { variables: { filter: { tags: 'x' }, flag: 'yes' } })).to.deep.eq({
@@ -327,7 +335,7 @@ describe('server/graphql/cost argument-dependent costs', () => {
         expect(collection(', searchTerm: ""'), field).to.eq(collection(''));
       }
       const tagStats = (args = '') => v2Cost(`{ tagStats${args} { totalCount } }`);
-      expect(tagStats('(searchTerm: "foo")') - tagStats()).to.eq(CostTier.Report - CostTier.Aggregate);
+      expect(tagStats('(searchTerm: "foo")') - tagStats()).to.eq(CostTier.Report - CostTier.Query);
     });
 
     it('sizes the exchange rates from the requests', () => {
@@ -352,6 +360,37 @@ describe('server/graphql/cost argument-dependent costs', () => {
       expect(v2Cost(query, { input: { ...input, groupBy: ['account'], limit: 20 } }) - single).to.eq(19);
       expect(v2Cost(query, { input: { ...input, groupBy: ['account'] } }) - single).to.eq(999);
       expect(v2Cost(query) - single).to.eq(999);
+    });
+
+    it('sizes bucketed metrics rows as the top groups times the buckets', () => {
+      const query = `query ($input: HostedCollectivesFinancialActivityMetricsInput!) {
+        host(slug: "x") { metrics { hostedCollectivesFinancialActivity(input: $input) { rows { bucket } } } }
+      }`;
+      const input = {
+        dateRange: { from: '2024-01-01T00:00:00Z', to: '2024-12-31T00:00:00Z' },
+        measures: ['amountReceived'],
+      };
+      const single = v2Cost(query, { input });
+      const buckets = v2Cost(query, { input: { ...input, bucket: 'MONTH' } }) - single + 1;
+      const grouped = { ...input, bucket: 'MONTH', groupBy: ['account'] };
+      expect(v2Cost(query, { input: { ...grouped, limit: 10 } }) - single).to.eq(10 * buckets - 1);
+      expect(v2Cost(query, { input: { ...grouped, limit: 1000 } }) - single).to.eq(999); // Capped
+    });
+
+    it('sizes metrics rows with `limit: 0` like without a limit, as the query builders do', () => {
+      const query = `query ($input: HostedCollectivesFinancialActivityMetricsInput!) {
+        host(slug: "x") { metrics { hostedCollectivesFinancialActivity(input: $input) { rows { bucket } } } }
+      }`;
+      const input = {
+        dateRange: { from: '2024-01-01T00:00:00Z', to: '2024-12-31T00:00:00Z' },
+        measures: ['amountReceived'],
+      };
+      expect(v2Cost(query, { input: { ...input, groupBy: ['account'], limit: 0 } })).to.eq(
+        v2Cost(query, { input: { ...input, groupBy: ['account'] } }),
+      );
+      expect(v2Cost(query, { input: { ...input, bucket: 'MONTH', limit: 0 } })).to.eq(
+        v2Cost(query, { input: { ...input, bucket: 'MONTH' } }),
+      );
     });
 
     it('makes update audience stats free for no audience', () => {
