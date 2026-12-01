@@ -145,7 +145,7 @@ class UploadedFile extends ModelWithPublicId<
     return isOpenCollectiveProtectedS3BucketURL(url);
   }
 
-  public static getFromProtectedURL(url: string): Promise<UploadedFile> {
+  public static getFromProtectedURL(url: string): Promise<UploadedFile | null> | null {
     if (!UploadedFile.isOpenCollectiveProtectedS3BucketURL(url)) {
       return null;
     }
@@ -363,7 +363,7 @@ class UploadedFile extends ModelWithPublicId<
     };
 
     let size = 0;
-    const uploadStream = streamToS3(uploadParams);
+    const uploadStream = streamToS3(uploadParams)!;
     uploadStream.on('httpUploadProgress', progress => {
       size = progress.loaded;
       args?.onProgress?.(progress.loaded);
@@ -384,7 +384,7 @@ class UploadedFile extends ModelWithPublicId<
     });
   }
 
-  private static async getData(file, s3SHA256: string = null) {
+  private static async getData(file: FileUpload, s3SHA256: string | null | undefined = null) {
     if (UploadedFile.isSupportedImageMimeType(file.mimetype)) {
       const image = sharp(file.buffer);
       const { width, height } = await image.metadata();
@@ -410,7 +410,8 @@ class UploadedFile extends ModelWithPublicId<
   }
 
   private static getFilename(file?: FileUpload, fileNameFromArgs?: string | null, extension?: string) {
-    const expectedExtension = file && 'mimetype' in file ? SUPPORTED_FILE_EXTENSIONS[file.mimetype] : extension;
+    const expectedExtension =
+      file && 'mimetype' in file ? SUPPORTED_FILE_EXTENSIONS[file.mimetype as SUPPORTED_FILE_TYPES_UNION] : extension;
     const rawFileName = fileNameFromArgs || file?.originalname || uuid();
     const parsedFileName = path.parse(rawFileName);
     // S3 limits file names to 1024 characters. We're using 900 to be safe and give some room for the kind + uuid + extension.

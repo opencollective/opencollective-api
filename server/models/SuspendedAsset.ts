@@ -5,6 +5,8 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymen
 import logger from '../lib/logger';
 import sequelize, { DataTypes, Model } from '../lib/sequelize';
 
+import type PaymentMethod from './PaymentMethod';
+
 export enum AssetType {
   USER = 'USER',
   CREDIT_CARD = 'CREDIT_CARD',
@@ -42,7 +44,7 @@ class SuspendedAsset extends Model<InferAttributes<SuspendedAsset>, InferCreatio
     }
   }
 
-  static async suspendCreditCard(paymentMethod, reason) {
+  static async suspendCreditCard(paymentMethod: PaymentMethod | null | undefined, reason: string) {
     if (
       paymentMethod?.type === PAYMENT_METHOD_TYPE.CREDITCARD &&
       paymentMethod?.service === PAYMENT_METHOD_SERVICE.STRIPE

@@ -113,7 +113,7 @@ class RecurringExpense extends ModelWithPublicId<
           ...pick(item, ['amount', 'currency', 'expenseCurrencyFxRate', 'expenseCurrencyFxRateSource', 'description']),
           incurredAt,
         })),
-        payee: expense.fromCollective.minimal,
+        payee: expense.fromCollective!.minimal,
         invitedByCollectiveId: this.FromCollectiveId,
         draftKey,
         payeeLocation: expense.payeeLocation,
@@ -130,7 +130,7 @@ class RecurringExpense extends ModelWithPublicId<
     await this.update({ lastDraftedAt: incurredAt });
 
     // Payee is always an user of the website, we can redirect them to the signin page to make sure they're logged in
-    const inviteUrl = `${config.host.website}/signin?next=/${expense.collective.slug}/expenses/${draftedExpense.id}?key=${draft.data.draftKey}`;
+    const inviteUrl = `${config.host.website}/signin?next=/${expense.collective!.slug}/expenses/${draftedExpense.id}?key=${draft.data.draftKey}`;
     await draftedExpense
       .createActivity(activities.COLLECTIVE_EXPENSE_RECURRING_DRAFTED, expense.User, {
         ...draftedExpense.data,
