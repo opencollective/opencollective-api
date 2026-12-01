@@ -29,7 +29,7 @@ export const GraphQLTierStats = new GraphQLObjectType({
       },
       contributorsCount: {
         description:
-          'Number of distinct accounts that contributed to this tier (refunded contributions excluded), counted like `AccountStats.contributorsCount`',
+          'Number of distinct accounts with a non-refunded contribution or added funds on this tier (same transaction kinds as `AccountStats.contributorsCount`)',
         type: new GraphQLNonNull(GraphQLInt),
         resolve(tier, args, req) {
           return req.loaders.Tier.contributorsCount.load(tier.id);

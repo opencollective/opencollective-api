@@ -73,6 +73,10 @@ describe('server/graphql/v2/object/Tier', () => {
       const refundedCredit = await credit(refunded);
       const refund = await credit(refunded, { isRefund: true });
       await refundedCredit.update({ RefundTransactionId: refund.id });
+      // Deleted order: not counted
+      const deleted = await fakeOrder({ TierId: tier.id, CollectiveId, status: OrderStatuses.PAID });
+      await credit(deleted);
+      await deleted.destroy();
       // No transaction (pending, error, cancelled...): not counted
       await fakeOrder({ TierId: tier.id, CollectiveId, status: OrderStatuses.PENDING });
       // Other tier: not counted
