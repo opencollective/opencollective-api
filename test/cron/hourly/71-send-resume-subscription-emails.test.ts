@@ -9,12 +9,12 @@ import {
   disableActivityDispatchTracking,
   enableActivityDispatchTracking,
 } from '../../../server/lib/notifications/activity-dispatch-tracker';
-import { Activity } from '../../../server/models';
+import { Activity, User } from '../../../server/models';
 import { fakeCollective, fakeOrder, fakeUser } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
 describe('cron/hourly/71-send-resume-subscription-emails', () => {
-  let sandbox, contributor, emailSendMessageSpy, collective, clock;
+  let sandbox, contributor: User, emailSendMessageSpy, collective, clock;
 
   const runCronJob = async () => {
     const result = await runResumeSubscriptionEmails();

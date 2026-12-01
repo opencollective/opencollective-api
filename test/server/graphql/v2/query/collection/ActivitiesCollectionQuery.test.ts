@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 import { times } from 'lodash';
 
 import ActivityTypes from '../../../../../../server/constants/activities';
+import { User } from '../../../../../../server/models';
 import { fakeActivity, fakeCollective, fakeHost, fakeUser } from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
@@ -55,7 +56,7 @@ const activitiesCollectionQuery = gql`
 `;
 
 describe('server/graphql/v2/collection/ActivitiesCollection', () => {
-  let host, collective, childCollective, admin, incognitoUser;
+  let host, collective, childCollective, admin: User, incognitoUser: User;
 
   before(async () => {
     await resetTestDB();

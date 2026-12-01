@@ -1,11 +1,11 @@
 import { expect } from 'chai';
 import { UniqueConstraintError } from 'sequelize';
 
-import models from '../../../server/models';
+import models, { Conversation, User } from '../../../server/models';
 import { newCollectiveWithHost, randEmail } from '../../stores';
 
 describe('server/models/ConversationFollower', () => {
-  let collective, user, conversation;
+  let collective, user: User, conversation: Conversation;
 
   before(async () => {
     user = await models.User.createUserWithCollective({ email: randEmail(), name: 'ConversationFollowerTester' });
@@ -29,7 +29,7 @@ describe('server/models/ConversationFollower', () => {
 });
 
 describe('Follow/Unfollow', () => {
-  let collective, user, conversation;
+  let collective, user: User, conversation: Conversation;
 
   before(async () => {
     user = await models.User.createUserWithCollective({ email: randEmail(), name: 'ConversationFollowerTester' });

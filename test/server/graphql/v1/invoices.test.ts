@@ -7,6 +7,7 @@ import { expect } from 'chai';
 import gqlV1 from 'fake-tag';
 import { useFakeTimers } from 'sinon';
 
+import { User } from '../../../../server/models';
 import * as store from '../../../stores';
 import * as utils from '../../../utils';
 
@@ -33,7 +34,7 @@ async function donate(user, currency, amount, createdAt, collective) {
 }
 
 describe('server/graphql/v1/invoices', () => {
-  let xdamman;
+  let xdamman: User;
 
   before(async () => {
     // First reset the test database

@@ -17,7 +17,7 @@ const getHostCollective = (doc: RequiredLegalDocument) =>
 
 describe('server/models/RequiredLegalDocument', () => {
   // globals to be set in the before hooks.
-  let hostCollective;
+  let hostCollective: CollectiveModel;
 
   const hostCollectiveData = {
     slug: 'myhost',

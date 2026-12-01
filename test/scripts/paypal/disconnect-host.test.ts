@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox, SinonStub } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { CANCELLATION_REASON, disconnectPaypalHost } from '../../../scripts/paypal/disconnect-host';
 import ActivityTypes from '../../../server/constants/activities';
@@ -116,7 +116,7 @@ const getCalls = (stub: SinonStub, method: string) =>
     .map(call => call.args[0]);
 
 describe('scripts/paypal/disconnect-host', () => {
-  let sandbox, paypalRequestStub: SinonStub, sendEmailSpy;
+  let sandbox: SinonSandbox, paypalRequestStub: SinonStub, sendEmailSpy;
 
   beforeEach(async () => {
     await resetTestDB();

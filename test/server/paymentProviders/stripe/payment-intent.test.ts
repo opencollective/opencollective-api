@@ -110,7 +110,7 @@ describe('stripe/payment-intent', () => {
 
     describe('recurring orders', () => {
       let order;
-      let stripePaymentMethodId;
+      let stripePaymentMethodId: string;
 
       const sandbox = createSandbox();
       afterEach(sandbox.restore);

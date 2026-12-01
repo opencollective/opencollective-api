@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { generateHostFeeAmountForTransactionLoader } from '../../../../server/graphql/loaders/transactions';
-import models from '../../../../server/models';
+import models, { User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -35,7 +35,7 @@ const addFundsMutation = gql`
 
 describe('server/graphql/loaders/transactions', () => {
   describe('generateHostFeeAmountForTransactionLoader', () => {
-    let hostAdmin, host, collective, otherOrg;
+    let hostAdmin: User, host, collective, otherOrg;
 
     before(async () => {
       await resetTestDB();

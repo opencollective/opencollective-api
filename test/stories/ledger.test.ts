@@ -8,7 +8,7 @@ import config from 'config';
 import { set } from 'lodash';
 import moment from 'moment';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import Stripe from 'stripe';
 
 import { run as runSettlementScript } from '../../cron/monthly/host-settlement';
@@ -134,7 +134,7 @@ const executeAllSettlement = async remoteUser => {
 };
 
 describe('test/stories/ledger', () => {
-  let collective, host, hostAdmin, ocInc, contributorUser, baseOrderData, sandbox;
+  let collective, host, hostAdmin, ocInc, contributorUser, baseOrderData, sandbox: SinonSandbox;
 
   beforeEach(() => {
     sandbox = createSandbox();

@@ -6,7 +6,7 @@ import { UseVendorPolicyValue } from '../../../../../server/constants/policies';
 import MemberRoles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
@@ -40,7 +40,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
     },
   };
 
-  let hostAdminUser, host;
+  let hostAdminUser: User, host;
   beforeEach(async () => {
     hostAdminUser = await fakeUser();
     host = await fakeHost({ admin: hostAdminUser });

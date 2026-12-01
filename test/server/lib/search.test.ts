@@ -23,7 +23,7 @@ import {
   searchCollectivesInDB,
 } from '../../../server/lib/sql-search';
 import { getOrCreateHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import models, { Collective, Op, sequelize } from '../../../server/models';
+import models, { Collective, Op, sequelize, User } from '../../../server/models';
 import { newUser } from '../../stores';
 import {
   fakeCollective,
@@ -395,7 +395,7 @@ describe('server/lib/search', () => {
     });
 
     describe('Consolidated balance across currencies', () => {
-      let tag, usdCollective, jpyCollective;
+      let tag: string, usdCollective, jpyCollective;
 
       before(async () => {
         // 1 USD = 150 JPY: ¥100,000 is about $667. 1 USD = 10 NOK: 1 NOK cent is 0.1 USD cent
@@ -687,7 +687,7 @@ describe('server/lib/search', () => {
     });
 
     describe('Accounts hidden from search (hideFromSearch)', () => {
-      let host, hostAdmin, platformTipsAccount;
+      let host, hostAdmin: User, platformTipsAccount: Collective;
 
       before(async () => {
         await resetTestDB();

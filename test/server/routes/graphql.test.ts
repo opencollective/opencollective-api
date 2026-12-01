@@ -8,6 +8,7 @@ import PlatformConstants from '../../../server/constants/platform';
 import * as QueryCostLib from '../../../server/graphql/cost';
 import * as SentryLib from '../../../server/lib/sentry';
 import * as SentryMetricsLib from '../../../server/lib/sentry/metrics';
+import { User } from '../../../server/models';
 import { fakeOrganization, fakeUser } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
 import { resetTestDB } from '../../utils';
@@ -584,7 +585,7 @@ describe('GraphQL query cost (opencollective/opencollective#9081)', () => {
 });
 
 describe('GraphQL max limit (opencollective/opencollective#9087)', () => {
-  let app, sandbox, reportMessageToSentry, rootUser, user;
+  let app, sandbox, reportMessageToSentry, rootUser: User, user: User;
 
   const rootQuery = 'query BigPage { accounts(limit: 1001) { totalCount } }';
   const nestedQuery =

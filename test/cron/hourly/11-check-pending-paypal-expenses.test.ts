@@ -8,7 +8,7 @@ import { run as checkPendingPaypalExpenses } from '../../../cron/hourly/11-check
 import status from '../../../server/constants/expense-status';
 import { markExpenseAsUnpaid } from '../../../server/graphql/common/expenses';
 import * as paypalLib from '../../../server/lib/paypal';
-import { sequelize } from '../../../server/models';
+import { Expense, sequelize } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import * as payouts from '../../../server/paymentProviders/paypal/payouts';
 import {
@@ -25,7 +25,7 @@ import { makeRequest } from '../../utils';
 
 describe('cron/hourly/11-check-pending-paypal-expenses', () => {
   const sandbox = createSandbox();
-  let checkBatchStatus;
+  let checkBatchStatus: SinonStub<[batch: Expense[]], Promise<Expense[]>>;
 
   afterEach(sandbox.restore);
   beforeEach(utils.resetTestDB);

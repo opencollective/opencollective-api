@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import { repeat, uniq } from 'lodash';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { expenseStatus, roles } from '../../../server/constants';
 import { CollectiveType } from '../../../server/constants/collectives';
@@ -16,7 +16,7 @@ import { getFxRate } from '../../../server/lib/currency';
 import emailLib from '../../../server/lib/email';
 import * as ImagesLib from '../../../server/lib/images';
 import type { SpamAnalysisReport } from '../../../server/lib/spam';
-import type { Transaction as TransactionModel } from '../../../server/models';
+import type { Expense, PaymentMethod, PayoutMethod, Transaction as TransactionModel } from '../../../server/models';
 import models, { Op, sequelize } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import type { Location } from '../../../server/types/Location';
@@ -54,7 +54,7 @@ const locationData = (location: CollectiveLocationFixture) => location;
 
 describe('server/models/Collective', () => {
   let collective, opensourceCollective, user1, user2, hostUser;
-  let sandbox, sendEmailSpy;
+  let sandbox: SinonSandbox, sendEmailSpy;
 
   const collectiveData = {
     slug: 'tipbox',
@@ -1450,7 +1450,7 @@ describe('server/models/Collective', () => {
       });
 
       describe('new members added by email', () => {
-        let emailSandbox;
+        let emailSandbox: SinonSandbox;
         beforeEach(() => {
           emailSandbox = createSandbox();
         });
@@ -1669,7 +1669,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalAddedFunds', () => {
-    let collective, order, paymentMethod;
+    let collective, order, paymentMethod: PaymentMethod;
     beforeEach(async () => {
       await utils.resetTestDB();
 
@@ -1722,7 +1722,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalTransferwisePayouts', () => {
-    let collective, expense, payoutMethod;
+    let collective, expense: Expense, payoutMethod: PayoutMethod;
     beforeEach(async () => {
       await utils.resetTestDB();
 

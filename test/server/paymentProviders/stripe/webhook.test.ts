@@ -20,7 +20,7 @@ import { MAX_RETRIES } from '../../../../server/lib/recurring-contributions';
 import * as SentryLib from '../../../../server/lib/sentry';
 import stripe from '../../../../server/lib/stripe';
 import * as transactions from '../../../../server/lib/transactions';
-import models, { Collective, Expense } from '../../../../server/models';
+import models, { Collective, Expense, PaymentMethod, Transaction, User } from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import * as webhook from '../../../../server/paymentProviders/stripe/webhook';
@@ -73,7 +73,7 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeCreated()', () => {
-    let order, user;
+    let order, user: User;
 
     beforeEach(async () => {
       const paymentMethod = await fakePaymentMethod({
@@ -135,7 +135,7 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeClosed()', () => {
-    let order, user, paymentMethod, collective;
+    let order, user: User, paymentMethod: PaymentMethod, collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
@@ -554,7 +554,7 @@ describe('webhook', () => {
   });
 
   describe('reviewClosed()', () => {
-    let order, user, chargeTransaction;
+    let order, user: User, chargeTransaction: Transaction;
 
     beforeEach(async () => {
       const paymentMethod = await fakePaymentMethod({

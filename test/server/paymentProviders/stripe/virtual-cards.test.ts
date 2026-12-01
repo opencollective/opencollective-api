@@ -8,7 +8,7 @@ import VirtualCardProviders from '../../../../server/constants/virtual-card-prov
 import * as budget from '../../../../server/lib/budget';
 import emailLib from '../../../../server/lib/email';
 import stripe from '../../../../server/lib/stripe';
-import models, { type Collective, sequelize } from '../../../../server/models';
+import models, { type Collective, sequelize, User, VirtualCard } from '../../../../server/models';
 import {
   processAuthorization,
   processCardUpdate,
@@ -27,7 +27,7 @@ import * as testUtils from '../../../utils';
 
 describe('server/paymentProviders/stripe/virtual-cards', () => {
   const sandbox = createSandbox();
-  let sendMessage, collectiveAdmin, collective, user, host;
+  let sendMessage, collectiveAdmin: User, collective, user: User, host;
 
   afterEach(sandbox.restore);
   beforeEach(testUtils.resetTestDB);
@@ -103,7 +103,7 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
     expect(body).to.contain(`<a href="${config.host.website}/permalink/${expense.publicId}"`);
   });
   describe('zero-decimal currencies (JPY)', () => {
-    let jpyCollective, virtualCard;
+    let jpyCollective, virtualCard: VirtualCard;
 
     const makeAuthorizationEvent = (amount: number) =>
       ({

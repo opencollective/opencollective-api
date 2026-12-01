@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import { Expense, TransactionsImport, TransactionsImportRow, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeExpense,
@@ -42,11 +43,11 @@ describe('server/graphql/v2/object/TransactionsImport search', () => {
   before(resetTestDB);
 
   let host;
-  let hostAdmin;
-  let transactionsImport;
-  let expense;
+  let hostAdmin: User;
+  let transactionsImport: TransactionsImport;
+  let expense: Expense;
   let order;
-  let rows;
+  let rows: TransactionsImportRow[];
 
   beforeEach(async () => {
     hostAdmin = await fakeUser();

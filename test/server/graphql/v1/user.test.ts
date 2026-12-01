@@ -69,7 +69,7 @@ const CREATE_USER_MUTATION = gql`
 `;
 
 describe('server/graphql/v1/user', () => {
-  let user1, user2, host, collective1, collective2, tier1, ticket1, sandbox;
+  let user1: User, user2: User, host: User, collective1, collective2: Collective, tier1, ticket1, sandbox;
 
   before(() => {
     sandbox = createSandbox();

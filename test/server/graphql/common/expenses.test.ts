@@ -50,8 +50,8 @@ import {
   unapproveExpense,
 } from '../../../../server/graphql/common/expenses';
 import { createTransactionsFromPaidExpense } from '../../../../server/lib/transactions';
-import models, { Collective } from '../../../../server/models';
-import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
+import models, { Collective, Expense } from '../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import {
   fakeCollective,
   fakeCurrencyExchangeRate,
@@ -1692,7 +1692,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('enforces EXPENSE_AUTHOR_CANNOT_APPROVE policy', () => {
-      let newExpense;
+      let newExpense: Expense;
       before(async () => {
         const { expense, collective, collectiveAdmin } = contexts.normal;
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
@@ -2920,7 +2920,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('PayPal', async () => {
-      let expense;
+      let expense: Expense;
 
       before(async () => {
         const payoutMethod = await fakePayoutMethod({ service: 'PAYPAL', type: PayoutMethodTypes.PAYPAL } as Parameters<
@@ -2983,7 +2983,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('Manual', async () => {
-      let expense;
+      let expense: Expense;
 
       before(async () => {
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
@@ -3090,7 +3090,7 @@ describe('server/graphql/common/expenses', () => {
   });
 
   describe('checkHasBalanceToPayExpense', () => {
-    let host, collective, payoutMethod;
+    let host, collective, payoutMethod: PayoutMethod;
     before(async () => {
       host = await fakeHost({ currency: 'USD' });
       collective = await fakeCollective({ currency: 'USD', HostCollectiveId: host.id });

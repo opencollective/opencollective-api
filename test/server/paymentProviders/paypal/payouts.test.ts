@@ -9,7 +9,8 @@ import { assert, createSandbox } from 'sinon';
 import status from '../../../../server/constants/expense-status';
 import * as libCurrency from '../../../../server/lib/currency';
 import * as paypalLib from '../../../../server/lib/paypal';
-import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
+import { ConnectedAccount, Expense } from '../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import * as paypalPayouts from '../../../../server/paymentProviders/paypal/payouts';
 import {
   fakeCollective,
@@ -24,7 +25,7 @@ import * as utils from '../../../utils';
 const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('server/paymentProviders/paypal/payouts.js', () => {
-  let expense, host, collective, payoutMethod, sandbox, metricsCountStub;
+  let expense: Expense, host, collective, payoutMethod: PayoutMethod, sandbox, metricsCountStub;
 
   beforeEach(async () => {
     await utils.resetTestDB({ groupedTruncate: false });
@@ -38,7 +39,7 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
   });
 
   describe('payExpensesBatch', () => {
-    let expense, expense2, host, collective, payoutMethod;
+    let expense: Expense, expense2: Expense, host, collective, payoutMethod;
     beforeEach(async () => {
       host = await fakeHost({ currency: 'USD' });
       await fakeConnectedAccount({
@@ -462,7 +463,7 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
 
     describe('expense data', () => {
       const taxes = [{ type: 'VAT', rate: 0.2 }];
-      let taxedExpense;
+      let taxedExpense: Expense;
 
       beforeEach(async () => {
         taxedExpense = await fakeExpense({
@@ -694,7 +695,7 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
   });
 
   describe('when the host also has a "Log in with PayPal" payee account', () => {
-    let payoutsAccount;
+    let payoutsAccount: ConnectedAccount;
 
     beforeEach(async () => {
       host = await fakeHost({ currency: 'USD' });

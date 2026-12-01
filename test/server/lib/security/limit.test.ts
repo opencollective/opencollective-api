@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import cache from '../../../../server/lib/cache';
 import {
@@ -15,7 +15,7 @@ import { fakeCollective, fakeOrder } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
 describe('lib/security/limit', () => {
-  let sandbox, collective;
+  let sandbox: SinonSandbox, collective;
   const ip = '1.1.1.1';
   const ipKey = `order_limit_on_ip_${utils.md5(ip)}`;
 

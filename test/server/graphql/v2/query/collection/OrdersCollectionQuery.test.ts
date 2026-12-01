@@ -7,7 +7,13 @@ import OrderStatuses from '../../../../../../server/constants/order-status';
 import { TransactionKind } from '../../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
-import models, { sequelize } from '../../../../../../server/models';
+import models, {
+  AccountingCategory,
+  Collective,
+  ManualPaymentProvider,
+  sequelize,
+  User,
+} from '../../../../../../server/models';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
@@ -172,7 +178,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       hostChild,
       hostedCollective,
       childAccount,
-      contributorUser,
+      contributorUser: User,
       recipientCollective,
       orderToHost,
       orderToHostChild,
@@ -767,7 +773,12 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('accountingCategory filter', () => {
-    let collective, category1, category2, orderWithCategory1, orderWithCategory2, orderWithoutCategory;
+    let collective,
+      category1: AccountingCategory,
+      category2: AccountingCategory,
+      orderWithCategory1,
+      orderWithCategory2,
+      orderWithoutCategory;
 
     before(async () => {
       collective = await fakeCollective();
@@ -864,7 +875,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('createdBy argument', () => {
-    let collective, user1, user2, user3, orderByUser1, orderByUser2, orderByUser3;
+    let collective, user1: User, user2: User, user3, orderByUser1, orderByUser2, orderByUser3;
 
     before(async () => {
       collective = await fakeCollective();
@@ -954,7 +965,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('searchTerm argument', () => {
-    let collective, collectiveAdmin, user1, user2, order1, order2;
+    let collective, collectiveAdmin: User, user1, user2: User, order1, order2;
 
     before(async () => {
       collectiveAdmin = await fakeUser();
@@ -1178,7 +1189,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('searchTerm argument (search arms and regular conditions)', () => {
-    let sandbox, hostAdmin, host, hostedCollective, contributor, order, mentioningOrder;
+    let sandbox, hostAdmin: User, host, hostedCollective, contributor: User, order, mentioningOrder;
 
     /**
      * Runs the search with the search arms, then with the regular conditions, and expects the same contributions from
@@ -1385,7 +1396,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
 
     const daysAgo = (days: number) => moment.utc().subtract(days, 'days').toDate();
     const orders: Record<string, { id: number }> = {};
-    let host, collective, contributor, otherContributor;
+    let host, collective, contributor: Collective | undefined, otherContributor;
 
     before(async () => {
       host = await fakeActiveHost();
@@ -1480,7 +1491,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('createdByUsers resolver', () => {
-    let collective, childAccount, user1, user2, user3;
+    let collective, childAccount, user1: User, user2: User, user3: User;
 
     before(async () => {
       collective = await fakeCollective();
@@ -1638,7 +1649,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with hostContext', () => {
-      let host, hostedCollective, hostUser, hostedUser;
+      let host, hostedCollective, hostUser: User, hostedUser: User;
 
       before(async () => {
         host = await fakeActiveHost();
@@ -1708,7 +1719,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with status filter', () => {
-      let collective2, userPaid, userActive;
+      let collective2, userPaid: User, userActive: User;
 
       before(async () => {
         collective2 = await fakeCollective();
@@ -1757,7 +1768,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with OUTGOING filter', () => {
-      let fromCollective, recipient1, recipient2, outgoingUser1, outgoingUser2;
+      let fromCollective, recipient1, recipient2, outgoingUser1: User, outgoingUser2: User;
 
       before(async () => {
         fromCollective = await fakeCollective();
@@ -1799,7 +1810,14 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('incognito contributions', () => {
-    let host, hostAdmin, collective, collectiveAdmin, contributor, incognitoProfile, publicContributor, randomUser;
+    let host,
+      hostAdmin: User,
+      collective,
+      collectiveAdmin: User,
+      contributor: User,
+      incognitoProfile,
+      publicContributor: User,
+      randomUser: User;
 
     before(async () => {
       hostAdmin = await fakeUser();
@@ -2229,7 +2247,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('manualPaymentProvider and OPENCOLLECTIVE+MANUAL filter', () => {
-    let hostForMpp, collectiveForMpp, providerMpp, orderWithMpp, hostAdminUser;
+    let hostForMpp, collectiveForMpp, providerMpp: ManualPaymentProvider, orderWithMpp, hostAdminUser: User;
 
     before(async () => {
       hostAdminUser = await fakeUser();
@@ -2308,11 +2326,11 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     let privateCollective;
     let privateCollective2;
     let publicCollective;
-    let contributorUser;
-    let privateHostAdminUser;
-    let privateCollectiveAdminUser;
+    let contributorUser: User;
+    let privateHostAdminUser: User;
+    let privateCollectiveAdminUser: User;
     let privateCollective2AdminUser;
-    let randomUser;
+    let randomUser: User;
     let privateFromAccountOrder;
 
     before(async () => {

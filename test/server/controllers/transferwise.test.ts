@@ -9,6 +9,7 @@ import cache, { sessionCache } from '../../../server/lib/cache';
 import emailLib from '../../../server/lib/email';
 import { crypto } from '../../../server/lib/encryption';
 import { TwoFactorAuthenticationHeader, TwoFactorMethod } from '../../../server/lib/two-factor-authentication/lib';
+import { User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import UserTwoFactorMethod from '../../../server/models/UserTwoFactorMethod';
 import transferwise from '../../../server/paymentProviders/transferwise';
@@ -27,7 +28,7 @@ describe('server/controllers/transferwise', () => {
 
   after(sandbox.restore);
 
-  let remoteUser, expense, host, req, res;
+  let remoteUser: User, expense, host, req, res;
   let payExpensesBatchGroup, quote;
   beforeEach(async () => {
     sandbox.restore();
@@ -285,7 +286,7 @@ describe('server/controllers/transferwise', () => {
     });
 
     describe('with the payouts rolling limit', () => {
-      let secret;
+      let secret: string;
 
       beforeEach(async () => {
         await host.update({

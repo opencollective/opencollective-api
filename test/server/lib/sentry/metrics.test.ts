@@ -2,7 +2,7 @@
 import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { TransferwiseError, ValidationFailed } from '../../../../server/graphql/errors';
 import {
@@ -22,7 +22,7 @@ import {
 } from '../../../../server/lib/sentry/metrics';
 
 describe('server/lib/sentry/metrics', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   beforeEach(() => {
     sandbox = createSandbox();

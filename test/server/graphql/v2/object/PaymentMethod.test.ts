@@ -5,6 +5,7 @@ import moment from 'moment';
 
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
+import { PaymentMethod, User } from '../../../../../server/models';
 import { fakeOrder, fakePaymentMethod, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -30,7 +31,7 @@ const paymentMethodsQuery = gql`
 describe('server/graphql/v2/object/PaymentMethod', () => {
   before(resetTestDB);
 
-  let user, paymentMethod;
+  let user: User, paymentMethod: PaymentMethod;
 
   beforeEach(async () => {
     user = await fakeUser();

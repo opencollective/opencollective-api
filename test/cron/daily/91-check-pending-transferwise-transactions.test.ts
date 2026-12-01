@@ -8,7 +8,7 @@ import status from '../../../server/constants/expense-status';
 import emailLib from '../../../server/lib/email';
 import logger from '../../../server/lib/logger';
 import * as transferwiseLib from '../../../server/lib/transferwise';
-import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import { QuoteV3 } from '../../../server/types/transferwise';
 import {
   fakeCollective,
@@ -27,7 +27,7 @@ const transactionData = (data: Record<string, unknown>) => data as Parameters<ty
 describe('cron/daily/check-pending-transferwise-transactions', () => {
   const sandbox = createSandbox();
   let getTransfer, sendMessage;
-  let expense, host, collective, payoutMethod;
+  let expense, host, collective, payoutMethod: PayoutMethod;
 
   afterEach(sandbox.restore);
   beforeEach(utils.resetTestDB);

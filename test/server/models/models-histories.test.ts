@@ -73,7 +73,7 @@ const tablesWithHistory = [
 describe('server/models/models-histories', () => {
   describe('Ensure "Histories" tables match their corresponding model', () => {
     tablesWithHistory.forEach(async tableName => {
-      let historyTableName;
+      let historyTableName: string;
       let tableColumns;
       let historyTableColumns;
       let historyTableConstraints;

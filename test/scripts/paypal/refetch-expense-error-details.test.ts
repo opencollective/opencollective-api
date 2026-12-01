@@ -1,15 +1,16 @@
 /* eslint-disable camelcase -- PayPal payloads use snake_case */
 import { expect } from 'chai';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { parseHostIdOption, refetchExpenseErrorDetails } from '../../../scripts/paypal/refetch-expense-error-details';
 import ActivityTypes from '../../../server/constants/activities';
 import logger from '../../../server/lib/logger';
 import * as paypalLib from '../../../server/lib/paypal';
 import * as libUtils from '../../../server/lib/utils';
-import models from '../../../server/models';
+import models, { ConnectedAccount } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
+import { PayoutItemDetails } from '../../../server/types/paypal';
 import {
   fakeActivity,
   fakeCollective,
@@ -52,7 +53,11 @@ const buildErrorActivity = (data: { HostCollectiveId: number; ExpenseId: number;
 };
 
 describe('scripts/paypal/refetch-expense-error-details', () => {
-  let sandbox, getPayoutItemStub;
+  let sandbox,
+    getPayoutItemStub: SinonStub<
+      [connectedAccount: ConnectedAccount, payoutItemId: string],
+      Promise<PayoutItemDetails>
+    >;
 
   beforeEach(async () => {
     await resetTestDB();

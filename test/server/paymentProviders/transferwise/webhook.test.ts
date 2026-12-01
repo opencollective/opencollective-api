@@ -18,7 +18,7 @@ import logger from '../../../../server/lib/logger';
 import * as mutex from '../../../../server/lib/mutex';
 import * as transferwiseLib from '../../../../server/lib/transferwise';
 import models from '../../../../server/models';
-import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import webhook, { handleTransferStateChange } from '../../../../server/paymentProviders/transferwise/webhook';
 import { QuoteV3, Transfer, TransferRefundEvent } from '../../../../server/types/transferwise';
 import {
@@ -326,7 +326,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
   });
 
   describe('handleTransferRefund', () => {
-    let host, collective, payoutMethod;
+    let host, collective, payoutMethod: PayoutMethod;
     let getTransfer, getQuote, verifyEvent;
 
     beforeEach(utils.resetTestDB);

@@ -7,7 +7,7 @@ import status from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../server/constants/platform';
 import roles from '../../../server/constants/roles';
-import models from '../../../server/models';
+import models, { Collective, Tier, User } from '../../../server/models';
 import { randEmail } from '../../stores';
 import {
   fakeActiveHost,
@@ -22,7 +22,7 @@ import * as utils from '../../utils';
 
 describe('server/models/Order', () => {
   const sandbox = sinon.createSandbox();
-  let user, collective, tier, order;
+  let user: User, collective: Collective, tier: Tier, order;
 
   afterEach(() => {
     sandbox.restore();

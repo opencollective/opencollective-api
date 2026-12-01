@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 
 import { SupportedCurrency } from '../../../../../server/constants/currencies';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
+import { User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -45,7 +46,7 @@ const query = gql`
 `;
 
 describe('server/graphql/v2/object/ContributorProfile', () => {
-  let user, collective, incognitoCollective;
+  let user: User, collective, incognitoCollective;
   before(async () => {
     collective = await fakeCollective();
     user = await fakeUser();

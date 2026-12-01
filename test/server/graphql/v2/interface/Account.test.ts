@@ -4,6 +4,7 @@ import nock from 'nock';
 
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
+import { User } from '../../../../../server/models';
 import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
 import {
   fakeActiveHost,
@@ -866,7 +867,7 @@ describe('server/graphql/v2/interface/Account', () => {
       }
     `;
 
-    let collective, adminUser, user, unrelatedPayee;
+    let collective, adminUser: User, user: User, unrelatedPayee;
 
     before(async () => {
       await resetTestDB();

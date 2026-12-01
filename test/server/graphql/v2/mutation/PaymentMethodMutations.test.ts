@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../../../server/lib/rate-limit';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import { fakeActiveHost, fakeOrganization, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -38,7 +38,7 @@ describe('server/graphql/v2/mutation/PaymentMethodMutations', () => {
   before(resetTestDB);
 
   describe('2FA policy enforcement', () => {
-    let adminUser, organization, host;
+    let adminUser: User, organization, host;
 
     before(async () => {
       adminUser = await fakeUser();
@@ -106,7 +106,7 @@ describe('server/graphql/v2/mutation/PaymentMethodMutations', () => {
   });
 
   describe('addCreditCard limits', () => {
-    let adminUser, organization;
+    let adminUser: User, organization;
 
     const variables = () => ({
       name: '4242',
