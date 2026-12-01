@@ -57,16 +57,18 @@ describe('cron/hourly/10-pay-paypal-scheduled-expenses-payouts', () => {
   };
 
   /**
-   * A PayPal expense scheduled for payment by `scheduledBy`, as `scheduleExpenseForPayment` does. It was scheduled an
-   * hour ago, unless `justScheduled` is set.
+   * A PayPal expense scheduled for payment by `scheduledBy`, as `scheduleExpenseForPayment` does: the scheduler is
+   * recorded in `data` and in a scheduling activity. With `legacy`, only the activity is written, like for payouts
+   * scheduled before the scheduler was recorded in `data`. It was scheduled an hour ago, unless `justScheduled` is set.
    */
   const fakeScheduledExpense = async (
     collective,
     scheduledBy,
     {
       justScheduled = false,
+      legacy = false,
       ...expenseData
-    }: { justScheduled?: boolean; type?: string; feesPayer?: string; currency?: string } = {},
+    }: { justScheduled?: boolean; legacy?: boolean; type?: string; feesPayer?: string; currency?: string } = {},
   ) => {
     const payoutMethod = await fakePaypalPayoutMethod();
     const expense = await fakeExpense({
@@ -77,6 +79,7 @@ describe('cron/hourly/10-pay-paypal-scheduled-expenses-payouts', () => {
       PayoutMethodId: payoutMethod.id,
       type: 'INVOICE',
       ...expenseData,
+      ...(scheduledBy && !legacy ? { data: { scheduledForPaymentByUserId: scheduledBy.id } } : {}),
     });
     if (scheduledBy) {
       await fakeActivity({
@@ -152,6 +155,15 @@ describe('cron/hourly/10-pay-paypal-scheduled-expenses-payouts', () => {
     expect(expense.status).to.eq(status.APPROVED);
     const activity = await getUnscheduledActivity(expense);
     expect(activity.data.message).to.eq('The collective is not hosted anymore');
+  });
+
+  it('falls back to the scheduling activity for payouts scheduled before the scheduler was recorded', async () => {
+    const { hostAdmin, collective } = await fakeHostAndCollective();
+    const expense = await fakeScheduledExpense(collective, hostAdmin, { legacy: true });
+
+    await payPaypalScheduledExpenses();
+
+    expect(getPaidExpenseIds()).to.deep.eq([expense.id]);
   });
 
   it('does not pay payouts without a record of who scheduled them', async () => {

@@ -342,6 +342,25 @@ describe('server/controllers/transferwise', () => {
         expect(payExpensesBatchGroup.calledTwice).to.be.true;
       });
 
+      it('counts the amount Wise debits from the quote, fees included', async () => {
+        // A 2FA code opens the session: the count starts at 0
+        req.headers[TwoFactorAuthenticationHeader] = `totp ${generateSync({ secret })}`;
+        await transferwiseController.payBatch(req, res);
+        expect(res.status.called).to.be.false;
+        delete req.headers[TwoFactorAuthenticationHeader];
+        payExpensesBatchGroup.resetHistory();
+
+        // The expense is 100, but its quote debits 600 from the host: over the 500 limit
+        await expense.update({
+          status: expenseStatus.SCHEDULED_FOR_PAYMENT,
+          data: { ...expense.data, quote: { ...quote, paymentOption: { ...quote.paymentOption, sourceAmount: 600 } } },
+        });
+        await transferwiseController.payBatch(req, res);
+        expect(res.status.firstCall.firstArg).to.equal(401);
+        expect(res.send.firstCall.firstArg).to.have.property('message', 'Two-factor authentication required');
+        expect(payExpensesBatchGroup.called).to.be.false;
+      });
+
       it('keeps counting a batch sent to Wise even if the call fails', async () => {
         // A 2FA code opens the session: the count starts at 0
         req.headers[TwoFactorAuthenticationHeader] = `totp ${generateSync({ secret })}`;

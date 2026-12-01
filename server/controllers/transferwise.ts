@@ -7,7 +7,7 @@ import { enforcePayout2FA, getExpenseFees, setTransferWiseExpenseAsProcessing } 
 import { checkRemoteUserCanUseExpenses } from '../graphql/common/scope-check';
 import { fetchAccountWithReference } from '../graphql/v2/input/AccountReferenceInput';
 import { fetchExpenseWithReference } from '../graphql/v2/input/ExpenseReferenceInput';
-import { convertToCurrency } from '../lib/currency';
+import { convertToCurrency, floatAmountToCents } from '../lib/currency';
 import errors from '../lib/errors';
 import logger from '../lib/logger';
 import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
@@ -66,9 +66,25 @@ const send2FAError = (e: unknown, res: Express.Response): boolean => {
   return false;
 };
 
-/** The amount the batch takes out of the host's account, for the payout 2FA rolling limit */
+/**
+ * The amount the batch takes out of the host's account, for the payout 2FA rolling limit. Wise debits the source
+ * amount of the quote stored on each expense when it was scheduled, fees included, so that is what is counted. An
+ * expense without a quote falls back to its own amount.
+ */
 const getBatchTotalInHostCurrency = async (host, expenses): Promise<number> => {
-  const amounts = await Promise.all(expenses.map(e => convertToCurrency(e.amount, e.currency, host.currency)));
+  const amounts = await Promise.all(
+    expenses.map(e => {
+      const quote = e.data?.quote;
+      if (quote?.sourceCurrency && quote.paymentOption?.sourceAmount) {
+        return convertToCurrency(
+          floatAmountToCents(quote.paymentOption.sourceAmount),
+          quote.sourceCurrency,
+          host.currency,
+        );
+      }
+      return convertToCurrency(e.amount, e.currency, host.currency);
+    }),
+  );
   return amounts.reduce((total, amount) => total + Number(amount), 0);
 };
 

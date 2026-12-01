@@ -31,8 +31,8 @@ enum ExpenseStatuses {
   /**
    * Setting this status authorizes a payment: the hourly cron pays PayPal payouts in this status without anyone else
    * involved. Only `scheduleExpenseForPayment` should set it, as it checks permissions, balance and 2FA (see
-   * `enforcePayout2FA`). Before paying, the cron also checks that the admin who scheduled the payout (from the
-   * `COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT` activity) is still an admin of the host.
+   * `enforcePayout2FA`). Before paying, the cron also checks that the admin who scheduled the payout
+   * (`data.scheduledForPaymentByUserId`) is still an admin of the host.
    */
   SCHEDULED_FOR_PAYMENT = 'SCHEDULED_FOR_PAYMENT',
   SPAM = 'SPAM',
