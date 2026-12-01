@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { GraphQLError } from 'graphql';
 import moment from 'moment';
 import { createSandbox } from 'sinon';
 import Stripe from 'stripe';
@@ -275,7 +276,7 @@ async function makeContribution(
   hostParams: Parameters<typeof fakeActiveHost>[0],
   orderData: object,
 ): Promise<{
-  errors?: any[];
+  errors?: readonly GraphQLError[];
   data?: {
     createOrder: {
       order: {

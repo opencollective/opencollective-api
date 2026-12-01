@@ -677,11 +677,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
         // Trigger all the edits at the same time. This is to ensure that we don't run into concurrency issues
         const allResults = await Promise.all(
-          [
-            [expense.User, null],
-            [collectiveAdmin, category2],
-            [hostAdmin, category3],
-          ].map(([user, accountingCategory]) =>
+          (
+            [
+              [expense.User, null],
+              [collectiveAdmin, category2],
+              [hostAdmin, category3],
+            ] as const
+          ).map(([user, accountingCategory]) =>
             graphqlQueryV2(
               editExpenseMutation,
               {
@@ -729,7 +731,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         for (const [user, accountingCategory] of [
           [expense.User, null],
           [hostAdmin, category3],
-        ]) {
+        ] as const) {
           const result = await graphqlQueryV2(
             editExpenseMutation,
             {
