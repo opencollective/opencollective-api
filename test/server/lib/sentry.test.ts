@@ -272,45 +272,35 @@ describe('server/lib/sentry', () => {
       expect(logged).to.not.include('secret-token');
     });
 
-    it('does not log credentials from the URL, the session or the raw body when Sentry is not configured', () => {
+    it('logs only the shape of the request when Sentry is not configured', () => {
       sandbox.stub(config, 'sentry').value({});
       const warnStub = sandbox.stub(logger, 'warn');
       const req = {
         ip: '1.2.3.4',
-        url: '/graphql/v2?access_token=url-secret&foo=bar',
-        path: '/graphql/v2',
-        query: { access_token: 'query-secret', foo: 'bar' }, // eslint-disable-line camelcase
-        session: { token: 'session-secret' },
-        rawBody: '{"password":"body-secret"}',
-      };
-      SentryLib.reportMessageToSentry('Test message', { severity: 'warning', req: req as unknown as Express.Request });
-
-      const logged = warnStub.firstCall.args[0];
-      expect(logged).to.include('/graphql/v2');
-      expect(logged).to.include('bar');
-      for (const secret of ['url-secret', 'query-secret', 'session-secret', 'body-secret']) {
-        expect(logged).to.not.include(secret);
-      }
-      expect(req.query.access_token).to.eq('query-secret'); // The request itself is not modified
-    });
-
-    it('redacts nested query parameters and GraphQL GET requests in the fallback log', () => {
-      sandbox.stub(config, 'sentry').value({});
-      const warnStub = sandbox.stub(logger, 'warn');
-      const req = {
-        url: '/graphql/v2?query=...',
+        method: 'GET',
+        url: '/graphql/v2/path-api-key?access_token=url-secret',
+        path: '/graphql/v2/path-api-key',
+        route: { path: '/graphql/:version?/:apiKey?' },
+        params: { version: 'v2', apiKey: 'path-api-key' },
         query: {
-          filter: { token: 'nested-secret', slug: 'visible-slug' },
+          access_token: 'query-secret', // eslint-disable-line camelcase
+          filter: { token: 'nested-secret' },
           query: 'mutation { setPassword(password: "literal-secret") { id } }',
-          variables: JSON.stringify({ input: { password: 'variable-secret' }, slug: 'visible-variable' }),
+          variables: JSON.stringify({ v: { holder: 'bank-holder-secret' } }),
         },
+        session: { token: 'session-secret' },
+        jwtPayload: { sub: 'jwt-secret' },
+        rawBody: '{"password":"body-secret"}',
+        remoteUser: { id: 42 },
       };
       SentryLib.reportMessageToSentry('Test message', { severity: 'warning', req: req as unknown as Express.Request });
 
       const logged = warnStub.firstCall.args[0];
-      expect(logged).to.include('visible-slug');
-      expect(logged).to.include('visible-variable');
-      for (const secret of ['nested-secret', 'literal-secret', 'variable-secret']) {
+      for (const kept of ['1.2.3.4', 'GET', '/graphql/:version?/:apiKey?', '"apiKey"', '"variables"', '42']) {
+        expect(logged).to.include(kept);
+      }
+      const secrets = ['path-api-key', 'url-secret', 'query-secret', 'nested-secret', 'literal-secret'];
+      for (const secret of [...secrets, 'bank-holder-secret', 'session-secret', 'jwt-secret', 'body-secret']) {
         expect(logged).to.not.include(secret);
       }
     });

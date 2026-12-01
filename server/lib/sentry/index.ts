@@ -282,48 +282,20 @@ const withScopeFromCaptureErrorParams = (
 };
 
 /**
- * Query string parameters of a request, without credentials: sensitive keys are redacted at any depth
- * (`?filter[token]=...`). On GraphQL GET requests, the variables are redacted the same way, and the query text, which
- * can hold literal secrets, is left out.
- */
-const redactQueryParameters = (query: Record<string, unknown>): unknown => {
-  const { query: graphqlQuery, variables, ...others } = query;
-  const redacted = redactGraphQLVariables(others) as Record<string, unknown>;
-  if (graphqlQuery !== undefined) {
-    redacted.query = '[OMITTED]';
-  }
-  if (typeof variables === 'string') {
-    try {
-      redacted.variables = redactGraphQLVariables(JSON.parse(variables));
-    } catch {
-      redacted.variables = '[REDACTED]';
-    }
-  } else if (variables !== undefined) {
-    redacted.variables = redactGraphQLVariables(variables);
-  }
-  return redacted;
-};
-
-/**
- * The parts of a request worth logging when Sentry is not configured, without credentials: the query string is
- * dropped from the URL and redacted in `query` (`?access_token=...`). The session and the raw body are left out.
+ * The parts of a request worth logging when Sentry is not configured. Request values can hold credentials in places
+ * that cannot all be known in advance (an API key as a path segment, a GraphQL variable with any name), so only the
+ * shape of the request is kept: the route pattern rather than the URL, and the names of the parameters without their
+ * values. The session, the JWT and the raw body are left out.
  */
 const simplifyReq = req => {
   if (!req) {
     return undefined;
   }
 
-  const simplified = pick(req, [
+  const simplified: Record<string, unknown> = pick(req, [
     'ip',
     'method',
-    'url',
     'isGraphQL',
-    'query',
-    'params',
-    'jwtPayload',
-    'path',
-    'cacheKey',
-    'cacheSlug',
     'startAt',
     'endAt',
     'remoteUser.id',
@@ -331,11 +303,14 @@ const simplifyReq = req => {
     'personalToken.id',
     'clientApp.id',
   ]);
-  if (typeof simplified.url === 'string') {
-    simplified.url = simplified.url.split('?')[0];
+  const route = req.route?.path;
+  if (typeof route === 'string') {
+    simplified.route = route; // e.g. `/graphql/:version?/:apiKey?`
   }
-  if (simplified.query && typeof simplified.query === 'object') {
-    simplified.query = redactQueryParameters(simplified.query);
+  for (const key of ['query', 'params']) {
+    if (req[key] && typeof req[key] === 'object') {
+      simplified[`${key}Keys`] = Object.keys(req[key]);
+    }
   }
   return simplified;
 };
