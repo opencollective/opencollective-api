@@ -9803,6 +9803,11 @@ enum PlaidAccountType {
   brokerage
 
   """
+  Payroll
+  """
+  payroll
+
+  """
   Other
   """
   other
