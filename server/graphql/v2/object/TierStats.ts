@@ -26,12 +26,12 @@ export const GraphQLTierStats = new GraphQLObjectType({
         type: new GraphQLNonNull(GraphQLString),
         description: `The resource public id (ie: ${Tier.nanoIdPrefix}_xxxxxxxx)`,
       },
-      totalDistinctOrders: {
+      contributorsCount: {
         description:
-          'Number of distinct accounts that placed an order for this tier, whatever its status (same as `Tier.totalDistinctOrders` in API V1)',
+          'Number of distinct accounts that contributed to this tier (refunded contributions excluded), counted like `AccountStats.contributorsCount`',
         type: new GraphQLNonNull(GraphQLInt),
         resolve(tier, args, req) {
-          return req.loaders.Tier.totalDistinctOrders.load(tier.id);
+          return req.loaders.Tier.contributorsCount.load(tier.id);
         },
       },
       totalAmountReceived: {

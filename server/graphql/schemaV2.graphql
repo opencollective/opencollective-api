@@ -10746,9 +10746,9 @@ type TierStats {
   publicId: String!
 
   """
-  Number of distinct accounts that placed an order for this tier, whatever its status (same as `Tier.totalDistinctOrders` in API V1)
+  Number of distinct accounts that contributed to this tier (refunded contributions excluded), counted like `AccountStats.contributorsCount`
   """
-  totalDistinctOrders: Int!
+  contributorsCount: Int!
 
   """
   Total amount donated for this tier, in cents.
