@@ -103,7 +103,12 @@ export default function expressLimiter(redisClient: RedisClientType) {
 
     if (typeof opts.lookup === 'function') {
       const callableLookup = opts.lookup;
-      middleware = async function (middleware, req, res, next) {
+      middleware = async function (
+        middleware: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<unknown>,
+        req: express.Request,
+        res: express.Response,
+        next: express.NextFunction,
+      ) {
         return callableLookup(req, res, opts, () => {
           return middleware(req, res, next);
         });

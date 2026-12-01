@@ -52,8 +52,8 @@ async function processCollective(collective: Collective, template: string) {
 }
 
 export async function processOnBoardingTemplate(
-  template,
-  startsAt,
+  template: string,
+  startsAt: Date,
   filter: ((collective: Collective) => boolean | Promise<boolean>) | null = null,
 ) {
   const endsAt = new Date(startsAt.getFullYear(), startsAt.getMonth(), startsAt.getDate() + 1);

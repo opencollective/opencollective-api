@@ -46,7 +46,7 @@ export type GraphQLSearchParams = {
 
 type GraphQLSearchIndexStrategy = {
   // A loader to use for loading entities from the (optionally encoded) ID
-  loadMany: (req, ids) => Array<unknown | null>;
+  loadMany: (req: express.Request, ids: number[]) => Promise<Array<unknown>>;
   // A function to encode the ID for use in the GraphQL API
   getGraphQLId: (hit: SearchHit) => string;
   // A function to get entity-specific parameters from the GraphQL arguments. By default, there are none.
@@ -119,7 +119,7 @@ const GraphQLSearchResultsStrategy: Record<SearchEntity, GraphQLSearchIndexStrat
   },
 } as const;
 
-const getForbidPrivate = (req, strategy: GraphQLSearchIndexStrategy) => {
+const getForbidPrivate = (req: express.Request, strategy: GraphQLSearchIndexStrategy) => {
   if (!req.remoteUser) {
     return true;
   } else if (strategy.oauthScopeForPrivateFields) {

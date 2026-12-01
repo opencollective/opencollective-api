@@ -11,6 +11,7 @@ import { reportErrorToSentry } from '../sentry';
 
 import { getGoCardlessClient, getOrRefreshGoCardlessToken } from './client';
 import {
+  Account,
   EndUserAgreement,
   GoCardlessRequisitionStatus,
   Institution,
@@ -57,7 +58,7 @@ const supportedCountries = [
 
 type GoCardlessAuthorizationData = {
   institution?: { max_access_valid_for_days?: string };
-  requisition?: { created?: string };
+  requisition?: { created?: string | null };
 };
 
 export const getGoCardlessAuthorizationExpiresAt = (
@@ -176,6 +177,13 @@ export const createGoCardlessLink = async (
     ssn = null,
     redirectImmediate = false,
     accountSelection = false,
+  }: {
+    maxHistoricalDays?: number;
+    accessValidForDays?: number;
+    userLanguage?: string;
+    ssn?: string | null;
+    redirectImmediate?: boolean;
+    accountSelection?: boolean;
   },
 ): Promise<Requisition> => {
   const redirectUrl = `${config.host.website}/services/gocardless/callback`;
@@ -223,7 +231,7 @@ export const createGoCardlessLink = async (
 
     // Bind the requisition to whoever initiated it, so that nobody else can claim it when it comes
     // back from the bank through the redirect. See `assertGoCardlessRequisitionWasInitiatedBy`.
-    await recordGoCardlessLinkSession(requisition.id, { CollectiveId: host.id, UserId: remoteUser.id });
+    await recordGoCardlessLinkSession(requisition.id!, { CollectiveId: host.id, UserId: remoteUser.id });
 
     return requisition;
   } catch (error) {
@@ -273,7 +281,7 @@ export const connectGoCardlessAccount = async (
     throw new Error(`The institution ${requisition.institution_id} was not found`);
   }
 
-  const accountsMetadata = await Promise.all(
+  const accountsMetadata: Account[] = await Promise.all(
     requisition.accounts.map(accountId => client.account(accountId).getMetadata()),
   );
 
@@ -288,7 +296,7 @@ export const connectGoCardlessAccount = async (
         CollectiveId: host.id,
         CreatedByUserId: remoteUser.id,
         service: Service.GOCARDLESS,
-        clientId: requisition.id,
+        clientId: requisition.id!,
         authorizationExpiresAt,
         data: {
           gocardless: {
@@ -369,14 +377,14 @@ export const reconnectGoCardlessAccount = async (
   }
 
   // Fetch & check account details - make sure we've connected to the same accounts (at least 1 must match)
-  const accountsMetadata = await Promise.all(
+  const accountsMetadata: Account[] = await Promise.all(
     requisition.accounts.map(accountId => client.account(accountId).getMetadata()),
   );
 
   if (
     !accountsMetadata.some(accountMetadata =>
       connectedAccount.data?.gocardless?.accountsMetadata.some(
-        connectedAccountMetadata => connectedAccountMetadata.iban === accountMetadata.iban,
+        (connectedAccountMetadata: Account) => connectedAccountMetadata.iban === accountMetadata.iban,
       ),
     )
   ) {

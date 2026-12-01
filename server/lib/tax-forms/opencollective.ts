@@ -284,12 +284,16 @@ export const getIsUSEntityFromFormData = (
 export const getStandardizedDataFromOCLegalDocumentData = (
   data: W8BenETaxFormValues | W8BenTaxFormValues | W9TaxFormValues,
 ): TaxFormCSVRow => {
-  const formatAddress2FromStructured = (structured: {
-    address2?: string;
-    city?: string;
-    zone?: string;
-    postalCode?: string;
-  }) => [structured?.address2, structured?.city, structured?.zone, structured?.postalCode].filter(Boolean).join(', ');
+  const formatAddress2FromStructured = (
+    structured:
+      | {
+          address2?: string;
+          city?: string;
+          zone?: string;
+          postalCode?: string;
+        }
+      | undefined,
+  ) => [structured?.address2, structured?.city, structured?.zone, structured?.postalCode].filter(Boolean).join(', ');
   const common = {
     [TaxFormCSVColumns.RECIPIENT_NAME]: `${data?.signer?.firstName} ${data?.signer?.lastName}`.trim(),
     [TaxFormCSVColumns.TYPE]: data?.formType,

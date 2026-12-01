@@ -27,7 +27,10 @@ const buildPaymentIntentEvent = <T extends Stripe.PaymentIntentSucceededEvent | 
     type,
   }) as unknown as T;
 
-export const syncOrder = async (order, { IS_DRY, logging }: { IS_DRY?; logging? } = {}) => {
+export const syncOrder = async (
+  order,
+  { IS_DRY, logging }: { IS_DRY?: unknown; logging?: (message: string) => unknown } = {},
+) => {
   logging?.(`Processing order ${order.id}...`);
   const storedStripePaymentIntent = order.data.stripePaymentIntent;
   if (!storedStripePaymentIntent?.id) {

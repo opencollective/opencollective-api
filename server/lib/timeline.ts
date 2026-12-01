@@ -24,12 +24,13 @@ const EXCLUDE_SYSTEM_EXPENSE_UPDATES = Sequelize.literal(
   `NOT ("Activity"."type" = '${ActivityTypes.COLLECTIVE_EXPENSE_UPDATED}' AND COALESCE(("Activity"."data"->>'isSystem')::boolean, false))`,
 );
 
-const makeTimelineQuery = async (
-  collective: Collective,
-  classes: ActivityClasses[],
-): Promise<WhereOptions<InferAttributes<Activity, { omit: never }>>> => {
+/** A where clause on activities, with `id`/`createdAt` filters added by the callers */
+type TimelineWhere = WhereOptions<InferAttributes<Activity, { omit: never }>> & { id?: unknown; createdAt?: unknown };
+
+const makeTimelineQuery = async (collective: Collective, classes: ActivityClasses[]): Promise<TimelineWhere> => {
   if (collective.type === CollectiveType.USER) {
-    const user = await collective.getUser();
+    // USER collectives always have a user
+    const user = (await collective.getUser())!;
     const memberships = await user.getMemberships();
     const conditionals = [];
 
@@ -294,7 +295,7 @@ const createNewFeed = async (collective: Collective, classes: ActivityClasses[])
 
     if (!isEmpty(result)) {
       total += result.length;
-      lastId = last(result)['id'];
+      lastId = last(result)!['id']; // `result` is not empty
       const activities = result.map(({ id, type, createdAt }) => {
         const value: SerializedActivity = { id, type };
         return {
@@ -393,7 +394,7 @@ export const getCollectiveFeed = async ({
     await updateFeed(collective, classes, activity.id);
   }
 
-  const idsToLoad = [];
+  const idsToLoad: number[] = [];
   let cached = await fetchMore();
   while (cached.length > 0) {
     cached

@@ -2,7 +2,7 @@ import config from 'config';
 import { get } from 'lodash';
 import moment from 'moment';
 
-import models, { Op } from '../models';
+import models, { Collective, Op, Transaction } from '../models';
 import { USTaxFormType } from '../models/LegalDocument';
 
 import { TOKEN_EXPIRATION_PDF } from './auth';
@@ -11,7 +11,7 @@ import logger from './logger';
 import { reportErrorToSentry, reportMessageToSentry } from './sentry';
 import { parseToBoolean } from './utils';
 
-export const getTransactionPdf = async (transaction, user) => {
+export const getTransactionPdf = async (transaction: Transaction, user) => {
   if (parseToBoolean(config.pdfService.fetchTransactionsReceipts) === false || !config.host.pdf) {
     return;
   }
@@ -39,7 +39,7 @@ export const getTransactionPdf = async (transaction, user) => {
     });
 };
 
-export const getConsolidatedInvoicesData = async fromCollective => {
+export const getConsolidatedInvoicesData = async (fromCollective: Collective) => {
   const fromAccountCondition = [fromCollective.id];
 
   const incognitoProfile = await fromCollective.getIncognitoProfile();
@@ -47,7 +47,12 @@ export const getConsolidatedInvoicesData = async fromCollective => {
     fromAccountCondition.push(incognitoProfile.id);
   }
 
-  const where = {
+  const where: {
+    kind: string[];
+    createdAt: { [Op.lt]: moment.Moment };
+    [Op.or]: Record<string, number | number[]>[];
+    HostCollectiveId?: { [Op.ne]: number };
+  } = {
     kind: ['CONTRIBUTION', 'PLATFORM_TIP', 'ADDED_FUNDS'],
     createdAt: { [Op.lt]: moment().startOf('month') },
     [Op.or]: [{ FromCollectiveId: fromAccountCondition }, { UsingGiftCardFromCollectiveId: fromCollective.id }],
@@ -63,7 +68,7 @@ export const getConsolidatedInvoicesData = async fromCollective => {
     where,
   });
 
-  const hostsById = {};
+  const hostsById: Record<number, Collective | null> = {};
   const invoicesByKey: Record<
     string,
     {
@@ -91,7 +96,7 @@ export const getConsolidatedInvoicesData = async fromCollective => {
     const year = createdAt.getFullYear();
     const month = createdAt.getMonth() + 1;
     const monthToDigit = month < 10 ? `0${month}` : `${month}`;
-    const slug = `${year}${monthToDigit}.${hostsById[HostCollectiveId].slug}.${fromCollective.slug}`;
+    const slug = `${year}${monthToDigit}.${hostsById[HostCollectiveId]!.slug}.${fromCollective.slug}`;
     const totalTransactions = invoicesByKey[slug] ? invoicesByKey[slug].totalTransactions + 1 : 1;
 
     invoicesByKey[slug] = {
@@ -120,7 +125,7 @@ export const getConsolidatedInvoicePdfs = async fromCollective => {
   // Get invoices
   const invoices = await getConsolidatedInvoicesData(fromCollective);
 
-  const pdfAttachments = [];
+  const pdfAttachments: { filename: string; content: string }[] = [];
 
   // Get URL info from invoices
   for (const invoice of invoices) {
@@ -142,7 +147,7 @@ export const getConsolidatedInvoicePdfs = async fromCollective => {
 
     // Call PDF service for the invoice
     const pdfUrl = `${config.host.pdf2}/receipts/period/${fromCollectiveSlug}/${toOrgCollectiveSlug}/${startOfMonth}/${endOfMonth}/receipt.pdf`;
-    const accessToken = fromCollectiveUser.jwt({}, TOKEN_EXPIRATION_PDF);
+    const accessToken = fromCollectiveUser!.jwt({}, TOKEN_EXPIRATION_PDF);
     const headers = {
       Authorization: `Bearer ${accessToken}`,
       'x-api-key': config.keys.opencollective.pdfApiKey,
@@ -175,7 +180,7 @@ export const getConsolidatedInvoicePdfs = async fromCollective => {
   return pdfAttachments;
 };
 
-export const getUSTaxFormPdf = async (formType: USTaxFormType, formData) => {
+export const getUSTaxFormPdf = async (formType: USTaxFormType, formData: Record<string, unknown>) => {
   if (!config.host.pdf) {
     throw new Error('The PDF generation service is not available at this time');
   }

@@ -1,6 +1,8 @@
+import type { ApolloServerPlugin, BaseContext } from '@apollo/server';
 import { ApolloServerPluginUsageReporting } from '@apollo/server/plugin/usageReporting';
 import { AxiosError } from 'axios';
 import config from 'config';
+import type { Request } from 'express';
 import { GraphQLError } from 'graphql';
 import { isNil, orderBy, pick, round, uniqBy } from 'lodash';
 
@@ -11,23 +13,26 @@ import logger from './logger';
 
 const minExecutionTimeToCache = parseInt(config.graphql.cache.minExecutionTimeToCache);
 
-const enablePluginIf = (condition, plugin) => (condition ? plugin : {});
+const enablePluginIf = (
+  condition: boolean,
+  plugin: ApolloServerPlugin<BaseContext>,
+): ApolloServerPlugin<BaseContext> => (condition ? plugin : {});
 
-export const apolloSlowRequestCachePlugin = {
+export const apolloSlowRequestCachePlugin: ApolloServerPlugin<BaseContext> = {
   async requestDidStart() {
     return {
       async willSendResponse(requestContext) {
         const response = requestContext.response;
-        const result = response?.body?.singleResult;
+        const result = response?.body?.kind === 'single' ? response.body.singleResult : undefined;
         if (!result) {
           return;
         }
 
-        const req = requestContext.contextValue; // From apolloExpressMiddlewareOptions context()
+        const req = requestContext.contextValue as Request; // From apolloExpressMiddlewareOptions context()
 
         req.endAt = req.endAt || new Date();
-        const executionTime = req.endAt - req.startAt;
-        req.res.set('Execution-Time', executionTime);
+        const executionTime = Number(req.endAt) - Number(req.startAt);
+        req.res!.set('Execution-Time', String(executionTime));
 
         // This will never happen for logged-in users as cacheKey is not set.
         // Never cache responses with errors (validation rejections, resolver failures, partial data): cache hits
@@ -47,7 +52,7 @@ export const apolloSlowResolverDebugPlugin = enablePluginIf(config.env === 'deve
   async requestDidStart() {
     return {
       async executionDidStart(executionRequestContext) {
-        const slow = [];
+        const slow: { timeMs: number; field: string }[] = [];
         return {
           willResolveField({ info }) {
             const start = process.hrtime.bigint();
@@ -59,12 +64,12 @@ export const apolloSlowResolverDebugPlugin = enablePluginIf(config.env === 'deve
               });
             };
           },
-          executionDidEnd() {
+          async executionDidEnd() {
             uniqBy(orderBy(slow, ['timeNs'], ['desc']), 'field')
               .filter(s => s.timeMs >= resolverTimeDebugWarning)
               .forEach(s => {
                 logger.warn(
-                  `${executionRequestContext.operation.name.value} slow fields: ${s.field} took ${Number(s.timeMs)}ms`,
+                  `${executionRequestContext.operation.name!.value} slow fields: ${s.field} took ${Number(s.timeMs)}ms`,
                 );
               });
           },

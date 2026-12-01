@@ -91,7 +91,7 @@ const contributionAccountingCategoryRulePredicateValueSchema: Record<
       if (accounts.some(account => !account)) {
         throw new Error('Invalid account');
       }
-      return accounts.map(account => account.slug);
+      return accounts.map(account => account!.slug);
     }),
   },
   [ContributionAccountingCategoryRuleSubject.toAccountType]: {

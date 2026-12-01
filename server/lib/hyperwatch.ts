@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 
-import hyperwatch from '@hyperwatch/hyperwatch';
+import hyperwatch, { type Log } from '@hyperwatch/hyperwatch';
 import config from 'config';
 import type { Application, NextFunction, Request, Response } from 'express';
 import expressBasicAuth from 'express-basic-auth';
@@ -20,7 +20,7 @@ const computeMask = (req: Request) => {
     'x-requested-with',
   ]);
 
-  const maskString = Object.keys(maskHeaders)
+  const maskString = (Object.keys(maskHeaders) as Array<keyof typeof maskHeaders>)
     .map(key => [key, maskHeaders[key]].join(':'))
     .join(';');
 
@@ -116,9 +116,9 @@ const load = (app: Application, server?: Server) => {
           }
         }
 
-        expressInput.success(log);
+        expressInput.success!(log);
       } catch (err) {
-        expressInput.reject(err);
+        expressInput.reject!(err);
       }
     };
 
@@ -145,7 +145,7 @@ const load = (app: Application, server?: Server) => {
 
   // Configure logs
 
-  const formatRequest = log => {
+  const formatRequest = (log: Log) => {
     if (!log.has('graphql')) {
       return lib.formatter.request(log);
     }

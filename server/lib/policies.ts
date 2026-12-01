@@ -8,7 +8,7 @@ export const getPolicy = async <T extends POLICIES>(
   policy: T,
   { loaders = undefined, transaction = undefined } = {},
 ): Promise<Policies[T]> => {
-  let account = collective;
+  let account: Collective | null | undefined = collective;
   if (collective?.ParentCollectiveId) {
     account = await collective.getParentCollective({ transaction, loaders });
   }

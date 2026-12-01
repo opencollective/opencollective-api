@@ -46,11 +46,11 @@ export const parseServiceLink = (videoLink: string) => {
 
 export const YOUTUBE_IFRAME_REFERRER_POLICY = 'strict-origin-when-cross-origin';
 
-const transformIframe = (_, attribs) => {
+const transformIframe: LibSanitize.Transformer = (_, attribs) => {
   const { service } = parseServiceLink(attribs.src);
 
   if (!service) {
-    return {}; // Strip unsupported iframes
+    return {} as LibSanitize.Tag; // Strip unsupported iframes (sanitize-html drops tags without a `tagName`)
   } else if (service === 'youtube') {
     return {
       tagName: 'iframe',
@@ -65,10 +65,10 @@ const transformIframe = (_, attribs) => {
 };
 
 export const buildSanitizerOptions = (allowedContent: AllowedContentType = {}): SanitizeOptions => {
-  const allowedTags = []; // Nothing allowed by default
-  const allowedAttributes = { '*': ['dir'] }; // Always allow dir attribute to support RTL languages
-  const allowedIframeHostnames = [];
-  const transformTags = {
+  const allowedTags: string[] = []; // Nothing allowed by default
+  const allowedAttributes: Record<string, LibSanitize.AllowedAttribute[]> = { '*': ['dir'] }; // Always allow dir attribute to support RTL languages
+  const allowedIframeHostnames: string[] = [];
+  const transformTags: Record<string, string | LibSanitize.Transformer> = {
     a: function (_, attribs) {
       return {
         tagName: 'a',
@@ -109,7 +109,7 @@ export const buildSanitizerOptions = (allowedContent: AllowedContentType = {}): 
         if (isValidUploadedImage(attribs.src, { ignoreInNonProductionEnv: false })) {
           return { tagName, attribs };
         } else {
-          return {};
+          return {} as LibSanitize.Tag; // Strip the image
         }
       };
     }

@@ -91,14 +91,14 @@ class ExportWorker {
   validateEvent(event: unknown): event is NotificationEvent {
     debug('Validating event:', event);
     return (
-      event &&
       typeof event === 'object' &&
+      event !== null &&
       'type' in event &&
       (event.type === 'INSERT' || event.type === 'UPDATE' || event.type === 'DELETE') &&
       'table' in event &&
       event.table === 'ExportRequests' &&
       'payload' in event &&
-      typeof event.payload['id'] === 'number'
+      typeof (event.payload as Record<string, unknown>)['id'] === 'number'
     );
   }
 
@@ -364,7 +364,7 @@ class ExportWorker {
       for (const request of pendingRequests) {
         const event: NotificationEvent = { type: 'INSERT', table: 'ExportRequests', payload: { id: request.id } };
         try {
-          this.queue.add(({ signal }) => this.makeTask(event, signal), {
+          this.queue.add(({ signal }) => this.makeTask(event, signal!), {
             signal: this.controller.signal,
             id: `export-request-${event.payload.id}`,
           });
@@ -390,7 +390,7 @@ class ExportWorker {
         return;
       }
       try {
-        this.queue.add(({ signal }) => this.makeTask(event, signal), {
+        this.queue.add(({ signal }) => this.makeTask(event, signal!), {
           signal: this.controller.signal,
           id: `export-request-${event.payload.id}`,
         });

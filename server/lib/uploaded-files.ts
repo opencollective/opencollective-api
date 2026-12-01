@@ -1,3 +1,5 @@
+import { Model, ModelStatic } from 'sequelize';
+
 import { FileKind } from '../constants/file-kind';
 import models from '../models';
 
@@ -8,7 +10,7 @@ import models from '../models';
 export const FileFieldsDefinition: Record<
   Exclude<FileKind, 'AGREEMENT_ATTACHMENT' | 'TRANSACTIONS_IMPORT'>,
   {
-    model;
+    model: ModelStatic<Model>;
     field: string | string[];
     fieldType: 'url' | 'richText';
     UserIdField?: string;
