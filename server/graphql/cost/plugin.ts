@@ -24,13 +24,13 @@ import { orderBy } from 'lodash';
 
 import { HandlerType, reportErrorToSentry, reportMessageToSentry, Sentry } from '../../lib/sentry';
 import { recordGraphQLQueryCost } from '../../lib/sentry/metrics';
-import { getQueryForReport } from '../common/query-for-report';
 import { isRemoteUserRoot } from '../common/scope-check';
 
 import { getQueryCost } from './index';
 import { getMaxLimitSettings, getQueryCostSettings } from './settings';
 
 /** Rejected queries can be up to the size of the body limit, only the beginning is sent to Sentry */
+const MAX_QUERY_LENGTH_IN_REPORT = 10_000;
 
 /** Operation names are GraphQL names, but of any length */
 const MAX_OPERATION_NAME_LENGTH = 100;
@@ -141,7 +141,7 @@ const checkLimits = (checkContext: CheckContext): GraphQLError | null => {
       operationType: result.operationType,
       limitViolations: violations.slice(0, MAX_FIELDS_IN_REPORT),
       client: getClientReport(checkContext),
-      query: getQueryForReport(requestContext.source), // Without its literals, which can hold secrets
+      query: requestContext.source?.slice(0, MAX_QUERY_LENGTH_IN_REPORT),
     },
   });
 
@@ -257,7 +257,7 @@ const checkQueryCost = (requestContext: RequestContext): GraphQLError | null => 
       visitedNodes: result.visitedNodes,
       fields: orderBy(result.fields, ['cost'], ['desc']).slice(0, MAX_FIELDS_IN_REPORT),
       client: getClientReport(checkContext),
-      query: getQueryForReport(requestContext.source), // Without its literals, which can hold secrets
+      query: requestContext.source?.slice(0, MAX_QUERY_LENGTH_IN_REPORT),
     },
   });
 

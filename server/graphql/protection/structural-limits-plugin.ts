@@ -15,7 +15,6 @@ import type { ValidationRule } from 'graphql';
 
 import { HandlerType, reportMessageToSentry } from '../../lib/sentry';
 import { parseToBoolean } from '../../lib/utils';
-import { getQueryForReport } from '../common/query-for-report';
 
 import {
   countTokens,
@@ -25,6 +24,9 @@ import {
   getTokenLimitViolation,
   type StructuralLimitViolation,
 } from './structural-limits';
+
+/** Rejected queries can be up to the size of the body limit, only the beginning is sent to Sentry */
+const MAX_QUERY_LENGTH_IN_REPORT = 10_000;
 
 const shouldRejectOnStructuralLimits = (): boolean => parseToBoolean(config.graphql.structuralLimits?.reject);
 
@@ -45,8 +47,7 @@ const reportViolations = (
       operationName,
       violations: violations.map(({ limit, max, found }) => ({ limit, max, found })),
       messages: violations.map(v => v.message),
-      // Only the beginning (rejected queries can be up to the body limit), without its literals (secrets)
-      query: getQueryForReport(query),
+      query: query?.slice(0, MAX_QUERY_LENGTH_IN_REPORT),
     },
   });
 };
