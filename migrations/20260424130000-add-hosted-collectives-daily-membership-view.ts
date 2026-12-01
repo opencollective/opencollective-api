@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP VIEW IF EXISTS "HostedCollectivesDailyMembership";`);
     await queryInterface.sequelize.query(`
       CREATE VIEW "HostedCollectivesDailyMembership" AS (
@@ -31,7 +31,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP VIEW IF EXISTS "HostedCollectivesDailyMembership";`);
   },
 };

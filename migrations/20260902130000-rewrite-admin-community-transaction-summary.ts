@@ -182,7 +182,7 @@ const previousSummaryQuery = `
   FROM anual`;
 
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.transaction(async transaction => {
       await dropViews(queryInterface, transaction);
       await createTransactionSummary(queryInterface, optimizedSummaryQuery, transaction);
@@ -190,7 +190,7 @@ module.exports = {
     });
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.transaction(async transaction => {
       await dropViews(queryInterface, transaction);
       await createTransactionSummary(queryInterface, previousSummaryQuery, transaction);
