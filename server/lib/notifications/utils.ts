@@ -78,7 +78,7 @@ export const replaceVideosByImagePreviews = (html: string) => {
     transformTags: {
       ...optsSanitizeUpdateHtml.transformTags,
       // Cheerio already converted supported iframes; strip any that remain.
-      iframe: () => '',
+      iframe: () => ({ tagName: '', attribs: {} }),
     },
   });
 };

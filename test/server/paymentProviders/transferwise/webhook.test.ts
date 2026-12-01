@@ -3,9 +3,9 @@
 import * as SentrySdk from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { defaultsDeep } from 'lodash';
+import { defaultsDeep, get } from 'lodash';
 import nock from 'nock';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, match } from 'sinon';
 import request from 'supertest';
 
 import { roles } from '../../../../server/constants';
@@ -20,7 +20,7 @@ import * as transferwiseLib from '../../../../server/lib/transferwise';
 import models from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import webhook, { handleTransferStateChange } from '../../../../server/paymentProviders/transferwise/webhook';
-import { TransferRefundEvent } from '../../../../server/types/transferwise';
+import { QuoteV3, Transfer, TransferRefundEvent } from '../../../../server/types/transferwise';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -72,8 +72,8 @@ describe('server/paymentProviders/transferwise/webhook', () => {
         occurred_at: '2020-03-02T13:37:54Z',
       },
       subscription_id: '00000000-0000-0000-0000-000000000000',
-      event_type: 'transfers#state-change',
-      schema_version: '2.0.0',
+      event_type: 'transfers#state-change' as const,
+      schema_version: '2.0.0' as const,
       sent_at: '2020-03-02T13:37:54Z',
     };
     let verifyEvent, getTransfer, sendMessage;
@@ -82,12 +82,14 @@ describe('server/paymentProviders/transferwise/webhook', () => {
     beforeEach(utils.resetTestDB);
     beforeEach(() => {
       sandbox.stub(transferwiseLib, 'getToken').callsFake(async connectedAccount => connectedAccount.token);
-      getTransfer = sandbox.stub(transferwiseLib, 'getTransfer').resolves({ id: event.data.resource.id });
+      getTransfer = sandbox
+        .stub(transferwiseLib, 'getTransfer')
+        .resolves({ id: event.data.resource.id } as unknown as Transfer);
       verifyEvent = sandbox.stub(transferwiseLib, 'verifyEvent').returns(event);
       sendMessage = sandbox.spy(emailLib, 'sendMessage');
       sandbox
         .stub(transferwiseLib, 'getQuote')
-        .resolves({ paymentOptions: [{ fee: { total: 10 }, sourceAmount: 110 }] });
+        .resolves({ paymentOptions: [{ fee: { total: 10 }, sourceAmount: 110 }] } as QuoteV3);
     });
     beforeEach(async () => {
       host = await fakeCollective({ hasMoneyManagement: true });
@@ -292,7 +294,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
 
       await expense.reload();
       expect(expense).to.have.property('status', status.SCHEDULED_FOR_PAYMENT);
-      expect(loggerStub.calledWithMatch('Wise: Could not find related Expense')).to.be.false;
+      expect(loggerStub.calledWith(match('Wise: Could not find related Expense'))).to.be.false;
     });
 
     it('works with Expenses with feesPayer = PAYEE', async () => {
@@ -568,7 +570,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
           values,
           ...args
         ) {
-          if (values?.data?.refundWiseEventTimestamp) {
+          if (get(values, 'data.refundWiseEventTimestamp')) {
             return Promise.reject(new Error('Transaction update failed'));
           }
           return originalUpdate.call(this, values, ...args);

@@ -26,12 +26,9 @@ interface AllowedContentType {
   tables?: boolean;
 }
 
-interface SanitizeOptions {
-  allowedTags: string[];
-  allowedAttributes: Record<string, unknown>;
-  allowedIframeHostnames: string[];
-  transformTags: Record<string, unknown>;
-}
+type SanitizeOptions = Required<
+  Pick<LibSanitize.IOptions, 'allowedTags' | 'allowedAttributes' | 'allowedIframeHostnames' | 'transformTags'>
+>;
 
 export const parseServiceLink = (videoLink: string) => {
   const youtubeId = parseYouTubeVideoId(videoLink);

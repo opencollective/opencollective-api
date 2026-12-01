@@ -70,7 +70,9 @@ describe('server/e2e/stripe-ownership', () => {
     // The probe and SDK instrumentation must never reach Stripe from unit tests.
     sandbox
       .stub(stripe.customers, 'create')
-      .callsFake(async () => ({ id: `cus_${randomUUID().replace(/-/g, '').slice(0, 14)}` }));
+      .callsFake(
+        async () => ({ id: `cus_${randomUUID().replace(/-/g, '').slice(0, 14)}` }) as Stripe.Response<Stripe.Customer>,
+      );
     const app = express();
     app.use(express.json());
     app.use(cookieParser());

@@ -606,7 +606,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     it('Adds multiple methods', async () => {
       sandbox.stub(yubikeyOtp, 'validateYubikeyOTP').resolves(true);
-      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves(true);
+      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves();
       const user = await fakeUser();
       let result = await graphqlQueryV2(
         addTwoFactorAuthTokenMutation,
@@ -685,7 +685,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     beforeEach(async () => {
       sandbox.stub(yubikeyOtp, 'validateYubikeyOTP').resolves(true);
-      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves(true);
+      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves();
       user = await fakeUser();
       let result = await graphqlQueryV2(
         addTwoFactorAuthTokenMutation,

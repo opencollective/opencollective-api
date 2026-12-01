@@ -96,7 +96,7 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
       await paypalPayouts.payExpensesBatch([expense, expense2]);
       await expense.reload();
 
-      assert.calledOnce(paypalLib.executePayouts);
+      assert.calledOnce(stubOf(paypalLib.executePayouts));
       expect(stubOf(paypalLib.executePayouts).getCall(0).args[1]).to.containSubset({
         sender_batch_header: {
           recipient_type: 'EMAIL',
@@ -164,7 +164,7 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
       await expense.reload();
       await expense2.reload();
 
-      assert.calledOnce(paypalLib.executePayouts);
+      assert.calledOnce(stubOf(paypalLib.executePayouts));
       expect(expense).to.have.property('status', status.ERROR);
       expect(expense2).to.have.property('status', status.ERROR);
       expect(expense.data.error).to.deep.equal(payoutError);

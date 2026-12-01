@@ -251,7 +251,7 @@ describe('server/lib/oauth/model', () => {
       expect(activity.data.application.id).to.eq(application.id);
       expect(activity.data.application.name).to.eq(application.name);
       expect(activity.data.application.description).to.eq(application.description);
-      expect(activity.data.scope).deep.to.eq(['email']);
+      expect(activity.data.scope).to.deep.eq(['email']);
     });
 
     it('create the DB entry with PKCE properties', async () => {

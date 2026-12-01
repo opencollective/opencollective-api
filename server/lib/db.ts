@@ -28,9 +28,11 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
     'runMicrotasks',
     'Promise.',
   ];
-  const originalQuery = pg.Client.prototype.query;
+  // `query` has many overloads; the patch only needs to read and rewrite the SQL in the first argument
+  type QueryArgs = [string | { text?: string } | undefined, ...unknown[]];
+  const originalQuery = pg.Client.prototype.query as (this: pg.Client, ...args: QueryArgs) => unknown;
 
-  pg.Client.prototype.query = function (...args) {
+  pg.Client.prototype.query = function (this: pg.Client, ...args: QueryArgs) {
     try {
       const sql = typeof args[0] === 'string' ? args[0] : args[0]?.text;
 
@@ -61,7 +63,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
     }
 
     return originalQuery.apply(this, args);
-  };
+  } as typeof pg.Client.prototype.query;
 }
 
 /** Load a dump file into the current database.

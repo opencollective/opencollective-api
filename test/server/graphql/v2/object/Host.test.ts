@@ -388,7 +388,7 @@ describe('server/graphql/v2/object/Host', () => {
       const result = await graphqlQueryV2(query, { slug: host.slug }, hostAdmin);
       expect(result.data.host.hostedVirtualCards.totalCount).to.eql(3);
 
-      expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+      expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
         {
           id: vc1.id,
           status: 'ACTIVE',
@@ -436,7 +436,7 @@ describe('server/graphql/v2/object/Host', () => {
 
       expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
 
-      expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+      expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
         {
           id: vc1.id,
           status: 'ACTIVE',
@@ -502,7 +502,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(3);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -526,7 +526,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(1);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -542,7 +542,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -562,7 +562,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -582,7 +582,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc2.id,
             status: 'INACTIVE',
@@ -602,7 +602,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(1);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc2.id,
             status: 'INACTIVE',

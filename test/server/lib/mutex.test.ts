@@ -1,4 +1,4 @@
-import { assert } from 'chai';
+import { assert, expect } from 'chai';
 import config from 'config';
 import { has } from 'lodash';
 
@@ -86,7 +86,7 @@ describe('lockUntilResolved', () => {
     it('throws if it fails to acquire a lock', async () => {
       lockUntilResolved('test3', async () => sleep(100));
       const pSecond = lockUntilResolved('test3', async () => sleep(1), { lockAcquireTimeoutMs: 50 });
-      await assert.isRejected(pSecond, MutexLockError, /Timeout to acquire lock for key lock:test3/);
+      await expect(pSecond).to.be.rejectedWith(MutexLockError, /Timeout to acquire lock for key lock:test3/);
     });
 
     it('automatically releases the lock after expiring', async () => {
@@ -120,7 +120,7 @@ describe('lockUntilOrThrow', () => {
       });
 
       assert.equal(await pFirst, 'first');
-      await assert.isRejected(pSecond, MutexLockError, /acquire lock/);
+      await expect(pSecond).to.be.rejectedWith(MutexLockError, /acquire lock/);
     });
 
     it('releases the lock if the callback function fails', async () => {

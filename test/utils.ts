@@ -256,7 +256,7 @@ type EmailMatcher = {
  * A specialization of `waitForCondition` that waits for an email
  */
 export const waitForEmail = async (
-  emailSpy: sinon.Spy,
+  emailSpy: sinon.SinonSpy,
   matchers: EmailMatcher | EmailMatcher[],
   {
     timeout = 10000,

@@ -4,7 +4,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import { cloneDeep, set } from 'lodash';
-import sinon, { assert, createSandbox } from 'sinon';
+import sinon, { assert, createSandbox, type SinonStub } from 'sinon';
 import Stripe from 'stripe';
 
 import ActivityTypes from '../../../../server/constants/activities';
@@ -39,6 +39,8 @@ import {
   randStr,
 } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
+/** `sandbox.stub(obj, key)` replaces the method: cast it back to the sinon stub for chaining. */
+const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('webhook', () => {
   let sandbox, metricsCountStub;
@@ -880,7 +882,7 @@ describe('webhook', () => {
         await webhook.stripePaymentIntentSucceeded(event);
 
         assert.notCalled(reportStub);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('reports archived payment intents whose charge was never recorded', async () => {
@@ -903,7 +905,7 @@ describe('webhook', () => {
         await order.reload();
 
         expect(order.status).to.equal(OrderStatuses.PROCESSING);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('create transactions, send notifications, and updates the order', async () => {
@@ -911,12 +913,12 @@ describe('webhook', () => {
         sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -945,7 +947,7 @@ describe('webhook', () => {
 
         await order.reload();
         expect(order.status).to.equal(OrderStatuses.PROCESSING);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('does not process the order when PaymentIntent currency does not match', async () => {
@@ -955,7 +957,7 @@ describe('webhook', () => {
 
         await order.reload();
         expect(order.status).to.equal(OrderStatuses.PROCESSING);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('calls applyContributionAccountingCategoryRules after processing stripe order', async () => {
@@ -967,12 +969,12 @@ describe('webhook', () => {
         sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -1004,12 +1006,12 @@ describe('webhook', () => {
         await order.update({ interval: 'month', SubscriptionId: null });
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -1046,12 +1048,12 @@ describe('webhook', () => {
         await order.update({ interval: 'month', SubscriptionId: subscription.id });
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -1145,7 +1147,7 @@ describe('webhook', () => {
 
         // Recurring charges (subscription already exists) should never display the "first payment" copy.
         assert.calledOnceWithMatch(
-          libPayments.sendEmailNotifications,
+          stubOf(libPayments.sendEmailNotifications),
           sinon.match(v => v.id === order.id),
           sinon.match.any,
           {
@@ -1170,7 +1172,7 @@ describe('webhook', () => {
 
         // First-time async confirmation of a recurring contribution should mark the email as a first payment.
         assert.calledOnceWithMatch(
-          libPayments.sendEmailNotifications,
+          stubOf(libPayments.sendEmailNotifications),
           sinon.match(v => v.id === order.id),
           sinon.match.any,
           {
@@ -1199,7 +1201,7 @@ describe('webhook', () => {
 
           await webhook.stripePaymentIntentSucceeded(event);
 
-          assert.calledOnce(common.createChargeTransactions);
+          assert.calledOnce(stubOf(common.createChargeTransactions));
           await order.reload();
           expect(order.status).to.equal(OrderStatuses.CANCELLED);
           expect(getOrCreateMembersSpy).to.have.been.called;
@@ -1336,7 +1338,7 @@ describe('webhook', () => {
         expect(order.status).to.equal(OrderStatuses.ERROR);
         expect(order.data.stripePaymentIntent.charges).to.not.be.null;
         assert.calledOnceWithMatch(
-          libPayments.sendOrderFailedEmail,
+          stubOf(libPayments.sendOrderFailedEmail),
           {
             dataValues: { id: order.id },
           },
@@ -1356,7 +1358,7 @@ describe('webhook', () => {
 
         expect(order.status).to.equal(OrderStatuses.ERROR);
         assert.calledOnceWithMatch(
-          libPayments.sendOrderFailedEmail,
+          stubOf(libPayments.sendOrderFailedEmail),
           { dataValues: { id: order.id } },
           sinon.match(/bank account was not verified within 10 days/),
         );
@@ -1454,7 +1456,7 @@ describe('webhook', () => {
 
           await webhook.stripePaymentIntentFailed(event);
 
-          assert.calledOnceWithMatch(libPayments.sendOrderFailedEmail, { dataValues: { id: order.id } });
+          assert.calledOnceWithMatch(stubOf(libPayments.sendOrderFailedEmail), { dataValues: { id: order.id } });
         });
       });
 
@@ -1471,7 +1473,7 @@ describe('webhook', () => {
         await order.reload();
 
         expect(order.status).to.equal(OrderStatuses.CANCELLED);
-        assert.calledOnceWithMatch(libPayments.sendOrderFailedEmail, { dataValues: { id: order.id } });
+        assert.calledOnceWithMatch(stubOf(libPayments.sendOrderFailedEmail), { dataValues: { id: order.id } });
       });
     });
   });
