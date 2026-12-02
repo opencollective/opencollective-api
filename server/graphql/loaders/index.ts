@@ -958,8 +958,8 @@ export const generateLoaders = req => {
         ),
       ),
 
-      // Tier - contributorsCount: distinct accounts with a non-refunded contribution to the tier,
-      // counted like AccountStats.contributorsCount
+      // Tier - contributorsCount: distinct accounts with a non-refunded contribution to the tier
+      // (same transaction kinds as AccountStats.contributorsCount)
       contributorsCount: new DataLoader<number, number>(async (ids: readonly number[]) => {
         const results = await sequelize.query<{ TierId: number; count: number }>(
           `SELECT o."TierId", COUNT(DISTINCT t."FromCollectiveId")::int AS count
@@ -971,6 +971,7 @@ export const generateLoaders = req => {
           AND t."RefundTransactionId" IS NULL
           AND t."isRefund" IS NOT TRUE
           AND t."deletedAt" IS NULL
+          AND o."deletedAt" IS NULL
           GROUP BY o."TierId"`,
           {
             type: QueryTypes.SELECT,
