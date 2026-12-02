@@ -24,6 +24,7 @@ enum ActivityTypes {
   COLLECTIVE_CONVERTED_TO_ORGANIZATION = 'collective.convertedToOrganization',
   ORGANIZATION_COLLECTIVE_CREATED = 'organization.collective.created',
   ORGANIZATION_CONVERTED_TO_COLLECTIVE = 'organization.convertedToCollective',
+  ORGANIZATION_CONVERTED_TO_VENDOR = 'organization.convertedToVendor',
   // Freezing collectives
   COLLECTIVE_FROZEN = 'collective.frozen',
   COLLECTIVE_UNFROZEN = 'collective.unfrozen',

@@ -27,6 +27,7 @@ import { buildKyselySearchConditions, buildSearchConditions } from '../../../lib
 import { getTransactionsImportRowLinkedIdSearchConditions } from '../../../lib/transactions-imports';
 import { parseToBoolean } from '../../../lib/utils';
 import { expandAccountIdsWithParents } from '../../../lib/vendor-visibility';
+import { assertCanConvertOrganizationToVendor } from '../../../lib/vendors';
 import models, { Collective, ConnectedAccount, Op, TransactionsImportRow } from '../../../models';
 import { AccountingCategoryAppliesTo } from '../../../models/AccountingCategory';
 import { AccountingCategoryRule } from '../../../models/AccountingCategoryRule';
@@ -39,7 +40,7 @@ import {
   isRemoteUserRoot,
 } from '../../common/scope-check';
 import { CostTier } from '../../cost/extensions';
-import { Forbidden, Unauthorized } from '../../errors';
+import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAccountingCategoryCollection } from '../collection/AccountingCategoryCollection';
 import { GraphQLTransactionsImportRowCollection } from '../collection/GraphQLTransactionsImportRow';
@@ -162,8 +163,7 @@ export const getOrganizationFields = () => ({
   },
   canBeVendorOf: {
     type: new GraphQLNonNull(GraphQLBoolean),
-    description:
-      'Returns whether this organization can be a vendor of the specified host. This checks if the organization only transacted with this host and all its admins are also admins of the host.',
+    description: 'Returns whether the current user can convert this organization to a vendor of the specified host.',
     args: {
       host: {
         type: new GraphQLNonNull(GraphQLAccountReferenceInput),
@@ -177,53 +177,18 @@ export const getOrganizationFields = () => ({
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
 
-      // Query to check if this organization meets the criteria to be a vendor
-      const query = `
-        WITH hostadmins AS (
-          SELECT m."MemberCollectiveId", u."id" as "UserId"
-          FROM "Members" m
-          INNER JOIN "Users" u ON m."MemberCollectiveId" = u."CollectiveId"
-          WHERE m."CollectiveId" = :hostid AND m."deletedAt" IS NULL AND m.role = 'ADMIN'
-        ), org AS (
-          SELECT c.id, ARRAY_AGG(DISTINCT m."MemberCollectiveId") as "admins", ARRAY_AGG(DISTINCT t."HostCollectiveId") as hosts, c."CreatedByUserId"
-          FROM "Collectives" c
-          LEFT JOIN "Members" m ON c.id = m."CollectiveId" AND m."deletedAt" IS NULL AND m.role = 'ADMIN'
-          LEFT JOIN "Transactions" t ON c.id = t."FromCollectiveId" AND t."deletedAt" IS NULL
-          WHERE c."deletedAt" IS NULL
-            AND c.id = :orgid
-            AND c.type = 'ORGANIZATION'
-            AND c."HostCollectiveId" IS NULL
-          GROUP BY c.id
-        )
-        SELECT EXISTS(
-          SELECT 1
-          FROM "org" o
-          WHERE
-            (
-              o."admins" <@ ARRAY(SELECT "MemberCollectiveId" FROM hostadmins)
-                OR (
-                  o."CreatedByUserId" IN (
-                    SELECT "UserId"
-                    FROM hostadmins
-                  )
-                  AND o."admins" = ARRAY[null]::INTEGER[]
-                )
-            )
-            AND o."hosts" IN (ARRAY[:hostid], ARRAY[null]::INTEGER[])
-        ) as "canBeVendor";
-      `;
-
-      const result = await sequelize.query<{
-        canBeVendor: boolean;
-      }>(query, {
-        replacements: {
-          hostid: host.id,
-          orgid: organization.id,
-        },
-        type: QueryTypes.SELECT,
-      });
-
-      return result[0]?.canBeVendor || false;
+      try {
+        await assertCanConvertOrganizationToVendor(organization, host, {
+          remoteUser: req.remoteUser,
+          isRoot: isRemoteUserRoot(req),
+        });
+        return true;
+      } catch (e) {
+        if (e instanceof ValidationFailed || e instanceof Unauthorized) {
+          return false;
+        }
+        throw e;
+      }
     },
   },
   vendors: {

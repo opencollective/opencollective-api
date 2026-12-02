@@ -46,6 +46,15 @@ describe('server/graphql/v2/object/Organization', () => {
       expect(result.errors[0].message).to.include('You need to be logged in');
     });
 
+    it('should return false when the requester cannot convert the organization', async () => {
+      await organization.addUserWithRole(hostAdmin, roles.ADMIN);
+
+      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.organization.canBeVendorOf).to.be.false;
+    });
+
     it('should return true when organization admins are all host admins', async () => {
       // Make hostAdmin an admin of the organization
       await models.Member.create({
@@ -55,7 +64,11 @@ describe('server/graphql/v2/object/Organization', () => {
         CreatedByUserId: hostAdmin.id,
       });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: organization.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
       expect(result.data.organization.canBeVendorOf).to.be.true;
@@ -71,25 +84,37 @@ describe('server/graphql/v2/object/Organization', () => {
         CreatedByUserId: otherUser.id,
       });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: organization.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
       expect(result.data.organization.canBeVendorOf).to.be.false;
     });
 
-    it('should return true when organization has no admins but was created by a host admin', async () => {
+    it('should return false when organization has no admins, even if created by a host admin', async () => {
       // Create organization with hostAdmin as creator
       const orgByHostAdmin = await fakeOrganization({ CreatedByUserId: hostAdmin.id });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: orgByHostAdmin.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: orgByHostAdmin.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
-      expect(result.data.organization.canBeVendorOf).to.be.true;
+      expect(result.data.organization.canBeVendorOf).to.be.false;
     });
 
     it('should return false when organization has no admins and was not created by a host admin', async () => {
       // Organization created by a different user (not host admin)
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: organization.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
       expect(result.data.organization.canBeVendorOf).to.be.false;
@@ -112,7 +137,11 @@ describe('server/graphql/v2/object/Organization', () => {
         HostCollectiveId: otherHost.id,
       });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: organization.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
       expect(result.data.organization.canBeVendorOf).to.be.false;
@@ -134,7 +163,11 @@ describe('server/graphql/v2/object/Organization', () => {
         HostCollectiveId: host.id,
       });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: organization.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
       expect(result.data.organization.canBeVendorOf).to.be.true;
@@ -164,7 +197,11 @@ describe('server/graphql/v2/object/Organization', () => {
         CreatedByUserId: secondHostAdmin.id,
       });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: organization.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
       expect(result.data.organization.canBeVendorOf).to.be.true;
@@ -192,7 +229,7 @@ describe('server/graphql/v2/object/Organization', () => {
       const result = await graphqlQueryV2(
         query,
         { slug: organization.slug, hostId: idEncode(host.id, IDENTIFIER_TYPES.ACCOUNT) },
-        user,
+        hostAdmin,
       );
 
       expect(result.errors).to.not.exist;
@@ -220,7 +257,7 @@ describe('server/graphql/v2/object/Organization', () => {
 
       const hostRecord = await models.Collective.findByPk(host.id);
 
-      const result = await graphqlQueryV2(query, { slug: organization.slug, hostLegacyId: hostRecord.id }, user);
+      const result = await graphqlQueryV2(query, { slug: organization.slug, hostLegacyId: hostRecord.id }, hostAdmin);
 
       expect(result.errors).to.not.exist;
       expect(result.data.organization.canBeVendorOf).to.be.true;
@@ -230,7 +267,7 @@ describe('server/graphql/v2/object/Organization', () => {
       const result = await graphqlQueryV2(
         canBeVendorOfQuery,
         { slug: organization.slug, hostSlug: 'non-existent-host' },
-        user,
+        hostAdmin,
       );
 
       expect(result.errors).to.exist;
@@ -249,7 +286,7 @@ describe('server/graphql/v2/object/Organization', () => {
         CreatedByUserId: hostAdmin.id,
       });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: hostedOrg.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: hostedOrg.slug, hostSlug: host.slug }, hostAdmin);
 
       expect(result.errors).to.not.exist;
       // Should be false because organization has HostCollectiveId set
@@ -274,7 +311,11 @@ describe('server/graphql/v2/object/Organization', () => {
         CreatedByUserId: contributor.id,
       });
 
-      const result = await graphqlQueryV2(canBeVendorOfQuery, { slug: organization.slug, hostSlug: host.slug }, user);
+      const result = await graphqlQueryV2(
+        canBeVendorOfQuery,
+        { slug: organization.slug, hostSlug: host.slug },
+        hostAdmin,
+      );
 
       expect(result.errors).to.not.exist;
       // Should still be true because only ADMIN role matters

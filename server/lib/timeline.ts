@@ -209,6 +209,7 @@ const makeTimelineQuery = async (collective: Collective, classes: ActivityClasse
         ActivityTypes.ACTIVATED_HOSTING,
         ActivityTypes.DEACTIVATED_HOSTING,
         ActivityTypes.ORGANIZATION_CONVERTED_TO_COLLECTIVE,
+        ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
         ActivityTypes.COLLECTIVE_CONVERTED_TO_ORGANIZATION,
       ],
     );

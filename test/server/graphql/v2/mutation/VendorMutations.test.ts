@@ -1,10 +1,14 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import ActivityTypes from '../../../../../server/constants/activities';
 import { CollectiveType } from '../../../../../server/constants/collectives';
+import OrderStatuses from '../../../../../server/constants/order-status';
+import PlatformConstants from '../../../../../server/constants/platform';
 import { UseVendorPolicyValue } from '../../../../../server/constants/policies';
 import MemberRoles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import { crypto } from '../../../../../server/lib/encryption';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
 import models, { User } from '../../../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
@@ -12,10 +16,13 @@ import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeConnectedAccount,
   fakeExpense,
   fakeHost,
   fakeMemberInvitation,
+  fakeOrder,
   fakeOrganization,
+  fakePaymentMethod,
   fakePayoutMethod,
   fakePrivateHost,
   fakeTransaction,
@@ -987,6 +994,28 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       }
     `;
 
+    let rootUser: User;
+    beforeEach(async () => {
+      rootUser = await fakeUser({ data: { isRoot: true } });
+      const platform =
+        (await models.Collective.findByPk(PlatformConstants.PlatformCollectiveId)) ||
+        (await fakeOrganization({ id: PlatformConstants.PlatformCollectiveId }));
+      await platform.addUserWithRole(rootUser, 'ADMIN');
+      await rootUser.populateRoles({ force: true });
+    });
+
+    const convert = (organization, targetHost, user: User) =>
+      graphqlQueryV2(
+        convertOrganizationToVendorMutation,
+        { organization: { legacyId: organization.id }, host: { legacyId: targetHost.id } },
+        user,
+      );
+
+    const expectUnchanged = async organization => {
+      const reloaded = await models.Collective.findByPk(organization.id);
+      expect(reloaded.type).to.equal(CollectiveType.ORGANIZATION);
+    };
+
     it('must be authenticated', async () => {
       const organization = await fakeOrganization();
       const result = await graphqlQueryV2(convertOrganizationToVendorMutation, {
@@ -1180,22 +1209,106 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(remainingInvitations).to.have.length(0);
     });
 
-    it('allows conversion when all organization admins are also host admins', async () => {
+    it('requires the caller to be an admin of the organization', async () => {
       const sharedAdmin = await fakeUser();
-      // Make sharedAdmin an admin of the host
       await host.addUserWithRole(sharedAdmin, 'ADMIN');
       const organization = await fakeOrganization({ admin: sharedAdmin });
 
-      const result = await graphqlQueryV2(
-        convertOrganizationToVendorMutation,
-        {
-          organization: { legacyId: organization.id },
-          host: { legacyId: host.id },
-        },
-        hostAdminUser,
-      );
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors[0].message).to.match(/You're not authorized to convert this organization/);
+      await expectUnchanged(organization);
+    });
+
+    it('lets root convert without being an admin of the organization', async () => {
+      const sharedAdmin = await fakeUser();
+      await host.addUserWithRole(sharedAdmin, 'ADMIN');
+      await host.addUserWithRole(rootUser, 'ADMIN');
+      const organization = await fakeOrganization({ admin: sharedAdmin });
+
+      const result = await convert(organization, host, rootUser);
       expect(result.errors).to.not.exist;
-      expect(result.data?.convertOrganizationToVendor.type).to.equal('VENDOR');
+    });
+
+    it('refuses organizations without admins, even for root', async () => {
+      await host.addUserWithRole(rootUser, 'ADMIN');
+      const organization = await fakeOrganization({ CreatedByUserId: hostAdminUser.id });
+
+      for (const user of [hostAdminUser, rootUser]) {
+        const result = await convert(organization, host, user);
+        expect(result.errors[0].message).to.match(/without admins. Please contact support/);
+      }
+      await expectUnchanged(organization);
+    });
+
+    it('requires the host to be an organization with money management', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      const hosts = [
+        await fakeCollective({ admin: hostAdminUser }),
+        await fakeOrganization({ admin: hostAdminUser }),
+        await models.Collective.findByPk(hostAdminUser.CollectiveId),
+      ];
+
+      for (const invalidHost of hosts) {
+        const result = await convert(organization, invalidHost, hostAdminUser);
+        expect(result.errors[0].message).to.match(/must be an organization with money management/);
+      }
+      await expectUnchanged(organization);
+    });
+
+    it('refuses organizations with money management', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser, hasMoneyManagement: true });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors[0].message).to.match(/with money management or hosting/);
+    });
+
+    it('refuses organizations with saved payment methods', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      await fakePaymentMethod({ CollectiveId: organization.id, saved: true });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors[0].message).to.match(/saved payment methods/);
+      await expectUnchanged(organization);
+    });
+
+    it('refuses organizations with connected accounts', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      await fakeConnectedAccount({ CollectiveId: organization.id });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors[0].message).to.match(/connected accounts/);
+      await expectUnchanged(organization);
+    });
+
+    it('refuses organizations with active recurring contributions', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      await fakeOrder({ FromCollectiveId: organization.id, interval: 'month', status: OrderStatuses.ACTIVE });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors[0].message).to.match(/active recurring contributions/);
+      await expectUnchanged(organization);
+    });
+
+    it('asks for a 2FA token when the user has 2FA enabled', async () => {
+      const user = await fakeUser({ twoFactorAuthToken: crypto.encrypt('JBSWY3DPEHPK3PXP').toString() });
+      await host.addUserWithRole(user, 'ADMIN');
+      const organization = await fakeOrganization({ admin: user });
+      const result = await convert(organization, host, user);
+      expect(result.errors[0].extensions.code).to.equal('2FA_REQUIRED');
+      await expectUnchanged(organization);
+    });
+
+    it('records an activity and the removed admins', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors).to.not.exist;
+
+      const activity = await models.Activity.findOne({
+        where: { type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR, FromCollectiveId: organization.id },
+      });
+      expect(activity.CollectiveId).to.equal(host.id);
+      expect(activity.UserId).to.equal(hostAdminUser.id);
+
+      const reloaded = await models.Collective.findByPk(organization.id);
+      expect(reloaded.data.originalOrganizationProps['adminMemberCollectiveIds']).to.deep.equal([
+        hostAdminUser.CollectiveId,
+      ]);
     });
 
     it('allows conversion when the organization has no transactions', async () => {
