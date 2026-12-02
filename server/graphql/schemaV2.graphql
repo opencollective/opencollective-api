@@ -20564,6 +20564,11 @@ type Query {
     includeVendorsForHost: AccountReferenceInput
 
     """
+    Only return vendors that can be used with one of these accounts. Vendors without restriction are always returned. Ignored for admins of `includeVendorsForHost`.
+    """
+    vendorVisibleToAccounts: [AccountReferenceInput]
+
+    """
     Filter by the balance of the account and its children accounts (events and projects), compared in USD: balances and bounds are converted from their currency
     """
     consolidatedBalance: AmountRangeInput

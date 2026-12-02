@@ -97,6 +97,11 @@ const AccountsCollectionQuery = {
       type: GraphQLAccountReferenceInput,
       description: 'Include vendors for this host',
     },
+    vendorVisibleToAccounts: {
+      type: new GraphQLList(GraphQLAccountReferenceInput),
+      description:
+        'Only return vendors that can be used with one of these accounts. Vendors without restriction are always returned. Ignored for admins of `includeVendorsForHost`.',
+    },
     consolidatedBalance: {
       type: GraphQLAmountRangeInput,
       description:
@@ -144,6 +149,12 @@ const AccountsCollectionQuery = {
       );
     }
 
+    if (args.vendorVisibleToAccounts) {
+      accountsToGate.push(
+        ...(await fetchAccountsWithReferences(args.vendorVisibleToAccounts, { throwIfMissing: true })),
+      );
+    }
+
     if (accountsToGate.length > 0) {
       await assertCanSeeAllAccounts(req, accountsToGate);
     }
@@ -154,6 +165,13 @@ const AccountsCollectionQuery = {
     const includeVendorsForHostId = args.includeVendorsForHost
       ? await fetchAccountWithReference(args.includeVendorsForHost).then(({ id }) => id)
       : undefined;
+
+    // Host admins see all the vendors of their host, regardless of the scope filter
+    const isHostAdminForVendors = Boolean(includeVendorsForHostId && req.remoteUser?.isAdmin(includeVendorsForHostId));
+    const vendorVisibleToAccountIds =
+      args.vendorVisibleToAccounts && !isHostAdminForVendors
+        ? await fetchAccountsIdsWithReference(args.vendorVisibleToAccounts)
+        : undefined;
 
     const extraParameters = {
       orderBy: args.orderBy || { field: 'RANK', direction: 'DESC' },
@@ -170,6 +188,7 @@ const AccountsCollectionQuery = {
       tagSearchOperator: args.tagSearchOperator,
       includeArchived: args.includeArchived,
       includeVendorsForHostId,
+      vendorVisibleToAccountIds,
       consolidatedBalance: args.consolidatedBalance,
       isRoot: isRemoteUserRoot(req),
       onlyOpenHosts: args.onlyOpenToApplications ? true : null,
