@@ -273,6 +273,7 @@ export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
     ActivityTypes.COLLECTIVE_ARCHIVED,
     ActivityTypes.COLLECTIVE_UNHOSTED,
     ActivityTypes.ORGANIZATION_COLLECTIVE_CREATED,
+    ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
     ActivityTypes.DEACTIVATED_COLLECTIVE_AS_HOST, // deprecated
     ActivityTypes.ACTIVATED_COLLECTIVE_AS_HOST, // deprecated
     ActivityTypes.ACTIVATED_MONEY_MANAGEMENT,
