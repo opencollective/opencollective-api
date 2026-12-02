@@ -18,7 +18,7 @@ import { roundCentsAmount } from './currency';
 import { doesAmountSatisfyTier, getLastPaidAmount, syncBackerMembershipTier } from './order-tier-change';
 import { findPaymentMethodProvider } from './payments';
 
-const getIsSubscriptionManagedExternally = pm => {
+const getIsSubscriptionManagedExternally = (pm: Parameters<typeof findPaymentMethodProvider>[0]) => {
   const provider = findPaymentMethodProvider(pm);
   return Boolean(provider?.features?.isRecurringManagedExternally);
 };
@@ -132,16 +132,16 @@ export const updatePaymentMethodForSubscription = async (
   const newOrderData = { PaymentMethodId: newPaymentMethod.id, status: newStatus };
 
   // Subscription changes
-  const newSubscriptionData = { isActive: true, deactivatedAt: null };
+  const newSubscriptionData: Record<string, unknown> = { isActive: true, deactivatedAt: null };
   // Reset flags for managing the subscription externally
   newSubscriptionData['isManagedExternally'] = false;
   newSubscriptionData['paypalSubscriptionId'] = null;
 
   // Update the next charge dates
-  const previousNextChargeDate = order.Subscription.nextChargeDate;
-  const previousNextPeriodStart = order.Subscription.nextPeriodStart;
-  const interval = order.Subscription.interval;
-  const changedFromExternallyManagedToInternallyManaged = order.Subscription.isManagedExternally;
+  const previousNextChargeDate = order.Subscription!.nextChargeDate;
+  const previousNextPeriodStart = order.Subscription!.nextPeriodStart;
+  const interval = order.Subscription!.interval;
+  const changedFromExternallyManagedToInternallyManaged = order.Subscription!.isManagedExternally;
   const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
     previousNextChargeDate,
     previousNextPeriodStart,
@@ -154,15 +154,15 @@ export const updatePaymentMethodForSubscription = async (
   newSubscriptionData['nextPeriodStart'] = nextPeriodStart.toDate();
 
   // Need to cancel previous subscription
-  if (order.Subscription.isActive) {
-    await order.Subscription.deactivate();
+  if (order.Subscription!.isActive) {
+    await order.Subscription!.deactivate();
   }
 
   const { order: updatedOrder } = await updateOrderSubscription(order, newOrderData, newSubscriptionData);
   return updatedOrder;
 };
 
-const checkSubscriptionDetails = (order, tier: Tier, amountInCents) => {
+const checkSubscriptionDetails = (order: Order, tier: Tier, amountInCents: number) => {
   if (tier && tier.CollectiveId !== order.CollectiveId) {
     throw new ValidationFailed(`This tier (#${tier.id}) doesn't belong to the given Collective #${order.CollectiveId}`);
   }
@@ -200,11 +200,11 @@ type OrderSubscriptionUpdate = {
 export const updateOrderSubscription = async (
   order: Order,
   newOrderData: Record<string, unknown>,
-  newSubscriptionData: Record<string, unknown> = undefined,
+  newSubscriptionData: Record<string, unknown> | undefined = undefined,
   { onUpdate }: { onUpdate?: (transaction: SequelizeTransaction) => Promise<void> } = {},
 ): Promise<OrderSubscriptionUpdate> => {
   const previousOrderValues = pick(order.dataValues, keys(newOrderData));
-  const previousSubscriptionValues = pick(order.Subscription.dataValues, keys(newSubscriptionData));
+  const previousSubscriptionValues = pick(order.Subscription!.dataValues, keys(newSubscriptionData));
 
   if (isEmpty(newOrderData) && isEmpty(newSubscriptionData)) {
     return { order, previousOrderValues, previousSubscriptionValues };
@@ -216,7 +216,7 @@ export const updateOrderSubscription = async (
     }
 
     if (!isEmpty(newSubscriptionData)) {
-      order.Subscription = await order.Subscription.update(newSubscriptionData, { transaction });
+      order.Subscription = await order.Subscription!.update(newSubscriptionData, { transaction });
     }
 
     if (onUpdate) {
@@ -257,8 +257,15 @@ export const updateSubscriptionDetails = async (
   const netContribution = Math.max(0, amountInCents - (platformTipAmount || 0));
   checkSubscriptionDetails(order, tier, netContribution);
 
-  const newOrderData = {};
-  const newSubscriptionData = {};
+  const newOrderData: {
+    totalAmount?: number;
+    platformTipAmount?: number;
+    taxAmount?: number;
+    interval?: Order['interval'] | INTERVALS.FLEXIBLE;
+    TierId?: number | null;
+    data?: Order['data'];
+  } = {};
+  const newSubscriptionData: { interval?: Order['interval']; nextChargeDate?: Date; nextPeriodStart?: Date } = {};
   let newData = order.data;
 
   // check if the amount is different from the previous amount
@@ -294,8 +301,8 @@ export const updateSubscriptionDetails = async (
   ) {
     const prevInterval = order.interval;
     const newInterval = newOrderData['interval'];
-    const previousNextChargeDate = order.Subscription.nextChargeDate;
-    const previousNextPeriodStart = order.Subscription.nextPeriodStart;
+    const previousNextChargeDate = order.Subscription!.nextChargeDate;
+    const previousNextPeriodStart = order.Subscription!.nextPeriodStart;
     const supportsOffCycle = getIsSubscriptionManagedExternally(order.paymentMethod);
     const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
       previousNextChargeDate,
