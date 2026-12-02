@@ -46,7 +46,7 @@ export const getUserStats = async (user: User, interval?: string): Promise<Fraud
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     { replacements: { userId: user.id, interval }, type: QueryTypes.SELECT, raw: true, plain: true },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 export const getEmailStats = async (email: string, interval?: string): Promise<FraudStats> => {
@@ -59,7 +59,7 @@ export const getEmailStats = async (email: string, interval?: string): Promise<F
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     { replacements: { email, interval }, type: QueryTypes.SELECT, raw: true, plain: true },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 export const getIpStats = async (ip: string, interval?: string): Promise<FraudStats> => {
@@ -71,7 +71,7 @@ export const getIpStats = async (ip: string, interval?: string): Promise<FraudSt
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     { replacements: { ip, interval }, type: QueryTypes.SELECT, raw: true, plain: true },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 export const getCreditCardStats = async (
@@ -113,11 +113,11 @@ export const getCreditCardStats = async (
       raw: true,
       plain: true,
     },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 const makeStatLimitChecker =
-  (statFn: (...any) => Promise<FraudStats>, args: Parameters<typeof statFn>) =>
+  <Args extends unknown[]>(statFn: (...args: [...Args, string]) => Promise<FraudStats>, args: [...Args]) =>
   async (limitParams: [string, number, number, number]) => {
     const [interval, ...limits] = limitParams;
     const stat = await statFn(...args, interval);
@@ -130,20 +130,20 @@ const makeStatLimitChecker =
   };
 
 type ValidateStatOptions = {
-  onFail?: (error?: Error) => Promise<void>;
+  onFail?: (error: Error) => Promise<void>;
   preCheck?: () => Promise<void>;
   assetParams?: { type: AssetType; fingerprint: string };
 };
 
-export const validateStat = async (
-  statFn: (...any) => Promise<FraudStats>,
-  args: Parameters<typeof statFn>,
+export const validateStat = async <Args extends unknown[]>(
+  statFn: (...args: [...Args, string]) => Promise<FraudStats>,
+  args: [...Args],
   limitParamsString: string,
   errorMessage: string,
   options: ValidateStatOptions = {},
 ) => {
   if (ENFORCE_SUSPENDED_ASSET && (options.assetParams || options.preCheck)) {
-    const preCheck = options.preCheck?.() || SuspendedAsset.assertAssetIsNotSuspended(options.assetParams);
+    const preCheck = options.preCheck?.() || SuspendedAsset.assertAssetIsNotSuspended(options.assetParams!);
     await preCheck;
   }
   const assertLimit = makeStatLimitChecker(statFn, args);
@@ -196,13 +196,13 @@ export const checkCreditCard = async (paymentMethod: {
   const assetParams = {
     type: AssetType.CREDIT_CARD,
     fingerprint:
-      data.fingerprint ||
-      compact([name, ...Object.values(pick(data, ['brand', 'expMonth', 'expYear', 'funding']))]).join('-'),
+      data!.fingerprint ||
+      compact([name, ...Object.values(pick(data!, ['brand', 'expMonth', 'expYear', 'funding']))]).join('-'),
   };
 
   return validateStat(
     getCreditCardStats,
-    [{ name, ...data }],
+    [{ name, ...data! }],
     config.fraud.order.card,
     `Fraud: Credit Card ${assetParams.fingerprint} failed fraud protection`,
     { assetParams },

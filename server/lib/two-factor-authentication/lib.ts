@@ -64,8 +64,8 @@ export type Token = {
 };
 
 interface TwoFactorAuthProvider {
-  validateToken(user: User, token: Token, req?): Promise<void>;
-  authenticationOptions?(user: User, req): Promise<unknown>;
+  validateToken(user: User, token: Token, req?: Express.Request): Promise<void>;
+  authenticationOptions?(user: User, req: Express.Request): Promise<unknown>;
 }
 
 const providers: { [method in TwoFactorMethod]: TwoFactorAuthProvider } = {
@@ -75,7 +75,7 @@ const providers: { [method in TwoFactorMethod]: TwoFactorAuthProvider } = {
   [TwoFactorMethod.WEBAUTHN]: webauthn,
 };
 
-function getTwoFactorAuthTokenFromRequest(req: Express.Request): Token {
+function getTwoFactorAuthTokenFromRequest(req: Express.Request): Token | null {
   const header = req.get(TwoFactorAuthenticationHeader);
   if (!header) {
     return null;
@@ -95,7 +95,7 @@ function getTwoFactorAuthTokenFromRequest(req: Express.Request): Token {
   };
 }
 
-async function validateToken(user: User, token: Token, req): Promise<void> {
+async function validateToken(user: User, token: Token, req?: Express.Request): Promise<void> {
   if (!SupportedTwoFactorMethods.includes(token.type)) {
     throw new Error(`Unsupported 2FA type ${token.type}`);
   }
@@ -110,7 +110,8 @@ const DefaultValidateRequestOptions: ValidateRequestOptions = {
 };
 
 function getSessionKey(req: Express.Request, options: ValidateRequestOptions): string {
-  const userId = req.remoteUser.id;
+  // Only called once `validateRequest` has checked that there is a remote user
+  const userId = req.remoteUser!.id;
   if (typeof options.sessionKey === 'function') {
     return `2fa:${userId}:${options.sessionKey()}`;
   } else if (typeof options.sessionKey === 'string') {
@@ -298,7 +299,7 @@ async function shouldEnforceForAccount(account?: Collective): Promise<boolean> {
 async function enforceForAccount(
   req: Express.Request,
   account: Collective,
-  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> = undefined,
+  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> | undefined = undefined,
 ): Promise<boolean | undefined> {
   if (!req.remoteUser) {
     return false; // Never enforce 2FA if there's no logged in user
@@ -318,7 +319,7 @@ async function enforceForAccount(
 async function enforceForAccountsUserIsAdminOf(
   req: Express.Request,
   accounts: Collective | Array<Collective>,
-  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> = undefined,
+  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> | undefined = undefined,
 ): Promise<boolean | undefined> {
   accounts = Array.isArray(accounts) ? accounts : [accounts];
   for (const account of accounts) {
