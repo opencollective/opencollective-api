@@ -148,16 +148,18 @@ export const convertOrganizationToVendor = async (
     );
     await models.Member.destroy({ where: { CollectiveId: organization.id }, transaction });
     await models.MemberInvitation.destroy({ where: { CollectiveId: organization.id }, transaction });
-  });
-
-  await models.Activity.create({
-    type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
-    UserId: remoteUser?.id,
-    UserTokenId: userTokenId,
-    CollectiveId: host.id,
-    FromCollectiveId: organization.id,
-    HostCollectiveId: host.id,
-    data: { organization: previousOrganization, vendor: organization.activity, bySupport: Boolean(bySupport) },
+    await models.Activity.create(
+      {
+        type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+        UserId: remoteUser?.id,
+        UserTokenId: userTokenId,
+        CollectiveId: host.id,
+        FromCollectiveId: organization.id,
+        HostCollectiveId: host.id,
+        data: { organization: previousOrganization, vendor: organization.activity, bySupport: Boolean(bySupport) },
+      },
+      { transaction },
+    );
   });
 
   return organization;

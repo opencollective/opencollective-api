@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { createSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { convertOrganizationToVendor } from '../../../server/lib/vendors';
@@ -6,6 +7,20 @@ import models from '../../../server/models';
 import { fakeActiveHost, fakeOrganization, fakePaymentMethod, fakeUser } from '../../test-helpers/fake-data';
 
 describe('server/lib/vendors', () => {
+  const sandbox = createSandbox();
+  afterEach(() => sandbox.restore());
+
+  it('does not convert the organization when the activity cannot be recorded', async () => {
+    const host = await fakeActiveHost();
+    const organization = await fakeOrganization();
+    sandbox.stub(models.Activity, 'create').rejects(new Error('Activity failure'));
+
+    await expect(convertOrganizationToVendor(organization, host, { bySupport: true })).to.be.rejectedWith(
+      'Activity failure',
+    );
+    expect((await models.Collective.findByPk(organization.id)).type).to.equal(CollectiveType.ORGANIZATION);
+  });
+
   describe('convertOrganizationToVendor by support', () => {
     it('converts an organization without admins and keeps its creator', async () => {
       const host = await fakeActiveHost();
