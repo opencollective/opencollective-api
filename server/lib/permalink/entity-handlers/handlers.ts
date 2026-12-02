@@ -332,29 +332,41 @@ export const handleComment: Handler = async (req, res) => {
   }
 
   if (comment.ConversationId) {
-    req.params.id = await models.Conversation.findByPk(comment.ConversationId, { attributes: ['id', 'publicId'] }).then(
-      conversation => conversation!.publicId,
-    );
+    const conversation = await models.Conversation.findByPk(comment.ConversationId, { attributes: ['id', 'publicId'] });
+    if (!conversation) {
+      return handleNotFound(req, res);
+    }
+    req.params.id = conversation.publicId;
     return handleConversation(req, res);
   } else if (comment.UpdateId) {
-    req.params.id = await models.Update.findByPk(comment.UpdateId, { attributes: ['id', 'publicId'] }).then(
-      update => update!.publicId,
-    );
+    const update = await models.Update.findByPk(comment.UpdateId, { attributes: ['id', 'publicId'] });
+    if (!update) {
+      return handleNotFound(req, res);
+    }
+    req.params.id = update.publicId;
     return handleUpdate(req, res);
   } else if (comment.ExpenseId) {
-    req.params.id = await models.Expense.findByPk(comment.ExpenseId, { attributes: ['id', 'publicId'] }).then(
-      expense => expense!.publicId,
-    );
+    const expense = await models.Expense.findByPk(comment.ExpenseId, { attributes: ['id', 'publicId'] });
+    if (!expense) {
+      return handleNotFound(req, res);
+    }
+    req.params.id = expense.publicId;
     return handleExpense(req, res);
   } else if (comment.HostApplicationId) {
-    req.params.id = await models.HostApplication.findByPk(comment.HostApplicationId, {
+    const hostApplication = await models.HostApplication.findByPk(comment.HostApplicationId, {
       attributes: ['id', 'publicId'],
-    }).then(hostApplication => hostApplication!.publicId);
+    });
+    if (!hostApplication) {
+      return handleNotFound(req, res);
+    }
+    req.params.id = hostApplication.publicId;
     return handleHostApplication(req, res);
   } else if (comment.OrderId) {
-    req.params.id = await models.Order.findByPk(comment.OrderId, { attributes: ['id', 'publicId'] }).then(
-      order => order!.publicId,
-    );
+    const order = await models.Order.findByPk(comment.OrderId, { attributes: ['id', 'publicId'] });
+    if (!order) {
+      return handleNotFound(req, res);
+    }
+    req.params.id = order.publicId;
     return handleOrder(req, res);
   }
 
@@ -569,7 +581,7 @@ export const handleExpense: Handler = async (req, res) => {
     );
   }
 
-  if (req.remoteUser.isAdmin(expense.fromCollective.id)) {
+  if (expense.fromCollective && req.remoteUser.isAdmin(expense.fromCollective.id)) {
     return redirect(
       res,
       preserveExpensePagePermalinkParameters(
@@ -648,14 +660,18 @@ export const handleTransaction: Handler = async (req, res) => {
   }
 
   if (transaction.ExpenseId) {
-    req.params.id = await models.Expense.findByPk(transaction.ExpenseId, { attributes: ['id', 'publicId'] }).then(
-      expense => expense?.publicId,
-    );
+    const expense = await models.Expense.findByPk(transaction.ExpenseId, { attributes: ['id', 'publicId'] });
+    if (!expense) {
+      return handleNotFound(req, res);
+    }
+    req.params.id = expense.publicId;
     return handleExpense(req, res);
   } else if (transaction.OrderId) {
-    req.params.id = await models.Order.findByPk(transaction.OrderId, { attributes: ['id', 'publicId'] }).then(
-      order => order?.publicId,
-    );
+    const order = await models.Order.findByPk(transaction.OrderId, { attributes: ['id', 'publicId'] });
+    if (!order) {
+      return handleNotFound(req, res);
+    }
+    req.params.id = order.publicId;
     return handleOrder(req, res);
   }
 
