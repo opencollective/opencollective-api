@@ -504,12 +504,9 @@ export const buildSearchCollectivesQuery = async (
   }
 
   if (vendorVisibleToAccountIds) {
-    dynamicConditions += `
-      AND (
-        c."type" != \'VENDOR\'
-        OR data#>'{canBeUsedWithAccountIds}' IS NULL
-        OR data#>'{canBeUsedWithAccountIds}' = '[]'::jsonb
-        OR data#>'{canBeUsedWithAccountIds}' = 'null'::jsonb
+    // An empty list only keeps the vendors without restriction
+    const listedAccountsCondition = vendorVisibleToAccountIds.length
+      ? `
         OR
           (
             jsonb_typeof(data#>'{canBeUsedWithAccountIds}')='array'
@@ -519,7 +516,14 @@ export const buildSearchCollectivesQuery = async (
                 SELECT v::text::int FROM (SELECT jsonb_array_elements(data#>'{canBeUsedWithAccountIds}') as v)
               ) WHERE v IN (:vendorVisibleToAccountIds)
             )
-          )
+          )`
+      : '';
+    dynamicConditions += `
+      AND (
+        c."type" != \'VENDOR\'
+        OR data#>'{canBeUsedWithAccountIds}' IS NULL
+        OR data#>'{canBeUsedWithAccountIds}' = '[]'::jsonb
+        OR data#>'{canBeUsedWithAccountIds}' = 'null'::jsonb${listedAccountsCondition}
       )
     `;
   }
@@ -661,6 +665,25 @@ export const buildSearchCollectivesQuery = async (
 };
 
 /**
+ * Whether the account found by its public id can be returned without going through the query builder:
+ * a vendor restricted to other accounts than `vendorVisibleToAccountIds` must not be.
+ */
+const canReturnAccountFoundByPublicId = async (
+  req: express.Request,
+  collective: Collective,
+  options: SearchCollectivesInDBOptions,
+): Promise<boolean> => {
+  if (collective.isPrivate && !(await canSeePrivateAccount(req, collective))) {
+    return false;
+  }
+  const restrictedTo: number[] = collective.data?.canBeUsedWithAccountIds ?? [];
+  if (collective.type === CollectiveType.VENDOR && options.vendorVisibleToAccountIds && restrictedTo.length) {
+    return restrictedTo.some(id => options.vendorVisibleToAccountIds.includes(id));
+  }
+  return true;
+};
+
+/**
  * Search collectives directly in the DB, using a full-text query. The total count is only
  * queried when `getTotal` is called, as many callers (e.g. the collective picker) never read it.
  */
@@ -675,7 +698,7 @@ export const searchCollectivesInDBWithLazyTotal = async (
     const collective = await models.Collective.findOne({
       where: { publicId: term },
     });
-    if (collective && (!collective.isPrivate || (await canSeePrivateAccount(req, collective)))) {
+    if (collective && (await canReturnAccountFoundByPublicId(req, collective, options))) {
       return { collectives: [collective], getTotal: async () => 1 };
     }
   }
@@ -708,7 +731,7 @@ export const searchCollectivesInDB = async (
     const collective = await models.Collective.findOne({
       where: { publicId: term },
     });
-    if (collective && (!collective.isPrivate || (await canSeePrivateAccount(req, collective)))) {
+    if (collective && (await canReturnAccountFoundByPublicId(req, collective, options))) {
       return [[collective], 1];
     }
   }

@@ -3,6 +3,7 @@ import { GraphQLDateTime } from 'graphql-scalars';
 
 import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
 import { searchCollectivesInDB } from '../../../../lib/sql-search';
+import { expandAccountIdsWithParents } from '../../../../lib/vendor-visibility';
 import type { Collective } from '../../../../models';
 import { isRemoteUserRoot } from '../../../common/scope-check';
 import { searchCollectionWeight } from '../../../cost/argument-costs';
@@ -170,7 +171,8 @@ const AccountsCollectionQuery = {
     const isHostAdminForVendors = Boolean(includeVendorsForHostId && req.remoteUser?.isAdmin(includeVendorsForHostId));
     const vendorVisibleToAccountIds =
       args.vendorVisibleToAccounts && !isHostAdminForVendors
-        ? await fetchAccountsIdsWithReference(args.vendorVisibleToAccounts)
+        ? // A vendor restricted to a collective can also be used by its events and projects
+          await expandAccountIdsWithParents(await fetchAccountsIdsWithReference(args.vendorVisibleToAccounts))
         : undefined;
 
     const extraParameters = {

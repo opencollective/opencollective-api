@@ -1,7 +1,14 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
-import { fakeActiveHost, fakeCollective, fakeUser, fakeVendor, randStr } from '../../../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeProject,
+  fakeUser,
+  fakeVendor,
+  randStr,
+} from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
 const accountsQuery = gql`
@@ -38,11 +45,11 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
       openVendor = await fakeVendor({ ParentCollectiveId: host.id, name: `${term}-open` });
     });
 
-    const search = async (visibleTo, user = null) => {
+    const search = async (visibleTo, user = null, searchTerm = term) => {
       const result = await graphqlQueryV2(
         accountsQuery,
         {
-          searchTerm: term,
+          searchTerm,
           host: { legacyId: host.id },
           visibleTo: visibleTo.map(c => ({ legacyId: c.id })),
         },
@@ -58,6 +65,20 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
 
     it('shows vendors restricted to the requested account', async () => {
       expect(await search([collectiveA])).to.deep.equal([restrictedVendor.slug, openVendor.slug].sort());
+    });
+
+    it('only keeps unrestricted vendors for an empty list', async () => {
+      expect(await search([])).to.deep.equal([openVendor.slug]);
+    });
+
+    it('shows vendors restricted to the parent of the requested account', async () => {
+      const project = await fakeProject({ ParentCollectiveId: collectiveA.id, HostCollectiveId: host.id });
+      expect(await search([project])).to.deep.equal([restrictedVendor.slug, openVendor.slug].sort());
+    });
+
+    it('applies the filter to a search by public id', async () => {
+      expect(await search([collectiveB], null, restrictedVendor.publicId)).to.not.include(restrictedVendor.slug);
+      expect(await search([collectiveA], null, restrictedVendor.publicId)).to.deep.equal([restrictedVendor.slug]);
     });
 
     it('bypasses the filter for host admins', async () => {
