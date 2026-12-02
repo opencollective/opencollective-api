@@ -131,14 +131,14 @@ export const handleUser: Handler = async (req, res) => {
   }
 
   if (!req.remoteUser) {
-    return redirect(res, await getCollectivePageRoute(user.collective));
+    return redirect(res, await getCollectivePageRoute(user.collective!));
   }
 
   if (req.remoteUser.isAdmin(user.CollectiveId)) {
     return redirect(res, getDashboardRoute(user.collective, 'overview'));
   }
 
-  return redirect(res, await getCollectivePageRoute(user.collective));
+  return redirect(res, await getCollectivePageRoute(user.collective!));
 };
 
 export const handleMember: Handler = async (req, res) => {
@@ -157,19 +157,19 @@ export const handleMember: Handler = async (req, res) => {
 
   if (!member) {
     return handleNotFound(req, res);
-  } else if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [member.collective, member.memberCollective])) {
+  } else if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [member.collective!, member.memberCollective!])) {
     return;
   }
 
-  if (req.remoteUser.isAdmin(member.collective.id)) {
-    return redirect(res, getDashboardRoute(member.collective, `people/${member.memberCollective.publicId}`));
+  if (req.remoteUser.isAdmin(member.collective!.id)) {
+    return redirect(res, getDashboardRoute(member.collective, `people/${member.memberCollective!.publicId}`));
   }
 
-  if (req.remoteUser.isAdmin(member.memberCollective.id)) {
-    return redirect(res, await getCollectivePageRoute(member.collective));
+  if (req.remoteUser.isAdmin(member.memberCollective!.id)) {
+    return redirect(res, await getCollectivePageRoute(member.collective!));
   }
 
-  return redirect(res, await getCollectivePageRoute(member.collective));
+  return redirect(res, await getCollectivePageRoute(member.collective!));
 };
 
 export const handleMemberInvitation: Handler = async (req, res) => {
@@ -188,16 +188,16 @@ export const handleMemberInvitation: Handler = async (req, res) => {
   if (!invitation) {
     return handleNotFound(req, res);
   }
-  if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [invitation.collective, invitation.memberCollective])) {
+  if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [invitation.collective!, invitation.memberCollective!])) {
     return;
   }
 
-  if (req.remoteUser.isAdmin(invitation.collective.id)) {
+  if (req.remoteUser.isAdmin(invitation.collective!.id)) {
     return redirect(res, getDashboardRoute(invitation.collective, 'team'));
   }
 
-  if (req.remoteUser.isAdmin(invitation.memberCollective.id)) {
-    return redirect(res, await getCollectivePageRoute(invitation.collective));
+  if (req.remoteUser.isAdmin(invitation.memberCollective!.id)) {
+    return redirect(res, await getCollectivePageRoute(invitation.collective!));
   }
 
   return handleAccessDenied(req, res);
@@ -220,7 +220,7 @@ export const handlePersonalToken: Handler = async (req, res) => {
     return;
   }
 
-  if (!req.remoteUser.isAdmin(token.collective.id)) {
+  if (!req.remoteUser.isAdmin(token.collective!.id)) {
     return handleAccessDenied(req, res);
   }
 
@@ -288,14 +288,14 @@ export const handleUpdate: Handler = async (req, res) => {
   }
 
   if (!req.remoteUser) {
-    return redirect(res, `${await getCollectivePageRoute(update.collective)}/updates/${update.slug}`);
+    return redirect(res, `${await getCollectivePageRoute(update.collective!)}/updates/${update.slug}`);
   }
 
-  if (req.remoteUser.isAdmin(update.collective.id)) {
+  if (req.remoteUser.isAdmin(update.collective!.id)) {
     return redirect(res, getDashboardRoute(update.collective, `updates/${update.publicId}`));
   }
 
-  return redirect(res, `${await getCollectivePageRoute(update.collective)}/updates/${update.slug}`);
+  return redirect(res, `${await getCollectivePageRoute(update.collective!)}/updates/${update.slug}`);
 };
 
 export const handleConversation: Handler = async (req, res) => {
@@ -312,7 +312,7 @@ export const handleConversation: Handler = async (req, res) => {
 
   return redirect(
     res,
-    `${await getCollectivePageRoute(conversation.collective)}/conversations/${conversation.slug}-${conversation.publicId}`,
+    `${await getCollectivePageRoute(conversation.collective!)}/conversations/${conversation.slug}-${conversation.publicId}`,
   );
 };
 
@@ -333,27 +333,27 @@ export const handleComment: Handler = async (req, res) => {
 
   if (comment.ConversationId) {
     req.params.id = await models.Conversation.findByPk(comment.ConversationId, { attributes: ['id', 'publicId'] }).then(
-      conversation => conversation.publicId,
+      conversation => conversation!.publicId,
     );
     return handleConversation(req, res);
   } else if (comment.UpdateId) {
     req.params.id = await models.Update.findByPk(comment.UpdateId, { attributes: ['id', 'publicId'] }).then(
-      update => update.publicId,
+      update => update!.publicId,
     );
     return handleUpdate(req, res);
   } else if (comment.ExpenseId) {
     req.params.id = await models.Expense.findByPk(comment.ExpenseId, { attributes: ['id', 'publicId'] }).then(
-      expense => expense.publicId,
+      expense => expense!.publicId,
     );
     return handleExpense(req, res);
   } else if (comment.HostApplicationId) {
     req.params.id = await models.HostApplication.findByPk(comment.HostApplicationId, {
       attributes: ['id', 'publicId'],
-    }).then(hostApplication => hostApplication.publicId);
+    }).then(hostApplication => hostApplication!.publicId);
     return handleHostApplication(req, res);
   } else if (comment.OrderId) {
     req.params.id = await models.Order.findByPk(comment.OrderId, { attributes: ['id', 'publicId'] }).then(
-      order => order.publicId,
+      order => order!.publicId,
     );
     return handleOrder(req, res);
   }
@@ -409,7 +409,7 @@ export const handleTier: Handler = async (req, res) => {
     return;
   }
 
-  return redirect(res, `${await getCollectivePageRoute(tier.Collective)}/contribute/${tier.slug}-${tier.id}`);
+  return redirect(res, `${await getCollectivePageRoute(tier.Collective!)}/contribute/${tier.slug}-${tier.id}`);
 };
 
 export const handleApplication: Handler = async (req, res) => {
@@ -428,7 +428,7 @@ export const handleApplication: Handler = async (req, res) => {
     return;
   }
 
-  if (!req.remoteUser.isAdmin(application.collective.id)) {
+  if (!req.remoteUser.isAdmin(application.collective!.id)) {
     return handleAccessDenied(req, res);
   }
 
@@ -459,18 +459,18 @@ export const handleHostApplication: Handler = async (req, res) => {
   });
   if (!application) {
     return handleNotFound(req, res);
-  } else if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [application.collective, application.host])) {
+  } else if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [application.collective!, application.host!])) {
     return;
   }
 
-  if (req.remoteUser.isAdmin(application.host.id)) {
+  if (req.remoteUser.isAdmin(application.host!.id)) {
     return redirect(
       res,
       getDashboardRoute(application.host, 'host-applications', { hostApplicationId: application.publicId }),
     );
   }
 
-  if (req.remoteUser.isAdmin(application.collective.id)) {
+  if (req.remoteUser.isAdmin(application.collective!.id)) {
     return redirect(res, getDashboardRoute(application.collective, `host?hostApplicationId=${application.publicId}`));
   }
 
@@ -493,7 +493,7 @@ export const handleExportRequest: Handler = async (req, res) => {
     return;
   }
 
-  if (!req.remoteUser.isAdmin(exportRequest.collective.id)) {
+  if (!req.remoteUser.isAdmin(exportRequest.collective!.id)) {
     return handleAccessDenied(req, res);
   }
 
@@ -501,7 +501,7 @@ export const handleExportRequest: Handler = async (req, res) => {
 };
 
 /** Make sure that whatever draft key included in the permalink is preserved in the redirect. */
-export const preserveExpensePagePermalinkParameters = (url: string, query): string => {
+export const preserveExpensePagePermalinkParameters = (url: string, query: { key?: unknown }): string => {
   const draftKey = query.key;
 
   const [base, existingQuery] = url.split('?');
@@ -543,7 +543,7 @@ export const handleExpense: Handler = async (req, res) => {
     return redirect(
       res,
       preserveExpensePagePermalinkParameters(
-        `${await getCollectivePageRoute(expense.collective)}/expenses/${expense.id}`,
+        `${await getCollectivePageRoute(expense.collective!)}/expenses/${expense.id}`,
         req.query,
       ),
     );
@@ -559,7 +559,7 @@ export const handleExpense: Handler = async (req, res) => {
     );
   }
 
-  if (req.remoteUser.isAdmin(expense.collective.id)) {
+  if (req.remoteUser.isAdmin(expense.collective!.id)) {
     return redirect(
       res,
       preserveExpensePagePermalinkParameters(
@@ -582,7 +582,7 @@ export const handleExpense: Handler = async (req, res) => {
   return redirect(
     res,
     preserveExpensePagePermalinkParameters(
-      `${await getCollectivePageRoute(expense.collective)}/expenses/${expense.id}`,
+      `${await getCollectivePageRoute(expense.collective!)}/expenses/${expense.id}`,
       req.query,
     ),
   );
@@ -604,14 +604,14 @@ export const handleOrder: Handler = async (req, res) => {
   }
 
   if (!req.remoteUser) {
-    return redirect(res, `${await getCollectivePageRoute(order.collective)}/orders/${order.id}`);
+    return redirect(res, `${await getCollectivePageRoute(order.collective!)}/orders/${order.id}`);
   }
 
-  if (req.remoteUser.isAdmin(order.fromCollective.id)) {
+  if (req.remoteUser.isAdmin(order.fromCollective!.id)) {
     return redirect(res, getDashboardRoute(order.fromCollective, 'outgoing-contributions', { orderId: order.id }));
   }
 
-  if (req.remoteUser.isAdmin(order.collective.id)) {
+  if (req.remoteUser.isAdmin(order.collective!.id)) {
     return redirect(res, getDashboardRoute(order.collective, 'incoming-contributions', { orderId: order.id }));
   }
 
@@ -622,7 +622,7 @@ export const handleOrder: Handler = async (req, res) => {
     return redirect(res, getDashboardRoute(host, 'incoming-contributions', { orderId: order.id }));
   }
 
-  return redirect(res, `${await getCollectivePageRoute(order.collective)}/orders/${order.id}`);
+  return redirect(res, `${await getCollectivePageRoute(order.collective!)}/orders/${order.id}`);
 };
 
 export const handleTransaction: Handler = async (req, res) => {
@@ -659,7 +659,7 @@ export const handleTransaction: Handler = async (req, res) => {
     return handleOrder(req, res);
   }
 
-  return redirect(res, `${await getCollectivePageRoute(transaction.collective)}/transactions`);
+  return redirect(res, `${await getCollectivePageRoute(transaction.collective!)}/transactions`);
 };
 
 export const handleAccountingCategory: Handler = async (req, res) => {
@@ -678,7 +678,7 @@ export const handleAccountingCategory: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(category.collective.id)) {
+  if (req.remoteUser.isAdmin(category.collective!.id)) {
     return redirect(res, getDashboardRoute(category.collective, 'chart-of-accounts'));
   }
 
@@ -701,7 +701,7 @@ export const handleAccountingCategoryRule: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(rule.collective.id)) {
+  if (req.remoteUser.isAdmin(rule.collective!.id)) {
     return redirect(res, getDashboardRoute(rule.collective, 'chart-of-accounts'));
   }
 
@@ -724,7 +724,7 @@ export const handleConnectedAccount: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(connectedAccount.collective.id)) {
+  if (req.remoteUser.isAdmin(connectedAccount.collective!.id)) {
     return redirect(res, getDashboardRoute(connectedAccount.collective, 'overview'));
   }
 
@@ -747,7 +747,7 @@ export const handlePaymentMethod: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(paymentMethod.Collective.id)) {
+  if (req.remoteUser.isAdmin(paymentMethod.Collective!.id)) {
     return redirect(res, getDashboardRoute(paymentMethod.Collective, 'payment-methods'));
   }
 
@@ -770,7 +770,7 @@ export const handlePayoutMethod: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(payoutMethod.Collective.id)) {
+  if (req.remoteUser.isAdmin(payoutMethod.Collective!.id)) {
     return redirect(res, getDashboardRoute(payoutMethod.Collective, 'payment-methods'));
   }
 
@@ -793,7 +793,7 @@ export const handleLegalDocument: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(legalDocument.collective.id)) {
+  if (req.remoteUser.isAdmin(legalDocument.collective!.id)) {
     return redirect(res, getDashboardRoute(legalDocument.collective, 'tax-information'));
   }
 
@@ -815,15 +815,15 @@ export const handleVirtualCard: Handler = async (req, res) => {
   });
   if (!virtualCard) {
     return handleNotFound(req, res);
-  } else if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [virtualCard.collective, virtualCard.host])) {
+  } else if (await blockUnlessCanSeeAllPrivateCollectives(req, res, [virtualCard.collective!, virtualCard.host!])) {
     return;
   }
 
-  if (req.remoteUser.isAdmin(virtualCard.host.id)) {
+  if (req.remoteUser.isAdmin(virtualCard.host!.id)) {
     return redirect(res, getDashboardRoute(virtualCard.host, 'host-virtual-cards'));
   }
 
-  if (req.remoteUser.isAdmin(virtualCard.collective.id)) {
+  if (req.remoteUser.isAdmin(virtualCard.collective!.id)) {
     return redirect(res, getDashboardRoute(virtualCard.collective, 'virtual-cards'));
   }
 
@@ -846,16 +846,16 @@ export const handleVirtualCardRequest: Handler = async (req, res) => {
   if (!virtualCardRequest) {
     return handleNotFound(req, res);
   } else if (
-    await blockUnlessCanSeeAllPrivateCollectives(req, res, [virtualCardRequest.collective, virtualCardRequest.host])
+    await blockUnlessCanSeeAllPrivateCollectives(req, res, [virtualCardRequest.collective!, virtualCardRequest.host!])
   ) {
     return;
   }
 
-  if (req.remoteUser.isAdmin(virtualCardRequest.host.id)) {
+  if (req.remoteUser.isAdmin(virtualCardRequest.host!.id)) {
     return redirect(res, getDashboardRoute(virtualCardRequest.host, 'host-virtual-card-requests'));
   }
 
-  if (req.remoteUser.isAdmin(virtualCardRequest.collective.id)) {
+  if (req.remoteUser.isAdmin(virtualCardRequest.collective!.id)) {
     return redirect(res, getDashboardRoute(virtualCardRequest.collective, 'virtual-cards'));
   }
 
@@ -878,12 +878,16 @@ export const handleAgreement: Handler = async (req, res) => {
   if (!agreement) {
     return handleNotFound(req, res);
   } else if (
-    await blockUnlessCanSeeAllPrivateCollectives(req, res, [agreement.Host, agreement.Collective].filter(Boolean))
+    await blockUnlessCanSeeAllPrivateCollectives(
+      req,
+      res,
+      [agreement.Host, agreement.Collective].filter((c): c is Collective => Boolean(c)),
+    )
   ) {
     return;
   }
 
-  if (req.remoteUser.isAdmin(agreement.Host.id)) {
+  if (req.remoteUser.isAdmin(agreement.Host!.id)) {
     return redirect(res, getDashboardRoute(agreement.Host, 'host-agreements'));
   }
 
@@ -904,7 +908,7 @@ export const handleExpenseAttachedFile: Handler = async (req, res) => {
     return handleNotFound(req, res);
   }
 
-  req.params.id = expenseAttachedFile.Expense.publicId;
+  req.params.id = expenseAttachedFile.Expense!.publicId;
   return handleExpense(req, res);
 };
 
@@ -943,8 +947,8 @@ export const handleKYCVerification: Handler = async (req, res) => {
     return handleNotFound(req, res);
   } else if (
     await blockUnlessCanSeeAllPrivateCollectives(req, res, [
-      kycVerification.collective,
-      kycVerification.requestedByCollective,
+      kycVerification.collective!,
+      kycVerification.requestedByCollective!,
     ])
   ) {
     return;
@@ -973,7 +977,7 @@ export const handleManualPaymentProvider: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(manualPaymentProvider.collective.id)) {
+  if (req.remoteUser.isAdmin(manualPaymentProvider.collective!.id)) {
     return redirect(res, getDashboardRoute(manualPaymentProvider.collective, 'payment-methods'));
   }
 
@@ -996,7 +1000,7 @@ export const handleTransactionsImport: Handler = async (req, res) => {
     return;
   }
 
-  if (req.remoteUser.isAdmin(transactionsImport.collective.id)) {
+  if (req.remoteUser.isAdmin(transactionsImport.collective!.id)) {
     return redirect(
       res,
       getDashboardRoute(transactionsImport.collective, `ledger-csv-imports/${transactionsImport.publicId}`),
@@ -1020,7 +1024,7 @@ export const handleTransactionsImportRow: Handler = async (req, res) => {
     return handleNotFound(req, res);
   }
 
-  req.params.id = transactionsImportRow.import.publicId;
+  req.params.id = transactionsImportRow.import!.publicId;
   return handleTransactionsImport(req, res);
 };
 
