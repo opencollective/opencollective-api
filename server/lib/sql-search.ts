@@ -509,11 +509,11 @@ export const buildSearchCollectivesQuery = async (
       ? `
         OR
           (
-            jsonb_typeof(data#>'{canBeUsedWithAccountIds}')='array'
+            jsonb_typeof(c."data"#>'{canBeUsedWithAccountIds}')='array'
             AND
             EXISTS (
               SELECT v FROM (
-                SELECT v::text::int FROM (SELECT jsonb_array_elements(data#>'{canBeUsedWithAccountIds}') as v)
+                SELECT v::text::int FROM (SELECT jsonb_array_elements(c."data"#>'{canBeUsedWithAccountIds}') as v)
               ) WHERE v IN (:vendorVisibleToAccountIds)
             )
           )`
@@ -521,9 +521,9 @@ export const buildSearchCollectivesQuery = async (
     dynamicConditions += `
       AND (
         c."type" != \'VENDOR\'
-        OR data#>'{canBeUsedWithAccountIds}' IS NULL
-        OR data#>'{canBeUsedWithAccountIds}' = '[]'::jsonb
-        OR data#>'{canBeUsedWithAccountIds}' = 'null'::jsonb${listedAccountsCondition}
+        OR c."data"#>'{canBeUsedWithAccountIds}' IS NULL
+        OR c."data"#>'{canBeUsedWithAccountIds}' = '[]'::jsonb
+        OR c."data"#>'{canBeUsedWithAccountIds}' = 'null'::jsonb${listedAccountsCondition}
       )
     `;
   }

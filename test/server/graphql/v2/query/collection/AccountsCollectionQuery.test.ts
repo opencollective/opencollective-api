@@ -81,6 +81,20 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
       expect(await search([collectiveA], null, restrictedVendor.publicId)).to.deep.equal([restrictedVendor.slug]);
     });
 
+    it('works together with the country filter (joined parent collective)', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          query AccountsByCountry($host: AccountReferenceInput, $visibleTo: [AccountReferenceInput]) {
+            accounts(type: [VENDOR], country: [FR], includeVendorsForHost: $host, vendorVisibleToAccounts: $visibleTo) {
+              totalCount
+            }
+          }
+        `,
+        { host: { legacyId: host.id }, visibleTo: [{ legacyId: collectiveB.id }] },
+      );
+      expect(result.errors).to.not.exist;
+    });
+
     it('bypasses the filter for host admins', async () => {
       expect(await search([collectiveB], hostAdmin)).to.deep.equal([restrictedVendor.slug, openVendor.slug].sort());
     });
