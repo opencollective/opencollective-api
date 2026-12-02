@@ -113,7 +113,7 @@ export const updatePaymentMethodForSubscription = async (
       newPaymentMethod.type === PAYMENT_METHOD_TYPE.CREDITCARD &&
       (!newPaymentMethod.data?.stripeAccount || newPaymentMethod.data?.stripeAccount === config.stripe.accountId);
 
-    if (!isPlatformAccountCreditCard && newPaymentMethod.data.stripeAccount !== hostStripeAccount.username) {
+    if (!isPlatformAccountCreditCard && newPaymentMethod.data?.stripeAccount !== hostStripeAccount.username) {
       throw new BadRequest('This payment method is not valid for the order host');
     }
   }
