@@ -164,6 +164,7 @@ export const getOrganizationFields = () => ({
   canBeVendorOf: {
     type: new GraphQLNonNull(GraphQLBoolean),
     description: 'Returns whether the current user can convert this organization to a vendor of the specified host.',
+    extensions: { cost: { weight: CostTier.Aggregate } },
     args: {
       host: {
         type: new GraphQLNonNull(GraphQLAccountReferenceInput),
