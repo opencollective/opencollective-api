@@ -169,6 +169,28 @@ describe('server/lib/timeline', () => {
     expect(branches.find(branch => branch.type?.[Op.in]?.includes(ActivityTypes.FISCAL_HOST_NOTE_SET))).to.be.undefined;
   });
 
+  it('includes vendor conversions in fiscal host feeds', async () => {
+    const host = await fakeActiveHost();
+    const organization = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: host.id });
+    const activity = await Activity.create({
+      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+      CollectiveId: host.id,
+      HostCollectiveId: host.id,
+      FromCollectiveId: organization.id,
+      data: { notify: false },
+    });
+    sandbox.stub(redisLib, 'createRedisClient').resolves(null);
+
+    const feed = await getCollectiveFeed({
+      collective: host,
+      dateTo: null,
+      limit: 20,
+      classes: [ActivityClasses.COLLECTIVE],
+    });
+
+    expect(feed.map(({ id }) => id)).to.include(activity.id);
+  });
+
   it('does not leak notes about the host from another host into its feed', async () => {
     const host = await fakeActiveHost();
     const otherHost = await fakeActiveHost();
