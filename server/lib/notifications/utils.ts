@@ -44,6 +44,11 @@ const replaceIframesWithPreviewLinks = (html: string): string => {
     }
 
     const { service, id } = parseServiceLink(src);
+    if (!service || !id) {
+      iframe.remove();
+      return;
+    }
+
     const imgSrc = constructPreviewImageURL(service, id);
     const linkHref = constructPreviewLinkHref(service, id, src);
 

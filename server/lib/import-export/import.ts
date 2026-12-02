@@ -9,6 +9,7 @@ import type {
   ModelAttributeColumnOptions,
   ModelAttributeColumnReferencesOptions,
   ModelStatic,
+  Transaction as SequelizeTransaction,
 } from 'sequelize';
 import { QueryTypes } from 'sequelize';
 
@@ -40,29 +41,33 @@ export const populateDefaultValues = <T extends Record<string, unknown>>(row: T)
   }
 };
 
-const updateSequence = async (tableName, field) => {
-  const [sequences] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
+const updateSequence = async (tableName: string, field: string) => {
+  const [sequenceRow] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
     `SELECT pg_get_serial_sequence('"${tableName}"', '${field}')`,
     { type: QueryTypes.SELECT },
   );
-  const sequence = sequences[0].pg_get_serial_sequence;
+  const sequence = sequenceRow?.pg_get_serial_sequence;
   assert(sequence, `No sequence found for table "${tableName}" and field "${field}"`);
 
-  const [ids] = await sequelize.query<{ max: number }>(`SELECT MAX(${field}) FROM "${tableName}"`, {
+  const [maxRow] = await sequelize.query<{ max: number }>(`SELECT MAX(${field}) FROM "${tableName}"`, {
     type: QueryTypes.SELECT,
   });
-  const currentVal = ids[0]?.max || 1;
+  const currentVal = maxRow?.max || 1;
   logger.info(`Updating sequence "${tableName}"."${field}" (${sequence}) to ${currentVal}`);
 
   await sequelize.query(`SELECT setval('${sequence}', ${currentVal})`);
 };
 
-export const resetModelsSequences = async models => {
+export const resetModelsSequences = async (models: ModelStatic<SequelizeModel>[]) => {
   for (const model of models) {
-    const tableName = model.getTableName();
-    const fields = Object.keys(model.tableAttributes);
+    const tableName = model.getTableName() as string;
+    // `tableAttributes` is set by Sequelize at runtime but is not part of the public typings
+    const tableAttributes = (model as unknown as { tableAttributes: Record<string, ModelAttributeColumnOptions> })[
+      'tableAttributes'
+    ];
+    const fields = Object.keys(tableAttributes);
     for (const field of fields) {
-      if (model.tableAttributes[field].autoIncrement) {
+      if (tableAttributes[field].autoIncrement) {
         await updateSequence(tableName, field);
       }
     }
@@ -72,19 +77,19 @@ export const resetModelsSequences = async models => {
 /**
  * Return the next valid primary key for a given model.
  */
-const getNextPK = async model => {
+const getNextPK = async (model: ModelStatic<SequelizeModel>) => {
   const primaryKey = model.primaryKeyAttribute;
-  const [sequences] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
+  const [sequenceRow] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
     `SELECT pg_get_serial_sequence('"${model.tableName}"', '${primaryKey}')`,
     { type: QueryTypes.SELECT },
   );
-  const sequence = sequences[0].pg_get_serial_sequence;
+  const sequence = sequenceRow?.pg_get_serial_sequence;
   assert(sequence, `No sequence found for table "${model.tableName}" and field "${primaryKey}"`);
 
-  const [result] = await sequelize.query<{ nextval: number }>(`SELECT nextval('${sequence}')`, {
+  const [row] = await sequelize.query<{ nextval: number }>(`SELECT nextval('${sequence}')`, {
     type: QueryTypes.SELECT,
   });
-  return result[0].nextval;
+  return row.nextval;
 };
 
 /**
@@ -168,9 +173,12 @@ const forEachRecord = async (file: string, cb: (record: ImportRecord) => Promise
 const IGNORE = Symbol('IGNORE');
 type PKMap = Record<ModelNames, Record<number | string, number | string | typeof IGNORE>>;
 
-const equalDates = (firstDate, secondDate) => {
+const equalDates = (firstDate: unknown, secondDate: unknown) => {
   if (firstDate && secondDate) {
-    if (new Date(firstDate).getTime() === new Date(secondDate).getTime()) {
+    if (
+      new Date(firstDate as Date | string | number).getTime() ===
+      new Date(secondDate as Date | string | number).getTime()
+    ) {
       return true;
     }
   }
@@ -192,10 +200,12 @@ export const remapPKs = async (dataFile: string): Promise<PKMap> => {
 
     // If we have a unique constraint, we need to check if the record already exists
     if (modelsDeduplicationSchema[record.model].unique) {
-      const where = pick(record, modelsDeduplicationSchema[record.model].unique);
+      const where = pick(record, modelsDeduplicationSchema[record.model].unique!);
       const hasNonNullValue = Object.values(where).some(value => !!value);
       if (hasNonNullValue) {
-        const existingRecord = await model.findOne({ where, paranoid: false });
+        // Attributes are exposed as instance getters, the primary key included
+        const existingRecord = (await model.findOne({ where, paranoid: false })) as
+          (SequelizeModel & Record<string, number | string>) | null;
         if (existingRecord) {
           // If record exists with same PK, we can mark it for ignoring
           if (existingRecord[primaryKey] === recordPk) {
@@ -261,9 +271,9 @@ const FOREIGN_KEYS: Record<ModelNames, Partial<Record<ModelNames, string[]>>> = 
       .reduce(
         (acc, column) => {
           const referencedTable = (column.references as ModelAttributeColumnReferencesOptions).model as string;
-          const referencedModel = TABLE_TO_MODEL[referencedTable];
+          const referencedModel = TABLE_TO_MODEL[referencedTable] as ModelNames;
           if (acc[referencedModel]) {
-            acc[referencedModel].push(column.fieldName);
+            acc[referencedModel]!.push(column.fieldName);
           } else {
             acc[referencedModel] = [column.fieldName];
           }
@@ -276,7 +286,7 @@ const FOREIGN_KEYS: Record<ModelNames, Partial<Record<ModelNames, string[]>>> = 
 /**
  * Merge records from a JSONL file into the database, considering any FK/PK remapped.
  */
-export const mergeRecords = async (dataFile: string, pkMap: PKMap, transaction) => {
+export const mergeRecords = async (dataFile: string, pkMap: PKMap, transaction: SequelizeTransaction) => {
   let count = 0;
 
   await forEachRecord(dataFile, async record => {
@@ -288,8 +298,8 @@ export const mergeRecords = async (dataFile: string, pkMap: PKMap, transaction) 
 
     const remappedDependencies = {};
     // Update any foreign keys that may have been remapped
-    Object.keys(referencedModels).forEach(referencedModel => {
-      const foreignKeys = referencedModels[referencedModel];
+    (Object.keys(referencedModels) as ModelNames[]).forEach(referencedModel => {
+      const foreignKeys = referencedModels[referencedModel]!;
       foreignKeys.forEach(foreignKey => {
         const rowPk = record[foreignKey] as number | string;
         const remappedPk = pkMap[referencedModel][rowPk];
