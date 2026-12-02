@@ -90,7 +90,7 @@
     "limax": "4.2.3",
     "lodash": "4.18.1",
     "lossless-json": "4.3.4",
-    "lru-cache": "11.5.3",
+    "lru-cache": "11.5.4",
     "moment": "2.31.0",
     "moment-timezone": "0.6.6",
     "multer": "2.5.0",
