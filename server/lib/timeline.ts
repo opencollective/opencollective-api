@@ -118,6 +118,7 @@ const makeTimelineQuery = async (collective: Collective, classes: ActivityClasse
               ActivityTypes.COLLECTIVE_ARCHIVED,
               ActivityTypes.COLLECTIVE_UNHOSTED,
               ActivityTypes.COLLECTIVE_APPLY,
+              ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
             ],
           },
           [Op.or]: [
@@ -209,6 +210,7 @@ const makeTimelineQuery = async (collective: Collective, classes: ActivityClasse
         ActivityTypes.ACTIVATED_HOSTING,
         ActivityTypes.DEACTIVATED_HOSTING,
         ActivityTypes.ORGANIZATION_CONVERTED_TO_COLLECTIVE,
+        ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
         ActivityTypes.COLLECTIVE_CONVERTED_TO_ORGANIZATION,
       ],
     );

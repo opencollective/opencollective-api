@@ -4808,7 +4808,7 @@ type Host implements Account & AccountWithContributions & AccountWithPlatformSub
   ): VendorCollection! @deprecated(reason: "2026-04-22: This field has moved to the Organization type")
 
   """
-  Returns a list of organizations that only transacted with this host and all its admins are also admins of this host.
+  Returns the organizations that the current user can convert to vendors of this host.
   """
   potentialVendors(
     """
@@ -5986,6 +5986,7 @@ enum ActivityType {
   COLLECTIVE_CONVERTED_TO_ORGANIZATION
   ORGANIZATION_COLLECTIVE_CREATED
   ORGANIZATION_CONVERTED_TO_COLLECTIVE
+  ORGANIZATION_CONVERTED_TO_VENDOR
   COLLECTIVE_FROZEN
   COLLECTIVE_UNFROZEN
   COLLECTIVE_CONVERSATION_CREATED
@@ -17606,7 +17607,7 @@ type Organization implements Account & AccountWithContributions & AccountWithPla
   hasHosting: Boolean!
 
   """
-  Returns whether this organization can be a vendor of the specified host. This checks if the organization only transacted with this host and all its admins are also admins of the host.
+  Returns whether the current user can convert this organization to a vendor of the specified host.
   """
   canBeVendorOf(
     """
@@ -17667,7 +17668,7 @@ type Organization implements Account & AccountWithContributions & AccountWithPla
   ): VendorCollection!
 
   """
-  Returns a list of organizations that only transacted with this host and all its admins are also admins of this host.
+  Returns the organizations that the current user can convert to vendors of this host.
   """
   potentialVendors(
     """
@@ -23139,6 +23140,7 @@ enum ActivityAndClassesType {
   COLLECTIVE_CONVERTED_TO_ORGANIZATION
   ORGANIZATION_COLLECTIVE_CREATED
   ORGANIZATION_CONVERTED_TO_COLLECTIVE
+  ORGANIZATION_CONVERTED_TO_VENDOR
   COLLECTIVE_FROZEN
   COLLECTIVE_UNFROZEN
   COLLECTIVE_CONVERSATION_CREATED
