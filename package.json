@@ -34,7 +34,7 @@
     "@babel/node": "8.1.2",
     "@babel/plugin-transform-typescript": "8.1.4",
     "@babel/preset-env": "8.1.4",
-    "@escape.tech/graphql-armor": "3.2.0",
+    "@escape.tech/graphql-armor": "3.2.1",
     "@hyperwatch/hyperwatch": "5.10.0",
     "@json2csv/plainjs": "^7.0.6",
     "@node-oauth/oauth2-server": "5.3.1",
