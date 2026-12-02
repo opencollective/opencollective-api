@@ -30,11 +30,14 @@ const debug = debugLib('notifications');
 
 const VENDOR_SUBSCRIBED_ACTIVITIES = [ActivityTypes.ORDER_PROCESSED];
 
+/** The activity to notify about: a full `Activity` or a partial one, but it always has a type */
+type NotifiableActivity = Partial<Activity> & Pick<Activity, 'type'>;
+
 type NotifySubscribersOptions = {
   attachments?: NonNullable<SendMailOptions['attachments']>;
   bcc?: string;
   cc?: string;
-  collective?: Collective;
+  collective?: Collective | null;
   exclude?: number[];
   from?: string;
   replyTo?: string;
@@ -48,9 +51,9 @@ type NotifySubscribersOptions = {
 export const notify = {
   /** Notifies a single user based on Activity.UserId, User instance or User id */
   async user(
-    activity: Partial<Activity>,
+    activity: NotifiableActivity,
     options?: NotifySubscribersOptions & {
-      user?: User;
+      user?: User | null;
       userId?: number;
       /** If true, will not check if the user is unsubscribed. Only use this if you've already checked it before. */
       skipUnsubscribedCheck?: boolean;
@@ -102,8 +105,8 @@ export const notify = {
   },
 
   async users(
-    users: Array<User | number>,
-    activity: Partial<Activity>,
+    users: Array<User | number | null | undefined>,
+    activity: NotifiableActivity,
     options?: NotifySubscribersOptions,
   ): Promise<number[]> {
     const cleanUsersArray = compact(users); // Remove any possible null or empty user in the array
@@ -153,9 +156,9 @@ export const notify = {
    * @returns The list of user IDs notified (excluding unsubscribed and explicitly excluded users)
    */
   async collective(
-    activity: Partial<Activity>,
+    activity: NotifiableActivity,
     options?: NotifySubscribersOptions & {
-      collective?: Collective;
+      collective?: Collective | null;
       collectiveId?: number;
       role?: Array<roles>;
     },
@@ -189,10 +192,10 @@ export const notify = {
   },
 };
 
-const populateCommentActivity = async activity => {
-  const collective = await models.Collective.findByPk(activity.CollectiveId);
+const populateCommentActivity = async (activity: Activity) => {
+  const collective = (await models.Collective.findByPk(activity.CollectiveId))!;
   activity.data.collective = collective.info;
-  const fromCollective = await models.Collective.findByPk(activity.FromCollectiveId);
+  const fromCollective = (await models.Collective.findByPk(activity.FromCollectiveId))!;
   activity.data.fromCollective = fromCollective.info;
 
   return { collective, fromCollective };
@@ -293,11 +296,11 @@ export const notifyByEmail = async (activity: Activity) => {
 
     // Custom Notification Logic
     case ActivityTypes.TICKET_CONFIRMED: {
-      const user = await models.User.findByPk(activity.UserId);
-      const event = await models.Collective.findByPk(activity.data.EventCollectiveId, {
+      const user = (await models.User.findByPk(activity.UserId))!;
+      const event = (await models.Collective.findByPk(activity.data.EventCollectiveId, {
         include: [{ association: 'location' }],
-      });
-      const parentCollective = await event.getParentCollective();
+      }))!;
+      const parentCollective = (await event.getParentCollective())!;
       const ics = await event.getICS();
       const options = {
         attachments: [{ filename: `${event.slug}.ics`, content: ics }],
@@ -351,7 +354,7 @@ export const notifyByEmail = async (activity: Activity) => {
       }
 
       // Load associated data
-      const collective = await models.Collective.findByPk(activity.data.collective.id);
+      const collective = (await models.Collective.findByPk(activity.data.collective.id))!;
       activity.data.fromCollective = (await models.Collective.findByPk(activity.data.fromCollective.id))?.info;
       activity.data.collective = collective.info;
       activity.data.fromEmail = emailLib.generateFromEmailHeader(activity.data.collective.name);
@@ -377,7 +380,7 @@ export const notifyByEmail = async (activity: Activity) => {
 
     case ActivityTypes.CONVERSATION_COMMENT_CREATED: {
       await populateCommentActivity(activity);
-      const conversation = await models.Conversation.findByPk(activity.data.ConversationId);
+      const conversation = (await models.Conversation.findByPk(activity.data.ConversationId))!;
       activity.data.conversation = conversation.info;
       activity.data.UserId = get(activity.data.conversation, 'CreatedByUserId');
       activity.data.path = `/${activity.data.collective.slug}/conversations/${activity.data.conversation.slug}-${activity.data.conversation.hashId}`;
@@ -417,11 +420,11 @@ export const notifyByEmail = async (activity: Activity) => {
       const payeeCollectiveId = activity.data.expense?.FromCollectiveId;
       const payee = payeeCollectiveId ? await models.Collective.findByPk(payeeCollectiveId) : null;
       if (HostCollectiveId) {
-        const hostCollective = await models.Collective.findByPk(HostCollectiveId);
+        const hostCollective = (await models.Collective.findByPk(HostCollectiveId))!;
         activity.data.hostCollective = hostCollective.info;
       }
       if (collective.ParentCollectiveId) {
-        const parentCollective = await models.Collective.findByPk(collective.ParentCollectiveId);
+        const parentCollective = (await models.Collective.findByPk(collective.ParentCollectiveId))!;
         activity.data.parentCollective = parentCollective.info;
       }
       if (payee) {
@@ -742,9 +745,11 @@ export const notifyByEmail = async (activity: Activity) => {
           replyTo: sender?.email,
         });
       } else if (activity.data.payee.id || activity.data.payee.slug) {
-        const payee = activity.data.payee.id
-          ? await models.Collective.findByPk(activity.data.payee.id)
-          : await models.Collective.findBySlug(activity.data.payee.slug);
+        const payee = (
+          activity.data.payee.id
+            ? await models.Collective.findByPk(activity.data.payee.id)
+            : await models.Collective.findBySlug(activity.data.payee.slug)
+        )!;
 
         // If the payee is hosted by a different host, we need to notify the host admins as they're the ones setting the payout method
         if (payee.HostCollectiveId && payee.approvedAt && payee.HostCollectiveId !== activity.HostCollectiveId) {
