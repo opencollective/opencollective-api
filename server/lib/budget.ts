@@ -158,6 +158,14 @@ type SumCollectivesTransactionsOptions = {
   transaction?: SequelizeTransaction;
 };
 
+/** Where clause built incrementally by `sumCollectivesTransactions` */
+type SumWhere = {
+  [key: string]: unknown;
+  [key: symbol]: unknown;
+  [Op.and]?: unknown[];
+  createdAt?: Record<symbol, Date>;
+};
+
 type GetYearlyBudgetAmountOptions = {
   loaders?: Loaders | null;
   currency?: SupportedCurrency;
@@ -213,7 +221,7 @@ export async function sumTransactionsInCurrency(
 ): Promise<number> {
   let total = 0;
 
-  for (const result of Object.values(results)) {
+  for (const result of Object.values(results) as Array<Record<string, unknown>>) {
     const resultCurrency = result['currency'] as SupportedCurrency;
     const resultValue = result['value'] as number;
     const fxRate = await getFxRate(resultCurrency, currency);
@@ -490,7 +498,7 @@ export async function getSumCollectivesAmountSpent(
     return fastResults;
   }
 
-  const column = ['v0', 'v1'].includes(version)
+  const column = (['v0', 'v1'] as (string | null)[]).includes(version)
     ? net
       ? 'netAmountInCollectiveCurrency'
       : 'amountInCollectiveCurrency'
@@ -641,7 +649,7 @@ export async function getTotalAmountReceivedTimeSeries(
 
   const nodes = result.groupBy?.date
     ? Object.values(result.groupBy.date).map(node => ({
-        date: node.date,
+        date: node.date!,
         amount: { value: roundCentsAmount(node.amount * fxRate, currency), currency },
       }))
     : [];
@@ -708,7 +716,7 @@ export async function getTotalAmountSpentTimeSeries(
           value = Math.abs(value);
         }
         return {
-          date: node.date,
+          date: node.date!,
           amount: { value, currency },
         };
       })
@@ -812,7 +820,7 @@ export async function getSumCollectivesAmountReceived(
     return fastResults;
   }
 
-  const column = ['v0', 'v1'].includes(version)
+  const column = (['v0', 'v1'] as (string | null)[]).includes(version)
     ? net
       ? 'netAmountInCollectiveCurrency'
       : 'amountInCollectiveCurrency'
@@ -955,7 +963,7 @@ export async function sumCollectivesTransactions(
 
   const include = [];
 
-  let where = {};
+  let where: SumWhere = {};
 
   if (ids) {
     if (includeGiftCards) {
@@ -986,7 +994,7 @@ export async function sumCollectivesTransactions(
       });
       if (excludeInternals) {
         where[Op.and] = where[Op.and] || [];
-        where[Op.and].push(
+        where[Op.and]!.push(
           sequelize.literal(
             '(("collective"."id" = "fromCollective"."id") OR (COALESCE("collective"."ParentCollectiveId", "collective"."id") != COALESCE("fromCollective"."ParentCollectiveId", "fromCollective"."id")))',
           ),
@@ -1002,7 +1010,7 @@ export async function sumCollectivesTransactions(
       where[Op.and] = where[Op.and] || [];
       // Include or not payment processor fee if it's net or not (if net include, if not not)
       if (['netAmountInCollectiveCurrency', 'netAmountInHostCurrency'].includes(column)) {
-        where[Op.and].push({
+        where[Op.and]!.push({
           [Op.or]: [
             {
               type: DEBIT,
@@ -1012,7 +1020,7 @@ export async function sumCollectivesTransactions(
           ],
         });
       } else {
-        where[Op.and].push({ type: DEBIT, kind: { [Op.notIn]: ['HOST_FEE', 'PAYMENT_PROCESSOR_FEE'] } });
+        where[Op.and]!.push({ type: DEBIT, kind: { [Op.notIn]: ['HOST_FEE', 'PAYMENT_PROCESSOR_FEE'] } });
       }
       // This is usually to calculate for NET amount money received
     } else if (transactionType === 'CREDIT_WITH_CONTRIBUTIONS_HOST_FEE_AND_PAYMENT_PROCESSOR_FEE') {
@@ -1051,20 +1059,20 @@ export async function sumCollectivesTransactions(
   if (excludeRefunds) {
     where[Op.and] = where[Op.and] || [];
     // Exclude refunded transactions
-    where[Op.and].push({ RefundTransactionId: { [Op.is]: null } });
+    where[Op.and]!.push({ RefundTransactionId: { [Op.is]: null } });
     // Also exclude anything with isRefund=true (PAYMENT_PROCESSOR_COVER doesn't have RefundTransactionId set)
     if (
       separatePaymentProcessorFees &&
       transactionType === 'CREDIT_WITH_CONTRIBUTIONS_HOST_FEE_AND_PAYMENT_PROCESSOR_FEE'
     ) {
-      where[Op.and].push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
+      where[Op.and]!.push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
     } else if (
       separatePaymentProcessorFees &&
       transactionType === 'DEBIT_WITHOUT_CONTRIBUTIONS_HOST_FEE_AND_PAYMENT_PROCESSOR_FEE'
     ) {
-      where[Op.and].push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
+      where[Op.and]!.push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
     } else {
-      where[Op.and].push({ isRefund: { [Op.not]: true } });
+      where[Op.and]!.push({ isRefund: { [Op.not]: true } });
     }
   }
 
@@ -1103,7 +1111,7 @@ export async function sumCollectivesTransactions(
   const attributes = [
     [collectiveId, 'CollectiveId'],
     [groupByCurrency ? currencyColumn : sequelize.fn('MAX', currencyColumn), 'currency'],
-    [amountColumns[column], column],
+    [amountColumns[column as keyof typeof amountColumns], column],
     ...extraAttributes,
     ...groupByAttributes,
   ] as FindAttributeOptions;
@@ -1130,7 +1138,7 @@ export async function sumCollectivesTransactions(
 
   for (const result of results) {
     const CollectiveId = result['CollectiveId'];
-    const value = result[column];
+    const value = (result as unknown as Record<string, number>)[column];
     const currency = result['currency'];
 
     // Initialize Collective total
@@ -1152,7 +1160,7 @@ export async function sumCollectivesTransactions(
       if (!totals[CollectiveId][field]) {
         totals[CollectiveId][field] = 0;
       }
-      totals[CollectiveId][field] += result[field];
+      (totals[CollectiveId][field] as number) += (result as unknown as Record<string, number>)[field as string];
     }
 
     // Add grouped by if any, with amount and extra attributes
@@ -1163,7 +1171,7 @@ export async function sumCollectivesTransactions(
       if (!totals[CollectiveId].groupBy[group]) {
         totals[CollectiveId].groupBy[group] = {};
       }
-      const key = result[group];
+      const key = (result as unknown as Record<string, string>)[group as string];
       if (!totals[CollectiveId].groupBy[group][key]) {
         totals[CollectiveId].groupBy[group][key] = { amount: 0, [group]: key };
       }
@@ -1173,7 +1181,9 @@ export async function sumCollectivesTransactions(
         if (!totals[CollectiveId].groupBy[group][key][field]) {
           totals[CollectiveId].groupBy[group][key][field] = 0;
         }
-        totals[CollectiveId].groupBy[group][key][field] += result[field];
+        (totals[CollectiveId].groupBy[group][key][field] as number) += (result as unknown as Record<string, number>)[
+          field as string
+        ];
       }
     }
   }
@@ -1436,18 +1446,18 @@ export async function getCurrentCollectiveBalances(
     totals[CollectiveId] = {
       CollectiveId,
       currency: result['hostCurrency'] as SupportedCurrency,
-      value: result['netAmountInHostCurrency'],
+      value: (result as CurrentBalanceRow)['netAmountInHostCurrency'],
     };
     if (withBlockedFunds) {
-      totals[CollectiveId].value -= result['disputedNetAmountInHostCurrency'];
+      totals[CollectiveId].value -= (result as CurrentBalanceRow)['disputedNetAmountInHostCurrency'];
     }
   }
 
   if (withBlockedFunds) {
     const blockedFundsResults = await getBlockedExpenseFunds(Object.keys(totals).map(Number), { transaction });
     for (const collectiveId of Object.keys(totals)) {
-      if (blockedFundsResults[collectiveId]) {
-        const { CollectiveId, currency, value } = blockedFundsResults[collectiveId];
+      if (blockedFundsResults[collectiveId as unknown as number]) {
+        const { CollectiveId, currency, value } = blockedFundsResults[collectiveId as unknown as number];
 
         const targetCurrency = totals[CollectiveId].currency;
         const fxRate = await getFxRate(currency, targetCurrency);
@@ -1483,7 +1493,7 @@ export async function getCurrentCollectiveTransactionStats(
     totals[CollectiveId] = {
       CollectiveId,
       currency: result['hostCurrency'] as SupportedCurrency,
-      value: result[column] as number,
+      value: (result as unknown as Record<string, number>)[column as string],
     };
   }
 
