@@ -186,7 +186,7 @@ export async function pauseOrderInDb(order: Order, reason: string, pausedBy: Ord
 
   const subscription = order.Subscription || (await order.getSubscription());
   if (subscription?.isActive) {
-    await order.Subscription!.update({
+    await subscription.update({
       isActive: false,
       deactivatedAt: new Date(),
     });
@@ -225,7 +225,7 @@ export async function resumeOrderInDb(order: Order, reason: string): Promise<voi
 
   const subscription = order.Subscription || (await order.getSubscription());
   if (subscription) {
-    await order.Subscription!.update({
+    await subscription.update({
       isActive: true,
       deactivatedAt: null,
       nextChargeDate: moment().isAfter(subscription.nextChargeDate) ? new Date() : subscription.nextChargeDate,
