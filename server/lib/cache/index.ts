@@ -211,9 +211,9 @@ export function memoize<Args extends unknown[], Result>(
 }
 
 export async function purgeGraphqlCacheForCollective(slug: string) {
-  // `keys` is undefined when the cache read fails: this then rejects, as before
-  const keys = (await cache.keys(`graphqlCache_${slug}_*`))!;
-  if (keys.length > 0) {
+  // `keys` is undefined when the cache is unavailable: there is nothing to purge then
+  const keys = await cache.keys(`graphqlCache_${slug}_*`);
+  if (keys?.length) {
     cache.delete(keys);
   }
 }
