@@ -35,27 +35,28 @@ const debug = debugLib('currency');
 /**
  * An helper to get a date key for the FX rate map
  */
-export function getDate(date: string | Date = 'latest'): string {
+export function getDate(date?: string | Date): string;
+export function getDate(date: string | Date = 'latest'): string | undefined {
   if (typeof date === 'string') {
     return date;
-  } else if (date.getFullYear) {
+  } else if ((date as Partial<Date>).getFullYear) {
     return moment(date).utc().format('YYYY-MM-DD');
   }
 }
 
 export function formatCurrency(currency: string, value: number): string {
   const _currency = currency.toUpperCase();
-  const currencyStr = currencyFormats[_currency];
+  const currencyStr = currencyFormats[_currency as keyof typeof currencyFormats];
 
   if (!currencyStr) {
     return `${value} ${_currency}`;
   }
-  return currencyStr.concat(value);
+  return currencyStr.concat(value as unknown as string);
 }
 
 const showFixerWarning = () => {
   if (!get(config, 'fixer.accessKey')) {
-    if (['staging', 'production'].includes(config.env) || parseToBoolean(get(config, 'fixer.disableMock'))) {
+    if (['staging', 'production'].includes(config.env as string) || parseToBoolean(get(config, 'fixer.disableMock'))) {
       const logFn = config.env === 'production' ? logger.warn : logger.info; // In prod, having no Fixer API would be problematic as our FX rates would quickly become outdated
       logFn('Fixer API is not configured, lib/currency will fallback to DB values');
     } else {
@@ -94,12 +95,12 @@ export const getRatesFromDb = async (
   // Fetch rates
   const [from, to] = isInverted ? [toCurrencies[0], [fromCurrency]] : [fromCurrency, toCurrencies];
   const allRates = await models.UsdExchangeRate.getMany(from, to, date);
-  const result = {};
-  let missingCurrencies;
+  const result: ResultCurrencyMap = {};
+  let missingCurrencies: SupportedCurrency[];
   if (isInverted) {
     allRates.forEach(rate => (result[from] = 1 / rate.rate));
   } else {
-    allRates.forEach(rate => (result[rate.to] = rate.rate));
+    allRates.forEach(rate => (result[rate.to as SupportedCurrency] = rate.rate));
   }
 
   // Make sure we got all currencies
@@ -149,7 +150,7 @@ export async function fetchFxRates(
 
   const isFutureDate = date !== 'latest' && moment(date).isAfter(moment(), 'day'); // Fixer API is not able to fetch future rates. Ideally, this function should return null when requesting a future date.
   const useFixerApi = Boolean(get(config, 'fixer.accessKey')) && !isFutureDate && !process.env.E2E_TEST;
-  const isLiveEnv = ['staging', 'production'].includes(config.env);
+  const isLiveEnv = ['staging', 'production'].includes(config.env as string);
   const useMockRate = !isLiveEnv && !parseToBoolean(get(config, 'fixer.disableMock'));
 
   if (!useFixerApi) {
@@ -157,7 +158,7 @@ export async function fetchFxRates(
   } else {
     // Try to fetch the FX rates from fixer.io
     const searchParams = new URLSearchParams();
-    searchParams.append('access_key', config.fixer.accessKey);
+    searchParams.append('access_key', config.fixer!.accessKey!);
     searchParams.append('base', fromCurrency);
     searchParams.append('symbols', toCurrencies.join(','));
 
@@ -175,11 +176,12 @@ export async function fetchFxRates(
         });
         throw new Error('We are unable to fetch some currencies FX rate at the moment');
       }
-      const rates = {};
+      const rates: Record<string, number> = {};
       keys(json.rates).forEach(to => {
         rates[to] = parseFloat(json.rates[to]);
         const cacheTtl = date === 'latest' ? 60 * 60 /* 60 minutes */ : null; /* no expiration */
-        cache.set(`${date}-${fromCurrency}-${to}`, rates[to], cacheTtl);
+        // `null` means no expiration
+        cache.set(`${date}-${fromCurrency}-${to}`, rates[to], cacheTtl as number | undefined);
       });
 
       return rates;
@@ -220,7 +222,7 @@ export async function getFxRate(
   } else if (!fromCurrency || !toCurrency) {
     return 1;
   } else if (!get(config, 'fixer.accessKey')) {
-    if (['staging', 'production'].includes(config.env)) {
+    if (['staging', 'production'].includes(config.env as string)) {
       throw new Error('Unable to fetch fxRate, Fixer API is not configured.');
     } else {
       return 1.1;
@@ -252,7 +254,7 @@ export async function getFxRates(
   date = getDate(date);
 
   // Retrieve everything we can from the cache
-  const rates = {};
+  const rates: Record<string, number> = {};
   await Promise.all(
     toCurrencies.map(async currency => {
       if (currency === fromCurrency) {
@@ -337,7 +339,7 @@ type LoadFxRateResultMap = {
   [date: string | 'latest']: { [fromCurrency in SupportedCurrency]: { [toCurrency in SupportedCurrency]: number } };
 };
 
-export const getDateKeyForFxRateMap = (date: string | Date): 'latest' | string => {
+export const getDateKeyForFxRateMap = (date?: string | Date): 'latest' | string => {
   if (!date) {
     return 'latest';
   } else {
