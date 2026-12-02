@@ -42,17 +42,17 @@ export const populateDefaultValues = <T extends Record<string, unknown>>(row: T)
 };
 
 const updateSequence = async (tableName: string, field: string) => {
-  const [sequences] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
+  const [sequenceRow] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
     `SELECT pg_get_serial_sequence('"${tableName}"', '${field}')`,
     { type: QueryTypes.SELECT },
   );
-  const sequence = sequences[0].pg_get_serial_sequence;
+  const sequence = sequenceRow?.pg_get_serial_sequence;
   assert(sequence, `No sequence found for table "${tableName}" and field "${field}"`);
 
-  const [ids] = await sequelize.query<{ max: number }>(`SELECT MAX(${field}) FROM "${tableName}"`, {
+  const [maxRow] = await sequelize.query<{ max: number }>(`SELECT MAX(${field}) FROM "${tableName}"`, {
     type: QueryTypes.SELECT,
   });
-  const currentVal = ids[0]?.max || 1;
+  const currentVal = maxRow?.max || 1;
   logger.info(`Updating sequence "${tableName}"."${field}" (${sequence}) to ${currentVal}`);
 
   await sequelize.query(`SELECT setval('${sequence}', ${currentVal})`);
@@ -79,17 +79,17 @@ export const resetModelsSequences = async (models: ModelStatic<SequelizeModel>[]
  */
 const getNextPK = async (model: ModelStatic<SequelizeModel>) => {
   const primaryKey = model.primaryKeyAttribute;
-  const [sequences] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
+  const [sequenceRow] = await sequelize.query<{ pg_get_serial_sequence: string | null }>(
     `SELECT pg_get_serial_sequence('"${model.tableName}"', '${primaryKey}')`,
     { type: QueryTypes.SELECT },
   );
-  const sequence = sequences[0].pg_get_serial_sequence;
+  const sequence = sequenceRow?.pg_get_serial_sequence;
   assert(sequence, `No sequence found for table "${model.tableName}" and field "${primaryKey}"`);
 
-  const [result] = await sequelize.query<{ nextval: number }>(`SELECT nextval('${sequence}')`, {
+  const [row] = await sequelize.query<{ nextval: number }>(`SELECT nextval('${sequence}')`, {
     type: QueryTypes.SELECT,
   });
-  return result[0].nextval;
+  return row.nextval;
 };
 
 /**
