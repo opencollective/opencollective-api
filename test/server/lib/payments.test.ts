@@ -21,7 +21,9 @@ import {
   executeOrder,
   getHostFeePercent,
   pauseOrder,
+  pauseOrderInDb,
   resumeOrder,
+  resumeOrderInDb,
   sendOrderPendingEmail,
 } from '../../../server/lib/payments';
 import stripe from '../../../server/lib/stripe';
@@ -1345,6 +1347,32 @@ describe('server/lib/payments', () => {
   });
 
   describe('pause and resume orders', () => {
+    describe('when the subscription is not preloaded', () => {
+      const fakeOrderWithoutPreloadedSubscription = async (orderStatus: status, isActive: boolean) => {
+        const { id, SubscriptionId } = await fakeOrder(
+          { status: orderStatus, interval: 'month' },
+          { withSubscription: true },
+        );
+        await models.Subscription.update({ isActive }, { where: { id: SubscriptionId } });
+        return (await models.Order.findByPk(id))!;
+      };
+
+      it('pauses the subscription', async () => {
+        const order = await fakeOrderWithoutPreloadedSubscription(status.ACTIVE, true);
+        await pauseOrderInDb(order, 'Paused for no reason', 'HOST');
+        const subscription = await order.getSubscription();
+        expect(subscription.isActive).to.be.false;
+        expect(subscription.deactivatedAt).to.be.a('Date');
+      });
+
+      it('resumes the subscription', async () => {
+        const order = await fakeOrderWithoutPreloadedSubscription(status.PAUSED, false);
+        await resumeOrderInDb(order, "Let's continue");
+        const subscription = await order.getSubscription();
+        expect(subscription.isActive).to.be.true;
+      });
+    });
+
     describe('stripe', () => {
       let orderToPause;
 
