@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import OrderStatuses from '../../../../../server/constants/order-status';
 import { UseVendorPolicyValue } from '../../../../../server/constants/policies';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
@@ -8,7 +9,10 @@ import models, { Collective, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeConnectedAccount,
+  fakeOrder,
   fakeOrganization,
+  fakePaymentMethod,
   fakeProject,
   fakeTransaction,
   fakeUser,
@@ -320,6 +324,71 @@ describe('server/graphql/v2/object/Organization', () => {
       expect(result.errors).to.not.exist;
       // Should still be true because only ADMIN role matters
       expect(result.data.organization.canBeVendorOf).to.be.true;
+    });
+  });
+
+  describe('potentialVendors', () => {
+    const potentialVendorsQuery = gql`
+      query PotentialVendors($slug: String!) {
+        organization(slug: $slug) {
+          id
+          potentialVendors {
+            nodes {
+              slug
+            }
+          }
+        }
+      }
+    `;
+
+    it('only lists the organizations the user can convert', async () => {
+      const hostAdmin = await fakeUser();
+      const otherHostAdmin = await fakeUser();
+      const outsider = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin });
+      await host.addUserWithRole(otherHostAdmin, roles.ADMIN);
+      const otherHost = await fakeActiveHost();
+
+      const eligible = await fakeOrganization({ admin: hostAdmin });
+      const withHostTransactions = await fakeOrganization({ admin: hostAdmin });
+      await fakeTransaction({ FromCollectiveId: withHostTransactions.id, HostCollectiveId: host.id });
+
+      const withoutAdmins = await fakeOrganization({ CreatedByUserId: hostAdmin.id });
+      const notAdministeredByUser = await fakeOrganization({ admin: otherHostAdmin });
+      const withOutsiderAdmin = await fakeOrganization({ admin: hostAdmin });
+      await withOutsiderAdmin.addUserWithRole(outsider, roles.ADMIN);
+      const withMoneyManagement = await fakeOrganization({ admin: hostAdmin, hasMoneyManagement: true });
+      const hosted = await fakeOrganization({ admin: hostAdmin, HostCollectiveId: host.id });
+      const withOtherHostTransactions = await fakeOrganization({ admin: hostAdmin });
+      await fakeTransaction({ FromCollectiveId: withOtherHostTransactions.id, HostCollectiveId: otherHost.id });
+      const withSavedCard = await fakeOrganization({ admin: hostAdmin });
+      await fakePaymentMethod({ CollectiveId: withSavedCard.id, saved: true });
+      const withConnectedAccount = await fakeOrganization({ admin: hostAdmin });
+      await fakeConnectedAccount({ CollectiveId: withConnectedAccount.id });
+      const withRecurringOrder = await fakeOrganization({ admin: hostAdmin });
+      await fakeOrder({ FromCollectiveId: withRecurringOrder.id, interval: 'month', status: OrderStatuses.ACTIVE });
+
+      const result = await graphqlQueryV2(potentialVendorsQuery, { slug: host.slug }, hostAdmin);
+      expect(result.errors).to.not.exist;
+      const slugs = result.data.organization.potentialVendors.nodes.map(({ slug }) => slug);
+      expect(slugs).to.have.members([eligible.slug, withHostTransactions.slug]);
+      expect(slugs).to.not.include.members([
+        withoutAdmins.slug,
+        notAdministeredByUser.slug,
+        withOutsiderAdmin.slug,
+        withMoneyManagement.slug,
+        hosted.slug,
+      ]);
+    });
+
+    it('is empty when the account is not a money management host', async () => {
+      const admin = await fakeUser();
+      const account = await fakeOrganization({ admin });
+      await fakeOrganization({ admin });
+
+      const result = await graphqlQueryV2(potentialVendorsQuery, { slug: account.slug }, admin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.organization.potentialVendors.nodes).to.be.empty;
     });
   });
 

@@ -40,6 +40,7 @@ Host.hostExpensesReport: Report
 Host.hostStats: Query
 Host.hostTransactionsReports: Report
 Host.offPlatformTransactionsStats: Aggregate
+Host.potentialVendors: Aggregate
 HostMetricsNamespace.hostedCollectivesFinancialActivity: Report
 HostMetricsNamespace.hostedCollectivesHosting: Report
 HostMetricsNamespace.hostedCollectivesMembership: Report
@@ -56,6 +57,7 @@ Organization.canBeVendorOf: Aggregate
 Organization.contributionStats: Report
 Organization.expenseStats: Report
 Organization.offPlatformTransactionsStats: Aggregate
+Organization.potentialVendors: Aggregate
 Query.accounts: Query to Aggregate (arguments)
 Query.expenseTagStats: Aggregate
 Query.expenses: Query to Aggregate (arguments)

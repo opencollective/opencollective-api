@@ -10,6 +10,14 @@ import MemberRoles from '../constants/roles';
 import { Unauthorized, ValidationFailed } from '../graphql/errors';
 import models, { Collective, Op, sequelize, User } from '../models';
 
+/** Recurring contributions in these statuses can still charge, or be resumed */
+export const ACTIVE_RECURRING_ORDER_STATUSES = [
+  OrderStatuses.ACTIVE,
+  OrderStatuses.PROCESSING,
+  OrderStatuses.ERROR,
+  OrderStatuses.PAUSED,
+];
+
 type ConversionContext = {
   /** The user requesting the conversion. Not set when run by support. */
   remoteUser?: User;
@@ -100,7 +108,7 @@ export const assertCanConvertOrganizationToVendor = async (
     where: {
       FromCollectiveId: organization.id,
       interval: { [Op.ne]: null },
-      status: [OrderStatuses.ACTIVE, OrderStatuses.PROCESSING, OrderStatuses.ERROR, OrderStatuses.PAUSED],
+      status: ACTIVE_RECURRING_ORDER_STATUSES,
     },
   });
   assert(

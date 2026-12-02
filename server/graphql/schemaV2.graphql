@@ -4808,7 +4808,7 @@ type Host implements Account & AccountWithContributions & AccountWithPlatformSub
   ): VendorCollection! @deprecated(reason: "2026-04-22: This field has moved to the Organization type")
 
   """
-  Returns a list of organizations that only transacted with this host and all its admins are also admins of this host.
+  Returns the organizations that the current user can convert to vendors of this host.
   """
   potentialVendors(
     """
@@ -17668,7 +17668,7 @@ type Organization implements Account & AccountWithContributions & AccountWithPla
   ): VendorCollection!
 
   """
-  Returns a list of organizations that only transacted with this host and all its admins are also admins of this host.
+  Returns the organizations that the current user can convert to vendors of this host.
   """
   potentialVendors(
     """
