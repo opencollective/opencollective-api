@@ -1,8 +1,9 @@
 import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
+import isEmail from 'validator/lib/isEmail';
 
 import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
-import { searchCollectivesInDB } from '../../../../lib/sql-search';
+import { searchCollectivesByEmail, searchCollectivesInDB } from '../../../../lib/sql-search';
 import type { Collective } from '../../../../models';
 import { isRemoteUserRoot } from '../../../common/scope-check';
 import { searchCollectionWeight } from '../../../cost/argument-costs';
@@ -63,6 +64,11 @@ const AccountsCollectionQuery = {
   args: {
     ...CollectionArgs,
     ...CommonAccountsCollectionQueryArgs,
+    searchTerm: {
+      ...CommonAccountsCollectionQueryArgs.searchTerm,
+      description:
+        'Search accounts related to this term based on name, description, tags, slug, and location. Logged-in users can also search individuals by exact email: other filters are ignored in that case.',
+    },
     host: {
       type: new GraphQLList(GraphQLAccountReferenceInput),
       description: 'Host hosting the account',
@@ -130,6 +136,19 @@ const AccountsCollectionQuery = {
   async resolve(_: void, args, req): Promise<CollectionReturnType> {
     const { offset, limit } = args;
     const cleanTerm = args.searchTerm?.trim();
+
+    // Same rule as v1 `search`: exact email match for logged-in users (root keeps its own matching). Other filters are ignored.
+    const types = args.type?.length ? args.type : null;
+    if (
+      cleanTerm &&
+      isEmail(cleanTerm) &&
+      req.remoteUser &&
+      !isRemoteUserRoot(req) &&
+      (!types || types.includes('INDIVIDUAL'))
+    ) {
+      const [accounts, totalCount] = await searchCollectivesByEmail(cleanTerm, req.remoteUser, offset, limit);
+      return { nodes: [...accounts], totalCount, limit, offset };
+    }
 
     const accountsToGate: Collective[] = [];
     if (args.host) {
