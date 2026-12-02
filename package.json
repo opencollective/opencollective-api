@@ -110,7 +110,7 @@
     "sanitize-html": "2.18.2",
     "sequelize": "6.37.8",
     "sequelize-cli": "6.6.5",
-    "sharp": "0.35.5",
+    "sharp": "0.35.6",
     "spdx-license-list": "6.12.0",
     "stripe": "17.7.0",
     "tweetnacl": "1.0.3",
