@@ -504,7 +504,7 @@ export const getOrganizationFields = () => ({
   potentialVendors: {
     type: new GraphQLNonNull(GraphQLAccountCollection),
     description: 'Returns the organizations that the current user can convert to vendors of this host.',
-    extensions: { cost: { weight: CostTier.Aggregate } },
+    extensions: { cost: { weight: CostTier.Report } },
     args: {
       ...getCollectionArgs({ limit: 100, offset: 0 }),
     },
