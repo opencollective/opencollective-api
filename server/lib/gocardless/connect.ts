@@ -413,6 +413,8 @@ export const reconnectGoCardlessAccount = async (
       { transaction },
     );
 
+    // Reload under a row lock: a sync may have saved per-account state (`accountsSyncState`) during the API calls above
+    await transactionsImport.reload({ transaction, lock: true });
     await transactionsImport.update(
       {
         data: {
