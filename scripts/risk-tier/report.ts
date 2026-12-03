@@ -3,6 +3,12 @@
 import type { Classification, RiskConfig, Tier } from './classify.ts';
 import { tierRank } from './classify.ts';
 
+/** A code span that is safe in a table cell, whatever the file name contains. */
+const tableCode = (text: string): string => {
+  const escaped = text.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|');
+  return escaped.includes('`') ? `\`\` ${escaped} \`\`` : `\`${escaped}\``;
+};
+
 export const formatReport = (result: Classification, riskConfig: RiskConfig): string => {
   const rulesById = new Map(riskConfig.rules.map(rule => [rule.id, rule]));
   const filesByRule = new Map<string, string[]>();
@@ -15,10 +21,7 @@ export const formatReport = (result: Classification, riskConfig: RiskConfig): st
   const ruleTier = (ruleId: string): Tier => rulesById.get(ruleId)?.tier || riskConfig.defaultTier;
   const ruleIds = [...filesByRule.keys()].sort((a, b) => tierRank(ruleTier(b)) - tierRank(ruleTier(a)));
   const listFiles = (files: string[]) => {
-    const listed = files
-      .slice(0, 10)
-      .map(file => `\`${file}\``)
-      .join(', ');
+    const listed = files.slice(0, 10).map(tableCode).join(', ');
     return files.length > 10 ? `${listed} and ${files.length - 10} more` : listed;
   };
 

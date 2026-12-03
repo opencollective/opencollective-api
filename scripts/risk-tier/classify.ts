@@ -193,8 +193,8 @@ export const classifyFile = (file: ChangedFile, config: RiskConfig): FileResult 
 
     if (isContentRule(rule) || isCustomRule(rule)) {
       // A diff GitHub did not return cannot be proven safe: the caller raises the tier instead.
-      // Removed files and files with no changed lines (pure renames) have nothing to read.
-      if (file.patch === undefined && file.status !== 'removed' && file.additions + file.deletions > 0) {
+      // Files with no changed lines (pure renames, empty files) have nothing to read.
+      if (file.patch === undefined && file.additions + file.deletions > 0) {
         unreadableDiff = true;
         continue;
       }

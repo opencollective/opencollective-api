@@ -127,8 +127,12 @@ describe('classifyFile', () => {
     assert.equal(result.unreadableDiff, true);
   });
 
-  it('does not raise the tier for unreadable diffs of removed files, renames or files outside content rules', () => {
+  it('raises the tier for a removed file whose diff is unreadable', () => {
     const removed = file('src/big.ts', '', { patch: undefined, status: 'removed', additions: 0, deletions: 5000 });
+    assert.equal(classifyFile(removed, testConfig).tier, 'high');
+  });
+
+  it('does not raise the tier for unreadable diffs of renames or files outside content rules', () => {
     const renamed = file('src/b.ts', '', {
       patch: undefined,
       status: 'renamed',
@@ -137,7 +141,6 @@ describe('classifyFile', () => {
       deletions: 0,
     });
     const image = file('assets/logo.png', '', { patch: undefined, additions: 0, deletions: 0 });
-    assert.equal(classifyFile(removed, testConfig).tier, 'medium');
     assert.equal(classifyFile(renamed, testConfig).tier, 'medium');
     assert.equal(classifyFile(image, testConfig).tier, 'medium');
   });
@@ -333,9 +336,48 @@ describe('parseGitDiff', () => {
     assert.equal(files[0].patch, '@@ -1 +1 @@\n-old\n+new\n+--- not a header');
     assert.equal(classify(files, testConfig).tier, 'critical');
   });
+  it('reads quoted paths, and starts a new file at every header', () => {
+    const output = [
+      'diff --git "a/src/core/Model\\"Variant.ts" "b/src/core/Model\\"Variant.ts"',
+      '--- "a/src/core/Model\\"Variant.ts"',
+      '+++ "b/src/core/Model\\"Variant.ts"',
+      '@@ -1 +1 @@',
+      '-a',
+      '+b',
+      'diff --git "a/docs/caf\\303\\251\\tnotes.md" "b/docs/caf\\303\\251\\tnotes.md"',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ "b/docs/caf\\303\\251\\tnotes.md"',
+      '@@ -0,0 +1 @@',
+      '+added',
+      'diff --git "a/src/core/a\\"b.ts" "b/src/c\\"d.ts"',
+      'similarity index 100%',
+      'rename from "src/core/a\\"b.ts"',
+      'rename to "src/c\\"d.ts"',
+    ].join('\n');
+
+    const files = parseGitDiff(output);
+    assert.deepEqual(
+      files.map(({ filename, previousFilename, additions }) => ({ filename, previousFilename, additions })),
+      [
+        { filename: 'src/core/Model"Variant.ts', previousFilename: undefined, additions: 1 },
+        { filename: 'docs/café\tnotes.md', previousFilename: undefined, additions: 1 },
+        { filename: 'src/c"d.ts', previousFilename: 'src/core/a"b.ts', additions: 0 },
+      ],
+    );
+    assert.deepEqual(
+      files.map(f => classifyFile(f, testConfig).tier),
+      ['critical', 'low', 'critical'],
+    );
+  });
 });
 
 describe('formatReport', () => {
+  it('escapes file names that would break the table', () => {
+    const result = classify([file('docs/a|b.md'), file('docs/c`d.md')], testConfig);
+    assert.match(formatReport(result, testConfig), /`docs\/a\\\|b\.md`, `` docs\/c`d\.md ``/);
+  });
+
   it('lists signals, then rules from the highest tier with their files', () => {
     const result = classify([file('src/core/a.ts'), file('src/other.ts')], testConfig, { isFork: true });
     assert.equal(
@@ -425,6 +467,20 @@ describe('syncLabels', () => {
       ],
     );
     assert.deepEqual(calls[2].body, { labels: ['risk > critical'] });
+  });
+
+  it('fails when GitHub refuses the label', async () => {
+    const request = async (method: string, path: string, _body?: unknown, allowedStatuses: number[] = []) => {
+      const status = 422;
+      if (!allowedStatuses.includes(status)) {
+        throw new Error(`GitHub ${method} ${path} failed with ${status}`);
+      }
+      return { status, data: null };
+    };
+    await assert.rejects(
+      syncLabels(request, 'o/r', 1, [], 'high'),
+      /POST \/repos\/o\/r\/issues\/1\/labels failed with 422/,
+    );
   });
 
   it('does nothing when the label is already right', async () => {

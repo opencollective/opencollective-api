@@ -4,6 +4,42 @@ import { execFileSync } from 'node:child_process';
 
 import type { ChangedFile } from './classify.ts';
 
+/** Decodes a path that git wrote in C-style quotes (for `"`, `\\` and control characters). */
+const unquotePath = (path: string): string => {
+  if (!path.startsWith('"')) {
+    return path;
+  }
+
+  const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
+  const bytes: number[] = [];
+  const inner = path.slice(1, -1);
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] !== '\\') {
+      bytes.push(...Buffer.from(inner[i]));
+    } else if (/[0-7]{3}/.test(inner.slice(i + 1, i + 4))) {
+      bytes.push(parseInt(inner.slice(i + 1, i + 4), 8)); // UTF-8 bytes of non-ASCII characters
+      i += 3;
+    } else {
+      bytes.push(escapes[inner[i + 1]] ?? inner.charCodeAt(i + 1));
+      i += 1;
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+};
+
+/** Reads a path of a `diff --git`, `---` or `+++` line: quoted or not, without its `a/` or `b/` prefix. */
+const stripSide = (path: string): string => unquotePath(path).replace(/^[ab]\//, '');
+
+/** The new path of a `diff --git a/<old> b/<new>` header, either side possibly quoted. */
+const headerPath = (rest: string): string => {
+  const quoted = /"(?:[^"\\]|\\.)*"$/.exec(rest);
+  if (quoted) {
+    return stripSide(quoted[0]);
+  }
+  const unquoted = /^(?:"(?:[^"\\]|\\.)*"|a\/.*?) (b\/.*)$/.exec(rest);
+  return unquoted ? stripSide(unquoted[1]) : rest;
+};
+
 /** Parses `git diff`/`git log -p` output (with `-M`) into changed files. */
 export const parseGitDiff = (output: string): ChangedFile[] => {
   const files: ChangedFile[] = [];
@@ -19,10 +55,9 @@ export const parseGitDiff = (output: string): ChangedFile[] => {
   };
 
   for (const line of output.split('\n')) {
-    const header = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
-    if (header) {
+    if (line.startsWith('diff --git ')) {
       flush();
-      file = { filename: header[2], status: 'modified', additions: 0, deletions: 0 };
+      file = { filename: headerPath(line.slice('diff --git '.length)), status: 'modified', additions: 0, deletions: 0 };
       hunkLines = [];
       inHunk = false;
     } else if (!file) {
@@ -37,11 +72,13 @@ export const parseGitDiff = (output: string): ChangedFile[] => {
         file.deletions++;
       }
       hunkLines.push(line);
+    } else if (line.startsWith('+++ ') && line !== '+++ /dev/null') {
+      file.filename = stripSide(line.slice('+++ '.length));
     } else if (line.startsWith('rename from ')) {
-      file.previousFilename = line.slice('rename from '.length);
+      file.previousFilename = unquotePath(line.slice('rename from '.length));
       file.status = 'renamed';
     } else if (line.startsWith('rename to ')) {
-      file.filename = line.slice('rename to '.length);
+      file.filename = unquotePath(line.slice('rename to '.length));
     } else if (line.startsWith('new file mode')) {
       file.status = 'added';
     } else if (line.startsWith('deleted file mode')) {

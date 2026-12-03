@@ -25,15 +25,15 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: pr-risk-tier-${{ github.event.pull_request.number || inputs.pr }}
-  cancel-in-progress: true
-
 jobs:
   risk-tier:
     name: Risk tier
     # Of the `edited` events, only a change of base branch changes the files
     if: github.event.action != 'edited' || github.event.changes.base
+    # At the job level, so that a skipped `edited` run does not cancel a running classification
+    concurrency:
+      group: pr-risk-tier-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:

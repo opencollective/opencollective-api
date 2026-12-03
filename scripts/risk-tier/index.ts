@@ -9,6 +9,7 @@
  */
 
 import { appendFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import type { Classification, Tier } from './classify.ts';
@@ -126,7 +127,7 @@ const main = async () => {
   }
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => {
     console.error(error);
     process.exitCode = 1;

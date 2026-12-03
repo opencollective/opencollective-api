@@ -18,11 +18,17 @@ const LABEL_DESCRIPTIONS: Record<Tier, string> = {
   critical: 'Set by CI from the changed files: ledger, authentication, CI and review rules',
 };
 
-type GitHubRequest = (method: string, path: string, body?: unknown) => Promise<{ status: number; data: any }>; // eslint-disable-line @typescript-eslint/no-explicit-any
+/** Throws on an error status, except the ones listed in `allowedStatuses`. */
+type GitHubRequest = (
+  method: string,
+  path: string,
+  body?: unknown,
+  allowedStatuses?: number[],
+) => Promise<{ status: number; data: any }>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export const makeGitHubRequest =
   (token: string): GitHubRequest =>
-  async (method, path, body) => {
+  async (method, path, body, allowedStatuses = []) => {
     const response = await fetch(`https://api.github.com${path}`, {
       method,
       headers: {
@@ -35,7 +41,7 @@ export const makeGitHubRequest =
     });
     const text = await response.text();
     const data = text ? JSON.parse(text) : null;
-    if (!response.ok && response.status !== 404 && response.status !== 422) {
+    if (!response.ok && !allowedStatuses.includes(response.status)) {
       throw new Error(`GitHub ${method} ${path} failed with ${response.status}: ${text.slice(0, 500)}`);
     }
     return { status: response.status, data };
@@ -46,10 +52,7 @@ export const fetchPullRequest = async (
   repo: string,
   number: number,
 ): Promise<{ files: ChangedFile[]; context: PullRequestContext; labels: string[] }> => {
-  const { status, data: pr } = await request('GET', `/repos/${repo}/pulls/${number}`);
-  if (status !== 200) {
-    throw new Error(`Pull request ${repo}#${number} not found`);
-  }
+  const { data: pr } = await request('GET', `/repos/${repo}/pulls/${number}`);
 
   const files: ChangedFile[] = [];
   // 100 files per page, and GitHub stops listing after 3000 files
@@ -94,18 +97,20 @@ export const syncLabels = async (
   const wanted = `${LABEL_PREFIX}${tier}`;
   for (const label of currentLabels) {
     if (label.startsWith(LABEL_PREFIX) && label !== wanted) {
-      await request('DELETE', `/repos/${repo}/issues/${number}/labels/${encodeURIComponent(label)}`);
+      // 404 when someone removed it in the meantime
+      await request('DELETE', `/repos/${repo}/issues/${number}/labels/${encodeURIComponent(label)}`, undefined, [404]);
     }
   }
 
   if (!currentLabels.includes(wanted)) {
     // Sets the color and description of a new label. Answers 422 when the label already exists.
     try {
-      await request('POST', `/repos/${repo}/labels`, {
-        name: wanted,
-        color: LABEL_COLORS[tier],
-        description: LABEL_DESCRIPTIONS[tier],
-      });
+      await request(
+        'POST',
+        `/repos/${repo}/labels`,
+        { name: wanted, color: LABEL_COLORS[tier], description: LABEL_DESCRIPTIONS[tier] },
+        [422],
+      );
     } catch (error) {
       console.warn(`Could not create the label "${wanted}", GitHub creates it without a color: ${error}`);
     }
