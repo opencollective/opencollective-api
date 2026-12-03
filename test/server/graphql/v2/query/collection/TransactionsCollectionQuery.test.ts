@@ -5,6 +5,7 @@ import sinon from 'sinon';
 import type Stripe from 'stripe';
 
 import { roles } from '../../../../../../server/constants';
+import { CollectiveType } from '../../../../../../server/constants/collectives';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
@@ -1560,9 +1561,17 @@ describe('server/graphql/v2/collection/TransactionCollection - filter options ca
     await resetTestDB();
     host = await fakeActiveHost();
     collective = await fakeCollective({ HostCollectiveId: host.id });
-    child = await fakeCollective({ type: 'PROJECT', ParentCollectiveId: collective.id, HostCollectiveId: host.id });
-    await fakeTransaction({ kind: 'CONTRIBUTION', CollectiveId: collective.id, HostCollectiveId: host.id });
-    await fakeTransaction({ kind: 'EXPENSE', CollectiveId: child.id, HostCollectiveId: host.id });
+    child = await fakeCollective({
+      type: CollectiveType.PROJECT,
+      ParentCollectiveId: collective.id,
+      HostCollectiveId: host.id,
+    });
+    await fakeTransaction({
+      kind: TransactionKind.CONTRIBUTION,
+      CollectiveId: collective.id,
+      HostCollectiveId: host.id,
+    });
+    await fakeTransaction({ kind: TransactionKind.EXPENSE, CollectiveId: child.id, HostCollectiveId: host.id });
   });
 
   beforeEach(async () => {
@@ -1586,7 +1595,7 @@ describe('server/graphql/v2/collection/TransactionCollection - filter options ca
 
   const addTransaction = async () => {
     const transaction = await fakeTransaction({
-      kind: 'ADDED_FUNDS',
+      kind: TransactionKind.ADDED_FUNDS,
       CollectiveId: child.id,
       HostCollectiveId: host.id,
     });
