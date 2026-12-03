@@ -61,6 +61,8 @@ export default {
               },
             );
 
+            // `__position` is only used for the window, not a Comment attribute
+            comments.forEach(comment => delete comment.dataValues['__position']);
             const byExpenseId = groupBy(comments, 'ExpenseId');
             const groupKey = getCommentsPageGroupKey(groupKeys[0]);
             groupKeys.forEach(k => results.set(`${k.ExpenseId}.${groupKey}`, byExpenseId[k.ExpenseId] || []));

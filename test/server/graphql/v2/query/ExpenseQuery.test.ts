@@ -635,6 +635,26 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       expect(result.errors[0].message).to.equal('Comments can only be ordered by CREATED_AT');
     });
 
+    it('rejects a negative offset', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          query ExpenseCommentsNegativeOffset($id: Int!) {
+            expense(expense: { legacyId: $id }) {
+              comments(offset: -5, limit: 10) {
+                nodes {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: expense.id },
+        collectiveAdmin,
+      );
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.equal('Offset and limit must be positive');
+    });
+
     it('uses the default order when orderBy is explicitly null', async () => {
       const result = await graphqlQueryV2(
         gql`

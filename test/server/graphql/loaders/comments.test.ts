@@ -63,6 +63,7 @@ describe('server/graphql/loaders/comments', () => {
       expect(ids(page2)).to.deep.eq(ids(commentsByExpense[expense2.id].slice(0, 2)));
       expect(empty).to.deep.eq([]);
       expect(page1[0].html).to.eq(commentsByExpense[expense1.id][0].html);
+      expect(page1[0].dataValues).to.not.have.property('__position');
     });
 
     it('supports offset, direction and types', async () => {
