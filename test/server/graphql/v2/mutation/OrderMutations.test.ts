@@ -1291,6 +1291,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           // First contribution below the thresholds creates the guest profile, without a legal name
           let result = await callCreateOrder({ order: guestOrder(10e2) });
           result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
           const guestUser = await models.User.findOne({ where: { email }, include: [{ association: 'collective' }] });
           expect(guestUser.collective.legalName).to.be.null;
 
