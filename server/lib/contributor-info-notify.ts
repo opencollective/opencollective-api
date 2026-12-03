@@ -8,6 +8,7 @@
 
 import { createHash } from 'crypto';
 
+import config from 'config';
 import { groupBy, isEmpty, uniq } from 'lodash';
 import moment from 'moment';
 
@@ -16,7 +17,7 @@ import { CollectiveType } from '../constants/collectives';
 import { Activity, Collective, Location, Op, User } from '../models';
 
 import { findProfilesMissingInfo, isValidLegalName, locationHasAddress } from './contributor-info';
-import emailLib, { getTemplateAttributes } from './email';
+import emailLib, { getMailer, getTemplateAttributes } from './email';
 import logger from './logger';
 import { reportErrorToSentry } from './sentry';
 
@@ -122,9 +123,14 @@ const getRecipients = async (profile: Collective): Promise<User[]> => {
 
 /**
  * Renders and sends the email to one user. Throws if the template fails to render or the mailer rejects, unlike
- * `emailLib.send` which only logs: the activity must only be saved after a confirmed send.
+ * `emailLib.send` which only logs: the activity must only be saved after a confirmed send. `sendMessage` resolves
+ * without sending when no mailer is configured: that is only accepted in development and test environments.
  */
 const sendEmail = async (user: User, data: Record<string, unknown>): Promise<void> => {
+  if (['production', 'staging'].includes(config.env) && !getMailer()) {
+    throw new Error('No mailer configured');
+  }
+
   const options = { isTransactional: true };
   const rendered = emailLib.generateEmailFromTemplate(TEMPLATE, user.email, data, options);
   const { subject, body } = getTemplateAttributes(rendered.html);

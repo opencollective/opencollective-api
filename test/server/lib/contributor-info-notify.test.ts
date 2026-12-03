@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import config from 'config';
 import moment from 'moment';
 import sinon from 'sinon';
 
@@ -193,6 +194,16 @@ describe('server/lib/contributor-info-notify', () => {
 
     sendMessage.resolves();
     expect((await run()).profiles[0].status).to.equal('sent');
+  });
+
+  it('records nothing in production when no mailer is configured', async () => {
+    const user = await fakeUser();
+    await contribute(user.collective, 200e2);
+    sandbox.stub(config, 'env').value('production');
+
+    expect((await run()).profiles[0].status).to.equal('failed');
+    expect(sendMessage.called).to.be.false;
+    expect(await getActivities(user.collective.id)).to.be.empty;
   });
 
   it('ignores earlier requests with ignoreDedup', async () => {
