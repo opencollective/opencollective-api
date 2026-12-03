@@ -359,7 +359,7 @@ describe('parseGitDiff', () => {
       '+x',
       'diff --git a/src/core/a b/file.ts b/src/core/a b/file.ts',
       'deleted file mode 100644',
-      '--- a/src/core/a b/file.ts',
+      '--- a/src/core/a b/file.ts\t',
       '+++ /dev/null',
       '@@ -1 +0,0 @@',
       '-x',

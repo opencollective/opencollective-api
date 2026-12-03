@@ -30,7 +30,9 @@ const unquotePath = (path: string): string => {
 };
 
 /** Reads a path of a `diff --git`, `---` or `+++` line: quoted or not, without its `a/` or `b/` prefix. */
-const stripSide = (path: string): string => unquotePath(path).replace(/^[ab]\//, '');
+const stripSide = (path: string): string =>
+  // Git ends `---`/`+++` paths that contain a space with a tab
+  unquotePath(path.replace(/\t$/, '')).replace(/^[ab]\//, '');
 
 /** The new path of a `diff --git a/<old> b/<new>` header, either side possibly quoted. */
 const headerPath = (rest: string): string => {
