@@ -379,12 +379,12 @@ describe('parseGitDiff', () => {
 describe('formatReport', () => {
   it('escapes file names that would break the table', () => {
     const result = classify(
-      [file('docs/a|b.md'), file('docs/c`d.md'), file('docs/e\\|f.md'), file('docs/g``h.md')],
+      [file('docs/a|b.md'), file('docs/c`d.md'), file('docs/e\\|f.md'), file('docs/g``h.md'), file('docs/i\\j.md')],
       testConfig,
     );
     assert.match(
       formatReport(result, testConfig),
-      /`docs\/a\\\|b\.md`, `` docs\/c`d\.md ``, `docs\/e\\\\\\\|f\.md`, ``` docs\/g``h\.md ```/,
+      /`docs\/a\\\|b\.md`, `` docs\/c`d\.md ``, `docs\/e\\\\\|f\.md`, ``` docs\/g``h\.md ```, `docs\/i\\j\.md`/,
     );
   });
 

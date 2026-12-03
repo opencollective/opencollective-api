@@ -5,10 +5,9 @@ import { tierRank } from './classify.ts';
 
 /** A code span that is safe in a table cell, whatever the file name contains. */
 const tableCode = (text: string): string => {
-  const escaped = text
-    .replace(/[\r\n]+/g, ' ')
-    .replace(/\\/g, '\\\\')
-    .replace(/\|/g, '\\|');
+  // GitHub reads `\|` in a table cell as a pipe, even inside a code span, and drops that
+  // backslash only. Backslashes of the name stay as they are: escaping them would double them.
+  const escaped = text.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|');
   // The delimiter must be longer than any run of backticks inside the span
   const longestRun = Math.max(0, ...(escaped.match(/`+/g) || []).map(run => run.length));
   const fence = '`'.repeat(longestRun + 1);
