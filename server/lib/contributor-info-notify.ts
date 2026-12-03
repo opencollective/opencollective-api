@@ -320,20 +320,28 @@ export const notifyContributorsMissingInfo = async ({
       continue;
     }
 
-    await Activity.create({
-      type: TEMPLATE,
-      CollectiveId: profile.id,
-      FromCollectiveId: profile.id,
-      UserId: sentTo[0].id,
-      data: {
-        notify: false,
-        isReminder: profileReport.isReminder,
-        hosts: activityHosts,
-        recipientIds: sentTo.map(u => u.id),
-      },
-    });
     profileReport.status = 'sent';
     countHosts('sent');
+    try {
+      await Activity.create({
+        type: TEMPLATE,
+        CollectiveId: profile.id,
+        FromCollectiveId: profile.id,
+        UserId: sentTo[0].id,
+        data: {
+          notify: false,
+          isReminder: profileReport.isReminder,
+          hosts: activityHosts,
+          recipientIds: sentTo.map(u => u.id),
+        },
+      });
+    } catch (error) {
+      // The email is out but not recorded, so the next run sends it again. Don't stop the other profiles.
+      logger.error(
+        `contributor-info: failed to record the request for profile #${profile.id}: ${(error as Error).message}`,
+      );
+      reportErrorToSentry(error as Error, { extra: { profileId: profile.id } });
+    }
   }
 
   report.hosts = Array.from(hostReports.values());

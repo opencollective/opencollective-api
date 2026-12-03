@@ -206,6 +206,18 @@ describe('server/lib/contributor-info-notify', () => {
     expect(await getActivities(user.collective.id)).to.be.empty;
   });
 
+  it('continues with the other profiles when a request cannot be recorded', async () => {
+    const [first, second] = [await fakeUser(), await fakeUser()];
+    await contribute(first.collective, 300e2);
+    await contribute(second.collective, 200e2);
+    const create = sandbox.stub(Activity, 'create').callThrough();
+    create.onFirstCall().rejects(new Error('DB down'));
+
+    expect((await run()).profiles.map(p => p.status)).to.deep.equal(['sent', 'sent']);
+    expect(await getActivities(first.collective.id)).to.be.empty;
+    expect(await getActivities(second.collective.id)).to.have.length(1);
+  });
+
   it('ignores earlier requests with ignoreDedup', async () => {
     const user = await fakeUser();
     await contribute(user.collective, 200e2);
