@@ -351,12 +351,13 @@ export const syncGoCardlessAccount = async (
             lastErrorMessage: undefined,
           };
         } else {
-          errors.push(e);
+          const error = e instanceof Error ? e : new Error(String(e));
+          errors.push(error);
           newState = {
             ...previousState,
             lastSyncAt: failedSyncWatermark,
             rateLimitedUntil: undefined,
-            lastErrorMessage: truncate(e.message, { length: 255 }),
+            lastErrorMessage: truncate(error.message, { length: 255 }),
           };
         }
       }
