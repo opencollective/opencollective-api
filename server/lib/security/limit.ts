@@ -203,24 +203,6 @@ export const cleanOrdersLimit = async (
   await Promise.all(limits.map(limit => cache.delete(limit.key)));
 };
 
-/**
- * Gives back the attempt counted by `checkOrdersLimit` for an order rejected before any payment was attempted (e.g.
- * missing contributor info), so fixing the input and retrying is not blocked. Other attempts stay counted.
- * `keys` are the ones from `getOrdersLimitKeys` at the time of `checkOrdersLimit`.
- */
-export const releaseOrdersLimitAttempt = async (keys: string[]) => {
-  if (['ci', 'test', 'e2e'].includes(config.env)) {
-    return; // Not counted by `checkOrdersLimit` either
-  }
-
-  for (const key of keys) {
-    const count = (await cache.get(key)) || 0;
-    if (count > 0) {
-      await cache.set(key, count - 1, ONE_HOUR_IN_SECONDS);
-    }
-  }
-};
-
 /** For orders confirmed asynchronously (Payment Intents): releases the keys persisted at creation time */
 export const cleanOrdersLimitForOrder = async (order: Order): Promise<void> => {
   const keys = order.data?.ordersLimitKeys;

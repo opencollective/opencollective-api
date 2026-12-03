@@ -30,6 +30,7 @@ type ProvidedContributorInfo = {
  * Rejects an order when the host requires a legal name or an address for the contributor's projected yearly total
  * (realized total + this order, x12 for monthly contributions) and they are missing. Mirrors the contribution flow
  * (`getRequiredInformation` in the frontend) so a client calling `createOrder` directly cannot skip the requirements.
+ * For guests, only this order counts: the flow does not know their history, so it could not ask for the information.
  *
  * Call it before saving the info sent with the order on the profile, so a rejected order does not persist invalid
  * values. `providedInfo` is the legal name / location sent with the order: either it or the existing profile value
@@ -47,6 +48,7 @@ export const assertContributorInfoForOrder = async ({
   interval,
   providedInfo,
   profileWillBeUpdated = true,
+  isGuest = false,
 }: {
   host: Collective;
   fromCollective: Collective;
@@ -57,6 +59,8 @@ export const assertContributorInfoForOrder = async ({
   providedInfo?: ProvidedContributorInfo | null;
   /** Whether the info sent with the order will be saved on the profile (see `checkAndUpdateProfileInfo`) */
   profileWillBeUpdated?: boolean;
+  /** Logged out contribution: the realized yearly total is not counted */
+  isGuest?: boolean;
 }): Promise<void> => {
   if (!(amount > 0)) {
     return; // Free orders add nothing to the totals
@@ -81,7 +85,9 @@ export const assertContributorInfoForOrder = async ({
   }
 
   const year = new Date().getUTCFullYear();
-  const totals = await getYearlyContributedToHost({ hostId: host.id, profileIds: [profileIdForTotals], year });
+  const totals = isGuest
+    ? new Map<number, number>()
+    : await getYearlyContributedToHost({ hostId: host.id, profileIds: [profileIdForTotals], year });
   const fxRate = currency === host.currency ? 1 : await getFxRate(currency, host.currency);
   const orderAmount = roundCentsAmount(amount * fxRate, host.currency) * (interval === INTERVALS.MONTH ? 12 : 1);
   const projectedTotal = (totals.get(profileIdForTotals) ?? 0) + orderAmount;

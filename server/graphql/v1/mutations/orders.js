@@ -30,7 +30,6 @@ import {
   checkOrdersLimit,
   cleanOrdersLimit,
   getOrdersLimitKeys,
-  releaseOrdersLimitAttempt,
 } from '../../../lib/security/limit';
 import { orderFraudProtection } from '../../../lib/security/order';
 import { reportErrorToSentry } from '../../../lib/sentry';
@@ -469,24 +468,19 @@ export async function createOrder(order, req) {
 
     // Enforce the host's contributor info requirements (same rules as the contribution flow), before updating the
     // profile (a rejected order must not save invalid info) and before any charge
-    try {
-      await assertContributorInfoForOrder({
-        host,
-        fromCollective,
-        amount: (order.totalAmount || 0) - (order.taxAmount || 0) - (order.platformTipAmount || 0),
-        currency,
-        interval: order.interval,
-        providedInfo: {
-          legalName: order.fromAccountInfo?.legalName || order.guestInfo?.legalName,
-          location: order.fromAccountInfo?.location || order.guestInfo?.location,
-        },
-        profileWillBeUpdated: canUpdateProfileInfo(fromCollective, isGuest),
-      });
-    } catch (error) {
-      // Nothing was charged: give back this attempt so the contributor can add the info and retry
-      await releaseOrdersLimitAttempt(ordersLimitKeys);
-      throw error;
-    }
+    await assertContributorInfoForOrder({
+      host,
+      fromCollective,
+      amount: (order.totalAmount || 0) - (order.taxAmount || 0) - (order.platformTipAmount || 0),
+      currency,
+      interval: order.interval,
+      providedInfo: {
+        legalName: order.fromAccountInfo?.legalName || order.guestInfo?.legalName,
+        location: order.fromAccountInfo?.location || order.guestInfo?.location,
+      },
+      profileWillBeUpdated: canUpdateProfileInfo(fromCollective, isGuest),
+      isGuest,
+    });
 
     // Update the contributing profile with legal name / location
     await checkAndUpdateProfileInfo(order, fromCollective, isGuest);

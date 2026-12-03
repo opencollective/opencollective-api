@@ -1301,6 +1301,19 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(guestUser.collective.legalName).to.eq('Guest Legal Name');
         });
 
+        it('only counts the current order for guests, like the contribution flow', async () => {
+          const captcha = { token: '10000000-aaaa-bbbb-cccc-000000000001', provider: 'HCAPTCHA' };
+          const email = randEmail();
+          const order = orderTo(policyCollective, 60e2, { fromAccount: null, guestInfo: { email, captcha } });
+
+          // 60 + 60 >= 100, but a returning guest is not asked for the information by the flow
+          for (let i = 0; i < 2; i++) {
+            const result = await callCreateOrder({ order });
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+          }
+        });
+
         it('does not count the platform tip', async () => {
           const user = await fakeUser();
           const fromAccount = { legacyId: user.CollectiveId };

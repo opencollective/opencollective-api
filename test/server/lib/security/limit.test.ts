@@ -9,7 +9,6 @@ import {
   cleanOrdersLimit,
   cleanOrdersLimitForOrder,
   getOrdersLimitKeys,
-  releaseOrdersLimitAttempt,
 } from '../../../../server/lib/security/limit';
 import * as utils from '../../../../server/lib/utils';
 import { fakeCollective, fakeOrder } from '../../../test-helpers/fake-data';
@@ -42,21 +41,6 @@ describe('lib/security/limit', () => {
     });
 
     it('blocks guest contributions to a collective once the limit is reached', async () => {
-      await checkOrdersLimit(guestOrder, ip, null);
-      await checkOrdersLimit(guestOrder, ip, null);
-      await expect(checkOrdersLimit(guestOrder, ip, null)).to.be.rejectedWith('Your card was declined.');
-    });
-
-    it('gives back one attempt with releaseOrdersLimitAttempt, keeping the others', async () => {
-      await checkOrdersLimit(guestOrder, ip, null);
-      await checkOrdersLimit(guestOrder, ip, null);
-      await releaseOrdersLimitAttempt(getOrdersLimitKeys(guestOrder, ip, null));
-      await checkOrdersLimit(guestOrder, ip, null); // Doesn't throw: one attempt was given back
-      await expect(checkOrdersLimit(guestOrder, ip, null)).to.be.rejectedWith('Your card was declined.');
-    });
-
-    it('does not go below zero', async () => {
-      await releaseOrdersLimitAttempt(getOrdersLimitKeys(guestOrder, ip, null));
       await checkOrdersLimit(guestOrder, ip, null);
       await checkOrdersLimit(guestOrder, ip, null);
       await expect(checkOrdersLimit(guestOrder, ip, null)).to.be.rejectedWith('Your card was declined.');
