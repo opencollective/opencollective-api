@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import { repeat, uniq } from 'lodash';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { expenseStatus, roles } from '../../../server/constants';
 import { CollectiveType } from '../../../server/constants/collectives';
@@ -16,7 +16,7 @@ import { getFxRate } from '../../../server/lib/currency';
 import emailLib from '../../../server/lib/email';
 import * as ImagesLib from '../../../server/lib/images';
 import type { SpamAnalysisReport } from '../../../server/lib/spam';
-import type { Transaction as TransactionModel } from '../../../server/models';
+import type { Expense, PaymentMethod, PayoutMethod, Transaction as TransactionModel } from '../../../server/models';
 import models, { Op, sequelize } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import type { Location } from '../../../server/types/Location';
@@ -54,7 +54,7 @@ const locationData = (location: CollectiveLocationFixture) => location;
 
 describe('server/models/Collective', () => {
   let collective, opensourceCollective, user1, user2, hostUser;
-  let sandbox, sendEmailSpy;
+  let sandbox: SinonSandbox, sendEmailSpy;
 
   const collectiveData = {
     slug: 'tipbox',
@@ -1419,16 +1419,16 @@ describe('server/models/Collective', () => {
           role: roles.MEMBER,
         });
         const adminMember = await models.Member.findOne({
-          where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: 'ADMIN' },
+          where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
         });
 
         // The last entry fails because the admin already has the ADMIN role
         await expect(
           testCollective.editMembers(
             [
-              { id: adminMember.id, role: 'ADMIN' },
-              { member: { id: newUser.CollectiveId }, role: 'MEMBER' },
-              { member: { id: admin.CollectiveId }, role: 'ADMIN' },
+              { id: adminMember.id, role: roles.ADMIN },
+              { member: { id: newUser.CollectiveId }, role: roles.MEMBER },
+              { member: { id: admin.CollectiveId }, role: roles.ADMIN },
             ],
             { CreatedByUserId: admin.id },
           ),
@@ -1436,7 +1436,7 @@ describe('server/models/Collective', () => {
 
         // Removed member and invitation are still there
         const memberCount = await models.Member.count({
-          where: { CollectiveId: testCollective.id, MemberCollectiveId: memberUser.CollectiveId, role: 'MEMBER' },
+          where: { CollectiveId: testCollective.id, MemberCollectiveId: memberUser.CollectiveId, role: roles.MEMBER },
         });
         expect(memberCount).to.eq(1);
         const invitations = await models.MemberInvitation.findAll({ where: { CollectiveId: testCollective.id } });
@@ -1450,7 +1450,7 @@ describe('server/models/Collective', () => {
       });
 
       describe('new members added by email', () => {
-        let emailSandbox;
+        let emailSandbox: SinonSandbox;
         beforeEach(() => {
           emailSandbox = createSandbox();
         });
@@ -1461,15 +1461,15 @@ describe('server/models/Collective', () => {
           const admin = await fakeUser();
           const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
           const adminMember = await models.Member.findOne({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: 'ADMIN' },
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
           });
           const email = randEmail();
 
           await expect(
             testCollective.editMembers(
               [
-                { id: adminMember.id, role: 'ADMIN' },
-                { member: { email, name: 'New member' }, role: 'MEMBER' },
+                { id: adminMember.id, role: roles.ADMIN },
+                { member: { email, name: 'New member' }, role: roles.MEMBER },
               ],
               { CreatedByUserId: admin.id },
             ),
@@ -1479,7 +1479,7 @@ describe('server/models/Collective', () => {
           const newUser = await models.User.findOne({ where: { email } });
           expect(newUser).to.exist;
           const memberCount = await models.Member.count({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: newUser.CollectiveId, role: 'MEMBER' },
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: newUser.CollectiveId, role: roles.MEMBER },
           });
           expect(memberCount).to.eq(1);
         });
@@ -1489,7 +1489,7 @@ describe('server/models/Collective', () => {
           const admin = await fakeUser();
           const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
           const adminMember = await models.Member.findOne({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: 'ADMIN' },
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
           });
           const email = randEmail();
 
@@ -1497,9 +1497,9 @@ describe('server/models/Collective', () => {
           await expect(
             testCollective.editMembers(
               [
-                { id: adminMember.id, role: 'ADMIN' },
-                { member: { email, name: 'New member' }, role: 'MEMBER' },
-                { member: { id: admin.CollectiveId }, role: 'ADMIN' },
+                { id: adminMember.id, role: roles.ADMIN },
+                { member: { email, name: 'New member' }, role: roles.MEMBER },
+                { member: { id: admin.CollectiveId }, role: roles.ADMIN },
               ],
               { CreatedByUserId: admin.id },
             ),
@@ -1514,7 +1514,7 @@ describe('server/models/Collective', () => {
           const admin = await fakeUser();
           const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
           const adminMember = await models.Member.findOne({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: 'ADMIN' },
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
           });
           const suffix = randStr();
           const email1 = randEmail();
@@ -1522,9 +1522,9 @@ describe('server/models/Collective', () => {
 
           await testCollective.editMembers(
             [
-              { id: adminMember.id, role: 'ADMIN' },
-              { member: { email: email1, name: `Review Person ${suffix}` }, role: 'MEMBER' },
-              { member: { email: email2, name: `Review-Person-${suffix}` }, role: 'MEMBER' },
+              { id: adminMember.id, role: roles.ADMIN },
+              { member: { email: email1, name: `Review Person ${suffix}` }, role: roles.MEMBER },
+              { member: { email: email2, name: `Review-Person-${suffix}` }, role: roles.MEMBER },
             ],
             { CreatedByUserId: admin.id },
           );
@@ -1669,7 +1669,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalAddedFunds', () => {
-    let collective, order, paymentMethod;
+    let collective, order, paymentMethod: PaymentMethod;
     beforeEach(async () => {
       await utils.resetTestDB();
 
@@ -1722,7 +1722,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalTransferwisePayouts', () => {
-    let collective, expense, payoutMethod;
+    let collective, expense: Expense, payoutMethod: PayoutMethod;
     beforeEach(async () => {
       await utils.resetTestDB();
 

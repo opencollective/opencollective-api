@@ -78,7 +78,7 @@ handlebars.registerHelper('increment', str => {
   return `${Number(str) + 1}`;
 });
 
-const col = (str, size, trim = true) => {
+const col = (str: string, size: number, trim = true): string => {
   if (str.length >= size) {
     if (str.match(/[0-9]\.00$/)) {
       return col(str.replace(/\.00$/, ''), size, trim);
@@ -257,7 +257,7 @@ handlebars.registerHelper('escapeForSubject', str => {
  */
 handlebars.registerHelper('getPlatformFeatureDetails', featureKey => {
   return (
-    FeatureDetails[featureKey] || {
+    FeatureDetails[featureKey as keyof typeof FeatureDetails] || {
       label: startCase(lowerCase(featureKey)),
       documentationUrl: null,
     }

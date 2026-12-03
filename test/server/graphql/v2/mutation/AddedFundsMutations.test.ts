@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { groupBy } from 'lodash';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { roles } from '../../../../../server/constants';
 import OrderStatuses from '../../../../../server/constants/order-status';
@@ -11,7 +11,7 @@ import { TransactionKind } from '../../../../../server/constants/transaction-kin
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import * as libcurrency from '../../../../../server/lib/currency';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models, { Op } from '../../../../../server/models';
+import models, { Op, User } from '../../../../../server/models';
 import { BalanceSheetAccountingCategoryKind } from '../../../../../server/models/AccountingCategory';
 import {
   fakeAccountingCategory,
@@ -181,7 +181,7 @@ const validMutationVariables = {
 const FX_RATE = 1.1654; // 1 EUR = 1.1654 USD
 
 describe('server/graphql/v2/mutation/AddedFundsMutations', () => {
-  let hostAdmin, collectiveAdmin, randomUser, collective, sandbox;
+  let hostAdmin: User, collectiveAdmin: User, randomUser: User, collective, sandbox: SinonSandbox;
 
   before(async () => {
     await utils.resetTestDB();

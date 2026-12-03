@@ -4,7 +4,7 @@ import config from 'config';
 import gql from 'fake-tag';
 import jwt from 'jsonwebtoken';
 import { generateSecret } from 'otplib';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import request from 'supertest';
 
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
@@ -27,7 +27,7 @@ import { graphqlQueryV2 } from '../../../../utils';
 
 describe('server/graphql/v2/mutation/IndividualMutations', () => {
   describe('setPassword', () => {
-    let sandbox, expressApp;
+    let sandbox: SinonSandbox, expressApp;
 
     before(async () => {
       sandbox = createSandbox();
@@ -375,7 +375,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
   });
 
   describe('requestEmailChange', () => {
-    let sandbox, sendEmailStub;
+    let sandbox: SinonSandbox, sendEmailStub;
 
     before(() => {
       sandbox = createSandbox();
@@ -714,7 +714,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
   });
 
   describe('createIndividual', () => {
-    let sandbox, emailSendSpy;
+    let sandbox: SinonSandbox, emailSendSpy;
 
     const createIndividualMutation = gql`
       mutation CreateIndividual($individual: IndividualCreateInput!) {

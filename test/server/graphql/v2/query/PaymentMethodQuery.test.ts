@@ -5,6 +5,7 @@ import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import { PaymentMethod, User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeOrder,
@@ -44,7 +45,7 @@ const paymentMethodQuery = gql`
 `;
 
 describe('server/graphql/v2/query/PaymentMethodQuery', () => {
-  let adminUser, otherUser, organization, paymentMethod, activeOrder, errorOrder;
+  let adminUser: User, otherUser: User, organization, paymentMethod: PaymentMethod, activeOrder, errorOrder;
 
   before(async () => {
     await resetTestDB();

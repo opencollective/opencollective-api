@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import request from 'supertest';
 
 import ActivityTypes from '../../../server/constants/activities';
@@ -51,7 +51,7 @@ let collective,
   users = [];
 
 describe('server/routes/email', () => {
-  let sandbox, expressApp;
+  let sandbox: SinonSandbox, expressApp;
 
   before(async () => {
     expressApp = await app();

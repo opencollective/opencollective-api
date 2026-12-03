@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import { cloneDeep, defaultsDeep, get, omit, pick, sumBy } from 'lodash';
 import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
-import type { SinonSpy, SinonStub } from 'sinon';
+import type { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 import { createSandbox } from 'sinon';
 import type Stripe from 'stripe';
 
@@ -36,11 +36,19 @@ import {
   TwoFactorMethod,
 } from '../../../../../server/lib/two-factor-authentication/lib';
 import { sleep } from '../../../../../server/lib/utils';
-import models, { Comment, Expense, ExpenseAttachedFile, sequelize, UploadedFile } from '../../../../../server/models';
+import models, {
+  Collective,
+  Comment,
+  Expense,
+  ExpenseAttachedFile,
+  sequelize,
+  UploadedFile,
+  User,
+} from '../../../../../server/models';
 import { BalanceSheetAccountingCategoryKind } from '../../../../../server/models/AccountingCategory';
 import type { ExpenseTaxDefinition } from '../../../../../server/models/Expense';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
-import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { RecurringExpenseIntervals } from '../../../../../server/models/RecurringExpense';
 import UserTwoFactorMethod from '../../../../../server/models/UserTwoFactorMethod';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
@@ -860,7 +868,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('with FX rate', () => {
-      let user, usdCollective;
+      let user: User, usdCollective;
 
       before(async () => {
         user = await fakeUser();
@@ -1951,7 +1959,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
   describe('editExpense', () => {
     describe('payout method change', () => {
-      let sandbox;
+      let sandbox: SinonSandbox;
 
       beforeEach(async () => {
         await resetTestDB();
@@ -2417,11 +2425,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         // Trigger all the edits at the same time. This is to ensure that we don't run into concurrency issues
         const allResults = await Promise.all(
-          [
-            [expense.User, null],
-            [collectiveAdmin, category2],
-            [hostAdmin, category3],
-          ].map(([user, accountingCategory]) =>
+          (
+            [
+              [expense.User, null],
+              [collectiveAdmin, category2],
+              [hostAdmin, category3],
+            ] as const
+          ).map(([user, accountingCategory]) =>
             graphqlQueryV2(
               editExpenseMutation,
               {
@@ -2472,7 +2482,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         for (const [user, accountingCategory] of [
           [expense.User, null],
           [hostAdmin, category3],
-        ]) {
+        ] as const) {
           const result = await graphqlQueryV2(
             editExpenseMutation,
             {
@@ -3217,7 +3227,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('DRAFT', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -4664,7 +4674,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('field-level permissions', () => {
-      let hostAdmin, collectiveAdmin, owner, host, collective;
+      let hostAdmin: User, collectiveAdmin: User, owner: User, host, collective;
 
       const forbiddenPermissionsMessage = /do not have the necessary permissions|don't have permission to edit/i;
 
@@ -5290,7 +5300,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('platform-generated expense permissions (PLATFORM_BILLING, SETTLEMENT)', () => {
-    let platform, platformAdmin, billedHost, billedHostAdmin;
+    let platform: Collective | null, platformAdmin: User, billedHost, billedHostAdmin: User;
 
     before(async () => {
       await resetTestDB();
@@ -6011,7 +6021,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('processExpense', () => {
-    let collective, host, collectiveAdmin, hostAdmin;
+    let collective, host, collectiveAdmin: User, hostAdmin: User;
 
     before(async () => {
       await resetTestDB();
@@ -6044,7 +6054,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('APPROVE', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -6773,7 +6783,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       describe('With transferwise', () => {
         const fee = 1.74;
-        let quoteExpense, expense;
+        let quoteExpense, expense: Expense;
         const quote = {
           payOut: 'BANK_TRANSFER',
           paymentOption: {
@@ -7588,7 +7598,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
 
       describe('Taxes', () => {
-        let sandbox;
+        let sandbox: SinonSandbox;
 
         beforeEach(() => {
           sandbox = createSandbox();
@@ -7756,7 +7766,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
 
       describe('when the host requires 2FA for admins', () => {
-        let hostWith2FAPolicy, hostWith2FAPolicyAdmin, hostedCollective;
+        let hostWith2FAPolicy, hostWith2FAPolicyAdmin: User, hostedCollective;
 
         before(async () => {
           hostWith2FAPolicyAdmin = await fakeUser();
@@ -7813,6 +7823,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           });
 
           const expense = await fakeApprovedPaypalExpense();
+          await expense.update({ data: { ...expense.data, existingKey: 'kept' } });
           const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
           const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostWith2FAPolicyAdmin, null, {
             [TwoFactorAuthenticationHeader]: `totp ${generateSync({ secret })}`,
@@ -7820,12 +7831,107 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           expect(result.data.processExpense.status).to.eq('SCHEDULED_FOR_PAYMENT');
+
+          // Who scheduled the payout is recorded with the status, for the PayPal payout cron, without losing other data
+          await expense.reload();
+          expect(expense.data.scheduledForPaymentByUserId).to.eq(hostWith2FAPolicyAdmin.id);
+          expect(expense.data.existingKey).to.eq('kept');
+        });
+      });
+
+      describe('with the payouts rolling limit', () => {
+        let rollingLimitHost, rollingLimitHostAdmin: User, rollingLimitCollective, secret: string;
+
+        const connectPaypal = () =>
+          fakeConnectedAccount({
+            CollectiveId: rollingLimitHost.id,
+            service: 'paypal',
+            clientId: randStr('client-'),
+            token: 'faketoken',
+          });
+
+        const fakeApprovedPaypalExpense = async amount => {
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.PAYPAL });
+          return fakeExpense({
+            amount,
+            currency: 'USD',
+            CollectiveId: rollingLimitCollective.id,
+            status: 'APPROVED',
+            PayoutMethodId: payoutMethod.id,
+          });
+        };
+
+        const schedule = (expense, headers = undefined) =>
+          graphqlQueryV2(
+            processExpenseMutation,
+            { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' },
+            rollingLimitHostAdmin,
+            null,
+            headers,
+          );
+
+        before(async () => {
+          await resetCaches();
+          rollingLimitHostAdmin = await fakeUser();
+          rollingLimitHost = await fakeActiveHost({
+            admin: rollingLimitHostAdmin.collective,
+            currency: 'USD',
+            settings: {
+              features: { paypalPayouts: true },
+              payoutsTwoFactorAuth: { enabled: true, rollingLimit: 500_00 },
+            },
+          });
+          await fakePlatformSubscription({
+            CollectiveId: rollingLimitHost.id,
+            plan: { features: { [FEATURE.PAYPAL_PAYOUTS]: true } },
+          });
+          rollingLimitCollective = await fakeCollective({ HostCollectiveId: rollingLimitHost.id, currency: 'USD' });
+          await fakeTransaction({
+            type: 'CREDIT',
+            CollectiveId: rollingLimitCollective.id,
+            HostCollectiveId: rollingLimitHost.id,
+            amount: 10_000_00,
+            currency: 'USD',
+          });
+          await rollingLimitHostAdmin.populateRoles();
+          secret = generateSecret({ length: 64 });
+          await UserTwoFactorMethod.create({
+            UserId: rollingLimitHostAdmin.id,
+            method: TwoFactorMethod.TOTP,
+            name: 'TOTP',
+            data: { secret: crypto.encrypt(secret) },
+          });
+        });
+
+        it('does not count a payout that could not be scheduled', async () => {
+          // A 2FA code opens the session and restarts the count
+          const paypalAccount = await connectPaypal();
+          const first = await schedule(await fakeApprovedPaypalExpense(100_00), {
+            [TwoFactorAuthenticationHeader]: `totp ${generateSync({ secret })}`,
+          });
+          expect(first.errors).to.not.exist;
+
+          // PayPal is disconnected: 400 is counted by the 2FA check, then scheduling fails
+          await paypalAccount.destroy();
+          const failing = await fakeApprovedPaypalExpense(400_00);
+          const failed = await schedule(failing);
+          expect(failed.errors).to.exist;
+          expect(failed.errors[0].extensions.code).to.not.eq('2FA_REQUIRED');
+          await failing.reload();
+          expect(failing.status).to.eq('APPROVED');
+
+          // The failed 400 was released: another 400 still fits in the 500 limit without a new code
+          await connectPaypal();
+          const next = await schedule(await fakeApprovedPaypalExpense(400_00));
+          next.errors && console.error(next.errors);
+          expect(next.errors).to.not.exist;
+          expect(next.data.processExpense.status).to.eq('SCHEDULED_FOR_PAYMENT');
         });
       });
     });
 
     describe('UNSCHEDULE_PAYMENT', () => {
-      let sandbox, wiseHost, wiseHostAdmin, wiseCollective;
+      let sandbox, wiseHost, wiseHostAdmin: User, wiseCollective;
 
       before(async () => {
         wiseHostAdmin = await fakeUser();
@@ -8053,7 +8159,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('MARK_AS_INCOMPLETE', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -8134,14 +8240,14 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     let collective,
       host,
       collectiveAdmin,
-      hostAdmin,
+      hostAdmin: User,
       sandbox,
-      expense1,
-      expense2,
-      expense3,
-      expense4,
-      user,
-      payoutMethod;
+      expense1: Expense,
+      expense2: Expense,
+      expense3: Expense,
+      expense4: Expense,
+      user: User,
+      payoutMethod: PayoutMethod;
     const quote = {
       payOut: 'BANK_TRANSFER',
       paymentOption: {
@@ -8385,7 +8491,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('amount counted towards the rolling limit', () => {
-      let admin, twoFactorHeaders, cacheKey;
+      let admin: User, twoFactorHeaders, cacheKey: string;
 
       const fakeBankAccountExpense = amount =>
         fakeExpense({
@@ -8506,7 +8612,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         it('is not lowered by a payment that fails after a new 2FA token restarted the count', async () => {
           const payWithWise = paymentProviders.transferwise.payExpense as SinonStub;
           const slowExpense = await fakeBankAccountExpense(30000);
-          let signalReachedWise, failSlowWisePayment, slowPayment;
+          let signalReachedWise: (value: void | PromiseLike<void>) => void, failSlowWisePayment, slowPayment;
           const hasReachedWise = new Promise<void>(resolve => {
             signalReachedWise = resolve;
           });
@@ -8640,7 +8746,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('draftExpenseAndInviteUser and resendDraftExpenseInvite', () => {
-    let sandbox, collective, expense, user;
+    let sandbox: SinonSandbox, collective, expense, user: User;
 
     const draftExpenseAndInviteUserMutation = gql`
       mutation DraftExpenseAndInviteUser(
@@ -9168,7 +9274,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('restricted collective (disablePublicExpenseSubmission)', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     before(() => {
       sandbox = createSandbox();

@@ -1,8 +1,8 @@
-import type { Model } from 'sequelize';
+import type { DataTypes as SequelizeDataTypes, Model } from 'sequelize';
 
 import { SUPPORTED_CURRENCIES } from '../constants/currencies';
 
-export default function (DataTypes) {
+export default function (DataTypes: typeof SequelizeDataTypes) {
   return {
     // 3 letter international code (in uppercase) of the currency (e.g. USD, EUR, MXN, GBP, ...)
     currency: {
@@ -16,7 +16,7 @@ export default function (DataTypes) {
         },
       },
       allowNull: false,
-      set(this: Model, val) {
+      set(this: Model, val: string | null | undefined) {
         if (val && val.toUpperCase) {
           this.setDataValue('currency', val.toUpperCase());
         }

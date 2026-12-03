@@ -127,7 +127,7 @@ const getRemainingMs = (deadline: number): number => {
 
 /** Rejects with `SearchBudgetExceeded` if `promise` has not settled by the deadline */
 const settleBeforeDeadline = async <T>(promise: Promise<T>, deadline: number): Promise<T> => {
-  let timer: NodeJS.Timeout;
+  let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new SearchBudgetExceeded()), Math.max(0, deadline - Date.now()));
   });

@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import { User } from '../../../../../server/models';
 import { fakeCollective, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -14,7 +15,7 @@ const UPDATE_SOCIAL_LINKS_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/SocialLinkMutations', () => {
-  let collective, adminUser;
+  let collective, adminUser: User;
 
   before(resetTestDB);
   before(async () => {

@@ -54,12 +54,29 @@ export const mochaHooks = {
       }
     }
   },
-  beforeEach: function () {
+  beforeEach: function (this: Mocha.Context) {
     chaiJestSnapshot.configureUsingMochaContext(this);
   },
 };
 
 // Chai plugins
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace -- augmenting the chai types
+  namespace Chai {
+    interface Assertion {
+      /** Deep-compares the value with `expected` after sorting all the arrays it contains */
+      eqInAnyOrder(expected: unknown, message?: string): void;
+      /** Reloads the Sequelize model and checks whether it is soft-deleted. Must be awaited. */
+      softDeleted: Promise<void>;
+      /** Renders an array of rows as a markdown table and matches it against the snapshot */
+      matchTableSnapshot(): void;
+    }
+    interface Deep {
+      eqInAnyOrder(expected: unknown, message?: string): void;
+    }
+  }
+}
 
 /** The (untyped) internals of a chai `Assertion`, available as `this` in custom assertions */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

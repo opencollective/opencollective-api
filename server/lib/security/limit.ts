@@ -19,10 +19,10 @@ const getOrdersLimit = (
     user?: { email: string };
     guestInfo?: unknown;
   },
-  reqIp: string,
-  reqMask: string,
+  reqIp: string | null | undefined,
+  reqMask: string | null | undefined,
 ) => {
-  const limits = [];
+  const limits: Array<{ key: string; value: number }> = [];
 
   const ordersLimits = config.limits.ordersPerHour;
   const collectiveId = get(order, 'collective.id');
@@ -91,8 +91,8 @@ export const checkOrdersLimit = async (
     user?: { email: string };
     guestInfo?: unknown;
   },
-  reqIp,
-  reqMask,
+  reqIp: string | null | undefined,
+  reqMask: string | null | undefined,
 ) => {
   if (['ci', 'test', 'e2e'].includes(config.env)) {
     return;
@@ -174,7 +174,7 @@ export const checkGuestContribution = async (
       uuid?: string;
     };
   },
-  loaders,
+  loaders: Express.Request['loaders'],
 ) => {
   const { guestInfo } = order;
 
@@ -194,7 +194,11 @@ export const checkGuestContribution = async (
   }
 };
 
-export const cleanOrdersLimit = async (order, reqIp, reqMask) => {
+export const cleanOrdersLimit = async (
+  order: Parameters<typeof getOrdersLimit>[0],
+  reqIp: string | null | undefined,
+  reqMask: string | null | undefined,
+) => {
   const limits = getOrdersLimit(order, reqIp, reqMask);
   await Promise.all(limits.map(limit => cache.delete(limit.key)));
 };

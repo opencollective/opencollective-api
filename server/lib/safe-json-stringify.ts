@@ -4,11 +4,11 @@
 
 const hasProp = Object.prototype.hasOwnProperty;
 
-function throwsMessage(err) {
-  return `[Throws: ${err ? err.message : '?'}]`;
+function throwsMessage(err: unknown) {
+  return `[Throws: ${err ? (err as Error).message : '?'}]`;
 }
 
-function safeGetValueFromPropertyOnObject(obj, property) {
+function safeGetValueFromPropertyOnObject(obj: Record<string, unknown>, property: string) {
   if (hasProp.call(obj, property)) {
     try {
       return obj[property];
@@ -67,6 +67,10 @@ export const sanitizeObjectForJSON = obj => {
 /**
  * A wrapper for JSON.stringify that handles circular references and prevents defined getters from throwing errors.
  */
-export const safeJsonStringify = (data, replacer = undefined, space = undefined) => {
+export const safeJsonStringify = (
+  data: unknown,
+  replacer: (number | string)[] | null | undefined = undefined,
+  space: string | number | undefined = undefined,
+) => {
   return JSON.stringify(sanitizeObjectForJSON(data), replacer, space);
 };

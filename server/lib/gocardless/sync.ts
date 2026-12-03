@@ -31,7 +31,7 @@ export const getDescriptionForTransaction = (
       //   "CustRef: John Doe",
       //   "BankRef: Something" -- Sometimes equals to AddrInfo
       // ]
-      const getValueFromUnstructured = prefix =>
+      const getValueFromUnstructured = (prefix: string) =>
         transaction.remittanceInformationUnstructuredArray
           ?.find(item => item.startsWith(prefix))
           ?.split(`${prefix}: `)[1];
@@ -123,7 +123,7 @@ const syncIndividualAccount = async (
     const syncedTransactionIds = await transactionsImport.getAllSourceIds();
 
     let timeSpent = 0;
-    let transactions: AccountTransactions;
+    let transactions: AccountTransactions | undefined;
     while (!transactions && (!options.retryFor || timeSpent < options.retryFor)) {
       try {
         transactions = await client.account(account).getTransactions({
@@ -218,7 +218,7 @@ export const syncGoCardlessAccount = async (
 
   const allAccounts = options.accounts || connectedAccount.data.gocardless.requisition.accounts;
   const filteredAccounts = options.accounts
-    ? allAccounts.filter(account => options.accounts?.includes(account))
+    ? allAccounts.filter((account: string) => options.accounts?.includes(account))
     : allAccounts;
 
   if (!filteredAccounts?.length) {

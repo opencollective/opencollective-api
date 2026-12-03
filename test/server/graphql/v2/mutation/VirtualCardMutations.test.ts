@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import { createSandbox, match } from 'sinon';
+import { createSandbox, match, SinonSandbox } from 'sinon';
 
 import { frequencies } from '../../../../../server/constants';
 import ActivityTypes from '../../../../../server/constants/activities';
@@ -8,7 +8,7 @@ import PlatformConstants from '../../../../../server/constants/platform';
 import VirtualCardProviders from '../../../../../server/constants/virtual-card-providers';
 import { VirtualCardLimitIntervals } from '../../../../../server/constants/virtual-cards';
 import stripe from '../../../../../server/lib/stripe';
-import models, { sequelize } from '../../../../../server/models';
+import models, { sequelize, User } from '../../../../../server/models';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import * as stripeVirtualCards from '../../../../../server/paymentProviders/stripe/virtual-cards';
 import {
@@ -168,8 +168,8 @@ const expectPublicVirtualCardSnapshot = (snapshot, virtualCard) => {
 
 describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   describe('deleteVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -294,8 +294,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('editVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -727,7 +727,7 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('createVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
+    let hostAdminUser: User, collectiveAdminUser, host, collective;
     let sandbox;
 
     beforeEach(resetTestDB);
@@ -835,8 +835,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('resumeVirtualCard', () => {
-    let hostAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -884,7 +884,7 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('requestVirtualCard', () => {
-    let collectiveAdminUser, host, collective;
+    let collectiveAdminUser: User, host, collective;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -1033,8 +1033,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('pauseVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -1145,8 +1145,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('resumeVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {

@@ -20,7 +20,7 @@ import { BadRequest, RateLimitExceeded } from '../graphql/errors';
 import { ORDER_BY_PSEUDO_FIELDS } from '../graphql/v2/enum/OrderByFieldType';
 import { getValueInCentsFromAmountInput } from '../graphql/v2/input/AmountInput';
 import { AmountRangeInputType, makeConsolidatedBalanceSubquery } from '../graphql/v2/input/AmountRangeInput';
-import models, { Collective, Op, sequelize } from '../models';
+import models, { Collective, Op, sequelize, User } from '../models';
 
 import {
   EntityShortIdPrefix,
@@ -126,8 +126,8 @@ const buildPrivateAccountSearchVisibilitySQL = async (
  * @param {Object} user - the user triggering the search
  */
 export const searchCollectivesByEmail = async (
-  email,
-  user,
+  email: string,
+  user: User,
   offset = 0,
   limit = 10,
 ): Promise<readonly [readonly Collective[], number]> => {
@@ -179,15 +179,17 @@ export const searchCollectivesByEmail = async (
     }),
   ]);
 
-  return [collectives, countRows.total];
+  return [collectives, countRows!.total]; // `COUNT(*)` always returns a row
 };
 
 /**
  * Trim leading/trailing spaces and remove multiple spaces from the string
  */
-const trimSearchTerm = term => {
+function trimSearchTerm(term: string): string;
+function trimSearchTerm(term: string | null | undefined): string | undefined;
+function trimSearchTerm(term: string | null | undefined): string | undefined {
   return term?.trim().replace(/\s+/g, ' ');
-};
+}
 
 /**
  * Removes leading zeros from the decimal text of an integer search term. JSONB `dataFields` are
@@ -204,7 +206,7 @@ export const canonicalizeIntegerSearchText = (text: string): string => {
  * Examples: "   crème     brulée => "creme brulee"
  *
  */
-const sanitizeSearchTermForTSQuery = term => {
+const sanitizeSearchTermForTSQuery = (term: string) => {
   return removeDiacritics(term)
     .replace(/[^\p{L}\p{M}\p{N}\-/_. ]/gu, '')
     .trim();
@@ -213,7 +215,7 @@ const sanitizeSearchTermForTSQuery = term => {
 /**
  * Removes special ILIKE characters like `%
  */
-export const sanitizeSearchTermForILike = term => {
+export const sanitizeSearchTermForILike = (term: string) => {
   return term.replace(/(_|%|\\)/g, '\\$1');
 };
 
@@ -242,7 +244,7 @@ export const getSearchTermSQLConditions = (term: string, collectiveTable?: strin
   let sanitizedTermForILike = '';
   let sanitizedTermNoWhitespacesForILike = '';
   const trimmedTerm = trimSearchTerm(term)?.slice(0, MAX_SEARCH_TERM_LENGTH);
-  const getField = field => (collectiveTable ? `${collectiveTable}."${field}"` : `"${field}"`);
+  const getField = (field: string) => (collectiveTable ? `${collectiveTable}."${field}"` : `"${field}"`);
   if (trimmedTerm?.length > 0) {
     // Cleanup term
     const splitTerm = trimmedTerm.split(' ');
@@ -298,8 +300,8 @@ export const getSearchTermSQLConditions = (term: string, collectiveTable?: strin
 };
 
 const getSortSubQuery = (
-  searchTermConditions,
-  orderBy: { field?: string | ORDER_BY_PSEUDO_FIELDS; direction?: string } = null,
+  searchTermConditions: ReturnType<typeof getSearchTermSQLConditions>,
+  orderBy: { field?: string | ORDER_BY_PSEUDO_FIELDS; direction?: string } | null = null,
 ) => {
   const sortSubQueries = {
     [ORDER_BY_PSEUDO_FIELDS.ACTIVITY]: {
@@ -379,8 +381,9 @@ const getSortSubQuery = (
   } else {
     return {
       type: sortQueryType,
-      query: sortSubQueries[sortQueryType].query,
-      requiredJoin: sortSubQueries[sortQueryType].requiredJoin,
+      query: sortSubQueries[sortQueryType as keyof typeof sortSubQueries].query,
+      requiredJoin: (sortSubQueries[sortQueryType as keyof typeof sortSubQueries] as { requiredJoin?: string })
+        .requiredJoin,
     };
   }
 };
@@ -688,7 +691,7 @@ export const searchCollectivesInDBWithLazyTotal = async (
       replacements,
       plain: true,
     });
-    return countRow.total;
+    return countRow!.total; // `COUNT(*)` always returns a row
   });
 
   return { collectives, getTotal };
@@ -728,7 +731,7 @@ export const searchCollectivesInDB = async (
     }),
   ]);
 
-  return [result, countRows.total];
+  return [result, countRows!.total]; // `COUNT(*)` always returns a row
 };
 
 /**
@@ -787,7 +790,8 @@ export const parseSearchTerm = (
   } else if (searchTerm.match(/^\d+\.?\d*$/)) {
     return { type: 'number', term: parseFloat(searchTerm), isFloat: searchTerm.includes('.'), text: searchTerm };
   } else if (isAnyEntityPublicId(searchTerm) && PUBLIC_ID_SEARCH_TERM_REGEX.test(searchTerm)) {
-    return { type: 'publicId', term: searchTerm, prefix: getEntityShortIdPrefix(searchTerm) };
+    // `isAnyEntityPublicId` guarantees a known prefix
+    return { type: 'publicId', term: searchTerm, prefix: getEntityShortIdPrefix(searchTerm)! };
   } else {
     // We use a custom pattern here because Lodash will split A123 to ['A', '123']
     const wordsCount = words(searchTerm, /[^, -]+/g).length;
@@ -824,7 +828,7 @@ export const buildSearchConditions = (
     amountFields?: string[];
     emailFields?: string[];
     stringArrayFields?: string[];
-    stringArrayTransformFn?: (str: string) => string;
+    stringArrayTransformFn?: ((str: string) => string) | null;
     castStringArraysToVarchar?: boolean;
     publicIdFields?: {
       field: string | string[];
@@ -856,7 +860,7 @@ export const buildSearchConditions = (
   if (parsedTerm.type === 'publicId' && publicIdFields?.length) {
     const fields = publicIdFields
       .filter(field => field.prefix === parsedTerm.prefix)
-      .reduce((acc, field) => {
+      .reduce<string[]>((acc, field) => {
         if (Array.isArray(field.field)) {
           return [...acc, ...field.field];
         }
@@ -949,7 +953,7 @@ export const buildKyselySearchConditions =
       amountFields?: KyselySearchField[];
       emailFields?: KyselySearchField[];
       stringArrayFields?: KyselySearchField[];
-      stringArrayTransformFn?: (str: string) => string;
+      stringArrayTransformFn?: ((str: string) => string) | null;
       castStringArraysToVarchar?: boolean;
       publicIdFields?: {
         field: KyselySearchField | KyselySearchField[];
@@ -995,7 +999,7 @@ export const buildKyselySearchConditions =
     // Inclusive conditions: single OR across all applicable field groups
 
     return q.where(({ eb, or }) => {
-      const conditions = [];
+      const conditions: Expression<SqlBool>[] = [];
 
       // Conditions for text fields
       const strTerm = parsedTerm.type === 'number' ? parsedTerm.text : parsedTerm.term.toString(); // Numbers: the typed text, not the `parseFloat`-rounded value
@@ -1091,7 +1095,7 @@ type SearchArmsOptions = {
    */
   emailFields?: { field: KyselySearchField; indexPredicate?: Expression<SqlBool> }[];
   stringArrayFields?: KyselySearchField[];
-  stringArrayTransformFn?: (str: string) => string;
+  stringArrayTransformFn?: ((str: string) => string) | null;
   /** Public IDs of the table itself. Accounts are searched by public ID through `accountIdFields`. */
   publicIdFields?: { field: KyselySearchField; prefix: EntityShortIdPrefix }[];
   /**
@@ -1105,7 +1109,7 @@ type SearchArmsOptions = {
    * With this option, `null` is returned unless at least `rows` rows of `table` satisfy `conditions`. These rows are
    * counted, up to `rows`: the conditions must be served by an index.
    */
-  minScope?: { conditions: Expression<SqlBool>[]; rows: number };
+  minScope?: { conditions: Expression<SqlBool>[]; rows: number } | null;
   /** Overrides `SEARCH_ARMS_MAX_ACCOUNTS` and `SEARCH_ARMS_MAX_MATCHES` */
   limits?: { maxAccounts?: number; maxMatches?: number };
 };
@@ -1358,7 +1362,13 @@ export const buildSearchArms = async (
 /**
  * Returns tags along with their frequency of use.
  */
-export const getColletiveTagFrequencies = async args => {
+export const getColletiveTagFrequencies = async (args: {
+  searchTerm?: string;
+  tagSearchTerm?: string;
+  hostCollectiveId?: number | null;
+  limit?: number;
+  offset?: number;
+}) => {
   // If no searchTerm is provided, we can use the pre-computed stats in the materialized view
   if (!args.searchTerm) {
     // Tags are matched with ILIKE, so only escape the ILIKE wildcards (the tsquery sanitizer would strip symbols and non-ASCII letters)
@@ -1417,8 +1427,14 @@ export const getColletiveTagFrequencies = async args => {
 /**
  * Returns expense tags along with their frequency of use.
  */
-export const getExpenseTagFrequencies = async args => {
-  const replacements = {
+export const getExpenseTagFrequencies = async (args: {
+  tagSearchTerm?: string;
+  hostCollectiveId?: number | null;
+  accountId?: number | null;
+  limit?: number;
+  offset?: number;
+}) => {
+  const replacements: Record<string, unknown> = {
     limit: args.limit ?? 10,
     offset: args.offset ?? 0,
   };

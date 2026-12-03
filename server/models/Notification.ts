@@ -19,7 +19,7 @@ import User from './User';
 
 const debug = debugLib('models:Notification');
 
-const DEFAULT_ACTIVE_STATE_BY_CHANNEL = {
+const DEFAULT_ACTIVE_STATE_BY_CHANNEL: Partial<Record<channels, boolean>> = {
   [channels.EMAIL]: true,
   [channels.SLACK]: false,
   [channels.WEBHOOK]: false,
@@ -96,7 +96,9 @@ class Notification extends ModelWithPublicId<
         if ((isClass || type === ActivityTypes.ACTIVITY_ALL) && UserId) {
           await Notification.destroy({
             where: {
-              type: isClass ? { [Op.in]: ActivitiesPerClass[type] } : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
+              type: isClass
+                ? { [Op.in]: ActivitiesPerClass[type as ActivityClasses] }
+                : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
               UserId,
               CollectiveId,
               channel,
@@ -135,7 +137,9 @@ class Notification extends ModelWithPublicId<
         if ((isClass || type === ActivityTypes.ACTIVITY_ALL) && UserId) {
           await Notification.destroy({
             where: {
-              type: isClass ? { [Op.in]: ActivitiesPerClass[type] } : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
+              type: isClass
+                ? { [Op.in]: ActivitiesPerClass[type as ActivityClasses] }
+                : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
               channel,
               UserId,
               CollectiveId,
@@ -167,7 +171,7 @@ class Notification extends ModelWithPublicId<
     const findByAttribute = typeof collectiveSlug === 'string' ? 'findBySlug' : 'findById';
     const collective = await Collective[findByAttribute](collectiveSlug);
 
-    const getMembersForEvent = mailinglist =>
+    const getMembersForEvent = (mailinglist: string) =>
       Collective.findOne({
         where: { slug: mailinglist, type: 'EVENT' },
       }).then(event => {
@@ -179,7 +183,7 @@ class Notification extends ModelWithPublicId<
       });
 
     debug('getSubscribers', findByAttribute, collectiveSlug, 'found:', collective.slug, 'mailinglist:', mailinglist);
-    const excludeUnsubscribed = members => {
+    const excludeUnsubscribed = (members: Member[]) => {
       debug('excludeUnsubscribed: need to filter', members && members.length, 'members');
       if (!members || members.length === 0) {
         return [];
@@ -263,11 +267,17 @@ class Notification extends ModelWithPublicId<
       return [];
     }
 
-    const getUsers = notifications => notifications.map(notification => notification.User);
+    const getUsers = (notifications: Notification[]) => notifications.map(notification => notification.User!);
 
     const userAttributes = _where.attributes && uniq([..._where.attributes, 'id']);
     const include = [{ model: User, required: true, attributes: userAttributes }];
-    const where = { active: false, ...pick(_where, ['UserId', 'channel']) };
+    const where: {
+      active: boolean;
+      UserId?: number | number[];
+      channel?: channels;
+      type?: string[];
+      CollectiveId?: number[] | { [Op.or]: unknown[] };
+    } = { active: false, ...pick(_where, ['UserId', 'channel']) };
 
     const classes = keys(pickBy(ActivitiesPerClass, array => array.includes(_where.type as ActivityTypes)));
     where['type'] = compact([_where.type, `${_where.type}.for.host`, ...classes]);
@@ -317,7 +327,7 @@ class Notification extends ModelWithPublicId<
    */
   static isActive(notificationType: string, user: User, collective?: Collective) {
     debug('isActive', notificationType, user.id);
-    const where = {
+    const where: { type: string; UserId: number; CollectiveId?: number } = {
       type: notificationType,
       UserId: user.id,
     };

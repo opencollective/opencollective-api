@@ -44,6 +44,11 @@ const replaceIframesWithPreviewLinks = (html: string): string => {
     }
 
     const { service, id } = parseServiceLink(src);
+    if (!service || !id) {
+      iframe.remove();
+      return;
+    }
+
     const imgSrc = constructPreviewImageURL(service, id);
     const linkHref = constructPreviewLinkHref(service, id, src);
 
@@ -78,7 +83,7 @@ export const replaceVideosByImagePreviews = (html: string) => {
     transformTags: {
       ...optsSanitizeUpdateHtml.transformTags,
       // Cheerio already converted supported iframes; strip any that remain.
-      iframe: () => '',
+      iframe: () => ({ tagName: '', attribs: {} }),
     },
   });
 };

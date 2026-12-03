@@ -13,7 +13,15 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import * as GoCardlessConnect from '../../../server/lib/gocardless/connect';
 import * as PlaidClient from '../../../server/lib/plaid/client';
 import * as SentryLib from '../../../server/lib/sentry';
-import { Activity, PlatformSubscription, RequiredLegalDocument } from '../../../server/models';
+import {
+  Activity,
+  ConnectedAccount,
+  PlatformSubscription,
+  RequiredLegalDocument,
+  TransactionsImport,
+  TransactionsImportRow,
+  User,
+} from '../../../server/models';
 import {
   BillingMonth,
   BillingPeriod,
@@ -580,14 +588,20 @@ describe('server/models/PlatformSubscriptions', () => {
       });
 
       describe('Off-platform transactions', () => {
-        let admin, host, connectedAccount, transactionsImport, row;
+        let admin: User,
+          host,
+          connectedAccount: ConnectedAccount,
+          transactionsImport: TransactionsImport,
+          row: TransactionsImportRow;
 
         describe('Plaid', () => {
           let stubPlaidAPI: PlaidClientStub;
 
           beforeEach(async () => {
             stubPlaidAPI = makePlaidClientStub(sandbox);
-            sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+            sandbox
+              .stub(PlaidClient, 'getPlaidClient')
+              .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
 
             admin = await fakeUser();
             host = await fakeActiveHost({ admin });

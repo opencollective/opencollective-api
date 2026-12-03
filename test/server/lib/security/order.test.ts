@@ -14,7 +14,7 @@ import {
   orderFraudProtection,
   validateStat,
 } from '../../../../server/lib/security/order';
-import { SuspendedAsset } from '../../../../server/models';
+import { SuspendedAsset, User } from '../../../../server/models';
 import { AssetType } from '../../../../server/models/SuspendedAsset';
 import { fakeOrder, fakePaymentMethod, fakeUser, multiple } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
@@ -49,7 +49,7 @@ describe('lib/security/order', () => {
   });
 
   describe('helper functions', () => {
-    let user;
+    let user: User;
     before(resetTestDB);
     before(async () => {
       user = await fakeUser({ email: 'crook@tempmail.com' });
@@ -195,7 +195,7 @@ describe('lib/security/order', () => {
     });
 
     describe('user verification', () => {
-      let remoteUser;
+      let remoteUser: User;
       before(async () => {
         remoteUser = await fakeUser({ email: 'willem@dafoe.com' });
         config.fraud.order.user = '[["1 month", 3, 1, 0.2]]';

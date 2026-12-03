@@ -7,7 +7,7 @@ import { reportErrorToSentry } from './sentry';
 const turnstileVerifyUrl = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const turnstileSecretKey = config.turnstile?.secretKey;
 
-async function turnstileVerify(turnstileToken, remoteIp): Promise<{ success: boolean }> {
+async function turnstileVerify(turnstileToken: string, remoteIp: string): Promise<{ success: boolean }> {
   const method = 'POST';
 
   const body = new URLSearchParams();

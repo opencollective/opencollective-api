@@ -4,17 +4,18 @@ import moment from 'moment';
 import { roles } from '../../../../server/constants';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { generateMemberIsActiveLoader } from '../../../../server/graphql/loaders/members';
+import { Member } from '../../../../server/models';
 import { fakeCollective, fakeMember, fakeOrder, fakeTier, fakeTransaction } from '../../../test-helpers/fake-data';
 import { makeRequest } from '../../../utils';
 
 describe('server/graphql/loaders/members', () => {
   describe('generateMemberIsActiveLoader', () => {
-    let memberWithoutTier,
-      memberWithFlexibleTier,
-      memberWithMonthlyTierActive,
-      memberWithMonthlyTierInactive,
-      memberWithYearlyTierActive,
-      memberWithYearlyTierInactive;
+    let memberWithoutTier: Member,
+      memberWithFlexibleTier: Member,
+      memberWithMonthlyTierActive: Member,
+      memberWithMonthlyTierInactive: Member,
+      memberWithYearlyTierActive: Member,
+      memberWithYearlyTierInactive: Member;
 
     const fakeContribution = async (collective, FromCollectiveId, TierId, lastTransactionDate) => {
       const order = await fakeOrder({

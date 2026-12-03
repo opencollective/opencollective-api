@@ -71,8 +71,18 @@ export function encryptAndUploadTaxFormToS3(
   });
 }
 
-function createTaxFormFilename({ collective, year, documentType, valuesHash }) {
-  if (year >= 2023) {
+function createTaxFormFilename({
+  collective,
+  year,
+  documentType,
+  valuesHash,
+}: {
+  collective: Collective;
+  year: number | string;
+  documentType: string;
+  valuesHash: string;
+}) {
+  if (Number(year) >= 2023) {
     return valuesHash && valuesHash !== 'none'
       ? `${documentType}/${year}/${collective.name || collective.legalName}-${collective.id}_${valuesHash}.pdf`
       : `${documentType}/${year}/${collective.name || collective.legalName}-${collective.id}.pdf`;

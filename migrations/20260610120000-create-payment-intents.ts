@@ -4,7 +4,7 @@ import type { QueryInterface } from 'sequelize';
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface: QueryInterface, Sequelize) {
+  async up(queryInterface: QueryInterface, Sequelize: typeof import('sequelize')) {
     // Drop the SQL prototype view if present (replaced by this table in #8726).
     await queryInterface.sequelize.query(`DROP VIEW IF EXISTS "PaymentIntents" CASCADE;`);
 

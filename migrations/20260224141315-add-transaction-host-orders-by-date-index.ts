@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       CREATE INDEX CONCURRENTLY IF NOT EXISTS  "Transactions_HostCollectiveId_Contributions"
         on "Transactions"("HostCollectiveId", coalesce("clearedAt", "createdAt"))
@@ -11,7 +11,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       DROP INDEX CONCURRENTLY IF EXISTS  "Transactions_HostCollectiveId_Contributions";
     `);

@@ -2,6 +2,10 @@ import debug from 'debug';
 
 import { createRedisClient, RedisInstanceType } from '../redis';
 
+/** Cached values are arbitrary JSON: `get` keeps returning what `JSON.parse` returns, as before */
+export type CacheGetOptions = { unserialize?: typeof JSON.parse };
+export type CacheSetOptions = { serialize?: (value: unknown) => string };
+
 /**
  * Increments a counter and returns its new value. The expiry is only set when the key has none, so it runs from the
  * first increment (fixed window), and a key can never be left without one. A single script, so concurrent increments
@@ -49,7 +53,7 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
   return {
     clear: async () => redisClient?.flushAll(),
     delete: async (key: string | string[]) => redisClient?.del(key),
-    get: async (key, { unserialize = JSON.parse } = {}) => {
+    get: async (key: string, { unserialize = JSON.parse }: CacheGetOptions = {}) => {
       const value = (await redisClient?.get(key)) as string;
       if (value) {
         try {
@@ -61,11 +65,16 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
         return undefined;
       }
     },
-    has: async key => {
+    has: async (key: string) => {
       const value = await redisClient?.get(key);
       return value !== null;
     },
-    set: async (key, value, expirationInSeconds, { serialize = JSON.stringify } = {}) => {
+    set: async (
+      key: string,
+      value: unknown,
+      expirationInSeconds?: number,
+      { serialize = JSON.stringify }: CacheSetOptions = {},
+    ) => {
       if (value !== undefined) {
         if (expirationInSeconds) {
           return redisClient?.set(key, serialize(value), { EX: expirationInSeconds });
@@ -74,7 +83,7 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
         }
       }
     },
-    keys: async pattern => {
+    keys: async (pattern: string) => {
       const keys = await redisClient?.keys(pattern);
       return keys || [];
     },

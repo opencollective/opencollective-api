@@ -1,5 +1,6 @@
 /* eslint-disable camelcase */
 import { expect } from 'chai';
+import { GraphQLError } from 'graphql';
 import { createSandbox } from 'sinon';
 
 import OrderStatuses from '../../server/constants/order-status';
@@ -17,7 +18,10 @@ describe('stripe', () => {
     let makeContribution: (
       orderData?: any,
       user?: User,
-    ) => Promise<{ errors?: any[]; data?: { createOrder: { order: { legacyId: number; status: string } } } }>;
+    ) => Promise<{
+      errors?: readonly GraphQLError[];
+      data?: { createOrder: { order: { legacyId: number; status: string } } };
+    }>;
     let fakePaymentIntentSucceeded: () => void;
 
     beforeEach(async () => {

@@ -4,11 +4,12 @@ import * as SentrySdk from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox } from 'sinon';
 
 import INTERVALS from '../../../../server/constants/intervals';
 import OrderStatuses from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
+import { PaypalPlan } from '../../../../server/models';
 import * as PaypalAPI from '../../../../server/paymentProviders/paypal/api';
 import {
   cancelPaypalSubscription,
@@ -69,7 +70,7 @@ const fakePaypalSubscriptionPm = subscription => {
 };
 
 describe('server/paymentProviders/paypal/subscription', () => {
-  let sandbox, host, plan, validSubscriptionParams;
+  let sandbox: SinonSandbox, host, plan: PaypalPlan, validSubscriptionParams;
 
   before(async () => {
     // Create host with PayPal

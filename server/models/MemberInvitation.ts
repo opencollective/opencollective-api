@@ -57,15 +57,15 @@ class MemberInvitation extends ModelWithPublicId<
   declare getMemberCollective: BelongsToGetAssociationMixin<Collective>;
 
   declare sendEmail: (
-    remoteUser: User,
+    remoteUser: User | null,
     skipDefaultAdmin: boolean,
-    sequelizeParams?: CreateOptions,
-    privateNote?: string,
+    sequelizeParams?: CreateOptions | null,
+    privateNote?: string | null,
     options?: { isNewUser?: boolean },
   ) => Promise<void>;
 
   declare invite: (
-    collective,
+    collective: Collective,
     memberParams,
     {
       transaction,
@@ -88,7 +88,7 @@ class MemberInvitation extends ModelWithPublicId<
    * Class Methods
    */
   static async invite(
-    collective,
+    collective: Collective,
     memberParams,
     {
       transaction,
@@ -166,7 +166,7 @@ class MemberInvitation extends ModelWithPublicId<
           UserId: memberParams.CreatedByUserId,
           data: {
             notify: false,
-            memberCollective: memberCollective.activity,
+            memberCollective: memberCollective!.activity,
             collective: collective.activity,
             invitation: pick(invitation, ['id', 'role', 'description', 'since']),
           },
@@ -336,7 +336,7 @@ MemberInvitation.prototype.accept = async function () {
       HostCollectiveId: collective.approvedAt ? collective.HostCollectiveId : null,
       data: {
         notify: false,
-        memberCollective: memberCollective.activity,
+        memberCollective: memberCollective!.activity,
         collective: collective.activity,
         member: member.info,
       },
@@ -397,7 +397,7 @@ MemberInvitation.prototype.sendEmail = async function (
         role: MemberRoleLabels[this.role] || this.role.toLowerCase(),
         invitation: pick(this, ['id', 'role', 'description', 'since']),
         collective: collective.activity,
-        memberCollective: invitedUser.collective.activity,
+        memberCollective: invitedUser.collective!.activity,
         invitedByUser: remoteUser ? { collective: remoteUser.collective?.activity } : null,
         skipDefaultAdmin: skipDefaultAdmin,
         privateNote: privateNote || null,

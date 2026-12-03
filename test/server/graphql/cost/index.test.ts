@@ -428,6 +428,13 @@ describe('server/graphql/cost', () => {
       expect(unknown).to.deep.include({ cost: 0, error: 'Unknown operation "Nope"' });
     });
 
+    it('treats an empty operation name as unknown, like graphql-js, rather than picking the sole operation', () => {
+      const sole = 'query GetMe { me { id } }';
+      expect(getCost(sole, { operationName: '' })).to.deep.include({ cost: 0, error: 'Unknown operation ""' });
+      expect(getCost(sole, { operationName: null }).cost).to.eq(2);
+      expect(getCost(sole, { operationName: undefined }).cost).to.eq(2);
+    });
+
     it('reports an error when the schema does not support the operation type', () => {
       const result = getQueryCost(schema, parse('subscription { me { id } }'));
       expect(result).to.deep.include({ cost: 0, operationType: 'subscription' });
@@ -479,6 +486,33 @@ describe('server/graphql/cost', () => {
       });
     });
 
+    it('counts the selections read to find type conditions on abstract types in the node cap', () => {
+      // A selection on an interface without type conditions: one pass to look for them, then one to collect
+      const ids = Array.from({ length: 10 }, (_, i) => `i${i}: id`).join(' ');
+      const query = `{ account(slug: "x") { ${ids} } }`;
+      const { visitedNodes } = getQueryCost(schema, parse(query));
+      expect(visitedNodes).to.eq(1 + 10 + 10);
+      expect(getQueryCost(schema, parse(query), { maxNodes: 5 })).to.deep.include({
+        cost: Infinity,
+        abortReason: 'MAX_NODES',
+        visitedNodes: 6,
+      });
+    });
+
+    it('uses the default caps when the given ones are invalid, and accepts 0', () => {
+      const query = '{ me { id } }';
+      for (const invalid of [NaN, -1, 1.5, Infinity, '10' as unknown as number]) {
+        const result = getQueryCost(schema, parse(query), { maxNodes: invalid, maxDepth: invalid, maxLimit: invalid });
+        expect(result.cost, String(invalid)).to.eq(2);
+        expect(result.abortReason, String(invalid)).to.be.undefined;
+      }
+      // With a NaN cap, every comparison would be false: the defaults still stop the analysis
+      const fields = Array.from({ length: DEFAULT_MAX_NODES }, (_, i) => `a${i}: me { id }`).join('\n');
+      expect(getQueryCost(schema, parse(`{ ${fields} }`), { maxNodes: NaN }).abortReason).to.eq('MAX_NODES');
+      expect(getQueryCost(schema, parse(query), { maxNodes: 0 }).abortReason).to.eq('MAX_NODES');
+      expect(getQueryCost(schema, parse(query), { maxDepth: 0 }).abortReason).to.eq('MAX_DEPTH');
+    });
+
     it('checks the depth of the root selection', () => {
       expect(getQueryCost(schema, parse('{ __typename }'), { maxDepth: 1 }).abortReason).to.be.undefined;
       expect(getQueryCost(schema, parse('{ __typename }'), { maxDepth: 0 })).to.deep.include({
@@ -518,6 +552,32 @@ describe('server/graphql/cost', () => {
         expect(result).to.be.an('object');
         expect(result.error).to.be.a('string');
       }
+    });
+
+    it('never throws on values that cannot be formatted', () => {
+      for (const thrown of [
+        Symbol('boom'),
+        Object.create(null),
+        {
+          toString: () => {
+            throw new Error('nope');
+          },
+        },
+      ]) {
+        const options = {
+          get variables(): unknown {
+            throw thrown;
+          },
+        };
+        const result = getQueryCost(schema, parse('{ me { id } }'), options);
+        expect(result).to.deep.include({ cost: Infinity, error: 'Query cost analysis failed: non-Error value thrown' });
+      }
+      const withError = getQueryCost(schema, parse('{ me { id } }'), {
+        get variables(): unknown {
+          throw new Error('bad options');
+        },
+      });
+      expect(withError.error).to.eq('Query cost analysis failed: bad options');
     });
 
     it('ignores unknown fields, unknown fragments and unknown type conditions', () => {
@@ -670,7 +730,7 @@ describe('server/graphql/cost', () => {
 
   describe('real schemas', () => {
     it('works on the V1 schema', () => {
-      expect(getCost('{ allMembers(limit: 5) { id role } }', {}, schemaV1).cost).to.eq(P + 5 * 2);
+      expect(getCost('{ allTransactions(limit: 5) { id uuid } }', {}, schemaV1).cost).to.eq(P + 5 * 2);
       expect(getCost('{ search(term: "x", limit: 3) { total collectives { id slug } } }', {}, schemaV1).cost).to.eq(
         P + 1 + (1 + 3 * 2),
       );

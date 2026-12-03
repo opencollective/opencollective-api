@@ -92,7 +92,7 @@ describe('server/graphql/v2/TokenAuthCredentialsManagement', () => {
       const user = await fakeUser();
       const personalToken = await fakePersonalToken({ user });
       const authorization = await fakeUserToken({ user });
-      const operations = [
+      const operations: [string, Record<string, unknown>][] = [
         [PERSONAL_TOKEN_QUERY, { legacyId: personalToken.id }],
         [ACCOUNT_PERSONAL_TOKENS_QUERY, { slug: user.collective.slug }],
         [ACCOUNT_OAUTH_AUTHORIZATIONS_QUERY, { slug: user.collective.slug }],

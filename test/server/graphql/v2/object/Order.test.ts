@@ -4,6 +4,7 @@ import gql from 'fake-tag';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import roles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
+import { User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -30,7 +31,7 @@ const orderQuery = gql`
 describe('server/graphql/v2/object/Order', () => {
   before(resetTestDB);
 
-  let user;
+  let user: User;
 
   beforeEach(async () => {
     user = await fakeUser();
@@ -127,7 +128,7 @@ describe('server/graphql/v2/object/Order', () => {
     });
 
     describe('incognito contributions accessed by fiscal host staff', () => {
-      let contributor, hostAdminUser, hostAccountantUser, unrelatedHostAdminUser;
+      let contributor: User, hostAdminUser: User, hostAccountantUser: User, unrelatedHostAdminUser: User;
       let order;
 
       before(async () => {
@@ -195,7 +196,7 @@ describe('server/graphql/v2/object/Order', () => {
       }
     `;
 
-    let hostAdminUser, hostAccountantUser, unrelatedUser, otherHostAdminUser;
+    let hostAdminUser: User, hostAccountantUser: User, unrelatedUser: User, otherHostAdminUser: User;
     let host, collective, fromCollective, order;
 
     before(async () => {

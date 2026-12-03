@@ -4,8 +4,8 @@ import gql from 'fake-tag';
 import ActivityTypes from '../../../../../server/constants/activities';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models from '../../../../../server/models';
-import { ManualPaymentProviderTypes } from '../../../../../server/models/ManualPaymentProvider';
+import models, { User } from '../../../../../server/models';
+import ManualPaymentProvider, { ManualPaymentProviderTypes } from '../../../../../server/models/ManualPaymentProvider';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
@@ -81,7 +81,7 @@ const REORDER_MANUAL_PAYMENT_PROVIDERS_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
-  let host, hostAdmin, randomUser;
+  let host, hostAdmin: User, randomUser: User;
 
   before(async () => {
     await resetTestDB();
@@ -598,7 +598,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
   });
 
   describe('reorderManualPaymentProviders', () => {
-    let provider1, provider2, provider3;
+    let provider1: ManualPaymentProvider, provider2: ManualPaymentProvider, provider3: ManualPaymentProvider;
 
     before(async () => {
       // Create providers in order

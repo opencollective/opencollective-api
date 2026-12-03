@@ -3,63 +3,69 @@ import moment from 'moment';
 import FEATURE from '../../constants/feature';
 import OAuthScopes from '../../constants/oauth-scopes';
 import { canUseFeature } from '../../lib/user-permissions';
+import type { User } from '../../models';
 import Comment from '../../models/Comment';
 import ExportRequest, { ExportRequestTypes } from '../../models/ExportRequest';
 import { FeatureNotAllowedForUser, Forbidden, Unauthorized } from '../errors';
 
-export const checkRemoteUserCanUseKYC = (req: Express.Request): void => {
+/** A request with an authenticated user, as guaranteed by the `checkRemoteUser*` assertions below */
+type WithRemoteUser<R extends Express.Request> = R & { remoteUser: User };
+
+export function checkRemoteUserCanUseKYC<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage KYC.');
   }
   enforceScope(req, 'kyc');
-};
+}
 
-export const checkRemoteUserCanUseVirtualCards = (req: Express.Request): void => {
+export function checkRemoteUserCanUseVirtualCards<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage virtual cards.');
   }
   enforceScope(req, 'virtualCards');
-};
+}
 
-export const checkRemoteUserCanUseAccount = (
-  req: Express.Request,
+export function checkRemoteUserCanUseAccount<R extends Express.Request>(
+  req: R,
   { signedOutMessage = 'You need to be logged in to manage account.' } = {},
-): void => {
+): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized(signedOutMessage);
   }
   enforceScope(req, 'account');
-};
+}
 
-const checkRemoteUserCanUseIncognito = (req: Express.Request): void => {
+function checkRemoteUserCanUseIncognito<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage incognito details.');
   }
   enforceScope(req, 'incognito');
-};
+}
 
-export const checkRemoteUserCanUseExportRequests = (req: Express.Request): void => {
+export function checkRemoteUserCanUseExportRequests<R extends Express.Request>(
+  req: R,
+): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage export requests.');
   }
   enforceScope(req, 'exportRequests');
-};
+}
 
-export const checkRemoteUserCanUseHost = (req: Express.Request): void => {
+export function checkRemoteUserCanUseHost<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage hosted accounts.');
   }
   enforceScope(req, 'host');
-};
+}
 
-export const checkRemoteUserCanUseTransactions = (req: Express.Request): void => {
+export function checkRemoteUserCanUseTransactions<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage transactions.');
   }
   enforceScope(req, 'transactions');
-};
+}
 
-export const checkRemoteUserCanUseOrders = (req: Express.Request): void => {
+export function checkRemoteUserCanUseOrders<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage orders');
   }
@@ -67,16 +73,18 @@ export const checkRemoteUserCanUseOrders = (req: Express.Request): void => {
     throw new FeatureNotAllowedForUser();
   }
   enforceScope(req, 'orders');
-};
+}
 
-export const checkRemoteUserCanUseApplications = (req: Express.Request): void => {
+export function checkRemoteUserCanUseApplications<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage applications.');
   }
   enforceScope(req, 'applications');
-};
+}
 
-export const checkRemoteUserCanUseConversations = (req: Express.Request): void => {
+export function checkRemoteUserCanUseConversations<R extends Express.Request>(
+  req: R,
+): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage conversations');
   }
@@ -84,9 +92,9 @@ export const checkRemoteUserCanUseConversations = (req: Express.Request): void =
     throw new FeatureNotAllowedForUser();
   }
   enforceScope(req, 'conversations');
-};
+}
 
-export const checkRemoteUserCanUseExpenses = (req: Express.Request): void => {
+export function checkRemoteUserCanUseExpenses<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage expenses');
   }
@@ -94,35 +102,37 @@ export const checkRemoteUserCanUseExpenses = (req: Express.Request): void => {
     throw new FeatureNotAllowedForUser();
   }
   enforceScope(req, 'expenses');
-};
+}
 
-export const checkRemoteUserCanUseUpdates = (req: Express.Request): void => {
+export function checkRemoteUserCanUseUpdates<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage updates.');
   }
   enforceScope(req, 'updates');
-};
+}
 
-export const checkRemoteUserCanUseConnectedAccounts = (req: Express.Request): void => {
+export function checkRemoteUserCanUseConnectedAccounts<R extends Express.Request>(
+  req: R,
+): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage connected accounts.');
   }
   enforceScope(req, 'connectedAccounts');
-};
+}
 
-export const checkRemoteUserCanUseWebhooks = (req: Express.Request): void => {
+export function checkRemoteUserCanUseWebhooks<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage webhooks');
   }
   enforceScope(req, 'webhooks');
-};
+}
 
-const checkRemoteUserCanUseHostApplications = (req: Express.Request): void => {
+function checkRemoteUserCanUseHostApplications<R extends Express.Request>(req: R): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in to manage host applications');
   }
   enforceScope(req, 'account');
-};
+}
 
 export const checkRemoteUserCanUseComment = (comment: Comment, req: Express.Request): void => {
   if (comment.ConversationId) {
@@ -138,10 +148,10 @@ export const checkRemoteUserCanUseComment = (comment: Comment, req: Express.Requ
   }
 };
 
-export const checkRemoteUserCanRoot = (
-  req: Express.Request,
+export function checkRemoteUserCanRoot<R extends Express.Request>(
+  req: R,
   { rootOnlyMessage = 'You need to be logged in as root.' } = {},
-): void => {
+): asserts req is WithRemoteUser<R> {
   if (!req.remoteUser) {
     throw new Unauthorized('You need to be logged in.');
   }
@@ -149,7 +159,7 @@ export const checkRemoteUserCanRoot = (
     throw new Forbidden(rootOnlyMessage);
   }
   enforceScope(req, 'root');
-};
+}
 
 export const checkScopeForExportRequest = (
   req: Express.Request,

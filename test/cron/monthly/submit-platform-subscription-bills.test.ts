@@ -10,7 +10,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import { PlatformSubscriptionTiers } from '../../../server/constants/plans';
 import PlatformConstants from '../../../server/constants/platform';
 import emailLib from '../../../server/lib/email';
-import models, { PlatformSubscription } from '../../../server/models';
+import models, { PlatformSubscription, User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
   fakeCollective,
@@ -31,7 +31,7 @@ describe('submit-platform-subscription-bills', () => {
     tipsOffOrg,
     sandbox,
     emailSendMessageSpy,
-    platformUser,
+    platformUser: User,
     calculateUtilizationStub;
 
   before(async () => {

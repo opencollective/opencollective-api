@@ -20,7 +20,7 @@ import {
   LEGAL_DOCUMENT_SERVICE,
   LEGAL_DOCUMENT_TYPE,
 } from '../../../server/models/LegalDocument';
-import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
   fakeCollective,
   fakeCurrencyExchangeRate,
@@ -735,7 +735,7 @@ describe('server/lib/tax-forms', () => {
       // tests pin the semantics of that union so the SQL can be restructured (to be
       // indexable) without changing which accounts are returned.
       describe('host predicate (expense host vs collective host)', () => {
-        let payoutMethod, otherHost;
+        let payoutMethod: PayoutMethod, otherHost;
 
         const getAccounts = (options = {}) =>
           SQLQueries.getTaxFormsRequiredForAccounts({

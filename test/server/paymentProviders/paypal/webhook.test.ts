@@ -3,7 +3,7 @@
 import * as SentrySdk from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../server/constants/activities';
 import OrderStatuses from '../../../../server/constants/order-status';
@@ -103,7 +103,7 @@ async function setupPayPalSubscriptionContributionCredit(params: {
 }
 
 describe('server/paymentProviders/paypal/webhook', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(async () => {
     await resetTestDB();

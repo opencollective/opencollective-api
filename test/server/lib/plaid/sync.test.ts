@@ -27,7 +27,9 @@ describe('server/lib/plaid/sync', () => {
   beforeEach(() => {
     stubPlaidAPI = makePlaidClientStub(sandbox);
     stubPlaidAPI.transactions.sync = sandbox.stub().resolves(plaidTransactionsSyncResponse);
-    sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+    sandbox
+      .stub(PlaidClient, 'getPlaidClient')
+      .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
   });
 
   afterEach(() => {
@@ -62,7 +64,7 @@ describe('server/lib/plaid/sync', () => {
     });
 
     describe('syncs and resume', () => {
-      let connectedAccount: ConnectedAccount, lockSpy: sinon.Spy, transactionsImport: TransactionsImport;
+      let connectedAccount: ConnectedAccount, lockSpy: sinon.SinonSpy, transactionsImport: TransactionsImport;
 
       before(async () => {
         const host = await fakeActiveHost();

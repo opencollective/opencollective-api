@@ -1,9 +1,17 @@
 import bcrypt from 'bcrypt';
 import config from 'config';
+import type DataLoader from 'dataloader';
 import debugLib from 'debug';
 import slugify from 'limax';
 import { defaults, get, intersection, isEmpty, pick, uniq } from 'lodash';
-import { CreationOptional, InferAttributes, InferCreationAttributes, NonAttribute, Transaction } from 'sequelize';
+import {
+  CreationOptional,
+  FindOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  NonAttribute,
+  Transaction,
+} from 'sequelize';
 
 import activities from '../constants/activities';
 import { CollectiveType, PLACEHOLDER_USER_NAME } from '../constants/collectives';
@@ -32,7 +40,7 @@ const debug = debugLib('models:User');
 
 type UserData = {
   creationRequest?: { ip: string; userAgent: string; createdByUserId?: number };
-  lastSignInRequest?: { ip: string; userAgent: string };
+  lastSignInRequest?: { ip?: string; userAgent?: string };
   features?: Record<FEATURE, boolean>;
   limits?: {
     draftExpenses?: 'bypass';
@@ -87,7 +95,11 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * @param {object} `payload` - data to attach to the token
    * @param {Number} `expiration` - expiration period in seconds
    */
-  jwt = function (this: User, payload = undefined, expiration = undefined) {
+  jwt = function (
+    this: User,
+    payload?: Record<string, unknown> & { scope?: string; sessionId?: string },
+    expiration?: number,
+  ) {
     expiration = expiration || auth.TOKEN_EXPIRATION_LOGIN;
     payload = payload || {};
     payload.email = this.email; // Include email to easily invalidate all token types when email change
@@ -103,6 +115,13 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
       expiration = null,
       req = null,
       isPasswordLogin = false,
+    }: {
+      sessionId?: string | null;
+      createActivity?: boolean;
+      updateLastLoginAt?: boolean;
+      expiration?: number | null;
+      req?: { ip?: string; header(name: string): string | undefined } | null;
+      isPasswordLogin?: boolean;
     } = {},
   ) {
     if (createActivity && !parseToBoolean(config.database.readOnly)) {
@@ -154,19 +173,19 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this.jwt({ scope: 'session', sessionId }, expiration || auth.TOKEN_EXPIRATION_SESSION);
   };
 
-  generateLoginLink = function (this: User, redirect = '/', websiteUrl) {
+  generateLoginLink = function (this: User, redirect = '/', websiteUrl?: string | null) {
     const lastLoginAt = this.lastLoginAt ? this.lastLoginAt.getTime() : null;
     const token = this.jwt({ scope: 'login', lastLoginAt }, auth.TOKEN_EXPIRATION_LOGIN);
     // if a different websiteUrl is passed
     // we don't accept that in production or staging to avoid fishing related issues
-    if (websiteUrl && !['production', 'staging'].includes(config.env)) {
+    if (websiteUrl && !(['production', 'staging'] as Array<string | undefined>).includes(config.env)) {
       return `${websiteUrl}/signin/${token}?next=${redirect}`;
     } else {
       return `${config.host.website}/signin/${token}?next=${redirect}`;
     }
   };
 
-  generateResetPasswordLink = function (this: User, { websiteUrl = null } = {}) {
+  generateResetPasswordLink = function (this: User, { websiteUrl = null }: { websiteUrl?: string | null } = {}) {
     const passwordUpdatedAt = this.passwordUpdatedAt ? this.passwordUpdatedAt.getTime() : null;
     const token = this.jwt(
       { scope: 'reset-password', passwordUpdatedAt, email: this.email },
@@ -175,14 +194,14 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
 
     // if a different websiteUrl is passed
     // we don't accept that in production to avoid fishing related issues
-    if (websiteUrl && !['production', 'staging'].includes(config.env)) {
+    if (websiteUrl && !(['production', 'staging'] as Array<string | undefined>).includes(config.env)) {
       return `${websiteUrl}/reset-password/${token}`;
     } else {
       return `${config.host.website}/reset-password/${token}`;
     }
   };
 
-  setPassword = async function (this: User, password) {
+  setPassword = async function (this: User, password: string) {
     const passwordBuffer = Buffer.from(password);
     if (passwordBuffer.length > 72) {
       throw new Error('Password is too long, should not be more than 72 bytes.');
@@ -204,7 +223,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this;
   };
 
-  generateConnectedAccountVerifiedToken = function (this: User, connectedAccountId, username) {
+  generateConnectedAccountVerifiedToken = function (this: User, connectedAccountId: number, username: string) {
     const payload = {
       scope: 'connected-account',
       connectedAccountId,
@@ -233,8 +252,8 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
       debug('roles already populated');
       return Promise.resolve(this);
     }
-    const rolesByCollectiveId = {};
-    const adminOf = [];
+    const rolesByCollectiveId: Record<string, MemberRoles[]> = {};
+    const adminOf: number[] = [];
     const where: { MemberCollectiveId: number | Record<symbol, number[]> } = { MemberCollectiveId: this.CollectiveId };
     const incognitoProfile = await this.getIncognitoProfile();
     if (incognitoProfile) {
@@ -286,7 +305,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return result;
   };
 
-  hasRoleInCollectiveOrHost = function (this: User, roles, collective) {
+  hasRoleInCollectiveOrHost = function (this: User, roles, collective: Collective | null | undefined) {
     if (!collective) {
       return false;
     } else {
@@ -311,7 +330,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
       return uniq([
         this.CollectiveId,
         ...Object.keys(this.rolesByCollectiveId)
-          .filter(CollectiveId => this.rolesByCollectiveId[CollectiveId].includes(MemberRoles.ADMIN))
+          .filter(CollectiveId => this.rolesByCollectiveId![CollectiveId].includes(MemberRoles.ADMIN))
           .map(Number),
       ]);
     }
@@ -328,7 +347,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
 
     Object.keys(this.rolesByCollectiveId).forEach(CollectiveId => {
-      if (this.rolesByCollectiveId[CollectiveId].some(r => rolesSet.has(r))) {
+      if (this.rolesByCollectiveId![CollectiveId].some(r => rolesSet.has(r))) {
         collectiveIds.add(Number(CollectiveId));
       }
     });
@@ -409,7 +428,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return Boolean(this.isAdminOfPlatform() && this.data?.isRoot);
   };
 
-  isMember = function (this: User, CollectiveId) {
+  isMember = function (this: User, CollectiveId: number) {
     const result =
       this.CollectiveId === CollectiveId ||
       this.hasRole([MemberRoles.HOST, MemberRoles.ADMIN, MemberRoles.MEMBER], CollectiveId);
@@ -418,7 +437,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   };
 
   // Slightly better API than the former
-  isMemberOfCollective = function (this: User, collective) {
+  isMemberOfCollective = function (this: User, collective: Collective) {
     if (collective.type === 'EVENT' || collective.type === 'PROJECT') {
       return this.isMember(collective.id) || this.isMember(collective.ParentCollectiveId);
     } else {
@@ -448,8 +467,8 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * Limit the user account, preventing a specific feature
    * @param feature:the feature to limit. See `server/constants/feature.ts`.
    */
-  limitFeature = async function (this: User, feature, reason) {
-    const features = get(this.data, 'features', {}) as User['data']['features'];
+  limitFeature = async function (this: User, feature: FEATURE, reason: string) {
+    const features = get(this.data, 'features', {}) as NonNullable<UserData['features']>;
     const limitReasons = (get(this.data, 'limitReasons') || []) as Array<Record<string, unknown>>;
 
     features[feature] = false;
@@ -466,8 +485,8 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * Remove limit from the user account, allowing a specific feature
    * @param feature:the feature to unlimit. See `server/constants/feature.ts`.
    */
-  unlimitFeature = async function (this: User, feature) {
-    const features = get(this.data, 'features', {}) as User['data']['features'];
+  unlimitFeature = async function (this: User, feature: FEATURE) {
+    const features = get(this.data, 'features', {}) as NonNullable<UserData['features']>;
     features[feature] = true;
 
     logger.info(`Unlimiting feature ${feature} for user account ${this.id}`);
@@ -487,11 +506,17 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return count > 0;
   };
 
-  getLastKnownIp = function (this: User): string {
+  getLastKnownIp = function (this: User): string | undefined {
     return this.data?.lastSignInRequest?.ip || this.data?.creationRequest?.ip;
   };
 
-  findRelatedUsersByIp = async function (this: User, { include = undefined, where = null } = {}) {
+  findRelatedUsersByIp = async function (
+    this: User,
+    {
+      include = undefined,
+      where = null,
+    }: { include?: FindOptions<User>['include']; where?: Record<string, unknown> | null } = {},
+  ) {
     const ip = this.getLastKnownIp();
     return User.findAll({
       where: {
@@ -537,7 +562,13 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     });
   };
 
-  getCollective = async function (this: User, { loaders = null, transaction = undefined } = {}): Promise<Collective> {
+  getCollective = async function (
+    this: User,
+    {
+      loaders = null,
+      transaction = undefined,
+    }: { loaders?: { Collective: { byId: DataLoader<number, Collective> } } | null; transaction?: Transaction } = {},
+  ): Promise<Collective> {
     if (this.CollectiveId) {
       const collective =
         loaders && !transaction
@@ -563,7 +594,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     const maxLocalPartLength = Math.min(64, 128 - domain.length - 1) - suffix.length;
     const newEmail = `${localPart.slice(0, Math.max(0, maxLocalPartLength))}${suffix}@${domain}`;
 
-    const destroyInTransaction = async transaction => {
+    const destroyInTransaction = async (transaction: Transaction) => {
       await this.update({ email: newEmail }, { transaction });
       const collective = await Collective.findByPk(this.CollectiveId, { transaction });
       if (collective) {
@@ -582,7 +613,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return Promise.all(users.map(u => User.create(defaults({}, u, defaultValues))));
   };
 
-  static findOrCreateByEmail = (email, otherAttributes) => {
+  static findOrCreateByEmail = (email: string, otherAttributes?: Record<string, unknown>) => {
     if (!isValidEmail(email)) {
       return Promise.reject(new Error('Please provide a valid email address'));
     }
@@ -592,7 +623,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     );
   };
 
-  static findByEmail = (email, transaction = undefined) => {
+  static findByEmail = (email: string, transaction: Transaction | undefined = undefined) => {
     return User.findOne({ where: { email: email.toLowerCase() }, transaction });
   };
 
@@ -602,7 +633,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
     const sequelizeParams = transaction ? { transaction } : undefined;
     let collectiveName = userData.name;
-    let slug: string;
+    let slug: string | undefined;
     if (!collectiveName || collectiveName.trim().length === 0 || slugify(collectiveName).length === 0) {
       // No usable name: a neutral placeholder with a `user-…` slug. `editAccount` derives the slug from the name once set
       collectiveName = PLACEHOLDER_USER_NAME;
@@ -652,12 +683,12 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
 
     // It's difficult to predict when the image will be updated by findImageForUser
     // So we skip that in test environment to make it more predictable
-    if (!['ci', 'test'].includes(config.env)) {
+    if (!(['ci', 'test'] as Array<string | undefined>).includes(config.env)) {
       // The image update runs outside of the transaction, so wait for the profile to be committed
       if (transaction) {
-        transaction.afterCommit(() => void user.collective.findImageForUser(user));
+        transaction.afterCommit(() => void user.collective!.findImageForUser(user));
       } else {
-        user.collective.findImageForUser(user);
+        user.collective!.findImageForUser(user);
       }
     }
     user.CollectiveId = user.collective.id;
@@ -665,9 +696,9 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return user;
   };
 
-  static splitName = name => {
-    let firstName = null,
-      lastName = null;
+  static splitName = (name: string | null | undefined) => {
+    let firstName: string | null = null,
+      lastName: string | null = null;
     if (name) {
       const tokens = name.split(' ');
       firstName = tokens[0];

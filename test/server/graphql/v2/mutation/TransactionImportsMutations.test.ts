@@ -48,7 +48,9 @@ describe('server/graphql/v2/mutation/TransactionImportsMutations', () => {
   beforeEach(async () => {
     // Stub plaid
     stubPlaidAPI = makePlaidClientStub(sandbox);
-    sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+    sandbox
+      .stub(PlaidClient, 'getPlaidClient')
+      .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
   });
 
   afterEach(() => {

@@ -4,6 +4,7 @@ import { assert, createSandbox } from 'sinon';
 
 import * as transferwise from '../../../server/lib/transferwise';
 import { wiseInt64 } from '../../../server/lib/wise-id';
+import { ConnectedAccount } from '../../../server/models';
 import { TransferStateChangeEvent } from '../../../server/types/transferwise';
 import { fakeConnectedAccount } from '../../test-helpers/fake-data';
 
@@ -147,7 +148,7 @@ describe('server/lib/transferwise', () => {
     });
 
     describe('with options.connectedAccount', () => {
-      let connectedAccount;
+      let connectedAccount: ConnectedAccount;
       beforeEach(async () => {
         connectedAccount = await fakeConnectedAccount({
           token: 'cool',

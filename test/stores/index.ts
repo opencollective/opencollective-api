@@ -57,7 +57,7 @@ function slugify(value: string) {
  * @deprecated Prefer the `fake-data` lib: use `fakeUser()`
  */
 export async function newUser(
-  name = undefined,
+  name?: string,
   data = {},
 ): Promise<{ user: User; userCollective: Collective } & Record<string, User>> {
   name = name || uuid().split('-')[0];

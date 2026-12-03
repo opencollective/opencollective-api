@@ -1,7 +1,7 @@
 import { fail } from 'assert';
 
 import { expect } from 'chai';
-import { createSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, stub } from 'sinon';
 
 import { activities } from '../../../../server/constants';
 import { sessionCache } from '../../../../server/lib/cache';
@@ -17,7 +17,7 @@ const partialToken = (token: Partial<Token>) => token as Token;
 
 describe('lib/two-factor-authentication', () => {
   describe('validateToken', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
     beforeEach(() => {
       sandbox = createSandbox();
     });
@@ -107,7 +107,7 @@ describe('lib/two-factor-authentication', () => {
   });
 
   describe('validateRequest', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
     beforeEach(() => {
       sandbox = createSandbox();
     });

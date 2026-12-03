@@ -12,7 +12,15 @@ import * as Sentry from '@sentry/node';
 import axios, { AxiosError } from 'axios';
 import config from 'config';
 import debugLib from 'debug';
-import { ArgumentNode, DocumentNode, ObjectFieldNode, OperationDefinitionNode, TypeNode, visit } from 'graphql';
+import {
+  ArgumentNode,
+  DocumentNode,
+  GraphQLError,
+  ObjectFieldNode,
+  OperationDefinitionNode,
+  TypeNode,
+  visit,
+} from 'graphql';
 import { get, isEmpty, isEqual, pick } from 'lodash';
 
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
@@ -29,7 +37,7 @@ export type CaptureErrorParams = {
   tags?: Record<string, string>;
   extra?: Record<string, unknown>;
   breadcrumbs?: Sentry.Breadcrumb[];
-  user?: Sentry.User | User;
+  user?: Sentry.User | User | null;
   handler?: HandlerType | `${HandlerType}`;
   feature?: FEATURE;
   domain?: ENGINEERING_DOMAINS;
@@ -43,7 +51,7 @@ export type CaptureErrorParams = {
   req?: Express.Request;
 };
 
-export const dbUserToSentryUser = (user: User): Sentry.User => {
+export const dbUserToSentryUser = (user: User | null | undefined): Sentry.User | null => {
   if (!user) {
     return null;
   } else {
@@ -65,7 +73,12 @@ const SENSITIVE_VARIABLE_KEY_REGEX =
 const SENSITIVE_VARIABLE_KEYS = ['formData', 'accountDetails'];
 
 // Keys whose `data` is sensitive (e.g. a payout method's `data` holds bank account details)
-const SENSITIVE_VARIABLE_PARENT_KEYS = ['payoutMethod', 'bankAccount', 'paymentMethod', 'legalDocument'];
+const SENSITIVE_VARIABLE_PARENT_KEYS: ReadonlyArray<string | undefined> = [
+  'payoutMethod',
+  'bankAccount',
+  'paymentMethod',
+  'legalDocument',
+];
 
 // Arguments and input fields holding sensitive data. Any variable used within them in the operation (e.g.
 // `formData: $form` or `payoutMethod: { data: $details }`) is redacted entirely, whatever its name or declared type.
@@ -281,29 +294,42 @@ const withScopeFromCaptureErrorParams = (
   });
 };
 
-const simplifyReq = req =>
-  !req
-    ? undefined
-    : pick(req, [
-        'ip',
-        'method',
-        'url',
-        'isGraphQL',
-        'query',
-        'params',
-        'session',
-        'jwtPayload',
-        'path',
-        'cacheKey',
-        'cacheSlug',
-        'startAt',
-        'endAt',
-        'remoteUser.id',
-        'userToken.id',
-        'personalToken.id',
-        'clientApp.id',
-        'rawBody',
-      ]);
+/**
+ * The parts of a request worth logging when Sentry is not configured. Request values can hold credentials in places
+ * that cannot all be known in advance (an API key as a path segment, a GraphQL variable with any name), so only the
+ * shape of the request is kept: the route pattern rather than the URL, and the names of the parameters without their
+ * values. The session, the JWT and the raw body are left out.
+ */
+const simplifyReq = (rawReq: Express.Request | undefined) => {
+  if (!rawReq) {
+    return undefined;
+  }
+
+  // `route`, `query` and `params` come from Express, the global `Express.Request` only has our own additions
+  const req = rawReq as Express.Request & { route?: { path?: unknown }; query?: object; params?: object };
+
+  const simplified: Record<string, unknown> = pick(req, [
+    'ip',
+    'method',
+    'isGraphQL',
+    'startAt',
+    'endAt',
+    'remoteUser.id',
+    'userToken.id',
+    'personalToken.id',
+    'clientApp.id',
+  ]);
+  const route = req.route?.path;
+  if (typeof route === 'string') {
+    simplified.route = route; // e.g. `/graphql/:version?/:apiKey?`
+  }
+  for (const key of ['query', 'params'] as const) {
+    if (req[key] && typeof req[key] === 'object') {
+      simplified[`${key}Keys`] = Object.keys(req[key]);
+    }
+  }
+  return simplified;
+};
 
 /**
  * Helper to capture an error on Sentry
@@ -338,7 +364,7 @@ export const reportErrorToSentry = (err: Error, params: CaptureErrorParams = {})
 /**
  * Publish a message directly to Sentry
  */
-export const reportMessageToSentry = (message: string, params: CaptureErrorParams = undefined) => {
+export const reportMessageToSentry = (message: string, params: CaptureErrorParams | undefined = undefined) => {
   // With `attachStacktrace`, Sentry groups messages by the stack of a synthetic exception. If we let
   // Sentry create it, it happens deep inside `withScope` (~8 frames of Sentry/async-local-storage
   // plumbing), so V8's default `Error.stackTraceLimit` (10) cuts off every caller: all messages end
@@ -370,7 +396,6 @@ const IGNORED_GQL_ERRORS = [
     path: [
       // GQL V1
       ['Collective'],
-      ['allMembers'],
       // GQL V2
       ['account'],
       ['collective'],
@@ -383,10 +408,6 @@ const IGNORED_GQL_ERRORS = [
     ],
   },
   {
-    message: /^Invalid collectiveSlug \(not found\)$/,
-    path: [['allMembers']],
-  },
-  {
     message: /^Your card was declined.$/,
     path: [['createOrder']],
   },
@@ -397,7 +418,7 @@ const IGNORED_GQL_ERRORS = [
   { message: /^Validation error:/ },
 ];
 
-const isIgnoredGQLError = (err): boolean => {
+const isIgnoredGQLError = (err: GraphQLError): boolean => {
   return IGNORED_GQL_ERRORS.some(ignoredError => {
     const isMatchingPath = !ignoredError.path || ignoredError.path.some(path => isEqual(err.path, path));
     return Boolean(isMatchingPath && err.message?.match(ignoredError.message));

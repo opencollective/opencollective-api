@@ -92,7 +92,7 @@ class ExpenseItem extends ModelWithPublicId<
    * @param itemData: The (potentially unsafe) user data. Fields will be whitelisted.
    */
   static async updateFromData(itemData: Record<string, unknown>, dbTransaction: Transaction | null): Promise<void> {
-    const id = itemData['id'];
+    const id = itemData['id'] as number;
     const cleanData = ExpenseItem.cleanData(itemData);
     await ExpenseItem.update(cleanData, { where: { id }, transaction: dbTransaction });
   }

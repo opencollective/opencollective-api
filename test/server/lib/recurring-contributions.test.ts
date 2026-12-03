@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import { createSandbox, useFakeTimers } from 'sinon';
+import { createSandbox, SinonSandbox, useFakeTimers } from 'sinon';
 
 import activities from '../../../server/constants/activities';
 import { SupportedCurrency } from '../../../server/constants/currencies';
@@ -21,7 +21,7 @@ import {
   ordersWithPendingCharges,
   processOrderWithSubscription,
 } from '../../../server/lib/recurring-contributions';
-import type { Order, Subscription } from '../../../server/models';
+import type { Order, Subscription, Tier, User } from '../../../server/models';
 import models, { sequelize } from '../../../server/models';
 import collective from '../../../server/paymentProviders/opencollective/collective';
 import { randEmail } from '../../stores';
@@ -257,7 +257,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#handleRetryStatus', () => {
-    let sandbox, sendSpy;
+    let sandbox: SinonSandbox, sendSpy;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -326,7 +326,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#processOrderWithSubscription', () => {
-    let sandbox, sendSpy, processOrderStub;
+    let sandbox: SinonSandbox, sendSpy, processOrderStub;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -698,7 +698,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#ordersWithPendingCharges @database', () => {
-    let user, collective, tier;
+    let user: User, collective, tier: Tier;
 
     beforeEach(async () => {
       await utils.resetTestDB();

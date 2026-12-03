@@ -10,7 +10,7 @@
  *   value the analyzer uses when it does not know the limit.
  */
 import type { DocumentNode, FragmentDefinitionNode, GraphQLSchema, OperationDefinitionNode } from 'graphql';
-import { GraphQLError, Kind, parse, print, visit } from 'graphql';
+import { GraphQLError, Kind, parse, print, validate, visit } from 'graphql';
 
 import { getQueryCost } from './index';
 import { DEFAULT_MAX_LIMIT } from './limit';
@@ -181,7 +181,31 @@ const getLimitVariables = (document: DocumentNode): string[] => {
   return [...names].sort();
 };
 
-const toReportedCost = (cost: number): number | null => (Number.isFinite(cost) ? cost : null);
+/** Cost as reported: `null` when the operation could not be analyzed (`error` set, or aborted with `Infinity`) */
+const toReportedCost = (result: { cost: number; error?: string }): number | null =>
+  !result.error && Number.isFinite(result.cost) ? result.cost : null;
+
+/** Most validation errors to show for an operation, the others are counted */
+const MAX_VALIDATION_ERRORS = 3;
+
+/**
+ * Validates an operation against the schema. The analyzer counts unknown fields as free, so an operation that does
+ * not match the schema (a typo, a field removed from the API) would otherwise get a successful, too low estimate.
+ */
+const getValidationError = (schema: GraphQLSchema, document: DocumentNode): string | undefined => {
+  let errors: readonly GraphQLError[];
+  try {
+    errors = validate(schema, document);
+  } catch (error) {
+    return `Could not validate against the schema: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (!errors.length) {
+    return undefined;
+  }
+  const messages = errors.slice(0, MAX_VALIDATION_ERRORS).map(error => error.message);
+  const more = errors.length > MAX_VALIDATION_ERRORS ? ` (and ${errors.length - MAX_VALIDATION_ERRORS} more)` : '';
+  return `Invalid against the schema: ${messages.join(' ')}${more}`;
+};
 
 /**
  * Computes the cost of each operation against `schema`.
@@ -217,30 +241,58 @@ export const getCostReport = (
   const results = operations.map((operation): OperationCost => {
     const variables = representativeVariables[operation.name];
     const limitVariables = getLimitVariables(operation.document);
+    const validationError = getValidationError(schema, operation.document);
+    if (validationError) {
+      return {
+        name: operation.name,
+        type: operation.type,
+        source: operation.source,
+        cost: null,
+        hasRepresentativeVariables: Boolean(variables),
+        maxLimitCost: null,
+        limitVariables,
+        topFields: [],
+        error: validationError,
+      };
+    }
+
     const result = getQueryCost(schema, operation.document, {
       operationName: operation.name,
       variables: variables ?? {},
       maxLimit,
       breakdown: true,
     });
-    for (const { coordinate, property, message } of result.costFunctionErrors) {
-      reportErrors.push(
-        `${operation.source}: operation "${operation.name}": the ${property} function of "${coordinate}" failed, its fallback was counted instead: ${message}`,
-      );
-    }
     const maxLimitResult = getQueryCost(schema, operation.document, {
       operationName: operation.name,
       variables: { ...variables, ...Object.fromEntries(limitVariables.map(name => [name, maxLimit])) },
       maxLimit,
     });
 
+    // Cost functions that failed in either analysis, once each. The ones that only failed with every limit at the
+    // maximum say so.
+    const costFunctionErrors = new Map<string, string>();
+    const addCostFunctionErrors = (errors: typeof result.costFunctionErrors, suffix = '') => {
+      for (const { coordinate, property, message } of errors) {
+        const key = `${coordinate}|${property}|${message}`;
+        if (!costFunctionErrors.has(key)) {
+          costFunctionErrors.set(
+            key,
+            `${operation.source}: operation "${operation.name}": the ${property} function of "${coordinate}" failed${suffix}, its fallback was counted instead: ${message}`,
+          );
+        }
+      }
+    };
+    addCostFunctionErrors(result.costFunctionErrors);
+    addCostFunctionErrors(maxLimitResult.costFunctionErrors, ' with every limit at the maximum');
+    reportErrors.push(...costFunctionErrors.values());
+
     return {
       name: operation.name,
       type: operation.type,
       source: operation.source,
-      cost: toReportedCost(result.cost),
+      cost: toReportedCost(result),
       hasRepresentativeVariables: Boolean(variables),
-      maxLimitCost: toReportedCost(maxLimitResult.cost),
+      maxLimitCost: toReportedCost(maxLimitResult),
       limitVariables,
       topFields: (result.breakdown ?? []).slice(0, TOP_FIELDS_COUNT),
       error: result.error ?? (result.abortReason && `Too large to analyze (${result.abortReason})`),

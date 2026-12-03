@@ -4,12 +4,13 @@ import moment from 'moment';
 import { randomInt } from 'node:crypto';
 
 import * as errors from '../graphql/errors';
+import type User from '../models/User';
 
 import { crypto, generateKey } from './encryption';
 
 // Helper
-const daysToSeconds = days => moment.duration({ days }).asSeconds();
-const minutesToSeconds = minutes => moment.duration({ minutes }).asSeconds();
+const daysToSeconds = (days: number) => moment.duration({ days }).asSeconds();
+const minutesToSeconds = (minutes: number) => moment.duration({ minutes }).asSeconds();
 
 /* Constants that determine token expiration */
 export const TOKEN_EXPIRATION_LOGIN = minutesToSeconds(75);
@@ -25,7 +26,11 @@ export const ALGORITHM = 'HS256';
 export const KID = 'HS256-2019-09-02';
 
 /** Generate a JWToken with the received parameters */
-export function createJwt(subject, payload: { scope?: string; sessionId?: string } = {}, expiresIn: number) {
+export function createJwt(
+  subject: string | number,
+  payload: { scope?: string; sessionId?: string } = {},
+  expiresIn: number,
+) {
   if (payload?.scope === 'session') {
     if (!payload.sessionId) {
       payload.sessionId = crypto.hash(generateKey());
@@ -42,19 +47,24 @@ export function createJwt(subject, payload: { scope?: string; sessionId?: string
 }
 
 /** Verify JWToken */
-export function verifyJwt(token) {
+export function verifyJwt(token: string) {
   return jwt.verify(token, config.keys.opencollective.jwtSecret, {
     algorithms: [ALGORITHM],
   });
 }
 
-export function mustBeLoggedInTo(remoteUser, action = 'do this') {
+export function mustBeLoggedInTo(remoteUser: User | null | undefined, action = 'do this'): asserts remoteUser is User {
   if (!remoteUser) {
     throw new errors.Unauthorized(`You must be logged in to ${action}`);
   }
 }
 
-export function mustHaveRole(remoteUser, roles, CollectiveId, action = 'perform this action') {
+export function mustHaveRole(
+  remoteUser: User | null | undefined,
+  roles: Parameters<User['hasRole']>[0],
+  CollectiveId: number | null | undefined,
+  action = 'perform this action',
+) {
   mustBeLoggedInTo(remoteUser, action);
   if (!CollectiveId || !remoteUser.hasRole(roles, CollectiveId)) {
     throw new errors.Unauthorized(`You don't have sufficient permissions to ${action}`);
@@ -65,10 +75,10 @@ export function mustHaveRole(remoteUser, roles, CollectiveId, action = 'perform 
  * @param {Express.Response} res
  * @param {string} token
  * */
-export function setAuthCookie(res, token) {
+export function setAuthCookie(res, token: string) {
   const decodedToken = verifyJwt(token) as jwt.JwtPayload;
 
-  const maxAge = decodedToken.exp * 1000 - new Date().getTime();
+  const maxAge = decodedToken.exp! * 1000 - new Date().getTime();
   const [header, payload, signature] = token.split('.');
   const cookieOptions = {
     maxAge,

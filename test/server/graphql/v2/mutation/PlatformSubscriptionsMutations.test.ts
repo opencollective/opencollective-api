@@ -2,13 +2,13 @@ import { expect } from 'chai';
 import * as cheerio from 'cheerio';
 import gql from 'fake-tag';
 import { omit } from 'lodash';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { roles } from '../../../../../server/constants';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import { PlatformSubscriptionTiers } from '../../../../../server/constants/plans';
 import emailLib from '../../../../../server/lib/email';
-import { PlatformSubscription } from '../../../../../server/models';
+import { Collective, PlatformSubscription, User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeHost,
@@ -27,7 +27,7 @@ import {
 
 describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
   describe('updateAccountPlatformSubscription', () => {
-    let sandbox, sendEmailSpy, platform;
+    let sandbox: SinonSandbox, sendEmailSpy, platform: Collective | null;
 
     before(async () => {
       platform = await getOrCreatePlatformAccount();
@@ -90,7 +90,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
     };
 
     describe('custom plan root scope', () => {
-      let root, host;
+      let root: User, host;
 
       beforeEach(async () => {
         root = await fakeUser({ data: { isRoot: true } }, null);

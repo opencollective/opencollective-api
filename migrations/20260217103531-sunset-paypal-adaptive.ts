@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     // Enable manual paypal payments for affected hosts, to make sure the "PayPal" option keep being surfaced in the
     // submit expense form, even if meant to be paid manually.
     // Impacted hosts:

@@ -1,5 +1,5 @@
 import { flatten, groupBy, isEmpty, keyBy, mapValues, some } from 'lodash';
-import { DestroyOptions, Model, ModelStatic, Transaction as SQLTransaction } from 'sequelize';
+import { DestroyOptions, InstanceUpdateOptions, Model, ModelStatic, Transaction as SQLTransaction } from 'sequelize';
 
 import { CollectiveType } from '../constants/collectives';
 import models, { Collective, Op, sequelize } from '../models';
@@ -9,7 +9,10 @@ import User from '../models/User';
 import { DEFAULT_GUEST_NAME } from './guest-accounts';
 import { safeJsonStringify } from './safe-json-stringify';
 
-const countEntities = async (fieldsConfig, entityId) => {
+const countEntities = async (
+  fieldsConfig: Record<string, { model: ModelStatic<Model>; field: string }>,
+  entityId: number,
+): Promise<Record<string, number>> => {
   const resultsList = await Promise.all(
     Object.keys(fieldsConfig).map(async entity => {
       const entityConfig = fieldsConfig[entity];
@@ -90,7 +93,7 @@ export const simulateMergeAccounts = async (from: Collective, into: Collective):
   const movedItemsCounts = await getMovableItemsCounts(from);
   let summary = 'The profiles information will be merged.\n\n';
 
-  const addLineToSummary = str => {
+  const addLineToSummary = (str: string) => {
     summary += `${str}\n`;
   };
 
@@ -147,7 +150,11 @@ export const simulateMergeAccounts = async (from: Collective, into: Collective):
 };
 
 /** Legal documents have a unique key on CollectiveId/type/year. We need to ignore the ones that already exist */
-const getLegalDocumentsToIgnore = async (from, into, transaction): Promise<number[]> => {
+const getLegalDocumentsToIgnore = async (
+  from: Collective,
+  into: Collective,
+  transaction: SQLTransaction,
+): Promise<number[]> => {
   const results = (await models.LegalDocument.findAll({
     attributes: [[sequelize.fn('ARRAY_AGG', sequelize.fn('DISTINCT', sequelize.col('id'))), 'ids']],
     where: { CollectiveId: [from.id, into.id] },
@@ -161,7 +168,11 @@ const getLegalDocumentsToIgnore = async (from, into, transaction): Promise<numbe
 };
 
 /** Accounting categories have a unique key on CollectiveId/code. We need to ignore the ones that already exist */
-const getAccountingCategoriesToIgnore = async (from: Collective, into: Collective, transaction): Promise<number[]> => {
+const getAccountingCategoriesToIgnore = async (
+  from: Collective,
+  into: Collective,
+  transaction: SQLTransaction,
+): Promise<number[]> => {
   const targetCategories = await models.AccountingCategory.findAll({
     attributes: ['code'],
     where: { CollectiveId: into.id },
@@ -195,7 +206,7 @@ const rePointAccountingCategoryReferences = async (
   from: Collective,
   into: Collective,
   idsToIgnore: number[],
-  transaction,
+  transaction: SQLTransaction,
 ): Promise<void> => {
   const duplicates = await models.AccountingCategory.findAll({
     attributes: ['id', 'code'],
@@ -312,8 +323,10 @@ const rePointAccountingCategoryReferences = async (
 };
 
 /** A duplicate notification must be dropped: the move would otherwise break the (type, CollectiveId, UserId) unique key */
-const hasNotificationUserTypeConflict = (source, target): boolean =>
-  Boolean(source.UserId) && source.UserId === target.UserId && source.type === target.type;
+const hasNotificationUserTypeConflict = (
+  source: { UserId: number; type: string },
+  target: { UserId: number; type: string },
+): boolean => Boolean(source.UserId) && source.UserId === target.UserId && source.type === target.type;
 
 /**
  * Decides which duplicate notification rows must be dropped when moving `CollectiveId` (from -> into).
@@ -328,8 +341,8 @@ const getNotificationsDedupPlan = (
   sourceRows: Array<{ id: number; channel: string; type: string; webhookUrl: string; UserId: number; active: boolean }>,
   targetRows: Array<{ id: number; channel: string; type: string; webhookUrl: string; UserId: number; active: boolean }>,
 ): { sourceIdsToDrop: number[]; targetIdsToDrop: number[] } => {
-  const sourceIdsToDrop = [];
-  const targetIdsToDrop = [];
+  const sourceIdsToDrop: number[] = [];
+  const targetIdsToDrop: number[] = [];
 
   // Conflicts with the (type, CollectiveId, UserId) unique key: the target's row survives
   const conflictingSourceRows = sourceRows.filter(source =>
@@ -367,7 +380,7 @@ const getNotificationsDedupPlan = (
   return { sourceIdsToDrop, targetIdsToDrop };
 };
 
-const getNotificationRowsForDedup = async (from: Collective, into: Collective, transaction) => {
+const getNotificationRowsForDedup = async (from: Collective, into: Collective, transaction: SQLTransaction) => {
   const attributes = ['id', 'channel', 'type', 'webhookUrl', 'UserId', 'active'];
   const [targetRows, sourceRows] = await Promise.all([
     models.Notification.findAll({ attributes, where: { CollectiveId: into.id }, raw: true, transaction }),
@@ -382,7 +395,11 @@ const getNotificationRowsForDedup = async (from: Collective, into: Collective, t
  * duplicates so we neither break the unique key nor register the same webhook twice. Returns the source-side
  * ids to drop - the ones on the target are handled by `dropInactiveDuplicateNotifications`.
  */
-const getNotificationsToIgnore = async (from: Collective, into: Collective, transaction): Promise<number[]> => {
+const getNotificationsToIgnore = async (
+  from: Collective,
+  into: Collective,
+  transaction: SQLTransaction,
+): Promise<number[]> => {
   const { sourceRows, targetRows } = await getNotificationRowsForDedup(from, into, transaction);
   return getNotificationsDedupPlan(sourceRows, targetRows).sourceIdsToDrop;
 };
@@ -394,7 +411,7 @@ const getNotificationsToIgnore = async (from: Collective, into: Collective, tran
 const dropInactiveDuplicateNotifications = async (
   from: Collective,
   into: Collective,
-  transaction,
+  transaction: SQLTransaction,
 ): Promise<string[]> => {
   const { sourceRows, targetRows } = await getNotificationRowsForDedup(from, into, transaction);
   const { targetIdsToDrop } = getNotificationsDedupPlan(sourceRows, targetRows);
@@ -417,7 +434,11 @@ const dropInactiveDuplicateNotifications = async (
  * Emoji reactions have partial unique keys on (CommentId|UpdateId, FromCollectiveId, emoji). When moving
  * `FromCollectiveId` (from -> into), drop the source's reactions that already exist on the target.
  */
-const getEmojiReactionsToIgnore = async (from: Collective, into: Collective, transaction): Promise<number[]> => {
+const getEmojiReactionsToIgnore = async (
+  from: Collective,
+  into: Collective,
+  transaction: SQLTransaction,
+): Promise<number[]> => {
   const [targetRows, sourceRows] = await Promise.all([
     models.EmojiReaction.findAll({
       attributes: ['id', 'CommentId', 'UpdateId', 'emoji'],
@@ -447,7 +468,7 @@ const getAccountingCategoriesDuplicatesWarning = async (
   from: Collective,
   into: Collective,
   idsToIgnore: number[],
-  transaction,
+  transaction: SQLTransaction,
 ): Promise<string> => {
   const duplicates = await models.AccountingCategory.findAll({
     attributes: ['code'],
@@ -504,7 +525,11 @@ const getTierReslugPlan = (
  * When moving tiers to the target, keep the target's tier on slug collisions and re-slug the moved one with a
  * numeric suffix. Returns notes for the merge summary.
  */
-const reslugTiersOnCollision = async (from: Collective, into: Collective, transaction): Promise<string[]> => {
+const reslugTiersOnCollision = async (
+  from: Collective,
+  into: Collective,
+  transaction: SQLTransaction,
+): Promise<string[]> => {
   const [targetTiers, sourceTiers] = await Promise.all([
     models.Tier.findAll({ where: { CollectiveId: into.id }, attributes: ['id', 'slug'], raw: true, transaction }),
     models.Tier.findAll({ where: { CollectiveId: from.id }, attributes: ['id', 'slug'], raw: true, transaction }),
@@ -590,18 +615,23 @@ type CollectiveFieldsConfig = Record<
   {
     model: ModelStatic<Model>;
     field: CollectiveField;
-    getIdsToIgnore?: (from: Collective, into: Collective, sqlTransaction) => Promise<number[]>;
+    getIdsToIgnore?: (from: Collective, into: Collective, sqlTransaction: SQLTransaction) => Promise<number[]>;
     fieldsToLog?: string[]; // For the migration log, defaults to ['id']
     /** Called before moving the entity's rows. Returns notes to surface in the merge summary (e.g. tier re-slugs) */
-    onBeforeMove?: (from: Collective, into: Collective, sqlTransaction) => Promise<string[]>;
+    onBeforeMove?: (from: Collective, into: Collective, sqlTransaction: SQLTransaction) => Promise<string[]>;
     /** Called with the duplicated ids right before they are destroyed (e.g. to re-point references to the surviving row) */
-    onDuplicatesFound?: (from: Collective, into: Collective, idsToIgnore: number[], sqlTransaction) => Promise<void>;
+    onDuplicatesFound?: (
+      from: Collective,
+      into: Collective,
+      idsToIgnore: number[],
+      sqlTransaction: SQLTransaction,
+    ) => Promise<void>;
     /** Returns a warning message surfaced in the merge summary when duplicated rows are deleted */
     getDuplicatesWarning?: (
       from: Collective,
       into: Collective,
       idsToIgnore: number[],
-      sqlTransaction,
+      sqlTransaction: SQLTransaction,
     ) => Promise<string>;
   }
 >;
@@ -716,9 +746,9 @@ const userFieldsConfig = {
   virtualCardRequests: { model: models.VirtualCardRequest, field: 'UserId' },
 };
 
-const mergeCollectiveFields = async (from, into, transaction) => {
-  const fieldsToUpdate = {};
-  const isTmpName = name => !name || name === DEFAULT_GUEST_NAME || name === 'Incognito';
+const mergeCollectiveFields = async (from: Collective, into: Collective, transaction: SQLTransaction) => {
+  const fieldsToUpdate: { name?: string; countryISO?: string } = {};
+  const isTmpName = (name: string | null | undefined) => !name || name === DEFAULT_GUEST_NAME || name === 'Incognito';
   if (isTmpName(into.name) && !isTmpName(from.name)) {
     fieldsToUpdate['name'] = from.name;
   }
@@ -736,17 +766,17 @@ const mergeCollectiveFields = async (from, into, transaction) => {
     hooks: false,
     sideEffects: false,
     validate: false,
-  });
+  } as InstanceUpdateOptions);
 };
 
-const moveCollectiveAssociations = async (from, into, transaction) => {
-  const summary = {};
-  const warnings = [];
+const moveCollectiveAssociations = async (from: Collective, into: Collective, transaction: SQLTransaction) => {
+  const summary: Record<string, unknown[]> = {};
+  const warnings: string[] = [];
 
   for (const entity of Object.keys(collectiveFieldsConfig)) {
     const entityConfig = collectiveFieldsConfig[entity];
-    const updateWhere = { [entityConfig.field]: from.id };
-    let idsToIgnore = [];
+    const updateWhere: Record<string, unknown> = { [entityConfig.field]: from.id };
+    let idsToIgnore: number[] = [];
     if (entityConfig.getIdsToIgnore) {
       idsToIgnore = await entityConfig.getIdsToIgnore(from, into, transaction);
       if (idsToIgnore.length) {
@@ -780,7 +810,8 @@ const moveCollectiveAssociations = async (from, into, transaction) => {
 
     // Similarly, for social links, if a link already exists for the same type and URL, just delete the old one
     else if (entity === 'socialLinks') {
-      const isSameLink = (link1, link2) => link1.url === link2.url && link1.type === link2.type;
+      const isSameLink = (link1: { url: string; type: string }, link2: { url: string; type: string }) =>
+        link1.url === link2.url && link1.type === link2.type;
       const existingLinks = await models.SocialLink.findAll({
         where: { CollectiveId: into.id },
         transaction,
@@ -863,12 +894,13 @@ const moveCollectiveAssociations = async (from, into, transaction) => {
 
 type MergeUsersSummary = Record<keyof UserFieldsConfig, number[]>;
 
-const mergeUsers = async (fromUser, toUser, transaction): Promise<MergeUsersSummary> => {
-  const summary = {};
+const mergeUsers = async (fromUser: User, toUser: User, transaction: SQLTransaction): Promise<MergeUsersSummary> => {
+  const summary: MergeUsersSummary = {};
 
   // Move all `UserId`/`CreatedByUserId` fields
   for (const entity of Object.keys(userFieldsConfig)) {
-    const entityConfig = userFieldsConfig[entity];
+    const entityConfig: { model: ModelStatic<Model>; field: string } =
+      userFieldsConfig[entity as keyof typeof userFieldsConfig];
     const [, results] = await entityConfig.model.update(
       { [entityConfig.field]: toUser.id },
       {
@@ -884,7 +916,7 @@ const mergeUsers = async (fromUser, toUser, transaction): Promise<MergeUsersSumm
       },
     );
 
-    summary[entity] = results.map(r => r.id);
+    summary[entity] = (results as unknown as { id: number }[]).map(r => r.id);
   }
 
   // Mark fromUser as deleted
@@ -907,7 +939,7 @@ export const mergeAccounts = async (
   checkMergeCollective(from, into);
 
   // When moving users, we'll also update the user entries
-  let fromUser, toUser;
+  let fromUser: User | null | undefined, toUser: User | null | undefined;
   if (from.type === CollectiveType.USER && !from.isIncognito) {
     fromUser = await models.User.findOne({ where: { CollectiveId: from.id } });
     toUser = await models.User.findOne({ where: { CollectiveId: into.id } });
@@ -922,7 +954,7 @@ export const mergeAccounts = async (
     await mergeCollectiveFields(from, into, transaction);
 
     // Update all related models
-    const changesSummary = { fromAccount: from.id, intoAccount: into.id };
+    const changesSummary: Record<string, unknown> = { fromAccount: from.id, intoAccount: into.id };
     const mergeAccountAssociationsResult = await moveCollectiveAssociations(from, into, transaction);
     const warnings = mergeAccountAssociationsResult.warnings;
     changesSummary['associations'] = mergeAccountAssociationsResult.summary;
@@ -940,8 +972,8 @@ export const mergeAccounts = async (
     if (fromUser) {
       // Move all `UserId`/`CreatedByUserId` fields
       changesSummary['fromUser'] = fromUser.id;
-      changesSummary['intoUser'] = toUser.id;
-      changesSummary['userChanges'] = await mergeUsers(fromUser, toUser, transaction);
+      changesSummary['intoUser'] = toUser!.id;
+      changesSummary['userChanges'] = await mergeUsers(fromUser, toUser!, transaction);
     }
 
     // Mark from profile as deleted

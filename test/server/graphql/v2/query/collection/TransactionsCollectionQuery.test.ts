@@ -8,6 +8,7 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../../s
 import { TransactionKind } from '../../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
+import { Collective, ManualPaymentProvider, Transaction, User } from '../../../../../../server/models';
 import type { Transfer } from '../../../../../../server/types/transferwise';
 import {
   fakeAccountingCategory,
@@ -64,7 +65,12 @@ const transactionsPrivateOrgQuery = gql`
 `;
 
 describe('TransactionsCollectionQuery - includeIncognitoTransactions', () => {
-  let hostAdminUser, regularUser, host, collective, userCollective, incognitoProfile;
+  let hostAdminUser: User,
+    regularUser: User,
+    host,
+    collective,
+    userCollective: Collective | undefined,
+    incognitoProfile;
 
   before(async () => {
     await resetTestDB();
@@ -356,7 +362,11 @@ const transactionsCollectionQuery = gql`
 `;
 
 describe('server/graphql/v2/collection/TransactionCollection', () => {
-  let transactions, collective, collectiveAdmin, fromCollectiveAdmin, hostAdmin;
+  let transactions: [Transaction, Transaction, Transaction],
+    collective,
+    collectiveAdmin: User,
+    fromCollectiveAdmin: User,
+    hostAdmin: User;
 
   before(async () => {
     collectiveAdmin = await fakeUser();
@@ -560,7 +570,11 @@ describe('server/graphql/v2/collection/TransactionCollection', () => {
     });
 
     describe('by manualPaymentProvider', () => {
-      let hostWithProvider, collectiveWithProvider, provider, orderWithProvider, hostAdminUser;
+      let hostWithProvider,
+        collectiveWithProvider,
+        provider: ManualPaymentProvider,
+        orderWithProvider,
+        hostAdminUser: User;
 
       before(async () => {
         hostAdminUser = await fakeUser();
@@ -967,11 +981,11 @@ describe('Transaction collection visibility for private organizations', () => {
   let privateCollective;
   let privateCollective2;
   let publicCollective;
-  let contributorUser;
-  let privateHostAdminUser;
-  let privateCollectiveAdminUser;
-  let privateCollective2AdminUser;
-  let randomUser;
+  let contributorUser: User;
+  let privateHostAdminUser: User;
+  let privateCollectiveAdminUser: User;
+  let privateCollective2AdminUser: User;
+  let randomUser: User;
 
   before(async () => {
     privateHostAdminUser = await fakeUser();
@@ -1387,7 +1401,14 @@ describe('server/graphql/v2/collection/TransactionCollection - searchTerm', () =
     }
   `;
 
-  let sandbox, hostAdmin, host, collective, contributor, fromContributor, mentioningContributor, onOtherHost;
+  let sandbox,
+    hostAdmin: User,
+    host,
+    collective,
+    contributor: User,
+    fromContributor: Transaction,
+    mentioningContributor: Transaction,
+    onOtherHost: Transaction;
 
   /**
    * Runs the search with the search arms, then with the regular conditions, and expects the same transactions from

@@ -58,15 +58,19 @@ const publishToWebhook = async (notification: Notification, activity: Activity):
 
 const dispatch = async (
   activity: Activity,
-  { onlyChannels = null, force = false, onlyAwaitEmails = false } = {},
+  {
+    onlyChannels = null,
+    force = false,
+    onlyAwaitEmails = false,
+  }: { onlyChannels?: ReadonlyArray<`${channels}`> | null; force?: boolean; onlyAwaitEmails?: boolean } = {},
 ): Promise<void> => {
-  const shouldNotifyChannel = channel => !onlyChannels || onlyChannels.includes(channel);
+  const shouldNotifyChannel = (channel: channels) => !onlyChannels || onlyChannels.includes(channel);
 
   if (shouldNotifyChannel(channels.EMAIL)) {
     try {
       await notifyByEmail(activity);
     } catch (e) {
-      if (!['ci', 'test', 'e2e'].includes(config.env)) {
+      if (!(['ci', 'test', 'e2e'] as Array<string | undefined>).includes(config.env)) {
         reportErrorToSentry(e as Error, {
           extra: { activityId: activity.id, onlyChannels, force },
         });

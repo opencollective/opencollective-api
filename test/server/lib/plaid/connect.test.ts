@@ -38,7 +38,9 @@ describe('server/lib/plaid/connect', () => {
 
     beforeEach(() => {
       stubPlaidAPI = makePlaidClientStub(sandbox);
-      sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+      sandbox
+        .stub(PlaidClient, 'getPlaidClient')
+        .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
     });
 
     afterEach(() => {
@@ -148,7 +150,9 @@ describe('server/lib/plaid/connect', () => {
     const refresh = async (accounts: Partial<Plaid.AccountBase>[], importData = undefined) => {
       const stubPlaidAPI = makePlaidClientStub(sandbox);
       stubPlaidAPI.accounts.get = sandbox.stub().resolves({ accounts });
-      sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+      sandbox
+        .stub(PlaidClient, 'getPlaidClient')
+        .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
       const connectedAccount = await fakeConnectedAccount({ service: 'plaid' });
       const transactionsImport = await fakeTransactionsImport({
         type: 'PLAID',

@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { differenceBy, times } from 'lodash';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../../../server/constants/activities';
 import { CollectiveType } from '../../../../../../server/constants/collectives';
@@ -15,11 +15,11 @@ import {
 import * as libcurrency from '../../../../../../server/lib/currency';
 import { KYCProviderName } from '../../../../../../server/lib/kyc/providers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
-import models, { sequelize } from '../../../../../../server/models';
+import models, { Expense, sequelize, User } from '../../../../../../server/models';
 import { CommentMainRole } from '../../../../../../server/models/Comment';
 import { KYCVerificationStatus } from '../../../../../../server/models/KYCVerification';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../../server/models/LegalDocument';
-import { PayoutMethodTypes } from '../../../../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -196,7 +196,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Filter by accounts', async () => {
-    let expenses;
+    let expenses: Expense[];
 
     const expenseQuery = gql`
       query Expenses(
@@ -288,11 +288,11 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     let privateCollective;
     let privateCollective2;
     let publicCollective;
-    let submitterUser;
-    let privateHostAdminUser;
-    let privateCollectiveAdminUser;
+    let submitterUser: User;
+    let privateHostAdminUser: User;
+    let privateCollectiveAdminUser: User;
     let privateCollective2AdminUser;
-    let randomUser;
+    let randomUser: User;
 
     before(async () => {
       privateHostAdminUser = await fakeUser();
@@ -932,7 +932,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Ready to Pay filter', () => {
-    let expensesReadyToPay, otherPayoutMethod, host;
+    let expensesReadyToPay: [Expense, Expense, Expense, Expense], otherPayoutMethod: PayoutMethod, host;
 
     before(async () => {
       host = await fakeHostWithRequiredLegalDocument();
@@ -1564,7 +1564,16 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Activity filter', () => {
-    let user1, user2, user3, expenseCreator, collective, expense1, expense2, expense3, expense4, expense5;
+    let user1: User,
+      user2: User,
+      user3: User,
+      expenseCreator,
+      collective,
+      expense1: Expense,
+      expense2: Expense,
+      expense3: Expense,
+      expense4: Expense,
+      expense5: Expense;
 
     before(async () => {
       user1 = await fakeUser();
@@ -1823,7 +1832,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Search Expenses', () => {
-    let hostAdminUser, ownerUser, expenseOne, expenseTwo;
+    let hostAdminUser: User, ownerUser: User, expenseOne: Expense, expenseTwo: Expense;
 
     before(async () => {
       await resetTestDB();
@@ -1995,11 +2004,11 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       hostedCollective,
       hostedCollectiveChild,
       platformTipsAccount,
-      expenseOnHost,
-      expenseOnHostChild,
-      expenseOnHostedCollective,
-      expenseOnHostedCollectiveChild,
-      expenseOnPlatformTips;
+      expenseOnHost: Expense,
+      expenseOnHostChild: Expense,
+      expenseOnHostedCollective: Expense,
+      expenseOnHostedCollectiveChild: Expense,
+      expenseOnPlatformTips: Expense;
 
     before(async () => {
       // Create a host account with money management
@@ -2305,10 +2314,10 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       hostedPayee,
       hostedPayeeChild,
       payer,
-      expensePayeeHost,
-      expensePayeeHostChild,
-      expensePayeeHosted,
-      expensePayeeHostedChild;
+      expensePayeeHost: Expense,
+      expensePayeeHostChild: Expense,
+      expensePayeeHosted: Expense,
+      expensePayeeHostedChild: Expense;
 
     before(async () => {
       host = await fakeActiveHost();
@@ -2439,8 +2448,11 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       }
     `;
 
-    let approver, payer, rejecter, inviter, collective, host;
-    let expenseApprovedByApprover, expensePaidByPayer, expenseRejectedByRejecter, expenseInvitedByInviter;
+    let approver: User, payer: User, rejecter: User, inviter: User, collective, host;
+    let expenseApprovedByApprover: Expense,
+      expensePaidByPayer: Expense,
+      expenseRejectedByRejecter: Expense,
+      expenseInvitedByInviter: Expense;
 
     before(async () => {
       approver = await fakeUser();
@@ -2710,8 +2722,8 @@ describe('server/graphql/v2/collection/ExpenseCollection - searchTerm', () => {
   // Number of expenses a host must have paid for its searches to use the search arms
   const MIN_HOST_EXPENSES = 5000;
 
-  let sandbox, hostAdmin, randomUser, host, collective, payee, submitter;
-  let fromPayee, fromSubmitter, mentioningSubmitterEmail, onOtherHost;
+  let sandbox: SinonSandbox, hostAdmin: User, randomUser: User, host, collective, payee: User, submitter: User;
+  let fromPayee: Expense, fromSubmitter: Expense, mentioningSubmitterEmail: Expense, onOtherHost: Expense;
 
   /**
    * Runs the search with the search arms, then with the regular conditions, and expects the same expenses from both.

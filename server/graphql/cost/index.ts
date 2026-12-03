@@ -229,6 +229,23 @@ const addFieldToBreakdown = (
   breakdown.set(coordinate, (breakdown.get(coordinate) ?? 0) + cost);
 };
 
+const getValidCap = (value: unknown, defaultValue: number): number =>
+  Number.isInteger(value) && (value as number) >= 0 ? (value as number) : defaultValue;
+
+/** Message of a thrown value. Never throws itself: a `Symbol` or an object with a throwing getter can be thrown. */
+const getThrownMessage = (error: unknown): string => {
+  try {
+    if (error instanceof Error) {
+      return String(error.message);
+    } else if (typeof error === 'string') {
+      return error;
+    }
+  } catch {
+    // Fall through
+  }
+  return 'non-Error value thrown';
+};
+
 /** Fields selected on a type, grouped by response key */
 type CollectedFields = Map<string, FieldNode[]>;
 
@@ -306,6 +323,7 @@ const collectFields = (
 /**
  * Whether a selection on an abstract type uses fragments on other types (`... on Collective`). If it does not,
  * the selection can be analyzed once against the abstract type itself rather than once per possible type.
+ * Every selection it reads counts in `maxNodes`, like in `collectFields`.
  */
 const hasTypeConditions = (
   context: AnalysisContext,
@@ -315,6 +333,7 @@ const hasTypeConditions = (
   const visitedFragments = new Set<string>();
   const check = (selectionSet: SelectionSetNode): boolean => {
     for (const selection of selectionSet?.selections ?? []) {
+      visitNode(context);
       if (selection.kind === Kind.INLINE_FRAGMENT) {
         const typeConditionName = selection.typeCondition?.name.value;
         if ((typeConditionName && typeConditionName !== type.name) || check(selection.selectionSet)) {
@@ -511,7 +530,7 @@ const evaluateCostExtension = (
       }
       message = `Returned an invalid value: ${String(value)}`;
     } catch (error) {
-      message = `Threw: ${error instanceof Error ? error.message : String(error)}`;
+      message = `Threw: ${getThrownMessage(error)}`;
     }
 
     recordCostFunctionError(context, fieldNode, {
@@ -638,7 +657,8 @@ const getOperation = (document: DocumentNode, operationName: string | null | und
     (definition): definition is OperationDefinitionNode => definition.kind === Kind.OPERATION_DEFINITION,
   );
 
-  if (operationName) {
+  // Like graphql-js: only a missing name selects the sole operation, an empty one matches nothing
+  if (operationName !== null && operationName !== undefined) {
     return operations.find(operation => operation.name?.value === operationName);
   } else if (operations.length === 1) {
     return operations[0];
@@ -688,7 +708,10 @@ export const getQueryCost = (
     const operation = getOperation(document, operationName);
     if (!operation) {
       // Execution fails the same way, nothing runs
-      result.error = operationName ? `Unknown operation "${operationName}"` : 'Could not determine the operation';
+      result.error =
+        operationName !== null && operationName !== undefined
+          ? `Unknown operation "${String(operationName)}"`
+          : 'Could not determine the operation';
       return result;
     }
 
@@ -711,9 +734,10 @@ export const getQueryCost = (
       variableDefinitions: new Map(
         (operation.variableDefinitions ?? []).map(definition => [definition.variable.name.value, definition]),
       ),
-      maxLimit: Number.isInteger(maxLimit) && maxLimit >= 0 ? maxLimit : DEFAULT_MAX_LIMIT,
-      maxNodes,
-      maxDepth,
+      maxLimit: getValidCap(maxLimit, DEFAULT_MAX_LIMIT),
+      // Invalid caps (NaN, negative, fractional) would disable the checks: use the defaults instead. 0 is valid.
+      maxNodes: getValidCap(maxNodes, DEFAULT_MAX_NODES),
+      maxDepth: getValidCap(maxDepth, DEFAULT_MAX_DEPTH),
       visitedNodes: 0,
       limitViolations: new Map(),
       costFunctionErrors: new Map(),
@@ -751,7 +775,7 @@ export const getQueryCost = (
     if (error instanceof AnalysisAbortedError) {
       result.abortReason = error.reason;
     } else {
-      result.error = `Query cost analysis failed: ${(error as Error)?.message ?? error}`;
+      result.error = `Query cost analysis failed: ${getThrownMessage(error)}`;
     }
   }
 

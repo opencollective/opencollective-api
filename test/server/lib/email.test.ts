@@ -10,6 +10,10 @@ import * as utils from '../../utils';
 
 const emailData = utils.data('emailData');
 
+type SendMailTransport = {
+  sendMail: (options: object, callback: (err: Error | null, info?: object) => void) => void;
+};
+
 describe('server/lib/email', () => {
   describe('Sending emails', () => {
     let nm;
@@ -33,7 +37,7 @@ describe('server/lib/email', () => {
 
     // stub the transport
     beforeEach(done => {
-      stub(nm, 'sendMail').callsFake((object, cb) => {
+      stub<SendMailTransport, 'sendMail'>(nm, 'sendMail').callsFake((object, cb) => {
         cb(null, object);
       });
       done();
@@ -110,7 +114,7 @@ describe('server/lib/email', () => {
       it('redacts secrets from the rendered email and the error when the mailer fails', async () => {
         const mailerError = new Error(`Message rejected: ${loginLink}`);
         nm.sendMail.restore();
-        stub(nm, 'sendMail').callsFake((object, cb) => cb(mailerError));
+        stub<SendMailTransport, 'sendMail'>(nm, 'sendMail').callsFake((object, cb) => cb(mailerError));
 
         const sendPromise = emailLib.send(
           'user.new.token',

@@ -465,7 +465,10 @@ export const hasFeature = async (
   return access === 'AVAILABLE';
 };
 
-export const getErrorMessageFromFeatureAccess = (access: FEATURE_ACCESS, reason: ErrorReason | null): string => {
+export const getErrorMessageFromFeatureAccess = (
+  access: FEATURE_ACCESS,
+  reason: ErrorReason | null,
+): string | undefined => {
   switch (access) {
     case 'UNSUPPORTED':
       return 'This feature is not supported for your account';

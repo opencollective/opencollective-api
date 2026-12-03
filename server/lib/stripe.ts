@@ -20,7 +20,7 @@ const stripe = new Stripe(config.stripe.secret, { apiVersion: '2015-04-07', maxN
 
 export default stripe;
 
-export const StripeCustomToken = token => {
+export const StripeCustomToken = (token: string) => {
   // Starting on stripe@v12, the default API version is set by the stripe package.
   // We need to hardcode the API version that we are compatible with.
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -29,7 +29,10 @@ export const StripeCustomToken = token => {
   return stripe;
 };
 
-export const extractFees = (balance, currency) => {
+export const extractFees = (
+  balance: { fee: number; fee_details: Array<{ type: string; amount: number }> },
+  currency: string,
+) => {
   const fees = {
     total: convertFromStripeAmount(currency, balance.fee),
     stripeFee: 0,
@@ -53,7 +56,7 @@ export const extractFees = (balance, currency) => {
  * Returns true if token is a valid stripe test token.
  * See https://stripe.com/docs/testing#cards
  */
-export const isTestToken = token => {
+export const isTestToken = (token: string) => {
   return (
     [
       'tok_visa',
@@ -90,7 +93,7 @@ export const convertFromStripeAmount = (currency: string, amount: number) => {
   }
 };
 
-export const retrieveChargeWithRefund = async (chargeId, stripeAccount) => {
+export const retrieveChargeWithRefund = async (chargeId, stripeAccount: { username: string }) => {
   const charge = await stripe.charges.retrieve(
     chargeId,
     {
@@ -176,7 +179,7 @@ function getDashboardUrl(path: string, accountId?: string) {
 /**
  * Sanitizes a Stripe error before sending it to the client.
  */
-export function sanitizeStripeError(stripeError) {
+export function sanitizeStripeError(stripeError: object | null | undefined) {
   if (!stripeError) {
     return null;
   }
