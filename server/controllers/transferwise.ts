@@ -139,7 +139,7 @@ export async function payBatch(
           model: models.Collective,
           as: 'collective',
           attributes: [],
-          where: { HostCollectiveId: host.id },
+          where: { HostCollectiveId: host.id, approvedAt: { [Op.not]: null } },
           required: true,
         },
       ],

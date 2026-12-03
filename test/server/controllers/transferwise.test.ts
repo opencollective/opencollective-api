@@ -9,7 +9,7 @@ import cache, { sessionCache } from '../../../server/lib/cache';
 import emailLib from '../../../server/lib/email';
 import { crypto } from '../../../server/lib/encryption';
 import { TwoFactorAuthenticationHeader, TwoFactorMethod } from '../../../server/lib/two-factor-authentication/lib';
-import { User } from '../../../server/models';
+import models, { User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import UserTwoFactorMethod from '../../../server/models/UserTwoFactorMethod';
 import transferwise from '../../../server/paymentProviders/transferwise';
@@ -147,6 +147,16 @@ describe('server/controllers/transferwise', () => {
     expect(res.status.called).to.be.true;
     expect(res.status.firstCall.firstArg).to.equal(404);
     expect(res.send.firstCall.firstArg).to.equal('Could not find requested expenses');
+  });
+
+  it('should throw if an expense belongs to an account the host has not approved', async () => {
+    await models.Collective.update({ approvedAt: null }, { where: { id: expense.CollectiveId } });
+    await transferwiseController.payBatch(req, res);
+
+    expect(res.status.called).to.be.true;
+    expect(res.status.firstCall.firstArg).to.equal(404);
+    expect(res.send.firstCall.firstArg).to.equal('Could not find requested expenses');
+    expect(payExpensesBatchGroup.called).to.be.false;
   });
 
   it('should throw if an expense is not scheduled for payment', async () => {
