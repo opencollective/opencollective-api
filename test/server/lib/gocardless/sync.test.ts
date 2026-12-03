@@ -192,6 +192,14 @@ describe('server/lib/gocardless/sync', () => {
       expect(getRateLimitResetSeconds({ response: { status: 429, headers } })).to.equal(50000);
     });
 
+    it('accepts a reset of 0 seconds', () => {
+      const headers = Object.fromEntries([
+        [RATE_LIMIT_RESET_HEADER, '0'],
+        ['http_x_ratelimit_account_success_remaining', '0'],
+      ]);
+      expect(getRateLimitResetSeconds({ response: { status: 429, headers } })).to.equal(0);
+    });
+
     it('defaults to 6 hours', () => {
       expect(getRateLimitResetSeconds({ response: { status: 429 } })).to.equal(6 * 60 * 60);
     });

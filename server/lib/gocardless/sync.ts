@@ -246,7 +246,7 @@ export const getRateLimitResetSeconds = (error: unknown): number => {
   const families = [
     getFamily(['http_x_ratelimit_account_success_', 'x-ratelimit-account-success-']),
     getFamily(['http_x_ratelimit_', 'x-ratelimit-']),
-  ].filter(family => family.reset);
+  ].filter(family => family.reset !== null);
 
   const exhaustedResets = families.filter(family => family.remaining === 0).map(family => family.reset);
   if (exhaustedResets.length) {
