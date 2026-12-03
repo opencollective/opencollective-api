@@ -31,6 +31,7 @@ AccountStats.totalPaidExpenses: Aggregate
 AccountStats.yearlyBudget: Query
 AccountStats.yearlyBudgetManaged: Report
 AccountWithHost.summary: Query
+CommunityStats.pendingContributorInfoRequest: Query
 CommunityStats.transactionSummary: Query
 CommunityStats.transactionSummaryTimeSeries: Query
 Host.contributionStats: Report
