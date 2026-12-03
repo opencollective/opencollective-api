@@ -730,7 +730,7 @@ describe('server/graphql/cost', () => {
 
   describe('real schemas', () => {
     it('works on the V1 schema', () => {
-      expect(getCost('{ allMembers(limit: 5) { id role } }', {}, schemaV1).cost).to.eq(P + 5 * 2);
+      expect(getCost('{ allTransactions(limit: 5) { id uuid } }', {}, schemaV1).cost).to.eq(P + 5 * 2);
       expect(getCost('{ search(term: "x", limit: 3) { total collectives { id slug } } }', {}, schemaV1).cost).to.eq(
         P + 1 + (1 + 3 * 2),
       );
