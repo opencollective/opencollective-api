@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox } from 'sinon';
 
 import { roles } from '../../../../../server/constants';
 import ActivityTypes from '../../../../../server/constants/activities';
@@ -9,7 +9,7 @@ import ExpenseStatuses from '../../../../../server/constants/expense-status';
 import { idDecode, idEncode } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models from '../../../../../server/models';
+import models, { Conversation, User } from '../../../../../server/models';
 import { CommentMainRole, CommentType } from '../../../../../server/models/Comment';
 import { UPDATE_NOTIFICATION_AUDIENCE } from '../../../../../server/models/Update';
 import {
@@ -28,7 +28,7 @@ import {
 import * as utils from '../../../../utils';
 
 describe('test/server/graphql/v2/mutation/CommentMutations', () => {
-  let validCommentData, collective, expense, admin, hostAdmin, expenseSubmitter, host;
+  let validCommentData, collective, expense, admin, hostAdmin: User, expenseSubmitter: User, host;
 
   before(async () => {
     await utils.resetTestDB();
@@ -50,7 +50,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
   });
 
   describe('create a comment', () => {
-    let sandbox, sendEmailSpy;
+    let sandbox: SinonSandbox, sendEmailSpy;
     const createCommentMutation = gql`
       mutation CreateComment($comment: CommentCreateInput!) {
         createComment(comment: $comment) {
@@ -659,7 +659,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
       let orderHost;
       let orderCollective;
       let order;
-      let orderHostAdmin;
+      let orderHostAdmin: User;
 
       before(async () => {
         orderHost = await fakeActiveHost();
@@ -768,8 +768,8 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     describe('update', () => {
       let updHost;
       let updCollective;
-      let updHostAdmin;
-      let updCollectiveAdmin;
+      let updHostAdmin: User;
+      let updCollectiveAdmin: User;
 
       before(async () => {
         updHost = await fakeActiveHost();
@@ -884,10 +884,10 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     describe('conversation', () => {
       let convHost;
       let convCollective;
-      let convCollectiveAdmin;
-      let convHostAdmin;
-      let convStarter;
-      let conversation;
+      let convCollectiveAdmin: User;
+      let convHostAdmin: User;
+      let convStarter: User;
+      let conversation: Conversation;
 
       before(async () => {
         convHost = await fakeActiveHost();

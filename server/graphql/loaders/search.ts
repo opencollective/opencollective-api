@@ -37,7 +37,7 @@ export const generateSearchLoaders = () => {
           searchKeys.forEach((key, idx) => results.set(key, searchResults[idx] ?? null));
         } catch (error) {
           // A failing search must not fail the other searches (aliases, providers) of the same batch
-          searchKeys.forEach(key => results.set(key, error));
+          searchKeys.forEach(key => results.set(key, error as Error));
         }
       }
 

@@ -242,6 +242,9 @@ const getScopeConditions = ({ scope }: CommentsContext): RawBuilder<unknown>[] =
   return conditions;
 };
 
+/** The join builder passed to `leftJoinLateral` callbacks */
+type LateralJoin = { onTrue: () => unknown };
+
 /** Looks up the live commented entity of each Comment by primary key (`LIMIT 1`: never flattened into a scan) */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- generic over the arm's query builder
 const joinParents = (query: any) =>
@@ -250,31 +253,31 @@ const joinParents = (query: any) =>
       sql`(SELECT e.id, e."CollectiveId" AS collective_id, e."FromCollectiveId" AS from_collective_id, e."HostCollectiveId" AS host_id FROM "Expenses" e WHERE e.id = "Comments"."ExpenseId" AND e."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_expense',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT cv.id, cv."CollectiveId" AS collective_id FROM "Conversations" cv WHERE cv.id = "Comments"."ConversationId" AND cv."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_conversation',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT u.id, u."CollectiveId" AS collective_id, u."isPrivate" AS is_private, u."publishedAt" AS published_at FROM "Updates" u WHERE u.id = "Comments"."UpdateId" AND u."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_update',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT o.id, o."CollectiveId" AS collective_id FROM "Orders" o WHERE o.id = "Comments"."OrderId" AND o."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_order',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT ha.id, ha."CollectiveId" AS collective_id, ha."HostCollectiveId" AS host_id FROM "HostApplications" ha WHERE ha.id = "Comments"."HostApplicationId" AND ha."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_application',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     );
 
 export const CommentsAdapter: PostgresSearchAdapter<SearchEntity.COMMENTS> = {

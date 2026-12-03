@@ -185,10 +185,10 @@ export async function fetchFxRates(
       return rates;
     } catch (error) {
       if (useMockRate) {
-        logger.info(`Unable to fetch fxRate with Fixer API: ${error.message}. Returning 1.1`);
+        logger.info(`Unable to fetch fxRate with Fixer API: ${(error as Error).message}. Returning 1.1`);
       } else {
-        logger.warn(`Unable to fetch fxRate with Fixer API: ${error.message}. Using DB fallback`);
-        reportErrorToSentry(error, { severity: 'warning', extra: { fromCurrency, date } });
+        logger.warn(`Unable to fetch fxRate with Fixer API: ${(error as Error).message}. Using DB fallback`);
+        reportErrorToSentry(error as Error, { severity: 'warning', extra: { fromCurrency, date } });
       }
     }
   }
@@ -350,7 +350,7 @@ export const getDateKeyForFxRateMap = (date: string | Date): 'latest' | string =
  *
  * @returns A map of the form `{ [date]: { [fromCurrency]: { [toCurrency]: fxRate } } }`. When `date` is not set, it defaults to `latest`.
  */
-export const loadFxRatesMap = async (requests: Array<LoadFxRateRequest>): Promise<LoadFxRateResultMap> => {
+export const loadFxRatesMap = async (requests: ReadonlyArray<LoadFxRateRequest>): Promise<LoadFxRateResultMap> => {
   // Group requests by date: { [date]: requests }
   const requestsByDate = groupBy(requests, request => getDateKeyForFxRateMap(request.date));
 

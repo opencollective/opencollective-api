@@ -110,7 +110,7 @@ describe('server/routes/oauth', () => {
         query: '{ loggedInAccount { legacyId } }',
       });
 
-    const jsonResponse = JSON.parse(gqlRequestResult.res.text);
+    const jsonResponse = JSON.parse(gqlRequestResult.text);
     const loggedInAccount = jsonResponse.data.loggedInAccount;
     expect(loggedInAccount.legacyId).to.eq(application.CreatedByUserId);
   });
@@ -748,7 +748,7 @@ describe('server/routes/oauth', () => {
           query: '{ loggedInAccount { legacyId } }',
         });
 
-      const jsonResponse = JSON.parse(gqlRequestResult.res.text);
+      const jsonResponse = JSON.parse(gqlRequestResult.text);
       expect(jsonResponse.data.loggedInAccount.legacyId).to.eq(user.CollectiveId);
     });
 
@@ -762,7 +762,7 @@ describe('server/routes/oauth', () => {
           query: '{ loggedInAccount { legacyId } }',
         });
 
-      let jsonResponse = JSON.parse(gqlRequestResult.res.text);
+      let jsonResponse = JSON.parse(gqlRequestResult.text);
       expect(jsonResponse.data.loggedInAccount.legacyId).to.eq(user.CollectiveId);
 
       // Use refresh token to get a new access token
@@ -782,7 +782,7 @@ describe('server/routes/oauth', () => {
         })
         .expect(200);
 
-      jsonResponse = JSON.parse(gqlRequestResult.res.text);
+      jsonResponse = JSON.parse(gqlRequestResult.text);
       expect(jsonResponse.data.loggedInAccount).to.be.null; // User should not be authenticated
     });
 
@@ -990,7 +990,7 @@ describe('server/routes/oauth', () => {
             query: '{ loggedInAccount { legacyId } }',
           });
 
-        const jsonResponse = JSON.parse(gqlRequestResult.res.text);
+        const jsonResponse = JSON.parse(gqlRequestResult.text);
         expect(jsonResponse.data.loggedInAccount.legacyId).to.eq(user.CollectiveId);
 
         // Update for next iteration

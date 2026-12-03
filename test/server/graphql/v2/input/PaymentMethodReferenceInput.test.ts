@@ -5,11 +5,12 @@ import {
   fetchPaymentMethodWithReference,
   fetchPaymentMethodWithReferences,
 } from '../../../../../server/graphql/v2/input/PaymentMethodReferenceInput';
+import { PaymentMethod } from '../../../../../server/models';
 import { fakePaymentMethod } from '../../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../../utils';
 
 describe('server/graphql/v2/input/PaymentMethodReferenceInput', () => {
-  let paymentMethods;
+  let paymentMethods: [PaymentMethod, PaymentMethod, PaymentMethod];
 
   before(async () => {
     await resetTestDB();

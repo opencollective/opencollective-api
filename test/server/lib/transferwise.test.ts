@@ -4,6 +4,7 @@ import { assert, createSandbox } from 'sinon';
 
 import * as transferwise from '../../../server/lib/transferwise';
 import { wiseInt64 } from '../../../server/lib/wise-id';
+import { ConnectedAccount } from '../../../server/models';
 import { TransferStateChangeEvent } from '../../../server/types/transferwise';
 import { fakeConnectedAccount } from '../../test-helpers/fake-data';
 
@@ -71,6 +72,22 @@ describe('server/lib/transferwise', () => {
       expect(f).to.not.include('Type: sort_code');
       expect(f).to.not.include('Currency: GBP');
     });
+
+    it('should skip null and undefined values', () => {
+      const f = transferwise.formatAccountDetails(
+        {
+          accountHolderName: 'John Malkovich',
+          details: { IBAN: 'DE893219828398123', bic: null, address: null, sortCode: undefined },
+        },
+        { asSafeHTML: true },
+      );
+
+      expect(f).to.include('IBAN');
+      expect(f).to.include('DE893219828398123');
+      expect(f).to.not.include('Address');
+      expect(f).to.not.include('null');
+      expect(f).to.not.include('undefined');
+    });
   });
 
   describe('requestDataAndThrowParsedError', () => {
@@ -131,7 +148,7 @@ describe('server/lib/transferwise', () => {
     });
 
     describe('with options.connectedAccount', () => {
-      let connectedAccount;
+      let connectedAccount: ConnectedAccount;
       beforeEach(async () => {
         connectedAccount = await fakeConnectedAccount({
           token: 'cool',

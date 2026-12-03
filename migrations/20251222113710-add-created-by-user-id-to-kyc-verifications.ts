@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface, Sequelize) {
+  async up(queryInterface: import('sequelize').QueryInterface, Sequelize: typeof import('sequelize')) {
     await queryInterface.addColumn('KYCVerificationHistories', 'CreatedByUserId', {
       type: Sequelize.INTEGER,
       references: { model: 'Users', key: 'id' },
@@ -16,7 +16,7 @@ module.exports = {
     });
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.removeColumn('KYCVerifications', 'CreatedByUserId');
     await queryInterface.removeColumn('KYCVerificationHistories', 'CreatedByUserId');
   },

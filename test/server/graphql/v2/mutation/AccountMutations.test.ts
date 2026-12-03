@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import { generateSecret, generateSync } from 'otplib';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { activities as ACTIVITY, roles } from '../../../../../server/constants';
 import { CollectiveType } from '../../../../../server/constants/collectives';
@@ -18,7 +18,7 @@ import { crypto } from '../../../../../server/lib/encryption';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
 import * as webauthn from '../../../../../server/lib/two-factor-authentication/webauthn';
 import * as yubikeyOtp from '../../../../../server/lib/two-factor-authentication/yubikey-otp';
-import models, { sequelize } from '../../../../../server/models';
+import models, { sequelize, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -32,6 +32,7 @@ import {
   fakePlatformSubscription,
   fakeProject,
   fakeTier,
+  fakeTransaction,
   fakeUser,
   fakeUserToken,
   fakeUserTwoFactorMethod,
@@ -138,7 +139,7 @@ const duplicateAccountMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/AccountMutations', () => {
-  let adminUser, secondAdminUser, randomUser, hostAdminUser, backerUser, collective;
+  let adminUser: User, secondAdminUser: User, randomUser: User, hostAdminUser: User, backerUser: User, collective;
 
   const TWO_FACTOR_TOKEN_REJECTION_MESSAGE = 'A session token is required to manage two-factor authentication.';
 
@@ -605,7 +606,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     it('Adds multiple methods', async () => {
       sandbox.stub(yubikeyOtp, 'validateYubikeyOTP').resolves(true);
-      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves(true);
+      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves();
       const user = await fakeUser();
       let result = await graphqlQueryV2(
         addTwoFactorAuthTokenMutation,
@@ -679,12 +680,12 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let user;
+    let user: User;
     const secret = generateSecret({ length: 64 });
 
     beforeEach(async () => {
       sandbox.stub(yubikeyOtp, 'validateYubikeyOTP').resolves(true);
-      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves(true);
+      sandbox.stub(yubikeyOtp.default, 'validateToken').resolves();
       user = await fakeUser();
       let result = await graphqlQueryV2(
         addTwoFactorAuthTokenMutation,
@@ -868,7 +869,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
   });
 
   describe('editAccountFreezeStatus', () => {
-    let sandbox, sendEmailSpy;
+    let sandbox: SinonSandbox, sendEmailSpy;
     const editAccountFreezeStatusMutation = gql`
       mutation EditAccountFreezeStatus(
         $account: AccountReferenceInput!
@@ -1638,7 +1639,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     const message = 'Hello collective, I am reaching out to you for testing purposes.';
 
-    let sandbox, sendEmailSpy, collectiveWithContact, collectiveWithoutContact;
+    let sandbox: SinonSandbox, sendEmailSpy, collectiveWithContact, collectiveWithoutContact;
 
     before(async () => {
       await resetCaches();
@@ -2957,6 +2958,38 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(project.deactivatedAt).to.be.null;
       expect(project.approvedAt).to.be.a('date');
     });
+
+    for (const positiveAccount of ['parent', 'project'] as const) {
+      it(`leaves the family untouched when refused because the ${positiveAccount} balance is offset elsewhere`, async () => {
+        const admin = await fakeUser();
+        const host = await fakeActiveHost();
+        const parent = await fakeCollective({ admin, HostCollectiveId: host.id });
+        const project = await fakeProject({ ParentCollectiveId: parent.id, HostCollectiveId: host.id });
+        const [positive, negative] = positiveAccount === 'parent' ? [parent, project] : [project, parent];
+        await fakeTransaction({ CollectiveId: positive.id, HostCollectiveId: host.id, amount: 10000 });
+        await fakeTransaction({ CollectiveId: negative.id, HostCollectiveId: host.id, amount: -10000 });
+        expect(await parent.getBalance({ includeChildren: true })).to.equal(0);
+        const order = await fakeOrder(
+          { CollectiveId: project.id, status: OrderStatuses.ACTIVE },
+          { withSubscription: true },
+        );
+
+        const result = await graphqlQueryV2(archiveAccountMutation, { account: { legacyId: parent.id } }, admin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.equal(
+          `Cannot archive collective with balance > 0. These accounts still hold a positive balance: ${positive.name} (@${positive.slug}): $100.00`,
+        );
+
+        await Promise.all([parent, project, order].map(entity => entity.reload()));
+        expect(order.status).to.equal(OrderStatuses.ACTIVE);
+        for (const account of [parent, project]) {
+          expect(account.isActive).to.be.true;
+          expect(account.deactivatedAt).to.be.null;
+          expect(account.approvedAt).to.be.a('date');
+          expect(account.HostCollectiveId).to.equal(host.id);
+        }
+      });
+    }
 
     it('cancels the contributions the account makes and flags them for deactivation', async () => {
       const admin = await fakeUser();

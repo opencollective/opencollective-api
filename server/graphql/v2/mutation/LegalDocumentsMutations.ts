@@ -198,7 +198,7 @@ export const legalDocumentsMutations = {
           attachments: [{ filename: url.split('/').pop(), content: pdfFile }],
         });
       } catch (e) {
-        reportErrorToSentry(e, { req });
+        reportErrorToSentry(e as Error, { req });
       }
 
       // Surface the submission in related expense threads (best-effort, no email, after the response)

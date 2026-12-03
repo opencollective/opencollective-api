@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.addIndex('ConnectedAccounts', ['CollectiveId'], {
       concurrently: true,
       where: { deletedAt: null },
@@ -14,7 +14,7 @@ module.exports = {
     });
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.removeIndex('ConnectedAccounts', ['CollectiveId']);
     await queryInterface.removeIndex('Conversations', ['CollectiveId']);
   },

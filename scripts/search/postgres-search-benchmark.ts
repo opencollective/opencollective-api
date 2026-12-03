@@ -330,8 +330,8 @@ const phaseExplain = async (cases: Case[], fixtures: Fixtures, outDir: string | 
       );
       plans.push({ case: caseLabel(c), plan });
     } catch (error) {
-      console.log(`${caseLabel(c)} | EXPLAIN failed: ${error.message}`);
-      plans.push({ case: caseLabel(c), error: error.message });
+      console.log(`${caseLabel(c)} | EXPLAIN failed: ${(error as Error).message}`);
+      plans.push({ case: caseLabel(c), error: (error as Error).message });
     }
   }
   if (outDir) {

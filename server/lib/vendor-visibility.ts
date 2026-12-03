@@ -25,8 +25,8 @@ export function isVendorScopedToCollective(vendor: Collective, collective: Colle
  */
 export function getEffectiveUseVendorPolicy(
   vendor: Collective,
-  hostPolicy: UseVendorPolicyValue,
-): UseVendorPolicyValue {
+  hostPolicy: UseVendorPolicyValue | undefined,
+): UseVendorPolicyValue | undefined {
   return vendor.data?.useVendorPolicy ?? hostPolicy;
 }
 

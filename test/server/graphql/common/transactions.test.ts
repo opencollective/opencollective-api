@@ -5,6 +5,7 @@ import { roles } from '../../../../server/constants';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { canDownloadInvoice, canRefund, canReject } from '../../../../server/graphql/common/transactions';
+import { Transaction, User } from '../../../../server/models';
 import {
   fakeCollective,
   fakeOrder,
@@ -22,12 +23,12 @@ describe('server/graphql/common/transactions', () => {
     fromCollectiveAccountant,
     hostAdmin,
     hostAccountant,
-    contributor,
+    contributor: User,
     randomUser,
-    transaction,
-    refundTransaction,
-    manualPaymentTransaction,
-    internalTransferTransaction;
+    transaction: Transaction,
+    refundTransaction: Transaction,
+    manualPaymentTransaction: Transaction,
+    internalTransferTransaction: Transaction;
 
   let publicReq,
     randomUserReq,
@@ -39,8 +40,8 @@ describe('server/graphql/common/transactions', () => {
     rootAdminReq,
     contributorReq,
     timer,
-    oldTransaction,
-    addedFundTransaction;
+    oldTransaction: Transaction,
+    addedFundTransaction: Transaction;
 
   before(async () => {
     randomUser = await fakeUser();

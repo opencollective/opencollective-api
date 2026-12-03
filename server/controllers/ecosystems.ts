@@ -62,7 +62,7 @@ export async function getRepositoryInfo(req: express.Request, res: express.Respo
     }
     res.send(entry);
   } catch (e) {
-    logger.error(`Failed to fetch ecosyste.ms repository info for ${repositoryUrl}: ${e.message}`);
+    logger.error(`Failed to fetch ecosyste.ms repository info for ${repositoryUrl}: ${(e as Error).message}`);
     res.status(502).send({
       error: { type: 'bad_gateway', message: 'Failed to fetch the repository information' },
     });

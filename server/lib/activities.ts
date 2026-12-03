@@ -3,9 +3,15 @@ import { isEmpty, isNil, lowerCase } from 'lodash';
 
 import activities from '../constants/activities';
 import { TransactionTypes } from '../constants/transactions';
+import type { Activity } from '../models';
 
 import { formatCurrency } from './currency';
 import { capitalize } from './utils';
+
+/** The parts of an activity used to format a message (also works with plain activity fixtures) */
+type FormattableActivity = { type: string; data: Activity['data'] };
+
+type MessageFormat = 'slack' | 'markdown';
 
 export default {
   /**
@@ -13,13 +19,19 @@ export default {
    * This function strips out email addresses and shows only a subset of activities
    * because many of them aren't relevant externally (like USER_CREATED)
    */
-  formatMessageForPublicChannel: (activity, format): { message: string; options?: Record<string, unknown> } => {
+  formatMessageForPublicChannel: (
+    activity: FormattableActivity,
+    format: MessageFormat,
+  ): { message: string; options?: Record<string, unknown> } => {
     const result = doFormatMessage(activity, format);
     return typeof result === 'string' ? { message: result } : result;
   },
 };
 
-const doFormatMessage = (activity, format): string | { message: string; options: Record<string, unknown> } => {
+const doFormatMessage = (
+  activity: FormattableActivity,
+  format: MessageFormat,
+): string | { message: string; options?: Record<string, unknown> } => {
   let userString = '',
     hostString = '';
   let collectiveName = '';
@@ -63,6 +75,7 @@ const doFormatMessage = (activity, format): string | { message: string; options:
   // get subscription data
   if (activity.data.subscription) {
     ({ interval } = activity.data.subscription);
+    // Activities created before `Subscriptions.amount` was removed only have the amount there
     amount = amount || activity.data.subscription.amount / 100;
     recurringAmount = amount + (interval ? `/${interval}` : '');
   }
@@ -285,7 +298,7 @@ const doFormatMessage = (activity, format): string | { message: string; options:
 const escapeSlackText = (text: unknown) =>
   String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-const handleCollectiveApply = (activity, format) => {
+const handleCollectiveApply = (activity: FormattableActivity, format: MessageFormat) => {
   const { collective, host } = activity.data;
   const collectiveStr = linkify(format, `${config.host.website}/${collective.slug}`, collective.name);
   const hostStr = linkify(format, `${config.host.website}/${host.slug}`, host.name);
@@ -294,7 +307,7 @@ const handleCollectiveApply = (activity, format) => {
     return message;
   }
 
-  let options;
+  let options: { attachments: Record<string, unknown>[] } | undefined;
   if (activity.data.application) {
     options = { attachments: [] };
     if (activity.data.application.message) {

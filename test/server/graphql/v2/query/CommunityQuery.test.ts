@@ -10,7 +10,7 @@ import { US_TAX_FORM_THRESHOLD_POST_2026 } from '../../../../../server/constants
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import * as CommunitySearchLib from '../../../../../server/lib/community-search';
-import models, { sequelize } from '../../../../../server/models';
+import models, { Collective, sequelize, User } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
@@ -78,7 +78,7 @@ const refreshCommunityMaterializedViews = async () => {
 };
 
 describe('server/graphql/v2/query/CommunityQuery', () => {
-  let host, hostAdmin, collective, contributor1, contributor2, expenseSubmitter;
+  let host, hostAdmin: User, collective, contributor1: User, contributor2: User, expenseSubmitter: User;
 
   before(async () => {
     await resetTestDB();
@@ -319,7 +319,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
   });
 
   describe('missingInformation filter', () => {
-    let miHost, miHostAdmin, miCollective;
+    let miHost, miHostAdmin: User, miCollective;
     let completeOrg,
       noLegalNameOrg,
       noAddressOrg,
@@ -757,8 +757,8 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
   });
 
   describe('searchTerm (matching accounts first and regular conditions)', () => {
-    let sandbox, searchHost, searchHostAdmin, searchCollective, otherCollective, collectiveAdmin;
-    let aaron, betty, carla, dora, eve, gina, hank, ivy, zeppelinOrg;
+    let sandbox, searchHost, searchHostAdmin: User, searchCollective, otherCollective, collectiveAdmin: User;
+    let aaron: User, betty: User, carla: User, dora: User, eve: User, gina: User, hank: User, ivy: User, zeppelinOrg;
 
     /** A person of the community, with nothing random in the searched fields */
     const fakePerson = async (
@@ -1030,7 +1030,12 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
   });
 
   describe('order among accounts with the same name or total', () => {
-    let sandbox, tiedHost, tiedHostAdmin, twins, abeAndZed, everyoneById;
+    let sandbox,
+      tiedHost,
+      tiedHostAdmin: User,
+      twins,
+      abeAndZed: (Collective | undefined)[],
+      everyoneById: (Collective | undefined)[];
 
     /** All the pages of a list, as the IDs of their accounts in the order they were returned */
     const fetchAllPages = async (variables: Record<string, unknown>, limit: number) => {
@@ -1210,13 +1215,13 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
     const currentYear = new Date().getUTCFullYear();
     const previousYear = currentYear - 1;
     let yearHost,
-      yearHostAdmin,
+      yearHostAdmin: User,
       yearCollective,
-      lastYearContributor,
-      thisYearContributor,
-      lastYearPayee,
-      mixedYearsAccount,
-      currentYearOnlyContributor;
+      lastYearContributor: User,
+      thisYearContributor: User,
+      lastYearPayee: User,
+      mixedYearsAccount: User,
+      currentYearOnlyContributor: User;
 
     const addTransactions = async (kind, from, amount, date) => {
       const TransactionGroup = uuid();
@@ -1512,7 +1517,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       }
     `;
 
-    let snapshotHost, snapshotHostAdmin, snapshotCollective;
+    let snapshotHost, snapshotHostAdmin: User, snapshotCollective;
 
     before(async () => {
       // 1. Host Admin (snapshotHostAdmin) — already set up via fakeActiveHost
@@ -1829,7 +1834,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       }
     `;
 
-    let privateHost, privateHostAdmin, privateCollective, incognitoUser, expensePayee;
+    let privateHost, privateHostAdmin: User, privateCollective, incognitoUser: User, expensePayee: User;
 
     before(async () => {
       privateHostAdmin = await fakeUser();

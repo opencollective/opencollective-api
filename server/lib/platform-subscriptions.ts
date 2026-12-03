@@ -48,13 +48,13 @@ export function selectPlatformPayoutMethod({
       PayoutMethodTypes.PAYPAL,
       PayoutMethodTypes.OTHER,
     ]
-      .filter(Boolean)
+      .filter((type): type is PayoutMethodTypes => Boolean(type))
       .filter(type => type !== PayoutMethodTypes.STRIPE || stripeAllowed)
       .filter(type => isValidHostPayoutMethodType(host, hostConnectedAccounts, type))
       .map(type => {
         if (
           type === lastUsedPayoutMethod?.type &&
-          platformPayoutMethods[type]?.some(pm => pm.id === lastUsedPayoutMethod.id)
+          platformPayoutMethods[type]?.some(pm => pm.id === lastUsedPayoutMethod!.id)
         ) {
           return lastUsedPayoutMethod;
         }
@@ -133,7 +133,8 @@ export async function getLastUsedPlatformPayoutMethod(account: Collective): Prom
     return null;
   }
 
-  return res.PayoutMethod;
+  // Not a required include: Sequelize sets the association to `null` when the expense has no payout method
+  return res.PayoutMethod as PayoutMethod | null;
 }
 
 function isValidHostPayoutMethodType(

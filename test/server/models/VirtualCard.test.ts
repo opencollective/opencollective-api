@@ -1,11 +1,12 @@
 import { expect } from 'chai';
 import moment from 'moment';
 
+import { VirtualCard } from '../../../server/models';
 import { fakeExpense, fakeVirtualCard } from '../../test-helpers/fake-data';
 
 describe('server/models/VirtualCard', () => {
   describe('getExpensesMissingDetails()', () => {
-    let virtualCard;
+    let virtualCard: VirtualCard;
 
     before(async () => {
       virtualCard = await fakeVirtualCard();

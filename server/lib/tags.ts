@@ -5,7 +5,7 @@ import { uniq } from 'lodash';
  * The key is the tag to transform and the value is the tag to transform to
  */
 //
-const tagTransforms = {
+const tagTransforms: Record<string, string> = {
   opensource: 'open source',
   'open-source': 'open source',
 };

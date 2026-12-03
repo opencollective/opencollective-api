@@ -3,7 +3,7 @@ import gql from 'fake-tag';
 import { describe, it } from 'mocha';
 
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import models from '../../../../../server/models';
+import models, { Conversation, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -47,10 +47,10 @@ const editConversationMutation = gql`
 
 describe('test/server/graphql/v2/mutation/ConversationMutations', () => {
   describe('private account visibility', () => {
-    let outsider;
+    let outsider: User;
     let privateOrg;
-    let privateOrgAdmin;
-    let existingConversation;
+    let privateOrgAdmin: User;
+    let existingConversation: Conversation;
 
     before(async function () {
       this.timeout(60_000);

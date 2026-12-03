@@ -26,6 +26,13 @@ const isKnownError = (error: Error) => {
 };
 
 /**
+ * `raw-body` (used by `express.json` / `express.urlencoded`) fails with a 400 `request.aborted` error
+ * when the client closes the connection before the body is fully received (tab closed, navigation,
+ * flaky mobile network...). It is not actionable on our side, and nobody is listening for the response.
+ */
+const isClientAbortedRequestError = (error: ExpressError) => error.type === 'request.aborted';
+
+/**
  * error handler of the api
  */
 export default (err: ExpressError, req: Request, res: Response, next: NextFunction) => {
@@ -64,10 +71,15 @@ export default (err: ExpressError, req: Request, res: Response, next: NextFuncti
     err.code = err.status || code;
   }
 
-  logger.error(`Express Error: ${err.message}`);
+  if (isClientAbortedRequestError(err)) {
+    // Not reported to Sentry (OC-API-898 / OC-API-7JV): pure noise that was flooding the issue stream
+    logger.info(`Express Error: ${err.message} (${req.method} ${req.originalUrl})`);
+  } else {
+    logger.error(`Express Error: ${err.message}`);
+  }
 
   // Log unknown errors to Sentry
-  if (!isKnownError(err)) {
+  if (!isKnownError(err) && !isClientAbortedRequestError(err)) {
     try {
       reportErrorToSentry(err, {
         handler: HandlerType.EXPRESS,

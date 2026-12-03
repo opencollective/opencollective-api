@@ -6,7 +6,7 @@ import * as store from '../../../stores';
 import * as utils from '../../../utils';
 
 describe('server/graphql/v1/zero-decimal-currencies', () => {
-  let collectiveId;
+  let collectiveId: number;
 
   before(async () => {
     await utils.resetTestDB();

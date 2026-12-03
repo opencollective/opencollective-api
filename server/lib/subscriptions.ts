@@ -45,7 +45,11 @@ const getNextChargeDateForUpdateContribution = (
 
   // We allow re-using the previous next charge date if it's no too old or if the next charge date is in the future (and the new date is supported)
   if (nextChargeIsFuture) {
-    if (isKeepingInterval && (allowReuseOfFutureOffCycleNextChargeDate || previousNextChargeDate.date() === 1)) {
+    // Yearly dates are always kept: re-aligning them to next Jan 1 could charge months before the paid year ends
+    if (
+      isKeepingInterval &&
+      (allowReuseOfFutureOffCycleNextChargeDate || previousNextChargeDate.date() === 1 || newInterval === 'year')
+    ) {
       return [previousNextChargeDate, previousNextPeriodStart];
     }
   } else if (now.diff(previousNextChargeDate, 'days') < maxDiffInDaysToReusePreviousNextChargeDate) {
@@ -63,6 +67,9 @@ const getNextChargeDateForUpdateContribution = (
     return [newDates, newDates];
   } else if (previousNextChargeDate.date() > 15) {
     // Set the next charge date to 2 months time if the subscription was made after 15th of the month.
+    // Counting from `now` is intended: once the previous date can't be reused (for example, a PayPal date
+    // estimated by the webhook), we treat the update like a new contribution started today.
+    // See 'after the 15th of the month => skip next month' in test/server/lib/subscriptions.test.ts.
     const newDates = now.add(2, 'months').startOf('month');
     return [newDates, newDates];
   } else {
@@ -111,6 +118,12 @@ export const updatePaymentMethodForSubscription = async (
     }
   }
 
+  // Externally managed payment methods (e.g. PayPal subscriptions) are bound to the order they were approved for:
+  // they must go through their own flow (see `updateSubscriptionWithPaypal`).
+  if (getIsSubscriptionManagedExternally(newPaymentMethod)) {
+    throw new BadRequest('This payment method cannot be used to update a recurring contribution');
+  }
+
   // Ensure that this payment method can be used for this order
   await newPaymentMethod.canBeUsedForOrder(order, user);
 
@@ -120,29 +133,25 @@ export const updatePaymentMethodForSubscription = async (
 
   // Subscription changes
   const newSubscriptionData = { isActive: true, deactivatedAt: null };
-  const isNewPaymentMethodManagedExternally = getIsSubscriptionManagedExternally(newPaymentMethod);
+  // Reset flags for managing the subscription externally
+  newSubscriptionData['isManagedExternally'] = false;
+  newSubscriptionData['paypalSubscriptionId'] = null;
 
-  if (!isNewPaymentMethodManagedExternally) {
-    // Reset flags for managing the subscription externally
-    newSubscriptionData['isManagedExternally'] = false;
-    newSubscriptionData['paypalSubscriptionId'] = null;
+  // Update the next charge dates
+  const previousNextChargeDate = order.Subscription.nextChargeDate;
+  const previousNextPeriodStart = order.Subscription.nextPeriodStart;
+  const interval = order.Subscription.interval;
+  const changedFromExternallyManagedToInternallyManaged = order.Subscription.isManagedExternally;
+  const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
+    previousNextChargeDate,
+    previousNextPeriodStart,
+    interval,
+    interval,
+    !changedFromExternallyManagedToInternallyManaged,
+  );
 
-    // Update the next charge dates
-    const previousNextChargeDate = order.Subscription.nextChargeDate;
-    const previousNextPeriodStart = order.Subscription.nextPeriodStart;
-    const interval = order.Subscription.interval;
-    const changedFromExternallyManagedToInternallyManaged = order.Subscription.isManagedExternally;
-    const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
-      previousNextChargeDate,
-      previousNextPeriodStart,
-      interval,
-      interval,
-      !changedFromExternallyManagedToInternallyManaged,
-    );
-
-    newSubscriptionData['nextChargeDate'] = nextChargeDate.toDate();
-    newSubscriptionData['nextPeriodStart'] = nextPeriodStart.toDate();
-  }
+  newSubscriptionData['nextChargeDate'] = nextChargeDate.toDate();
+  newSubscriptionData['nextPeriodStart'] = nextPeriodStart.toDate();
 
   // Need to cancel previous subscription
   if (order.Subscription.isActive) {
@@ -255,7 +264,6 @@ export const updateSubscriptionDetails = async (
   // check if the amount is different from the previous amount
   if (amountInCents !== order.totalAmount) {
     newOrderData['totalAmount'] = amountInCents;
-    newSubscriptionData['amount'] = amountInCents;
   }
 
   if (platformTipAmount !== order.platformTipAmount) {

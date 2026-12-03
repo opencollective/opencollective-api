@@ -120,17 +120,20 @@ export default {
       const decryptedFileContent = LegalDocument.decrypt(encryptedFileContent);
       return res.set('Content-Type', 'application/pdf').send(decryptedFileContent);
     } catch (error) {
-      if (error.extensions?.code === '2FA_REQUIRED') {
+      const { extensions } = error as {
+        extensions?: { code?: string; supportedMethods?: unknown; authenticationOptions?: unknown };
+      };
+      if (extensions?.code === '2FA_REQUIRED') {
         return res.status(401).send({
-          message: error.message,
-          supportedMethods: error.extensions.supportedMethods,
-          authenticationOptions: error.extensions.authenticationOptions,
+          message: (error as Error).message,
+          supportedMethods: extensions.supportedMethods,
+          authenticationOptions: extensions.authenticationOptions,
         });
-      } else if (error.extensions?.code === 'INVALID_2FA_CODE') {
-        return res.status(401).send({ message: error.message });
+      } else if (extensions?.code === 'INVALID_2FA_CODE') {
+        return res.status(401).send({ message: (error as Error).message });
       }
 
-      reportErrorToSentry(error, { req });
+      reportErrorToSentry(error as Error, { req });
       return res.status(500).send({ message: 'Internal server error' });
     }
   },

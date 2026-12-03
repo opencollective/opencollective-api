@@ -2,7 +2,7 @@ import assert from 'assert';
 
 import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
 import slugify from 'limax';
-import { differenceBy, isEmpty, isEqual, isUndefined, omit, pick, uniq } from 'lodash';
+import { isEmpty, isEqual, isUndefined, omit, pick, uniq } from 'lodash';
 import { v4 as uuid } from 'uuid';
 
 import ActivityTypes from '../../../constants/activities';
@@ -10,10 +10,11 @@ import { CollectiveType } from '../../../constants/collectives';
 import { getDiffBetweenInstances } from '../../../lib/data';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
+import { assertCanConvertOrganizationToVendor, convertOrganizationToVendor } from '../../../lib/vendors';
 import models, { Activity, Collective, LegalDocument, Op, sequelize } from '../../../models';
 import { ExpenseStatus } from '../../../models/Expense';
 import { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
-import { checkRemoteUserCanUseHost } from '../../common/scope-check';
+import { checkRemoteUserCanUseHost, isRemoteUserRoot } from '../../common/scope-check';
 import { BadRequest, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
@@ -464,50 +465,17 @@ const vendorMutations = {
         loaders: req.loaders,
         throwIfMissing: true,
       });
-      assert(organization.type === CollectiveType.ORGANIZATION, new ValidationFailed('Account is not an Organization'));
-      assert(!organization.HostCollectiveId, new ValidationFailed('Organization is hosted by another collective'));
-
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
-      assert(
-        req.remoteUser.isAdminOfCollective(host),
-        new Unauthorized("You're not authorized to convert this organization"),
-      );
 
-      const transactions = await models.Transaction.findAll({
-        where: {
-          FromCollectiveId: organization.id,
-        },
+      const isRoot = isRemoteUserRoot(req);
+      await assertCanConvertOrganizationToVendor(organization, host, { remoteUser: req.remoteUser, isRoot });
+      await twoFactorAuthLib.enforceForAccount(req, host, { alwaysAskForToken: true });
+
+      return convertOrganizationToVendor(organization, host, {
+        remoteUser: req.remoteUser,
+        isRoot,
+        userTokenId: req.userToken?.id,
       });
-      assert(
-        transactions.every(t => t.HostCollectiveId === host.id),
-        new ValidationFailed('Cannot convert an organization with transactions to another fiscal-host'),
-      );
-
-      const hostAdmins = await host.getAdminUsers();
-      const organizationAdmins = await organization.getAdminUsers();
-      const alienAdmins = differenceBy(organizationAdmins, hostAdmins, 'id');
-      assert(
-        alienAdmins.length === 0,
-        new ValidationFailed(`Cannot convert an organization with admins that are not admins of the new host`),
-      );
-
-      const vendorData = {
-        type: CollectiveType.VENDOR,
-        slug: `${host.id}-${organization.slug}-${uuid().substr(0, 8)}`,
-        CreatedByUserId: req.remoteUser.id,
-        isActive: false,
-        ParentCollectiveId: host.id,
-        data: organization.data || {},
-      };
-      vendorData.data['originalOrganizationProps'] = pick(organization.toJSON(), Object.keys(vendorData));
-
-      await organization.update(vendorData);
-      await Promise.all([
-        models.Member.destroy({ where: { CollectiveId: organization.id } }),
-        models.MemberInvitation.destroy({ where: { CollectiveId: organization.id } }),
-      ]);
-
-      return organization;
     },
   },
 };

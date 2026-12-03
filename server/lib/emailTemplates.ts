@@ -6,7 +6,7 @@ import handlebars from './handlebars';
  * Loads all the email templates
  */
 
-const templates = {};
+const templates: Record<string, handlebars.TemplateDelegate> = {};
 
 export const templateNames = [
   'order.canceled.archived.collective',
@@ -32,6 +32,7 @@ export const templateNames = [
   'collective.expense.error.for.host',
   'collective.expense.paid',
   'collective.expense.paid.for.host',
+  'collective.expense.scheduledForPayment.for.host',
   'collective.expense.invite.drafted',
   'collective.expense.missing.receipt',
   'collective.expense.recurring.drafted',
@@ -110,6 +111,7 @@ export const templateNames = [
   'deactivated.hosting',
   'contribution.rejected',
   'contribution.refunded',
+  'contributor.info.requested',
   'virtualcard.charge.declined',
   'virtualcard.requested',
   'conversation.comment.created',

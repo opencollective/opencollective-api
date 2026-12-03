@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import moment from 'moment';
 import nock from 'nock';
-import { createSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, stub } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import { maxInteger } from '../../../../server/constants/math';
@@ -10,7 +10,7 @@ import orderStatus from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import roles from '../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../server/graphql/v2/identifiers';
-import type { Transaction } from '../../../../server/models';
+import type { Collective, PaymentMethod, Transaction, User } from '../../../../server/models';
 import models from '../../../../server/models';
 import giftcard from '../../../../server/paymentProviders/opencollective/giftcard';
 import creditCardLib from '../../../../server/paymentProviders/stripe/creditcard';
@@ -115,7 +115,7 @@ const updateOrderMutation = gql`
 `;
 
 describe('server/paymentProviders/opencollective/giftcard', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(fixerNock);
   after(() => {
@@ -144,7 +144,14 @@ describe('server/paymentProviders/opencollective/giftcard', () => {
 
   describe('paymentProviders.opencollective.giftcard', () => {
     describe('#processOrder', async () => {
-      let host1, collective1, collective2, paymentMethod1, giftCardPaymentMethod, user, user1, userCollective;
+      let host1: Collective,
+        collective1: Collective,
+        collective2: Collective,
+        paymentMethod1: PaymentMethod,
+        giftCardPaymentMethod: PaymentMethod,
+        user: User,
+        user1: User,
+        userCollective: Collective | undefined;
 
       before(() => utils.resetTestDB());
 
@@ -402,10 +409,10 @@ describe('server/paymentProviders/opencollective/giftcard', () => {
       const INITIAL_BALANCE = 5000;
       const CURRENCY = 'USD';
       let user = null;
-      let hostCollective = null;
-      let targetCollective = null;
-      let sourcePm = null;
-      let giftCardPm = null;
+      let hostCollective: Collective | null = null;
+      let targetCollective: Collective | null = null;
+      let sourcePm: PaymentMethod | null = null;
+      let giftCardPm: PaymentMethod | null = null;
 
       before(async () => {
         hostCollective = await models.Collective.create({
@@ -494,15 +501,15 @@ describe('server/paymentProviders/opencollective/giftcard', () => {
 
   describe('graphql.mutations.paymentMethods.giftcard', () => {
     describe('#processOrder2', async () => {
-      let host1,
-        host2,
-        collective1,
-        collective2,
-        giftCardPaymentMethod,
-        sourcePaymentMethod,
-        user1,
-        userGiftCard,
-        userGiftCardCollective;
+      let host1: Collective,
+        host2: Collective,
+        collective1: Collective,
+        collective2: Collective,
+        giftCardPaymentMethod: PaymentMethod,
+        sourcePaymentMethod: PaymentMethod,
+        user1: User,
+        userGiftCard: User,
+        userGiftCardCollective: Collective | undefined;
 
       before(() => utils.resetTestDB());
 
@@ -585,6 +592,9 @@ describe('server/paymentProviders/opencollective/giftcard', () => {
           name: 'Gift Card Claimer',
         });
         userGiftCardCollective = userGiftCard.collective;
+        // Legal name and address, so the host's default contributor info thresholds do not get in the way
+        await userGiftCardCollective.update({ legalName: 'Gift Card Claimer' });
+        await models.Location.create({ CollectiveId: userGiftCardCollective.id, country: 'US', address: '1 Main St' });
         giftCardPaymentMethod = await models.PaymentMethod.create({
           name: 'gift card test',
           description: 'gift card test',

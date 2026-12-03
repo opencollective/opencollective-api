@@ -1,7 +1,9 @@
 /* eslint-disable camelcase */
 
 import { expect } from 'chai';
+import type { SinonStub } from 'sinon';
 import { assert, createSandbox } from 'sinon';
+import type Stripe from 'stripe';
 
 import { Service } from '../../../../server/constants/connected-account';
 import OrderStatuses from '../../../../server/constants/order-status';
@@ -11,6 +13,8 @@ import models from '../../../../server/models';
 import paymentIntent from '../../../../server/paymentProviders/stripe/payment-intent';
 import { fakeConnectedAccount, fakeOrder, fakePaymentMethod, randStr } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
+/** `sandbox.stub(obj, key)` replaces the method: cast it back to the sinon stub for chaining. */
+const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('stripe/payment-intent', () => {
   before(utils.resetTestDB);
@@ -21,8 +25,14 @@ describe('stripe/payment-intent', () => {
 
       const sandbox = createSandbox();
       beforeEach(() => {
-        sandbox.stub(stripe.paymentIntents, 'update').callsFake((id, intent) => Promise.resolve({ id, ...intent }));
-        sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: randStr('cus_fake') }));
+        sandbox
+          .stub(stripe.paymentIntents, 'update')
+          .callsFake((id, intent) =>
+            Promise.resolve({ id, ...intent } as unknown as Stripe.Response<Stripe.PaymentIntent>),
+          );
+        sandbox
+          .stub(stripe.customers, 'create')
+          .callsFake(() => Promise.resolve({ id: randStr('cus_fake') } as Stripe.Response<Stripe.Customer>));
       });
       afterEach(sandbox.restore);
 
@@ -53,7 +63,7 @@ describe('stripe/payment-intent', () => {
         await paymentIntent.processOrder(order);
 
         assert.calledWithMatch(
-          stripe.paymentIntents.update,
+          stubOf(stripe.paymentIntents.update),
           order.data.stripePaymentIntent.id,
           { currency: order.currency, amount: order.totalAmount, description: order.description },
           { stripeAccount: 'testUserName' },
@@ -65,7 +75,7 @@ describe('stripe/payment-intent', () => {
         await paymentIntent.processOrder(order);
 
         assert.calledWithMatch(
-          stripe.paymentIntents.update,
+          stubOf(stripe.paymentIntents.update),
           order.data.stripePaymentIntent.id,
           {
             currency: order.currency,
@@ -100,7 +110,7 @@ describe('stripe/payment-intent', () => {
 
     describe('recurring orders', () => {
       let order;
-      let stripePaymentMethodId;
+      let stripePaymentMethodId: string;
 
       const sandbox = createSandbox();
       afterEach(sandbox.restore);
@@ -136,15 +146,19 @@ describe('stripe/payment-intent', () => {
 
       it('creates and confirms a payment intent', async () => {
         const paymentIntentId = 'pi_test';
-        sandbox.stub(stripe.paymentIntents, 'create').resolves({ id: paymentIntentId });
-        sandbox.stub(stripe.paymentIntents, 'confirm').resolves({ id: paymentIntentId, status: 'processing' });
+        sandbox
+          .stub(stripe.paymentIntents, 'create')
+          .resolves({ id: paymentIntentId } as Stripe.Response<Stripe.PaymentIntent>);
+        sandbox
+          .stub(stripe.paymentIntents, 'confirm')
+          .resolves({ id: paymentIntentId, status: 'processing' } as Stripe.Response<Stripe.PaymentIntent>);
 
         await paymentIntent.processOrder(order);
 
         expect(order.data.stripePaymentIntent).to.eql({ id: paymentIntentId, status: 'processing' });
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           {
             currency: 'USD',
             amount: 10000,
@@ -156,13 +170,17 @@ describe('stripe/payment-intent', () => {
           { stripeAccount: 'testUserName' },
         );
 
-        assert.calledWithMatch(stripe.paymentIntents.confirm, paymentIntentId, { stripeAccount: 'testUserName' });
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), paymentIntentId, {
+          stripeAccount: 'testUserName',
+        });
       });
 
       it('throws error if create payment intent fails', async () => {
         const paymentIntentId = 'pi_test';
         sandbox.stub(stripe.paymentIntents, 'create').rejects(new Error('failed to create payment intent'));
-        sandbox.stub(stripe.paymentIntents, 'confirm').resolves({ id: paymentIntentId, status: 'processing' });
+        sandbox
+          .stub(stripe.paymentIntents, 'confirm')
+          .resolves({ id: paymentIntentId, status: 'processing' } as Stripe.Response<Stripe.PaymentIntent>);
 
         await expect(paymentIntent.processOrder(order)).to.eventually.rejectedWith(
           Error,
@@ -170,7 +188,7 @@ describe('stripe/payment-intent', () => {
         );
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           {
             currency: 'USD',
             amount: 10000,
@@ -182,12 +200,14 @@ describe('stripe/payment-intent', () => {
           { stripeAccount: 'testUserName' },
         );
 
-        assert.notCalled(stripe.paymentIntents.confirm);
+        assert.notCalled(stubOf(stripe.paymentIntents.confirm));
       });
 
       it('throws error if confirm payment intent fails', async () => {
         const paymentIntentId = 'pi_test';
-        sandbox.stub(stripe.paymentIntents, 'create').resolves({ id: paymentIntentId });
+        sandbox
+          .stub(stripe.paymentIntents, 'create')
+          .resolves({ id: paymentIntentId } as Stripe.Response<Stripe.PaymentIntent>);
         sandbox.stub(stripe.paymentIntents, 'confirm').rejects(new Error('failed to confirm payment intent'));
 
         await expect(paymentIntent.processOrder(order)).to.eventually.rejectedWith(
@@ -196,7 +216,7 @@ describe('stripe/payment-intent', () => {
         );
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           {
             currency: 'USD',
             amount: 10000,
@@ -208,13 +228,17 @@ describe('stripe/payment-intent', () => {
           { stripeAccount: 'testUserName' },
         );
 
-        assert.calledWithMatch(stripe.paymentIntents.confirm, paymentIntentId);
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), paymentIntentId);
       });
 
       it('throws error if payment intent requires action after confirm', async () => {
         const paymentIntentId = 'pi_test';
-        sandbox.stub(stripe.paymentIntents, 'create').resolves({ id: paymentIntentId });
-        sandbox.stub(stripe.paymentIntents, 'confirm').resolves({ id: paymentIntentId, status: 'requires_action' });
+        sandbox
+          .stub(stripe.paymentIntents, 'create')
+          .resolves({ id: paymentIntentId } as Stripe.Response<Stripe.PaymentIntent>);
+        sandbox
+          .stub(stripe.paymentIntents, 'confirm')
+          .resolves({ id: paymentIntentId, status: 'requires_action' } as Stripe.Response<Stripe.PaymentIntent>);
 
         await expect(paymentIntent.processOrder(order)).to.eventually.rejectedWith(
           Error,
@@ -224,7 +248,7 @@ describe('stripe/payment-intent', () => {
         expect(order.data.stripePaymentIntent).to.eql({ id: paymentIntentId, status: 'requires_action' });
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           {
             currency: 'USD',
             amount: 10000,
@@ -236,7 +260,7 @@ describe('stripe/payment-intent', () => {
           { stripeAccount: 'testUserName' },
         );
 
-        assert.calledWithMatch(stripe.paymentIntents.confirm, paymentIntentId);
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), paymentIntentId);
       });
     });
   });

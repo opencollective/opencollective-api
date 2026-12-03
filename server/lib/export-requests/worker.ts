@@ -91,14 +91,14 @@ class ExportWorker {
   validateEvent(event: unknown): event is NotificationEvent {
     debug('Validating event:', event);
     return (
-      event &&
       typeof event === 'object' &&
+      event !== null &&
       'type' in event &&
       (event.type === 'INSERT' || event.type === 'UPDATE' || event.type === 'DELETE') &&
       'table' in event &&
       event.table === 'ExportRequests' &&
       'payload' in event &&
-      typeof event.payload['id'] === 'number'
+      typeof (event.payload as Record<string, unknown>)['id'] === 'number'
     );
   }
 
@@ -330,8 +330,8 @@ class ExportWorker {
           if (error instanceof MutexLockError) {
             // Ignore lock errors, since this means this request is being processed
           } else {
-            logger.error(`Error while marking stuck request ${request.id} as FAILED: ${error.message}`);
-            reportErrorToSentry(error, { handler: HandlerType.EXPORTS_WORKER });
+            logger.error(`Error while marking stuck request ${request.id} as FAILED: ${(error as Error).message}`);
+            reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
           }
         }
       }),
@@ -364,12 +364,12 @@ class ExportWorker {
       for (const request of pendingRequests) {
         const event: NotificationEvent = { type: 'INSERT', table: 'ExportRequests', payload: { id: request.id } };
         try {
-          this.queue.add(({ signal }) => this.makeTask(event, signal), {
+          this.queue.add(({ signal }) => this.makeTask(event, signal!), {
             signal: this.controller.signal,
             id: `export-request-${event.payload.id}`,
           });
         } catch (error) {
-          reportErrorToSentry(error, { handler: HandlerType.EXPORTS_WORKER });
+          reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
         }
       }
     }
@@ -390,13 +390,13 @@ class ExportWorker {
         return;
       }
       try {
-        this.queue.add(({ signal }) => this.makeTask(event, signal), {
+        this.queue.add(({ signal }) => this.makeTask(event, signal!), {
           signal: this.controller.signal,
           id: `export-request-${event.payload.id}`,
         });
         logger.info(`Queued export request ${event.payload.id} for processing`);
       } catch (error) {
-        reportErrorToSentry(error, { handler: HandlerType.EXPORTS_WORKER });
+        reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
       }
     });
 
@@ -415,7 +415,7 @@ class ExportWorker {
       });
     } catch (error) {
       logger.error(`Error setting up Postgres triggers: ${JSON.stringify(error)}`);
-      reportErrorToSentry(error, { handler: HandlerType.EXPORTS_WORKER });
+      reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
       throw new Error('Failed to setup Postgres triggers');
     }
 

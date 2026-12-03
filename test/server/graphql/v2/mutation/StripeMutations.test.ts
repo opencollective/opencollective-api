@@ -6,7 +6,7 @@ import { createSandbox } from 'sinon';
 import { sessionCache } from '../../../../../server/lib/cache';
 import stripeLib from '../../../../../server/lib/stripe';
 import twoFactorAuthLib from '../../../../../server/lib/two-factor-authentication';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import { fakeActiveHost, fakeConnectedAccount, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -58,7 +58,7 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
     },
   };
 
-  let user, host, otherUser;
+  let user: User, host, otherUser: User;
   let stripeOAuthTokenStub;
   let stripeAccountsRetrieveStub;
   let enforceForAccountStub;

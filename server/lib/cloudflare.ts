@@ -8,7 +8,7 @@ import { reportErrorToSentry } from './sentry';
 const cfConfig = config.cloudflare || {};
 
 // Check config
-const isLiveServer = ['staging', 'production'].includes(config.env);
+const isLiveServer = (['staging', 'production'] as (string | undefined)[]).includes(config.env);
 const hasConfig = Boolean(cfConfig.email && cfConfig.key && cfConfig.zone);
 
 if (isLiveServer && !hasConfig) {
@@ -61,7 +61,7 @@ export const purgeCacheForPage = (pagePaths: string | string[]): Promise<unknown
   logger.info(`Asking cloudflare to purge the cache for ${urlsToPurge}`);
 
   // eslint-disable-next-line camelcase
-  return CloudflareLib.cache.purge({ zone_id: cfConfig.zone, files: urlsToPurge }).catch(error => {
+  return CloudflareLib.cache.purge({ zone_id: cfConfig.zone!, files: urlsToPurge }).catch(error => {
     logger.error(error);
     reportErrorToSentry(error);
   });

@@ -106,7 +106,17 @@ const sanitizeTaxFormFilenamePart = (value: string): string => {
   return sanitized || 'account';
 };
 
-function createTaxFormFilename({ collective, year, documentType, valuesHash }) {
+function createTaxFormFilename({
+  collective,
+  year,
+  documentType,
+  valuesHash,
+}: {
+  collective: Collective;
+  year: number | string;
+  documentType: string;
+  valuesHash: string;
+}) {
   // Keys always include the account ID (including for documents from before 2023, which used to be
   // `US_TAX_FORM_<year>_<name>.pdf`: re-uploading one could overwrite another account's file with the same name)
   const name = sanitizeTaxFormFilenamePart(collective.name || collective.legalName);

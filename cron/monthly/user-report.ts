@@ -248,7 +248,7 @@ const processBacker = async (FromCollectiveId: number) => {
     }
   } catch (e) {
     console.error(e);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 };
 
@@ -326,7 +326,7 @@ const processCollective = async (CollectiveId: number): Promise<CollectiveReport
       order: [['createdAt', 'DESC']],
     }),
     collective.getNextGoal(endDate),
-  ];
+  ] as const;
 
   const results = await Promise.all(promises);
   console.log('***', collective.name, '***');
@@ -375,6 +375,8 @@ const computeOrderSummary = orders => {
     totalAmount: '',
     totalAmountPerCurrency: {},
     Subscription: null,
+    recurringAmount: null,
+    recurringCurrency: null,
   };
   if (orders && orders.length > 0) {
     for (const order of orders) {
@@ -383,6 +385,8 @@ const computeOrderSummary = orders => {
 
       if (order.Subscription && order.Subscription.isActive) {
         orderSummary.Subscription = order.Subscription.dataValues;
+        orderSummary.recurringAmount = order.totalAmount;
+        orderSummary.recurringCurrency = order.currency;
       }
     }
   }
