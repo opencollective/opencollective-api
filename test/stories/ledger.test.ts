@@ -722,7 +722,7 @@ describe('test/stories/ledger', () => {
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(
           9500 - paymentProcessorFeeInHostCurrency,
         );
-        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(1000); // TODO: This is failing with the materialized view
+        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(1000);
         expect(await collective.getTotalAmountSpent({ useMaterializedView, net: true })).to.eq(1000);
       }
 

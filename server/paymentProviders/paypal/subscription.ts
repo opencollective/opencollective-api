@@ -315,7 +315,8 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     'paypalSubscriptionId',
   ]);
 
-  // TODO handle case where a payment arrives on a cancelled subscription
+  // A late payment on the replaced subscription is not matched by the PayPal webhook. The daily PayPal ledger sync
+  // finds its order through `SubscriptionHistories`.
   // TODO refactor payment method to PayPal<>Subscription
   // Prepare the subscription in DB, cancel the existing one if necessary
   try {
