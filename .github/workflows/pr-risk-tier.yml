@@ -1,0 +1,61 @@
+name: PR risk tier
+
+# Labels each pull request with its risk tier (`risk > low`, `medium`, `high` or `critical`),
+# computed from the files it changes by scripts/risk-tier (see its README). Shadow mode: the label
+# and the job summary inform reviewers, nothing blocks a merge yet.
+#
+# Security: `pull_request_target` gives this job a write token, including on pull requests from
+# forks. It must never check out, install or run code from the pull request. It checks out the
+# default branch and reads the pull request through the GitHub API, as data only. The workflow and
+# the classifier both come from the default branch, so a pull request cannot change how it is
+# classified. Public repositories block `pull_request_target` unless an Actions policy allows this
+# workflow (see the README).
+
+on:
+  pull_request_target:
+    # `labeled`/`unlabeled` put back a risk label that someone changed. Label changes made by this
+    # job use GITHUB_TOKEN, so they do not trigger it again.
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+
+permissions: {}
+
+concurrency:
+  group: pr-risk-tier-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  risk-tier:
+    name: Risk tier
+    # Of the `edited` events, only a change of base branch changes the files
+    if: github.event.action != 'edited' || github.event.changes.base
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/risk-tier
+            package.json
+
+      - name: Setup node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+
+      - name: Classify and label
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr }}
+        run: node scripts/risk-tier/index.ts pr "$PR_NUMBER" --apply-labels

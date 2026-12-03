@@ -56,6 +56,24 @@ jobs:
 
       - run: npm run lint:check
 
+  risk-tier:
+    name: Risk tier classifier
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: 'package.json'
+
+      # No dependencies to install: see scripts/risk-tier/README.md
+      - name: Test
+        run: node --test 'scripts/risk-tier/*.test.ts'
+
   prettier:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 15
