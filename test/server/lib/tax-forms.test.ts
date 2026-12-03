@@ -938,4 +938,16 @@ describe('server/lib/tax-forms - S3 keys', () => {
       'US_TAX_FORM/2025/Équipe-Ünïcode 2024-42.pdf',
     );
   });
+
+  it('caps the account name so that the link fits in the documentLink column', async () => {
+    const hash = 'f'.repeat(64);
+    for (const name of ['a'.repeat(300), 'é'.repeat(300), '漢'.repeat(300), `${'a'.repeat(63)}é`, 'Jane Doe']) {
+      const key = await getUploadedKey({ id: 123456789, name }, 2025, hash);
+      const url = `https://opencollective-production-us-tax-forms.s3.us-west-1.amazonaws.com/${encodeURIComponent(key)}`;
+      expect(url.length, name).to.be.at.most(255);
+      expect(getTaxFormS3KeyCollectiveId(key), name).to.eq(123456789);
+    }
+
+    expect(await getUploadedKey({ id: 42, name: 'Jane Doe' }, 2025)).to.eq('US_TAX_FORM/2025/Jane Doe-42.pdf');
+  });
 });

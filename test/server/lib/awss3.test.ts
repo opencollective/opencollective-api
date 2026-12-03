@@ -1,12 +1,14 @@
 import { GetBucketCorsCommand, PutBucketCorsCommand } from '@aws-sdk/client-s3';
 import { expect } from 'chai';
 import config from 'config';
+import sinon from 'sinon';
 
 import s3, {
   checkS3Configured,
   dangerouslyInitNonProductionBuckets,
   getS3URL,
   isUnambiguousS3Url,
+  parseS3Url,
 } from '../../../server/lib/awsS3';
 
 describe('/server/lib/awss3', () => {
@@ -25,6 +27,7 @@ describe('/server/lib/awss3', () => {
         'US_TAX_FORM/2024/A/B-42.pdf',
         'US_TAX_FORM_2022_100% Org.pdf',
         'US_TAX_FORM/2025/Équipe-42.pdf',
+        'US_TAX_FORM/2024/Back\\slash_ab12.pdf', // Encoded as `%5C` in the last segment, read back as a literal `\`
       ]) {
         expect(isUnambiguousS3Url(getS3URL('my-bucket', key)), key).to.be.true;
       }
@@ -45,8 +48,26 @@ describe('/server/lib/awss3', () => {
 
       expect(isUnambiguousS3Url(`${getS3URL('my-bucket', 'US_TAX_FORM')}/2024/..%2F..%2FVictim.pdf`)).to.be.false;
       expect(isUnambiguousS3Url(`${getS3URL('my-bucket', 'US_TAX_FORM/2024/x.pdf')}?versionId=1`)).to.be.false;
+      expect(isUnambiguousS3Url(`${getS3URL('my-bucket', 'US_TAX_FORM')}/2024/x%5C/Victim.pdf`)).to.be.false;
       expect(isUnambiguousS3Url('not a url')).to.be.false;
       expect(isUnambiguousS3Url(null)).to.be.false;
+    });
+
+    it('works the same with virtual-hosted URLs (production)', () => {
+      const sandbox = sinon.createSandbox();
+      sandbox.stub(config.aws.s3, 'endpoint').value(undefined);
+      try {
+        const url = getS3URL('my-bucket', 'US_TAX_FORM/2024/Jane Doe-42.pdf');
+        expect(url).to.match(/^https:\/\/my-bucket\.s3\.[^/]+\.amazonaws\.com\/US_TAX_FORM\/2024\/Jane%20Doe-42\.pdf$/);
+        expect(isUnambiguousS3Url(url)).to.be.true;
+        expect(parseS3Url(url)).to.deep.eq({ bucket: 'my-bucket', key: 'US_TAX_FORM/2024/Jane Doe-42.pdf' });
+        expect(isUnambiguousS3Url(getS3URL('my-bucket', 'US_TAX_FORM/2024/A\\B-42.pdf'))).to.be.true;
+        for (const key of ['US_TAX_FORM/2024/x/../Victim.pdf', 'US_TAX_FORM/2024/x?/Victim.pdf']) {
+          expect(isUnambiguousS3Url(getS3URL('my-bucket', key)), key).to.be.false;
+        }
+      } finally {
+        sandbox.restore();
+      }
     });
   });
 

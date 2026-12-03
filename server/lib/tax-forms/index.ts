@@ -101,9 +101,20 @@ export const isTaxFormS3Key = (key: string): boolean => {
  * Account names are user-controlled and end up in the S3 key, then in the link stored on the legal document.
  * Only keep characters that can't change how the link is parsed back (no `/`, `?`, `#`, `%`...).
  */
+/**
+ * `LegalDocument.documentLink` is a VARCHAR(255), and the rest of the URL (bucket, region, year, account ID, hash)
+ * already takes ~170 characters. The name is capped on its URL-encoded length, as accents and non-latin scripts
+ * take up to 12 characters each once encoded.
+ */
+const MAX_TAX_FORM_FILENAME_PART_ENCODED_LENGTH = 64;
+
 const sanitizeTaxFormFilenamePart = (value: string): string => {
-  const sanitized = (value || '').replace(/[^\p{L}\p{N} ._-]/gu, '_').trim();
-  return sanitized || 'account';
+  const chars = [...(value || '').replace(/[^\p{L}\p{N} ._-]/gu, '_').trim()];
+  while (chars.length && encodeURIComponent(chars.join('')).length > MAX_TAX_FORM_FILENAME_PART_ENCODED_LENGTH) {
+    chars.pop();
+  }
+
+  return chars.join('').trim() || 'account';
 };
 
 function createTaxFormFilename({

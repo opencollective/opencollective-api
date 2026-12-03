@@ -12,7 +12,7 @@ import RateLimit from '../../../server/lib/rate-limit';
 import { getTaxFormsS3Bucket } from '../../../server/lib/tax-forms';
 import { TwoFactorAuthenticationHeader } from '../../../server/lib/two-factor-authentication/lib';
 import TOTPLib from '../../../server/lib/two-factor-authentication/totp';
-import { Collective, LegalDocument, RequiredLegalDocument, User } from '../../../server/models';
+import { Collective, LegalDocument, RequiredLegalDocument, sequelize, User } from '../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../server/models/LegalDocument';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
@@ -244,6 +244,39 @@ describe('server/controllers/legal-documents', () => {
           expect(res.status.firstCall.args[0]).to.equal(403);
           expect(res.send.firstCall.args[0]).to.deep.equal({ message: 'Document cannot be downloaded' });
           expect(res.set.called).to.be.false;
+        });
+
+        it('when the S3 object metadata targets another account, on documents created before 2025-01-10', async () => {
+          // Old documents are not bound to their owner by the key, the S3 metadata check is what protects them
+          const setCreatedAt = (createdAt: Date) =>
+            sequelize.query('UPDATE "LegalDocuments" SET "createdAt" = :createdAt WHERE id = :id', {
+              replacements: { createdAt, id: legalDocument.id },
+            });
+          const originalCreatedAt = legalDocument.createdAt;
+          const originalLink = legalDocument.documentLink;
+          await setCreatedAt(new Date('2024-06-01'));
+          await legalDocument.update({
+            documentLink: fakeOpenCollectiveS3URL({
+              bucket: config.taxForms.aws.s3.bucket,
+              key: 'US_TAX_FORM/2024/Name.pdf',
+            }),
+          });
+          try {
+            await legalDocument.reload();
+            expect(await legalDocument.canDownload()).to.be.true;
+            sandbox.stub(LibS3, 'getFileWithMetadataFromS3').resolves({
+              body: LegalDocument.encrypt(Buffer.from('content')),
+              metadata: { collectiveid: `${payee.CollectiveId + 1}` },
+            });
+            const res = await downloadWithValid2FA(legalDocument.id);
+            expect(res.status.firstCall.args[0]).to.equal(403);
+            expect(res.send.firstCall.args[0]).to.deep.equal({ message: 'Document cannot be downloaded' });
+            expect(res.set.called).to.be.false;
+          } finally {
+            await legalDocument.update({ documentLink: originalLink });
+            await setCreatedAt(originalCreatedAt);
+            await legalDocument.reload();
+          }
         });
 
         it('accepts S3 object metadata from an account merged into the document owner', async () => {

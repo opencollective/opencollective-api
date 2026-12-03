@@ -164,11 +164,15 @@ export const isUnambiguousS3Url = (s3Url: string): boolean => {
   }
 
   const rawPath = s3Url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
-  if (/%2f|%5c/i.test(rawPath)) {
+  const segments = rawPath.split('/');
+  if (/%2f/i.test(rawPath)) {
+    return false;
+  } else if (segments.slice(0, -1).some(segment => /%5c/i.test(segment))) {
+    // `getS3URL` only encodes the last segment, where `%5C` reads back to a literal backslash in the key
     return false;
   }
 
-  return rawPath.split('/').every(segment => !/^(?:\.|%2e){1,2}$/i.test(segment));
+  return segments.every(segment => !/^(?:\.|%2e){1,2}$/i.test(segment));
 };
 
 /**

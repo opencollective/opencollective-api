@@ -6,6 +6,7 @@ import sinon from 'sinon';
 import { CollectiveType } from '../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../server/constants/currencies';
 import { US_TAX_FORM_THRESHOLD_POST_2026, US_TAX_FORM_THRESHOLD_PRE_2026 } from '../../../server/constants/tax-form';
+import { getS3URL } from '../../../server/lib/awsS3';
 import emailLib from '../../../server/lib/email';
 import {
   disableActivityDispatchTracking,
@@ -213,6 +214,92 @@ describe('server/models/LegalDocument', () => {
         });
         expect(await doc.canDownload(), documentLink).to.be.false;
       }
+    });
+
+    it('stops following merge chains after too many hops, and on cycles', async () => {
+      const year = new Date().getFullYear();
+      const owner = await fakeCollective();
+
+      // Chain of 11 merged accounts: account[0] -> account[1] -> ... -> account[10] -> owner
+      const chain = [];
+      for (let i = 0; i < 11; i++) {
+        chain.push(await fakeCollective());
+      }
+      for (let i = 0; i < chain.length; i++) {
+        const mergedIntoCollectiveId = i === chain.length - 1 ? owner.id : chain[i + 1].id;
+        await chain[i].update({ data: { mergedIntoCollectiveId } });
+        await chain[i].destroy();
+      }
+
+      // Cycle: a -> b -> a
+      const a = await fakeCollective();
+      const b = await fakeCollective();
+      await a.update({ data: { mergedIntoCollectiveId: b.id } });
+      await b.update({ data: { mergedIntoCollectiveId: a.id } });
+      await a.destroy();
+      await b.destroy();
+
+      const build = (keyCollectiveId: number) =>
+        LegalDocument.build({
+          CollectiveId: owner.id,
+          year,
+          documentLink: taxFormUrl(`US_TAX_FORM/${year}/Name-${keyCollectiveId}.pdf`),
+        });
+
+      expect(await build(chain[1].id).canDownload()).to.be.true; // 10 hops
+      expect(await build(chain[0].id).canDownload()).to.be.false; // 11 hops
+      expect(await build(a.id).canDownload()).to.be.false;
+    });
+
+    describe('with virtual-hosted S3 URLs (production)', () => {
+      let sandbox: sinon.SinonSandbox;
+
+      beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        sandbox.stub(config.aws.s3, 'endpoint').value(undefined);
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      it('binds the key to the document owner', async () => {
+        const owner = await fakeCollective();
+        const other = await fakeCollective();
+        const year = new Date().getFullYear();
+        const bucket = config.taxForms.aws.s3.bucket;
+        const build = (documentLink: string, createdAt = new Date()) =>
+          LegalDocument.build({ CollectiveId: owner.id, year, documentLink, createdAt });
+
+        const ownLink = getS3URL(bucket, `US_TAX_FORM/${year}/Jane Doe-${owner.id}.pdf`);
+        expect(ownLink).to.match(new RegExp(`^https://${bucket}\\.s3\\.[^/]+\\.amazonaws\\.com/`));
+        expect(await build(ownLink).canDownload()).to.be.true;
+        expect(await build(getS3URL(bucket, `US_TAX_FORM/${year}/A\\B-${owner.id}.pdf`)).canDownload()).to.be.true;
+        expect(await build(getS3URL(bucket, `US_TAX_FORM/${year}/Name-${other.id}.pdf`)).canDownload()).to.be.false;
+        expect(await build(getS3URL('another-bucket', `US_TAX_FORM/${year}/Name-${owner.id}.pdf`)).canDownload()).to.be
+          .false;
+        expect(
+          await build(
+            getS3URL(bucket, 'US_TAX_FORM/2024/x/../../US_TAX_FORM/2023/Victim.pdf'),
+            new Date('2024-06-01'),
+          ).canDownload(),
+        ).to.be.false;
+        expect(await build(getS3URL(bucket, 'US_TAX_FORM/2024/Jane Doe.pdf'), new Date('2024-06-01')).canDownload()).to
+          .be.true;
+      });
+
+      it('refuses to set links to the tax forms bucket manually', () => {
+        const bucket = config.taxForms.aws.s3.bucket;
+        expect(() =>
+          LegalDocument.assertManualDocumentLinkIsAllowed(getS3URL(bucket, 'US_TAX_FORM/2024/X-1.pdf')),
+        ).to.throw('Links to tax forms stored on the platform cannot be set manually');
+        expect(() =>
+          LegalDocument.assertManualDocumentLinkIsAllowed(getS3URL('another-bucket', 'US_TAX_FORM/2024/X-1.pdf')),
+        ).to.not.throw();
+        expect(() =>
+          LegalDocument.assertManualDocumentLinkIsAllowed('https://drive.google.com/whatever'),
+        ).to.not.throw();
+      });
     });
 
     it('memoizes the merge chain lookups', async () => {
