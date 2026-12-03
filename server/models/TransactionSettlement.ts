@@ -66,7 +66,7 @@ class TransactionSettlement extends Model<
 
   static async getHostDebts(
     hostId: number,
-    settlementStatus: TransactionSettlementStatus = undefined,
+    settlementStatus: TransactionSettlementStatus | undefined = undefined,
   ): Promise<Transaction[]> {
     return sequelize.query(
       `
@@ -107,7 +107,7 @@ class TransactionSettlement extends Model<
   static async updateTransactionsSettlementStatus(
     transactions: Transaction[],
     status: TransactionSettlementStatus,
-    expenseId: number = undefined,
+    expenseId: number | undefined = undefined,
     { transaction }: { transaction?: SQLTransaction } = {},
   ): Promise<void> {
     // Guard against an empty list: an empty `Op.or` compiles to `WHERE 0 = 1` (a no-op) in the
@@ -117,7 +117,7 @@ class TransactionSettlement extends Model<
       return;
     }
 
-    const newData = { status };
+    const newData: { status: TransactionSettlementStatus; ExpenseId?: number } = { status };
     if (expenseId !== undefined) {
       newData['ExpenseId'] = expenseId;
     }
@@ -149,7 +149,7 @@ class TransactionSettlement extends Model<
   static async createForTransaction(
     transaction: Transaction,
     status = TransactionSettlementStatus.OWED,
-    sqlTransaction: SQLTransaction = null,
+    sqlTransaction: SQLTransaction | null = null,
   ): Promise<void> {
     // For some reason, using `TransactionSettlement.create` returns an error like `column "id" of relation "TransactionSettlements" does not exist`
     // in some cases. That is probably related to the fact Sequelize does not handle multi-keys indexes properly.

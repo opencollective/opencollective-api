@@ -22,7 +22,13 @@ import * as transferwise from './controllers/transferwise';
 import * as users from './controllers/users';
 import { paypalWebhook, plaidWebhook, stripeWebhook, transferwiseWebhook } from './controllers/webhooks';
 import { getGraphqlCacheProperties } from './graphql/cache';
+import { queryCostPlugin } from './graphql/cost/plugin';
 import { formatGraphQLError } from './graphql/format-error';
+import {
+  structuralLimitsPlugin,
+  structuralLimitsTokenMiddleware,
+  structuralLimitsValidationRule,
+} from './graphql/protection/structural-limits-plugin';
 import graphqlSchemaV1 from './graphql/v1/schema';
 import graphqlSchemaV2 from './graphql/v2/schema';
 import { apolloSlowRequestCachePlugin, apolloSlowResolverDebugPlugin, apolloStudioUsagePlugin } from './lib/apollo';
@@ -265,10 +271,12 @@ export default async (app: express.Application) => {
 
   const graphqlPlugins = [
     ...graphqlProtection.plugins,
+    structuralLimitsPlugin, // Log-only until GraphQL Armor is removed, see opencollective/opencollective#9086
     ApolloServerPluginDrainHttpServer({ httpServer }),
     apolloSlowRequestCachePlugin,
     apolloSlowResolverDebugPlugin,
     apolloStudioUsagePlugin,
+    queryCostPlugin, // Log-only by default, see opencollective/opencollective#9081
   ];
 
   // /* GraphQL server generic options */
@@ -287,6 +295,7 @@ export default async (app: express.Application) => {
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#formaterror
     formatError: formatGraphQLError,
     ...graphqlProtection,
+    validationRules: [...graphqlProtection.validationRules, structuralLimitsValidationRule],
     plugins: graphqlPlugins,
   };
 
@@ -298,6 +307,7 @@ export default async (app: express.Application) => {
   };
 
   app.use('/graphql', graphqlUploadExpress());
+  app.use('/graphql', structuralLimitsTokenMiddleware);
 
   /**
    * GraphQL v1

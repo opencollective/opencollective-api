@@ -1,5 +1,6 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import type { RedisClientType } from 'redis';
+import sinon, { createSandbox } from 'sinon';
 
 import ActivityTypes, { ActivityClasses } from '../../../server/constants/activities';
 import { CollectiveType } from '../../../server/constants/collectives';
@@ -38,7 +39,7 @@ describe('server/lib/timeline', () => {
         return 1;
       }),
     };
-    sandbox.stub(redisLib, 'createRedisClient').resolves(redis);
+    sandbox.stub(redisLib, 'createRedisClient').resolves(redis as unknown as RedisClientType);
 
     const result = await getCollectiveFeed({
       collective,
@@ -108,7 +109,7 @@ describe('server/lib/timeline', () => {
         return 1;
       }),
     };
-    sandbox.stub(redisLib, 'createRedisClient').resolves(redis);
+    sandbox.stub(redisLib, 'createRedisClient').resolves(redis as unknown as RedisClientType);
     const findAll = sandbox.stub(Activity, 'findAll').resolves([]);
 
     const result = await getCollectiveFeed({
@@ -152,7 +153,7 @@ describe('server/lib/timeline', () => {
         return 1;
       }),
     };
-    sandbox.stub(redisLib, 'createRedisClient').resolves(redis);
+    sandbox.stub(redisLib, 'createRedisClient').resolves(redis as unknown as RedisClientType);
     const findAll = sandbox.stub(Activity, 'findAll').resolves([]);
 
     await getCollectiveFeed({
@@ -166,6 +167,58 @@ describe('server/lib/timeline', () => {
     const where = findAll.firstCall.args[0].where;
     const branches = where[Op.or];
     expect(branches.find(branch => branch.type?.[Op.in]?.includes(ActivityTypes.FISCAL_HOST_NOTE_SET))).to.be.undefined;
+  });
+
+  it('includes vendor conversions in fiscal host feeds', async () => {
+    const host = await fakeActiveHost();
+    const organization = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: host.id });
+    const activity = await Activity.create({
+      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+      CollectiveId: host.id,
+      HostCollectiveId: host.id,
+      FromCollectiveId: organization.id,
+      data: { notify: false },
+    });
+    sandbox.stub(redisLib, 'createRedisClient').resolves(null);
+
+    const feed = await getCollectiveFeed({
+      collective: host,
+      dateTo: null,
+      limit: 20,
+      classes: [ActivityClasses.COLLECTIVE],
+    });
+
+    expect(feed.map(({ id }) => id)).to.include(activity.id);
+  });
+
+  it('keeps vendor conversions in feeds served from the cache', async () => {
+    const host = await fakeActiveHost();
+    const activity = await Activity.create({
+      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+      CollectiveId: host.id,
+      HostCollectiveId: host.id,
+      data: { notify: false },
+    });
+    const cached = JSON.stringify({ id: activity.id, type: activity.type });
+    const zRange = sandbox.stub().resolves([]);
+    zRange.withArgs(sinon.match.any, -1, -1).resolves([cached]);
+    zRange.withArgs(sinon.match.any, 0, 20).resolves([cached]);
+    sandbox.stub(redisLib, 'createRedisClient').resolves({
+      exists: sandbox.stub().resolves(1),
+      zRange,
+      zCount: sandbox.stub().resolves(1),
+      zAdd: sandbox.stub().resolves(1),
+      expire: sandbox.stub().resolves(1),
+    } as unknown as RedisClientType);
+
+    const feed = await getCollectiveFeed({
+      collective: host,
+      dateTo: null,
+      limit: 20,
+      classes: [ActivityClasses.COLLECTIVE],
+    });
+
+    expect(feed.map(({ id }) => id)).to.include(activity.id);
   });
 
   it('does not leak notes about the host from another host into its feed', async () => {

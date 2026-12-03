@@ -77,7 +77,7 @@ async function reconcileConnectedAccount(connectedAccount) {
       }
     } catch (error) {
       logger.error(`Error while syncing card ${card.id}`, error);
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
   }
 }

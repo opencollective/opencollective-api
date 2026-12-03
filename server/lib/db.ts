@@ -19,6 +19,8 @@ import logger from './logger';
 import { reportErrorToSentry } from './sentry';
 import { ifStr, parseToBoolean } from './utils';
 
+type PostgresTriggerTable = { tableName: string; triggerPrefix: string };
+
 if (parseToBoolean(config.database.logQueryOrigin)) {
   const excludeLineTexts = [
     'node_modules',
@@ -28,9 +30,11 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
     'runMicrotasks',
     'Promise.',
   ];
-  const originalQuery = pg.Client.prototype.query;
+  // `query` has many overloads; the patch only needs to read and rewrite the SQL in the first argument
+  type QueryArgs = [string | { text?: string } | undefined, ...unknown[]];
+  const originalQuery = pg.Client.prototype.query as (this: pg.Client, ...args: QueryArgs) => unknown;
 
-  pg.Client.prototype.query = function (...args) {
+  pg.Client.prototype.query = function (this: pg.Client, ...args: QueryArgs) {
     try {
       const sql = typeof args[0] === 'string' ? args[0] : args[0]?.text;
 
@@ -42,7 +46,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
 
       const o: { stack?: string } = {};
       Error.captureStackTrace(o, pg.Client.prototype.query);
-      const lines = o.stack.split(/\n/g).slice(1);
+      const lines = o.stack!.split(/\n/g).slice(1);
       const line = lines.find(l => !excludeLineTexts.some(t => l.includes(t)));
 
       if (line) {
@@ -57,11 +61,11 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
         }
       }
     } catch (e) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
     }
 
     return originalQuery.apply(this, args);
-  };
+  } as typeof pg.Client.prototype.query;
 }
 
 /** Load a dump file into the current database.
@@ -73,7 +77,7 @@ if (parseToBoolean(config.database.logQueryOrigin)) {
  *
  * @param {string} name of the file under the `/dumps` directory.
  */
-export async function loadDB(name) {
+export async function loadDB(name: string) {
   const fullPath = path.join(__dirname, '..', '..', 'test', 'dbdumps', `${name}.pgsql`);
   const { database, username, password, host, port } = getDBConf('database');
   const cmd = format(
@@ -98,7 +102,7 @@ export async function loadDB(name) {
  *  `host`, and `port`. The key `port` is the only optional one and
  *  defaults to 5432.
  */
-export function getDBConf(name) {
+export function getDBConf(name: string) {
   if (!has(config, [name, 'url'])) {
     throw new Error(`Configuration missing key "${name}.url"`);
   }
@@ -114,7 +118,7 @@ export function getDBConf(name) {
  *
  * @param {string} url of a database
  */
-export function parseDBUrl(url) {
+export function parseDBUrl(url: string) {
   const { database, user, password, host, port, dialect } = pgConnectionString.parse(url);
   return { database, username: user, password, host, port: port || 5432, dialect: dialect || 'postgres' };
 }
@@ -126,7 +130,7 @@ export function parseDBUrl(url) {
  *  following fields: `database`, `username`, `password`
  *  `options.host` and optionally `options.port`.
  */
-export function getDBUrl(section) {
+export function getDBUrl(section: string) {
   const { database, username, password, host, port } = getDBConf(section);
   return `postgresql://${username}:${password}@${host}:${port}/${database}`;
 }
@@ -135,7 +139,7 @@ export function getDBUrl(section) {
  *
  * @param {string} url of the database to connect to.
  */
-export async function getConnectedClient(url) {
+export async function getConnectedClient(url: string) {
   const client = new pg.Client(url);
   await client.connect();
   return client;
@@ -147,7 +151,7 @@ export async function getConnectedClient(url) {
  * @param {string} database name to be created.
  * @param {string} owner of the database.
  */
-export async function createDatabaseQuery(client, database, owner) {
+export async function createDatabaseQuery(client: pg.Client, database: string, owner: string) {
   const exists = await client.query('SELECT 1 FROM pg_database WHERE datname=$1', [database]);
   if (!exists.rowCount) {
     await client.query(format('CREATE DATABASE %s OWNER %s;', database, owner));
@@ -162,7 +166,7 @@ export async function createDatabaseQuery(client, database, owner) {
  * @param {pg.Client} client of the postgres connection.
  * @param {string} database name to be destroyed.
  */
-export async function dropDatabaseQuery(client, database) {
+export async function dropDatabaseQuery(client: pg.Client, database: string) {
   const exists = await client.query('SELECT 1 FROM pg_database WHERE datname=$1', [database]);
   if (exists.rowCount) {
     await client.query(
@@ -230,10 +234,10 @@ export const createPostgresListener = () => {
  * @return {Promise<void>}
  */
 export async function setupPostgresTriggers(
-  sequelize,
-  channelName,
-  functionName,
-  tables,
+  sequelize: { query: (sql: string) => Promise<unknown> },
+  channelName: string,
+  functionName: string,
+  tables: PostgresTriggerTable[],
   { insertTriggersUpdate, operations = ['INSERT', 'UPDATE', 'DELETE'] } = {
     insertTriggersUpdate: true,
     operations: ['INSERT', 'UPDATE', 'DELETE'],
@@ -292,7 +296,11 @@ export async function setupPostgresTriggers(
  * @param {string} functionName - Name of the trigger function
  * @param {Array<{tableName: string, triggerPrefix: string}>} tables - Array of table configurations
  */
-export async function removePostgresTriggers(sequelize, functionName, tables) {
+export async function removePostgresTriggers(
+  sequelize: { query: (sql: string) => Promise<unknown> },
+  functionName: string,
+  tables: PostgresTriggerTable[],
+) {
   const dropTriggers = tables
     .map(
       ({ tableName, triggerPrefix }) => `

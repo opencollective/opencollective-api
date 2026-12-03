@@ -76,7 +76,7 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
    * If this tier has an interval, returns true if the membership started within the month/year
    * or if the last transaction happened wihtin the month/year
    */
-  isBackerActive = function (backerCollective, until = new Date()) {
+  isBackerActive = function (this: Tier, backerCollective: Collective, until = new Date()) {
     return Member.findOne({
       where: {
         CollectiveId: this.CollectiveId,
@@ -127,7 +127,11 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
     });
   };
 
-  setCurrency = async function (currency, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+  setCurrency = async function (
+    this: Tier,
+    currency: SupportedCurrency,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ) {
     // Nothing to do
     if (currency === this.currency) {
       return this;
@@ -139,7 +143,7 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
   /**
    * To check if free contributions are possible for this tier
    */
-  requiresPayment = function () {
+  requiresPayment = function (this: Tier) {
     if (this.amountType === 'FIXED') {
       return Boolean(this.amount);
     } else if (this.minimumAmount !== null) {
@@ -154,14 +158,14 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
   /**
    * Class Methods
    */
-  static createMany = (tiers, defaultValues = {}) => {
+  static createMany = (tiers: object[], defaultValues: object = {}) => {
     return pMap(tiers, t => Tier.create(defaults({}, t, defaultValues)), { concurrency: 1 });
   };
 
   /**
    * Append tier to each backer in an array of backers
    */
-  static appendTier = (collective, backerCollectives) => {
+  static appendTier = (collective: Collective, backerCollectives: (Collective & { tier?: Tier })[]) => {
     const backerCollectivesIds = backerCollectives.map(b => b.id);
     debug('appendTier', collective.name, 'backers: ', backerCollectives.length);
     return Member.findAll({
@@ -171,7 +175,7 @@ class Tier extends ModelWithPublicId<EntityShortIdPrefix.Tier, InferAttributes<T
       },
       include: [{ model: Tier }],
     }).then(memberships => {
-      const membershipsForBackerCollective = {};
+      const membershipsForBackerCollective: Record<number, Tier | undefined> = {};
       memberships.map(m => {
         membershipsForBackerCollective[m.MemberCollectiveId] = (m as unknown as { Tier?: Tier }).Tier;
       });
@@ -304,7 +308,7 @@ Tier.init(
         }
       },
       validate: {
-        isValidName(value) {
+        isValidName(value: string) {
           if (!value || value.trim().length === 0) {
             throw new Error('Name field is required for all tiers');
           }
@@ -327,7 +331,7 @@ Tier.init(
     description: {
       type: DataTypes.STRING(510),
       validate: {
-        length(description) {
+        length(this: Tier, description: string) {
           if (description?.length > 510) {
             const tierName = this.getDataValue('name');
             throw new Error(`In "${tierName}" tier, the description is too long (must be less than 510 characters)`);
@@ -481,7 +485,7 @@ Tier.init(
           throw new Error(`In ${this.name}'s tier, "Amount" is required`);
         }
       },
-      validateFlexibleAmount() {
+      validateFlexibleAmount(this: Tier) {
         if (
           !isNil(this.amount) &&
           this.amountType === 'FLEXIBLE' &&
@@ -491,7 +495,7 @@ Tier.init(
           throw new Error(`In ${this.name}'s tier, "Default amount" must be one of suggested values amounts`);
         }
       },
-      validateMinAmount() {
+      validateMinAmount(this: Tier) {
         if (this.amountType !== 'FLEXIBLE' || isNil(this.minimumAmount) || !this.presets?.length) {
           return;
         }

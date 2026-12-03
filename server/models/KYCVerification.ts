@@ -79,7 +79,13 @@ export class KYCVerification<Provider extends KYCProviderName = KYCProviderName>
   }
 
   static get loaders() {
-    const byRequestedByCollectiveId = {
+    const byRequestedByCollectiveId: {
+      verifiedStatusByProvider: Partial<Record<KYCProviderName, Record<number, DataLoader<number, KYCVerification>>>>;
+      latestKycRequestsByProvider: Partial<
+        Record<KYCProviderName, Record<number, DataLoader<number, KYCVerification>>>
+      >;
+      latestKycRequests: Record<number, DataLoader<number, KYCVerification>>;
+    } = {
       verifiedStatusByProvider: {},
       latestKycRequestsByProvider: {},
       latestKycRequests: {},

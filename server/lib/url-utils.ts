@@ -5,7 +5,7 @@ export const getEditRecurringContributionsUrl = collective => {
   return `${config.host.website}/dashboard/${collective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`;
 };
 
-export const getHostname = url => {
+export const getHostname = (url: string) => {
   return new URL(url).hostname.replace(/^www\./, '');
 };
 
@@ -29,7 +29,7 @@ export const isValidRESTServiceURL = (url: string): boolean => {
 
 export function isValidURL(url: string) {
   const isDevEnv =
-    ['development', 'test', 'e2e', 'ci'].includes(config.env) ||
+    (['development', 'test', 'e2e', 'ci'] as Array<string | undefined>).includes(config.env) ||
     process.env.E2E_TEST ||
     process.env.NODE_ENV !== 'production';
   return isURL(url, {

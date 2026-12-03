@@ -167,7 +167,7 @@ ExportRequest.init(
       allowNull: true,
       defaultValue: {},
       validate: {
-        isValid(value) {
+        isValid(value: unknown) {
           const result = dataSchema.safeParse(value);
           if (!result.success) {
             throw new Error(`Invalid export request data:\n${formatZodError(result.error)}`);

@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
@@ -26,6 +26,14 @@ const getMemberFields = () => ({
   publicId: {
     type: new GraphQLNonNull(GraphQLString),
     description: `The resource public id (ie: ${EntityShortIdPrefix.Member}_xxxxxxxx)`,
+  },
+  legacyId: {
+    type: new GraphQLNonNull(GraphQLInt),
+    description: 'Legacy ID as returned by API V1. Avoid relying on this field as it may be removed in the future.',
+    deprecationReason: '2026-11-30: use publicId',
+    resolve(member) {
+      return member.id;
+    },
   },
   role: {
     type: new GraphQLNonNull(GraphQLMemberRole),

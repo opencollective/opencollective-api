@@ -7,13 +7,13 @@ import { TransactionKind } from '../../../../../server/constants/transaction-kin
 import { TransactionTypes } from '../../../../../server/constants/transactions';
 import { createRefundTransaction } from '../../../../../server/lib/payments';
 import { createTransactionsFromPaidExpense } from '../../../../../server/lib/transactions';
-import models from '../../../../../server/models';
+import models, { Expense, User } from '../../../../../server/models';
 import { MERCHANT_ID_PATHS } from '../../../../../server/models/Transaction';
 import { fakeExpense, fakeTransaction, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB, seedDefaultVendors } from '../../../../utils';
 
 describe('Transaction', () => {
-  let expense, hostAdmin;
+  let expense: Expense, hostAdmin: User;
   const originalSeparatePaymentProcessorFees = config.ledger.separatePaymentProcessorFees;
 
   before(async () => {

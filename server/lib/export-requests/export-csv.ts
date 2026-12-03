@@ -30,6 +30,10 @@ type TransactionExportRequestVariables = {
   };
   paymentMethodService?: string | string[];
   paymentMethodType?: string | string[];
+  manualPaymentProvider?: Array<{ id: string }>;
+  paymentMethod?: Array<{ id: string }>;
+  payoutMethod?: { id: string };
+  virtualCard?: Array<{ id: string }>;
   type?: string;
   searchTerm?: string;
   dateFrom?: string;
@@ -114,6 +118,21 @@ export const makeUrl = ({
   if (queryFilter.variables.paymentMethodType) {
     url.searchParams.set('paymentMethodType', safeJoinString(queryFilter.variables.paymentMethodType));
   }
+  if (!isEmpty(queryFilter.variables.manualPaymentProvider)) {
+    url.searchParams.set(
+      'manualPaymentProvider',
+      queryFilter.variables.manualPaymentProvider!.map(provider => provider.id).join(','),
+    );
+  }
+  if (!isEmpty(queryFilter.variables.paymentMethod)) {
+    url.searchParams.set('paymentMethod', queryFilter.variables.paymentMethod!.map(pm => pm.id).join(','));
+  }
+  if (queryFilter.variables.payoutMethod?.id) {
+    url.searchParams.set('payoutMethod', queryFilter.variables.payoutMethod.id);
+  }
+  if (!isEmpty(queryFilter.variables.virtualCard)) {
+    url.searchParams.set('virtualCard', queryFilter.variables.virtualCard!.map(vc => vc.id).join(','));
+  }
   if (queryFilter.variables.type) {
     url.searchParams.set('type', queryFilter.variables.type);
   }
@@ -167,7 +186,7 @@ export const makeUrl = ({
     url.searchParams.set('useFieldNames', '1');
   }
   if (!isEmpty(fields)) {
-    const selectedFields = fields.join(',').replace('debitAndCreditAmounts', 'debitAmount,creditAmount');
+    const selectedFields = fields!.join(',').replace('debitAndCreditAmounts', 'debitAmount,creditAmount');
     url.searchParams.set('fields', selectedFields);
   }
 
@@ -244,7 +263,7 @@ export const processTransactionsRequest: ExportProcessor = async (request, worke
             // The S3 upload only completes when the pass-through ends: forward download stream failures and
             // settle when the pass-through is torn down, since a destroyed stream never drains the source
             response.data.on('data', armIdleWatchdog);
-            response.data.on('error', error => {
+            response.data.on('error', (error: Error) => {
               abortLegs(error);
               reject(error);
             });

@@ -1,13 +1,13 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { activities } from '../../../../../server/constants';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import roles from '../../../../../server/constants/roles';
 import emailLib from '../../../../../server/lib/email';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
 import { fakeActiveHost, fakeUser } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
@@ -60,7 +60,7 @@ const backYourStackCollectiveData = {
 };
 
 describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
-  let sandbox, sendEmailSpy;
+  let sandbox: SinonSandbox, sendEmailSpy;
   let host;
 
   beforeEach(async () => {
@@ -85,7 +85,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
   });
 
   describe('simple case', async () => {
-    let user;
+    let user: User;
 
     beforeEach('create user', async () => {
       user = await fakeUser();

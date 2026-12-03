@@ -14,7 +14,7 @@ import VirtualCardProviders from '../../../../server/constants/virtual-card-prov
 import * as budget from '../../../../server/lib/budget';
 import emailLib from '../../../../server/lib/email';
 import * as stripeLib from '../../../../server/lib/stripe';
-import models, { VirtualCard } from '../../../../server/models';
+import models, { Expense, VirtualCard } from '../../../../server/models';
 import * as virtualCards from '../../../../server/paymentProviders/stripe/virtual-cards';
 import { webhook } from '../../../../server/paymentProviders/stripe/webhook';
 import {
@@ -201,7 +201,7 @@ describe('Stripe issuing webhook host isolation', () => {
 
   for (const type of eventTypes) {
     describe(type, () => {
-      let processingExpense;
+      let processingExpense: Expense;
 
       beforeEach(async () => {
         if (type === 'issuing_authorization.updated') {

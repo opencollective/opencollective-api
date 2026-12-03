@@ -351,8 +351,8 @@ export const applyPendingTierChangeAfterCharge = async (
     order.tier = tier;
     return true;
   } catch (e) {
-    logger.error(`Order #${order.id}: failed to apply pending tier change: ${e.message}`);
-    reportErrorToSentry(e, { extra: { orderId: order.id, pendingTierChange } });
+    logger.error(`Order #${order.id}: failed to apply pending tier change: ${(e as Error).message}`);
+    reportErrorToSentry(e as Error, { extra: { orderId: order.id, pendingTierChange } });
     return false;
   }
 };

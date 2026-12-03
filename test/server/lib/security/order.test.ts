@@ -14,6 +14,8 @@ import {
   orderFraudProtection,
   validateStat,
 } from '../../../../server/lib/security/order';
+import { SuspendedAsset, User } from '../../../../server/models';
+import { AssetType } from '../../../../server/models/SuspendedAsset';
 import { fakeOrder, fakePaymentMethod, fakeUser, multiple } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
@@ -47,7 +49,7 @@ describe('lib/security/order', () => {
   });
 
   describe('helper functions', () => {
-    let user;
+    let user: User;
     before(resetTestDB);
     before(async () => {
       user = await fakeUser({ email: 'crook@tempmail.com' });
@@ -193,7 +195,7 @@ describe('lib/security/order', () => {
     });
 
     describe('user verification', () => {
-      let remoteUser;
+      let remoteUser: User;
       before(async () => {
         remoteUser = await fakeUser({ email: 'willem@dafoe.com' });
         config.fraud.order.user = '[["1 month", 3, 1, 0.2]]';
@@ -249,7 +251,7 @@ describe('lib/security/order', () => {
           name: '4242',
           type: PAYMENT_METHOD_TYPE.CREDITCARD,
           service: PAYMENT_METHOD_SERVICE.STRIPE,
-          data: { expYear: 2022, expMonth: 13, brand: 'Visa' },
+          data: { expYear: 2022, expMonth: 13, country: 'US', brand: 'Visa' },
         },
       };
       before(() => {
@@ -299,6 +301,39 @@ describe('lib/security/order', () => {
         await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith(
           'Credit Card 1111-Visa-12-2031 failed fraud protection',
         );
+      });
+
+      it('should not flag a clean card that has no fingerprint nor country', async () => {
+        const order = {
+          paymentMethod: {
+            name: '9999',
+            type: PAYMENT_METHOD_TYPE.CREDITCARD,
+            service: PAYMENT_METHOD_SERVICE.STRIPE,
+            data: { expYear: 2030, expMonth: 1, brand: 'Visa' },
+          },
+        };
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.fulfilled;
+        expect(await SuspendedAsset.count({ where: { fingerprint: '9999-Visa-1-2030' } })).to.eq(0);
+      });
+
+      it('should throw for a card without fingerprint nor country that has many failed orders', async () => {
+        const data = { expYear: 2032, expMonth: 3, brand: 'Visa' };
+        const order = await createFailedOrders('7777', data);
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith(
+          'Credit Card 7777-Visa-3-2032 failed fraud protection',
+        );
+      });
+
+      it('should not start the card identifier with a dash when the card has no name', async () => {
+        await SuspendedAsset.create({ type: AssetType.CREDIT_CARD, fingerprint: 'Visa-4-2033', reason: 'Test' });
+        const order = {
+          paymentMethod: {
+            type: PAYMENT_METHOD_TYPE.CREDITCARD,
+            service: PAYMENT_METHOD_SERVICE.STRIPE,
+            data: { expYear: 2033, expMonth: 4, brand: 'Visa' },
+          },
+        };
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith('CREDIT_CARD is suspended');
       });
     });
   });

@@ -7,6 +7,8 @@ import {
   getSumCollectivesAmountSpent,
   sumTransactionsInCurrency,
 } from '../../../lib/budget';
+import { getHostAmountWeight } from '../../cost/argument-costs';
+import { CostTier } from '../../cost/extensions';
 
 import { GraphQLAmount } from './Amount';
 
@@ -35,6 +37,7 @@ export const GraphQLHostStats = new GraphQLObjectType({
   name: 'HostStats',
   fields: () => ({
     balance: {
+      extensions: { cost: { weight: CostTier.Report } },
       type: GraphQLAmount,
       args: pick(HostStatsArgs, ['dateTo']),
       resolve: async ({ host, collectiveIds }, args, req) => {
@@ -48,6 +51,7 @@ export const GraphQLHostStats = new GraphQLObjectType({
       },
     },
     totalAmountSpent: {
+      extensions: { cost: { weight: getHostAmountWeight } },
       type: GraphQLAmount,
       args: pick(HostStatsArgs, ['dateTo', 'dateFrom', 'net', 'includeGiftCards']),
 
@@ -65,6 +69,7 @@ export const GraphQLHostStats = new GraphQLObjectType({
       },
     },
     totalAmountReceived: {
+      extensions: { cost: { weight: getHostAmountWeight } },
       type: GraphQLAmount,
       args: pick(HostStatsArgs, ['dateTo', 'dateFrom', 'net']),
 

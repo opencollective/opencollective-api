@@ -121,18 +121,24 @@ const addCreditCard = {
         await pm.update({ saved: false, data: { ...pm.data, saveCardOnConfirm: true } });
       }
 
-      if (error.type === 'StripeCardError') {
-        throw new Error(error.raw?.message || 'An error occurred while processing the card');
-      } else if (!error.stripeResponse) {
+      const stripeError = error as {
+        type?: string;
+        raw?: { message?: string };
+        stripeResponse?: unknown;
+        stripeAccount?: string;
+      };
+      if (stripeError.type === 'StripeCardError') {
+        throw new Error(stripeError.raw?.message || 'An error occurred while processing the card');
+      } else if (!stripeError.stripeResponse) {
         throw error;
       }
 
       return {
         paymentMethod: pm,
         stripeError: sanitizeStripeError({
-          message: error.message,
-          account: error.stripeAccount,
-          response: error.stripeResponse,
+          message: (error as Error).message,
+          account: stripeError.stripeAccount,
+          response: stripeError.stripeResponse,
         }),
       };
     }

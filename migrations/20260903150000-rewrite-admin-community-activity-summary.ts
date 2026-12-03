@@ -158,14 +158,14 @@ const previousViewQuery = `
 `;
 
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.transaction(async transaction => {
       await dropView(queryInterface, transaction);
       await createView(queryInterface, optimizedViewQuery, transaction);
     });
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.transaction(async transaction => {
       await dropView(queryInterface, transaction);
       await createView(queryInterface, previousViewQuery, transaction);

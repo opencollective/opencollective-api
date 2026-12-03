@@ -25,7 +25,7 @@ export type SpamAnalysisReport = {
   /** Detected blocked domains */
   domains: string[];
   /** Result of the Bayes check, spam or ham */
-  bayes: string;
+  bayes: string | null;
 };
 
 type BayesClassifier = {
@@ -34,7 +34,12 @@ type BayesClassifier = {
 };
 
 // Watched content
-const ANALYZED_FIELDS: string[] = ['name', 'website', 'description', 'longDescription'];
+const ANALYZED_FIELDS: Array<'name' | 'website' | 'description' | 'longDescription'> = [
+  'name',
+  'website',
+  'description',
+  'longDescription',
+];
 
 const SPAM_REPORT_SNAPSHOT_FIELDS = ['id', 'slug', 'type', ...ANALYZED_FIELDS];
 
@@ -830,7 +835,7 @@ const getSuspiciousKeywords = (content: string): string[] => {
     return [];
   }
 
-  return Object.keys(SPAM_KEYWORDS).reduce((result, keyword) => {
+  return Object.keys(SPAM_KEYWORDS).reduce<string[]>((result, keyword) => {
     if (content.toLowerCase().includes(keyword)) {
       result.push(keyword);
     }
@@ -849,7 +854,7 @@ const getSpamDomains = (content: string): string[] => {
   }
 
   const lowerCaseContent = content.toLowerCase();
-  return SPAMMERS_DOMAINS.reduce((result, domain) => {
+  return SPAMMERS_DOMAINS.reduce<string[]>((result, domain) => {
     if (lowerCaseContent.includes(domain)) {
       result.push(domain);
     }
@@ -857,7 +862,7 @@ const getSpamDomains = (content: string): string[] => {
   }, []);
 };
 
-let bayesClassifier;
+let bayesClassifier: BayesClassifier | undefined;
 
 const getBayesClassifier = async (): Promise<BayesClassifier> => {
   if (!bayesClassifier) {
@@ -865,10 +870,10 @@ const getBayesClassifier = async (): Promise<BayesClassifier> => {
     const bayesClassifierJson = await fs.promises.readFile(bayesClassifierPath, 'utf-8');
     bayesClassifier = bayes.fromJson(bayesClassifierJson);
   }
-  return bayesClassifier;
+  return bayesClassifier!;
 };
 
-const stringifyUrl = url => {
+const stringifyUrl = (url: string) => {
   return url
     .replace('http://', '')
     .replace('https://', '')
@@ -888,7 +893,7 @@ const stringifyUrl = url => {
     .join(' ');
 };
 
-const addLine = (message: string, line: string): string => (line ? `${message}\n${line}` : message);
+const addLine = (message: string, line: string | false): string => (line ? `${message}\n${line}` : message);
 
 export const collectiveBayesContent = async (collective: Collective, extraString = ''): Promise<string> => {
   const slugString = (collective.slug || '').split('-').join(' ');
@@ -919,7 +924,7 @@ export const collectiveBayesCheck = async (collective: Collective, extraString =
 export const collectiveSpamCheck = async (collective: Collective, context: string): Promise<SpamAnalysisReport> => {
   const result = { score: 0, keywords: new Set<string>(), domains: new Set<string>() };
 
-  let bayesCheck = null;
+  let bayesCheck: string | null = null;
   if (collective.description || collective.longDescription) {
     bayesCheck = await collectiveBayesCheck(collective, '');
     if (bayesCheck === 'spam') {
@@ -989,7 +994,7 @@ export const resolveRedirect = (parsedUrl: URL): URL => {
     parsedUrl.searchParams?.has('url')
   ) {
     try {
-      return new URL(parsedUrl.searchParams.get('url'));
+      return new URL(parsedUrl.searchParams.get('url')!); // Checked with `has` above
     } catch {
       // Ignore invalid redirect URLs
     }

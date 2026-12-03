@@ -5,7 +5,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import OAuthScopes from '../../../server/constants/oauth-scopes';
 import roles from '../../../server/constants/roles';
 import { getSanitizers } from '../../../server/lib/import-export/sanitize';
-import { sequelize } from '../../../server/models';
+import { sequelize, User } from '../../../server/models';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -52,7 +52,15 @@ const accountQuery = gql`
 // Exercise each permission-granting resolver independently: requesting a sibling field must not be
 // necessary for authorization, and access to one account must never authorize another account.
 describe('private profile information entrypoints', () => {
-  let hostAdmin, host, collective, target, location, unrelated, otherHostAdmin, otherHost, unrelatedCollectiveAdmin;
+  let hostAdmin: User,
+    host,
+    collective,
+    target,
+    location,
+    unrelated: User,
+    otherHostAdmin: User,
+    otherHost,
+    unrelatedCollectiveAdmin: User;
 
   before(resetTestDB);
   beforeEach(async () => {

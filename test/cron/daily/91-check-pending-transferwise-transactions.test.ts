@@ -1,5 +1,6 @@
 import { expect } from 'chai';
-import { assert, createSandbox } from 'sinon';
+import config from 'config';
+import { assert, createSandbox, match } from 'sinon';
 
 import { run as checkPendingTransfers } from '../../../cron/daily/91-check-pending-transferwise-transactions';
 import { roles } from '../../../server/constants';
@@ -7,7 +8,8 @@ import status from '../../../server/constants/expense-status';
 import emailLib from '../../../server/lib/email';
 import logger from '../../../server/lib/logger';
 import * as transferwiseLib from '../../../server/lib/transferwise';
-import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
+import { QuoteV3 } from '../../../server/types/transferwise';
 import {
   fakeCollective,
   fakeConnectedAccount,
@@ -25,7 +27,7 @@ const transactionData = (data: Record<string, unknown>) => data as Parameters<ty
 describe('cron/daily/check-pending-transferwise-transactions', () => {
   const sandbox = createSandbox();
   let getTransfer, sendMessage;
-  let expense, host, collective, payoutMethod;
+  let expense, host, collective, payoutMethod: PayoutMethod;
 
   afterEach(sandbox.restore);
   beforeEach(utils.resetTestDB);
@@ -69,7 +71,9 @@ describe('cron/daily/check-pending-transferwise-transactions', () => {
         paymentOption: { fee: { total: 10 }, sourceAmount: 110 },
       },
     });
-    sandbox.stub(transferwiseLib, 'getQuote').resolves({ paymentOptions: [{ fee: { total: 10 }, sourceAmount: 110 }] });
+    sandbox
+      .stub(transferwiseLib, 'getQuote')
+      .resolves({ paymentOptions: [{ fee: { total: 10 }, sourceAmount: 110 }] } as QuoteV3);
   });
 
   it('should complete processing transactions if transfer was sent', async () => {
@@ -110,8 +114,8 @@ describe('cron/daily/check-pending-transferwise-transactions', () => {
 
     await checkPendingTransfers();
 
-    assert.calledWith(spy, `Processing expense #${expense.id}...`);
-    assert.neverCalledWith(spy, `Processing expense #${manualExpense.id}...`);
+    assert.calledWith(spy, match.same(`Processing expense #${expense.id}...`));
+    assert.neverCalledWith(spy, match.same(`Processing expense #${manualExpense.id}...`));
   });
 
   it('should set expense as error and refund existing transactions when funds are refunded', async () => {
@@ -158,5 +162,24 @@ describe('cron/daily/check-pending-transferwise-transactions', () => {
     );
     expect(sendMessage.args[1][0]).to.equal(admin.email);
     expect(sendMessage.args[1][1]).to.contain(`🚨 Transaction failed on ${collective.name}`);
+  });
+
+  describe('when the transfer was cancelled', () => {
+    it('should set processing expense as error (legacy refund handler)', async () => {
+      getTransfer.resolves({ status: 'cancelled', id: 1234 });
+      await checkPendingTransfers();
+
+      await expense.reload();
+      expect(expense).to.have.property('status', status.ERROR);
+    });
+
+    it('should set processing expense as error (transfers#refund handler)', async () => {
+      sandbox.stub(config, 'transferwise').value({ ...config.transferwise, useTransferRefundHandler: 'true' });
+      getTransfer.resolves({ status: 'cancelled', id: 1234 });
+      await checkPendingTransfers();
+
+      await expense.reload();
+      expect(expense).to.have.property('status', status.ERROR);
+    });
   });
 });

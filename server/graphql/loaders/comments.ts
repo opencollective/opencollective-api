@@ -15,10 +15,10 @@ type CommentCountByExpenseIdAndType = {
 export default {
   countByExpenseAndType: (): DataLoader<CommentCountByExpenseIdAndType, number> =>
     new DataLoader(
-      async (ExpenseIdAndType: Array<CommentCountByExpenseIdAndType>) => {
+      async (ExpenseIdAndType: ReadonlyArray<CommentCountByExpenseIdAndType>) => {
         const counters = await models.Comment.count({
           attributes: ['ExpenseId'],
-          where: { [Op.or]: ExpenseIdAndType },
+          where: { [Op.or]: [...ExpenseIdAndType] },
           group: ['ExpenseId'],
         });
         return ExpenseIdAndType.map(({ ExpenseId }) => counters.find(c => c.ExpenseId === ExpenseId)?.count || 0);

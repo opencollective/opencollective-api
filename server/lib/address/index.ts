@@ -32,7 +32,7 @@ const countries = new Map<string, CountryData>(Object.entries(data.countries));
 
 const defaultCountryData = { fmt: '%N%n%O%n%A%n%C', require: 'AC' };
 
-const getCountryData = (countryCode: string): CountryData => {
+const getCountryData = (countryCode: string): CountryData & Required<Pick<CountryData, 'fmt' | 'require'>> => {
   const countryData = countries.get(countryCode);
   if (!countryData) {
     throw new Error(`Data for ${countryCode} is missing`);

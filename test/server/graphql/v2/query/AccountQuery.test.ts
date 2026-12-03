@@ -7,7 +7,7 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models from '../../../../../server/models';
+import models, { PaymentMethod, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
 import {
   fakeCollective,
@@ -564,7 +564,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
   });
 
   describe('members', () => {
-    let collective, collectiveBackers, adminUser;
+    let collective, collectiveBackers: User[], adminUser: User;
     const membersQuery = gql`
       query AccountMembers($slug: String!, $email: EmailAddress) {
         account(slug: $slug) {
@@ -660,7 +660,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
   });
 
   describe('childrenAccounts', () => {
-    let collective, user;
+    let collective, user: User;
     const childrenAccounts = gql`
       query Account($slug: String!, $accountType: [AccountType], $orderBy: OrderByInput) {
         account(slug: $slug) {
@@ -1035,7 +1035,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
   });
 
   describe('paymentMethodsWithPendingConfirmation', () => {
-    let user, paymentMethod;
+    let user: User, paymentMethod: PaymentMethod;
 
     before(async () => {
       user = await fakeUser();
@@ -1074,7 +1074,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
   });
 
   describe('updates', () => {
-    let collective, admin;
+    let collective, admin: User;
 
     before(async () => {
       admin = await fakeUser(); // creating an admins as we need one to fetch unpublished updates
@@ -1535,7 +1535,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
   });
 
   describe('updates with includeChildren', () => {
-    let hostAdmin, randomUser, host, collective, event, project, vendorChild;
+    let hostAdmin: User, randomUser: User, host, collective, event, project, vendorChild;
 
     const updatesWithChildrenQuery = gql`
       query AccountUpdates($slug: String!, $includeChildren: Boolean!, $onlyPublished: Boolean!) {

@@ -115,7 +115,7 @@ export async function getAllUserPublicRepos(accessToken?: string): Promise<Githu
     // https://octokit.github.io/rest.js/v18#repos-list-for-authenticated-user
     // https://developer.github.com/v3/repos/#list-your-repositories
     fetchRepos = await octokit.repos.listForAuthenticatedUser(parameters).then(getData);
-    repos = [...repos, ...fetchRepos.filter(r => r.permissions.admin)];
+    repos = [...repos, ...fetchRepos.filter(r => r.permissions!.admin)];
     parameters.page++;
   } while (fetchRepos.length === parameters.per_page && parameters.page < maxNbPages);
 
@@ -255,7 +255,7 @@ export async function checkGithubStars(githubHandle: string, accessToken?: strin
   } else {
     // An organization GitHub Handle
     const allRepos = await getAllOrganizationPublicRepos(githubHandle, accessToken).catch(() => null);
-    const repoWith100stars = allRepos.find(repo => repo.stargazers_count >= config.githubFlow.minNbStars);
+    const repoWith100stars = allRepos?.find(repo => repo.stargazers_count >= config.githubFlow.minNbStars);
     if (!repoWith100stars) {
       throw new Error(
         `The organization need at least one repository with ${config.githubFlow.minNbStars} GitHub stars.`,

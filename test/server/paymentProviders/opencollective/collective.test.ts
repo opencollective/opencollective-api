@@ -8,7 +8,7 @@ import orderStatus from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import * as LibCurrency from '../../../../server/lib/currency';
-import type { Transaction } from '../../../../server/models';
+import type { Collective, Transaction, User } from '../../../../server/models';
 import models, { sequelize } from '../../../../server/models';
 import collectivePaymentProvider from '../../../../server/paymentProviders/opencollective/collective';
 import testPaymentProvider from '../../../../server/paymentProviders/opencollective/test';
@@ -25,7 +25,7 @@ describe('server/paymentProviders/opencollective/collective', () => {
   });
 
   describe('Refunds', () => {
-    let user, fromCollective, toCollective, host;
+    let user: User, fromCollective: Collective, toCollective: Collective, host: Collective;
 
     /** Create an order from `from` to `to` */
     const createOrder = async (from, to, amount = 5000, hostFeePercent = undefined) => {
@@ -170,21 +170,22 @@ describe('server/paymentProviders/opencollective/collective', () => {
       describe(`Concurrent balance transfers (${variant.name})`, () => {
         let balance: number;
 
+        // Exercise the `CurrentCollectiveBalance` view (checkpoint + live rows) that production uses
+        const refreshBalanceCheckpoint = async (collective: Collective) => {
+          await sequelize.query('REFRESH MATERIALIZED VIEW "TransactionBalances"');
+          await sequelize.query('REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"');
+          const checkpoints = await sequelize.query(
+            'SELECT 1 FROM "CollectiveBalanceCheckpoint" WHERE "CollectiveId" = :id',
+            { replacements: { id: collective.id }, type: QueryTypes.SELECT },
+          );
+          expect(checkpoints).to.have.length(1);
+        };
+
         beforeEach('Create initial data', async () => {
           await setupHostAndCollectives('USD');
           await fundCollective(fromCollective, 10000);
           if (variant.withCheckpoint) {
-            // Exercise the `CurrentCollectiveBalance` view (checkpoint + live rows) that production uses
-            await sequelize.query('REFRESH MATERIALIZED VIEW "TransactionBalances"');
-            await sequelize.query('REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"');
-            const checkpoints = await sequelize.query(
-              'SELECT 1 FROM "CollectiveBalanceCheckpoint" WHERE "CollectiveId" = :id',
-              {
-                replacements: { id: fromCollective.id },
-                type: QueryTypes.SELECT,
-              },
-            );
-            expect(checkpoints).to.have.length(1);
+            await refreshBalanceCheckpoint(fromCollective);
           }
           balance = await fromCollective.getBalance();
           expect(balance).to.be.above(0);
@@ -223,6 +224,11 @@ describe('server/paymentProviders/opencollective/collective', () => {
             await createOrder(fromCollective, toCollective, balance),
           );
           expect(await toCollective.getBalance()).to.eq(balance);
+          if (variant.withCheckpoint) {
+            // Both raced operations debit `toCollective`, so it needs a checkpoint too
+            await refreshBalanceCheckpoint(toCollective);
+            expect(await toCollective.getBalance()).to.eq(balance);
+          }
 
           const transferOut = await createOrder(toCollective, fromCollective, balance);
           const results = await Promise.allSettled([

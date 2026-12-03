@@ -116,7 +116,7 @@ export const getCollectiveBackgroundImageUrl = (
   let format = args.format;
   if (!format) {
     format = backgroundImage.split('.').pop();
-    if (!['jpg', 'png'].includes(format)) {
+    if (!(['jpg', 'png'] as Array<string | undefined>).includes(format)) {
       format = 'png';
     }
   }
@@ -323,7 +323,7 @@ export async function isCollectiveDeletable(collective) {
 
   let user;
   if (collective.type === USER) {
-    const { isLastAdminOfAnyCollective } = await sequelize.query(
+    const { isLastAdminOfAnyCollective } = (await sequelize.query(
       `
       SELECT EXISTS (
         SELECT 1
@@ -343,7 +343,7 @@ export async function isCollectiveDeletable(collective) {
       ) AS "isLastAdminOfAnyCollective"
     `,
       { plain: true, replacements: { CollectiveId: collective.id } },
-    );
+    )) as { isLastAdminOfAnyCollective: boolean };
 
     if (isLastAdminOfAnyCollective) {
       return false;
@@ -352,7 +352,7 @@ export async function isCollectiveDeletable(collective) {
     user = await models.User.findOne({ where: { CollectiveId: collective.id } });
   }
 
-  const { hasUndeletableData } = await sequelize.query(
+  const { hasUndeletableData } = (await sequelize.query(
     `
     SELECT (
       -- Children
@@ -394,13 +394,13 @@ export async function isCollectiveDeletable(collective) {
       plain: true,
       replacements: { CollectiveId: collective.id, UserId: user?.id },
     },
-  );
+  )) as { hasUndeletableData: boolean };
 
   return !hasUndeletableData;
 }
 
 export async function deleteCollective(collective: Collective, remoteUser: User) {
-  let user: User;
+  let user: User | null | undefined;
   if (collective.type === USER) {
     user = await models.User.findOne({ where: { CollectiveId: collective.id } });
   }
@@ -613,7 +613,7 @@ export const defaultHostCollective = async (
  * @returns {Array<Number>} the ids of the internal hosts
  */
 export const getInternalHostsIds = async (): Promise<number[]> => {
-  const hostNames = ['opencollective', 'opensource', 'foundation', 'europe'];
+  const hostNames = ['opencollective', 'opensource', 'foundation', 'europe'] as const;
   const hostCollectives = await Promise.all(hostNames.map(defaultHostCollective));
   return [
     ...PlatformConstants.AllPlatformCollectiveIds,

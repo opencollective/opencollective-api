@@ -7,7 +7,7 @@ const logger = winston.createLogger();
 
 const winstonLevel = config.log.level;
 
-const padLines = (str, spaces) =>
+const padLines = (str: string, spaces: number) =>
   str
     .split('\n')
     .map(line => ' '.repeat(spaces) + line)

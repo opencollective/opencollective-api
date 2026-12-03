@@ -4,14 +4,14 @@ import request from 'supertest';
 
 import app from '../../../server/index';
 import { sessionCache } from '../../../server/lib/cache';
-import models from '../../../server/models';
+import models, { User } from '../../../server/models';
 import * as utils from '../../utils';
 
 const clientId = config.github.clientID;
 const application = utils.data('application');
 
 describe('server/routes/connectedAccounts', () => {
-  let req, user, expressApp;
+  let req, user: User, expressApp;
 
   before(async () => {
     expressApp = await app();

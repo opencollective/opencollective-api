@@ -1523,7 +1523,8 @@ export async function lockCollectiveBalance(
     });
   } catch (error) {
     // 55P03 = lock_not_available (lock_timeout reached)
-    if (error?.original?.code === '55P03' || error?.parent?.code === '55P03') {
+    const dbError = error as { original?: { code?: string }; parent?: { code?: string } } | undefined;
+    if (dbError?.original?.code === '55P03' || dbError?.parent?.code === '55P03') {
       throw new Error('Another operation on this account balance is in progress, please try again in a moment.');
     }
     throw error;

@@ -4,9 +4,15 @@ import nodemailer, { SMTPTransportOptions } from 'nodemailer';
 import sinon, { stub } from 'sinon';
 
 import emailLib, { getTemplateAttributes } from '../../../server/lib/email';
+import { REDACTED } from '../../../server/lib/redact-secrets';
+import * as SentryLib from '../../../server/lib/sentry';
 import * as utils from '../../utils';
 
 const emailData = utils.data('emailData');
+
+type SendMailTransport = {
+  sendMail: (options: object, callback: (err: Error | null, info?: object) => void) => void;
+};
 
 describe('server/lib/email', () => {
   describe('Sending emails', () => {
@@ -31,7 +37,7 @@ describe('server/lib/email', () => {
 
     // stub the transport
     beforeEach(done => {
-      stub(nm, 'sendMail').callsFake((object, cb) => {
+      stub<SendMailTransport, 'sendMail'>(nm, 'sendMail').callsFake((object, cb) => {
         cb(null, object);
       });
       done();
@@ -89,6 +95,54 @@ describe('server/lib/email', () => {
         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
         'List-Unsubscribe':
           '<http://localhost:3000/email/unsubscribe/user1%40opencollective.com/enmarchebe/order.processed/fbb17fc67d353d6a23b83d40deeac07c08a546361faa19b0c8d72fdc71ead9cf7c323d4dfd1a5b969c3de973fea142be177455cf70291faa7bc53676e782a55d>',
+      });
+    });
+
+    describe('error reports', () => {
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6ImxvZ2luIn0.c2lnbmF0dXJl';
+      const loginLink = `http://localhost:3000/signin/${jwt}?next=/`;
+      let reportErrorToSentryStub: sinon.SinonStub;
+
+      beforeEach(() => {
+        reportErrorToSentryStub = stub(SentryLib, 'reportErrorToSentry');
+      });
+
+      afterEach(() => {
+        reportErrorToSentryStub.restore();
+      });
+
+      it('redacts secrets from the rendered email and the error when the mailer fails', async () => {
+        const mailerError = new Error(`Message rejected: ${loginLink}`);
+        nm.sendMail.restore();
+        stub<SendMailTransport, 'sendMail'>(nm, 'sendMail').callsFake((object, cb) => cb(mailerError));
+
+        const sendPromise = emailLib.send(
+          'user.new.token',
+          'user@example.com',
+          { loginLink },
+          { sendEvenIfNotProduction: true },
+        );
+
+        // Callers still get the original error
+        await expect(sendPromise).to.be.rejectedWith(mailerError);
+        expect(reportErrorToSentryStub.calledOnce).to.be.true;
+        const [reportedError, { extra }] = reportErrorToSentryStub.firstCall.args;
+        expect(reportedError).to.be.instanceOf(Error);
+        expect(reportedError.message).to.equal(`Message rejected: http://localhost:3000/signin/${REDACTED}?next=/`);
+        expect(reportedError.stack).to.not.contain(jwt);
+        expect(extra.html).to.contain(`/signin/${REDACTED}`);
+        expect(JSON.stringify(extra)).to.not.contain(jwt);
+      });
+
+      it('redacts secrets from the template data when the email cannot be generated', async () => {
+        await emailLib.send('not.a.template', 'user@example.com', { loginLink, clientIP: '1.2.3.4' });
+
+        expect(reportErrorToSentryStub.calledOnce).to.be.true;
+        const { extra } = reportErrorToSentryStub.firstCall.args[1];
+        expect(extra.template).to.equal('not.a.template');
+        expect(extra.data.loginLink).to.equal(REDACTED);
+        expect(extra.data.clientIP).to.equal('1.2.3.4');
+        expect(JSON.stringify(extra)).to.not.contain(jwt);
       });
     });
   });

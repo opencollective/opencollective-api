@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 
 import roles from '../../../../../server/constants/roles';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
+import { User } from '../../../../../server/models';
 import {
   fakeActivity,
   fakeCollective,
@@ -19,12 +20,12 @@ describe('server/graphql/v2/query/OrderQuery', () => {
   before(resetTestDB);
 
   let order,
-    ownerUser,
-    collectiveAdminUser,
-    hostAdminUser,
-    hostAccountantUser,
-    fromCollectiveAccountantUser,
-    randomUser;
+    ownerUser: User,
+    collectiveAdminUser: User,
+    hostAdminUser: User,
+    hostAccountantUser: User,
+    fromCollectiveAccountantUser: User,
+    randomUser: User;
 
   const orderQuery = gql`
     query Order($legacyId: Int!) {

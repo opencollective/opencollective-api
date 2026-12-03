@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     // The clearExpiredLocks cron job (cron/hourly/90-clear-expired-locks.ts) runs an UPDATE on all
     // non-deleted Orders to clear stale locks older than 30 minutes. Without an index on the
     // lockedAt field stored in data JSONB, this causes a full table scan on every hourly run.
@@ -54,7 +54,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       DROP INDEX CONCURRENTLY IF EXISTS "orders__locked_at";
     `);

@@ -2,7 +2,7 @@ import axios from 'axios';
 import { expect } from 'chai';
 import config from 'config';
 import _ from 'lodash';
-import { createSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, stub } from 'sinon';
 
 import activitiesLib from '../../../server/lib/activities';
 import logger from '../../../server/lib/logger';
@@ -19,7 +19,7 @@ describe('server/lib/slack', () => {
       attachments: [],
     };
 
-    let sandbox;
+    let sandbox: SinonSandbox;
     beforeEach(async () => {
       sandbox = createSandbox();
     });
@@ -107,7 +107,7 @@ describe('server/lib/slack', () => {
   });
 
   describe('postMessageToOpenCollectiveSlack', () => {
-    let sandbox, originalTestSlack;
+    let sandbox: SinonSandbox, originalTestSlack: string | undefined;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -152,7 +152,7 @@ describe('server/lib/slack', () => {
 
   describe('postMessage Discord URL handling', () => {
     const message = 'hello';
-    let sandbox, originalTestSlack;
+    let sandbox: SinonSandbox, originalTestSlack: string | undefined;
 
     beforeEach(() => {
       sandbox = createSandbox();

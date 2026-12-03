@@ -11,7 +11,7 @@ interface CurrencyFxRateRequest {
 
 export const generateFxRateLoader = (): DataLoader<CurrencyFxRateRequest, number> => {
   return new DataLoader(
-    async (requestedCurrencies: CurrencyFxRateRequest[]) => {
+    async (requestedCurrencies: readonly CurrencyFxRateRequest[]) => {
       const fxRates = await loadFxRatesMap(requestedCurrencies);
       return requestedCurrencies.map(
         request => fxRates[getDateKeyForFxRateMap(request.date)][request.fromCurrency][request.toCurrency],
@@ -34,7 +34,7 @@ export type ConvertToCurrencyArgs = {
 
 export const generateConvertToCurrencyLoader = (): DataLoader<ConvertToCurrencyArgs, number> => {
   return new DataLoader(
-    async (requestedConversions: ConvertToCurrencyArgs[]) => {
+    async (requestedConversions: readonly ConvertToCurrencyArgs[]) => {
       const fxRates = await loadFxRatesMap(requestedConversions);
       return requestedConversions.map(request => {
         return roundCentsAmount(

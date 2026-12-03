@@ -53,7 +53,7 @@ describe('test/server/models/Expense', () => {
   });
 
   describe('findPendingCardCharges', () => {
-    let pendingCharge;
+    let pendingCharge: Expense;
 
     before(async () => {
       await resetTestDB();
