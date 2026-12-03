@@ -66,6 +66,21 @@ describe('server/graphql/loaders/comments', () => {
       expect(page1[0].dataValues).to.not.have.property('__position');
     });
 
+    it('does not cache pages, so a comment created in the same request is returned', async () => {
+      const loader = commentsLoader.pageByExpense();
+      const key = {
+        ExpenseId: expenseWithoutComments.id,
+        type: [CommentType.COMMENT],
+        orderBy: { field: 'createdAt' as const, direction: 'ASC' as const },
+        limit: 10,
+        offset: 0,
+      };
+      expect(await loader.load(key)).to.deep.eq([]);
+      const comment = await fakeComment({ ExpenseId: expenseWithoutComments.id });
+      expect(ids(await loader.load(key))).to.deep.eq([comment.id]);
+      await comment.destroy();
+    });
+
     it('supports offset, direction and types', async () => {
       const loader = commentsLoader.pageByExpense();
       const [descWithOffset, withPrivateNotes] = await Promise.all([

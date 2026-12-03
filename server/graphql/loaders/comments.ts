@@ -71,7 +71,8 @@ export default {
 
         return keys.map(k => results.get(`${k.ExpenseId}.${getCommentsPageGroupKey(k)}`) || []);
       },
-      { cacheKeyFn: key => `${key.ExpenseId}.${getCommentsPageGroupKey(key)}` },
+      // Batched but not cached: a comment written earlier in the same request must appear in later pages
+      { cache: false },
     ),
 
   countByExpenseAndType: (): DataLoader<CommentCountByExpenseIdAndType, number> =>
