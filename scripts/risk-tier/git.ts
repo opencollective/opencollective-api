@@ -104,7 +104,8 @@ export const parseGitDiff = (output: string): ChangedFile[] => {
 export const git = (args: string[]): string =>
   execFileSync('git', ['-c', 'core.quotepath=false', ...args], { encoding: 'utf8', maxBuffer: 1024 ** 3 });
 
-export const DIFF_ARGS = ['-M', '-U0', '--no-color', '--no-ext-diff'];
+// Explicit prefixes: `diff.noprefix` or `diff.mnemonicPrefix` in a git config would change them
+export const DIFF_ARGS = ['-M', '-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'];
 
 export type Commit = { sha: string; author: string; subject: string; files: ChangedFile[] };
 
