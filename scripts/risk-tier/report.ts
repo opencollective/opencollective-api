@@ -5,7 +5,10 @@ import { tierRank } from './classify.ts';
 
 /** A code span that is safe in a table cell, whatever the file name contains. */
 const tableCode = (text: string): string => {
-  const escaped = text.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|');
+  const escaped = text
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|');
   return escaped.includes('`') ? `\`\` ${escaped} \`\`` : `\`${escaped}\``;
 };
 
