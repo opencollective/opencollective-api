@@ -140,7 +140,7 @@ export async function payBatch(
           as: 'collective',
           attributes: [],
           // TODO: We should ideally use the host attached to the expense. See https://github.com/opencollective/opencollective/issues/4271
-          where: { HostCollectiveId: host.id },
+          where: { HostCollectiveId: host.id, approvedAt: { [Op.not]: null } },
           required: true,
         },
       ],
