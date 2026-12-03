@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gqlV1 from 'fake-tag';
 import { before, describe, it } from 'mocha';
-import sinon, { createSandbox } from 'sinon';
+import sinon from 'sinon';
 
 import { activities as ACTIVITY } from '../../../../server/constants';
 import { CollectiveType } from '../../../../server/constants/collectives';
@@ -12,7 +12,6 @@ import * as ContributorsLib from '../../../../server/lib/contributors';
 import models, { Collective, User } from '../../../../server/models';
 import * as store from '../../../stores';
 import {
-  fakeActiveHost,
   fakeCollective,
   fakeHost,
   fakeMember,
