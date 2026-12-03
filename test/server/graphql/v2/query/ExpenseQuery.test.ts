@@ -655,6 +655,26 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       expect(result.errors[0].message).to.equal('Offset and limit must be positive');
     });
 
+    it('returns an empty page for the largest offset', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          query ExpenseCommentsLargestOffset($id: Int!) {
+            expense(expense: { legacyId: $id }) {
+              comments(offset: 2147483647, limit: 10) {
+                nodes {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: expense.id },
+        collectiveAdmin,
+      );
+      expectNoErrorsFromResult(result);
+      expect(result.data.expense.comments.nodes).to.deep.equal([]);
+    });
+
     it('uses the default order when orderBy is explicitly null', async () => {
       const result = await graphqlQueryV2(
         gql`

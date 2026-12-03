@@ -50,7 +50,7 @@ export default {
                 AND c."type" IN (:types)
                 AND c."deletedAt" IS NULL
               ) AS ranked
-              WHERE "__position" > :offset AND "__position" <= :offset + :limit
+              WHERE "__position" > :offset AND "__position" <= :offset::bigint + :limit
               ORDER BY "ExpenseId", "__position"
               `,
               {
