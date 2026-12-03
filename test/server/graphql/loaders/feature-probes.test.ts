@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import DataLoader from 'dataloader';
 import { pick } from 'lodash';
 import { QueryTypes } from 'sequelize';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import { Service } from '../../../../server/constants/connected-account';
@@ -22,7 +22,7 @@ import {
   generateFeatureProbesLoader,
   queryFeatureProbes,
 } from '../../../../server/graphql/loaders/feature-probes';
-import models, { type Collective as CollectiveModel, sequelize } from '../../../../server/models';
+import models, { type Collective as CollectiveModel, sequelize, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -154,7 +154,13 @@ const addExcludedDataForAllProbes = async account => {
 };
 
 describe('server/graphql/loaders/feature-probes', () => {
-  let sandbox, host, hostAdmin, accountWithData, accountWithoutData, accountWithExcludedData, accountWithDeletedData;
+  let sandbox: SinonSandbox,
+    host,
+    hostAdmin: User,
+    accountWithData,
+    accountWithoutData,
+    accountWithExcludedData,
+    accountWithDeletedData;
   let accountIds: number[];
 
   before(async () => {
@@ -393,7 +399,7 @@ describe('server/graphql/loaders/feature-probes', () => {
         }
       `;
 
-      let hostWithSubscription, hostWithSubscriptionAdmin;
+      let hostWithSubscription, hostWithSubscriptionAdmin: User;
 
       before(async () => {
         // A host on the new pricing: its paying features wait for its plan, which does not include all of them

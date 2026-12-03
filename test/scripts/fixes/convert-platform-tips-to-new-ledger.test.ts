@@ -5,7 +5,7 @@ import OrderStatuses from '../../../server/constants/order-status';
 import PlatformConstants from '../../../server/constants/platform';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { getHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import models from '../../../server/models';
+import models, { Collective, Transaction } from '../../../server/models';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
 import {
   fakeCollective,
@@ -23,7 +23,7 @@ import { resetTestDB, seedDefaultVendors } from '../../utils';
 const TIP_EUR = 300e2;
 
 describe('scripts/fixes/convert-platform-tips-to-new-ledger', () => {
-  let eurHost, platformTipsAccount, tipCredit, transactionGroup;
+  let eurHost, platformTipsAccount: Collective | null, tipCredit, transactionGroup: string;
   // Pre-conversion snapshot of the legacy credit (captured before the conversion runs).
   let before;
   let conversionStats;
@@ -161,7 +161,11 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
   const FROM = '2026-01-01';
   const TO = '2027-01-01';
 
-  let host, platformTipsAccount, tipCredit, transactionGroup, conversionStats;
+  let host,
+    platformTipsAccount: Collective | null,
+    tipCredit: Transaction | null,
+    transactionGroup: string,
+    conversionStats;
 
   beforeEach(async () => {
     await resetTestDB();

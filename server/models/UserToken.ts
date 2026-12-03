@@ -42,7 +42,7 @@ class UserToken extends ModelWithPublicId<
 
   declare public client?: NonAttribute<OAuth2Server.Client>;
 
-  hasScope(scope): boolean {
+  hasScope(scope: string): boolean {
     return Boolean(this.scope && this.scope.includes(scope));
   }
 }

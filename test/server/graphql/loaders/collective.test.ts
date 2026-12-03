@@ -7,7 +7,7 @@ import OrderStatuses from '../../../../server/constants/order-status';
 import MemberRoles from '../../../../server/constants/roles';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import CollectiveLoaders from '../../../../server/graphql/loaders/collective';
-import { sequelize } from '../../../../server/models';
+import { sequelize, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -164,7 +164,7 @@ describe('server/graphql/loaders/collective', () => {
 
   describe('canSeePrivateProfileInfo', () => {
     describe('User info', () => {
-      let userWithPrivateInfo, randomUser, collectiveAdmin, hostAdmin;
+      let userWithPrivateInfo: User, randomUser: User, collectiveAdmin: User, hostAdmin: User;
 
       before(async () => {
         userWithPrivateInfo = await fakeUser();
@@ -210,7 +210,7 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Incognito user info', () => {
-      let userWithPrivateInfo, incognitoProfile, randomUser, collectiveAdmin, hostAdmin;
+      let userWithPrivateInfo: User, incognitoProfile, randomUser: User, collectiveAdmin: User, hostAdmin: User;
 
       before(async () => {
         userWithPrivateInfo = await fakeUser();
@@ -328,7 +328,7 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Processing orders', () => {
-      let hostAdmin, host, collective, target;
+      let hostAdmin: User, host, collective, target: User;
 
       beforeEach(async () => {
         hostAdmin = await fakeUser();
@@ -432,7 +432,7 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Expense payees', () => {
-      let hostAdmin, host, collective, target;
+      let hostAdmin: User, host, collective, target: User;
 
       beforeEach(async () => {
         hostAdmin = await fakeUser();
@@ -623,7 +623,7 @@ describe('server/graphql/loaders/collective', () => {
   });
 
   describe('canSeePrivateLocation', () => {
-    let userWithPrivateInfo, randomUser, collectiveAdmin, hostAdmin;
+    let userWithPrivateInfo: User, randomUser: User, collectiveAdmin: User, hostAdmin: User;
 
     before(async () => {
       userWithPrivateInfo = await fakeUser();
@@ -669,7 +669,7 @@ describe('server/graphql/loaders/collective', () => {
   });
 
   describe('canSeePrivateLocation with processing orders', () => {
-    let hostAdmin, host, collective, target;
+    let hostAdmin: User, host, collective, target: User;
 
     beforeEach(async () => {
       hostAdmin = await fakeUser();

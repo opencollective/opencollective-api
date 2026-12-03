@@ -80,7 +80,7 @@ const allTransactionGroupsForAccountQuery = `
   AND "HostCollectiveId" IN (:collectiveIds)
 `;
 
-const getAllRelatedTransactionsCount = async collectiveIds => {
+const getAllRelatedTransactionsCount = async (collectiveIds: number[]) => {
   const result = await sequelize.query<{ count: number }>(
     `
     WITH transaction_groups AS (
@@ -97,10 +97,10 @@ const getAllRelatedTransactionsCount = async collectiveIds => {
     },
   );
 
-  return result.count;
+  return result!.count; // COUNT() always returns a row
 };
 
-const getUndeletableTransactionsCount = async collectiveIds => {
+const getUndeletableTransactionsCount = async (collectiveIds: number[]) => {
   const result = await sequelize.query<{ count: number }>(
     `
     -- Get all transactions groups somehow associated with this collective
@@ -148,7 +148,7 @@ const getUndeletableTransactionsCount = async collectiveIds => {
     },
   );
 
-  return result.count;
+  return result!.count; // COUNT() always returns a row
 };
 
 export const getBanSummary = async (accounts: Collective[]): Promise<BanSummary> => {
@@ -216,7 +216,7 @@ export const banAccounts = (accounts: Collective[], userId: number): Promise<Ban
       { transaction },
     );
 
-    return result;
+    return result!; // The query always returns a single row of counts
   });
 };
 

@@ -3,6 +3,7 @@
 import { expect } from 'chai';
 import type { SinonStub } from 'sinon';
 import { assert, createSandbox } from 'sinon';
+import type Stripe from 'stripe';
 
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
@@ -71,28 +72,30 @@ describe('server/paymentProviders/stripe/creditcard', () => {
         id: stripePaymentMethodId,
         customer: 'cus_test',
       });
-      sandbox.stub(stripe.paymentIntents, 'create').resolves({ id: 'pi_test', status: 'requires_confirmation' });
+      sandbox
+        .stub(stripe.paymentIntents, 'create')
+        .resolves({ id: 'pi_test', status: 'requires_confirmation' } as Stripe.Response<Stripe.PaymentIntent>);
       sandbox.stub(stripe.paymentIntents, 'confirm').resolves({
         id: stripePaymentMethodId,
         status: 'succeeded',
         charges: {
           data: [{ id: 'ch_id', balance_transaction: 'txn_id' }],
         },
-      });
+      } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
       sandbox.stub(stripe.balanceTransactions, 'retrieve').resolves({
         amount: 1100,
         currency: 'usd',
         fee: 0,
         fee_details: [],
-      });
+      } as Stripe.Response<Stripe.BalanceTransaction>);
     });
 
     it('should process order correctly', async () => {
       await creditcard.processOrder(order);
 
       assert.calledWithMatch(
-        stripe.paymentIntents.create,
+        stubOf(stripe.paymentIntents.create),
         {
           customer: 'cus_test',
           payment_method: stripePaymentMethodId,
@@ -103,7 +106,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
       );
 
       assert.calledWithMatch(
-        stripe.paymentIntents.confirm,
+        stubOf(stripe.paymentIntents.confirm),
         'pi_test',
         { payment_method: stripePaymentMethodId },
         { stripeAccount: 'acc_test' },
@@ -132,8 +135,8 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.notCalled(stripe.paymentIntents.create);
-        assert.calledWithMatch(stripe.paymentIntents.confirm, 'pi_stored');
+        assert.notCalled(stubOf(stripe.paymentIntents.create));
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), 'pi_stored');
       });
 
       it('discards a stored paymentIntent whose amount no longer matches the order and creates a fresh one', async () => {
@@ -146,11 +149,11 @@ describe('server/paymentProviders/stripe/creditcard', () => {
         await creditcard.processOrder(order);
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           { amount: 1000, currency: 'USD' },
           { stripeAccount: 'acc_test' },
         );
-        assert.neverCalledWithMatch(stripe.paymentIntents.confirm, 'pi_stale');
+        assert.neverCalledWithMatch(stubOf(stripe.paymentIntents.confirm), 'pi_stale');
       });
 
       it('discards a stored paymentIntent whose currency no longer matches the order and creates a fresh one', async () => {
@@ -163,11 +166,11 @@ describe('server/paymentProviders/stripe/creditcard', () => {
         await creditcard.processOrder(order);
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           { amount: 1000, currency: 'USD' },
           { stripeAccount: 'acc_test' },
         );
-        assert.neverCalledWithMatch(stripe.paymentIntents.confirm, 'pi_stale');
+        assert.neverCalledWithMatch(stubOf(stripe.paymentIntents.confirm), 'pi_stale');
       });
     });
 
@@ -192,7 +195,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1100,
           application_fee_amount: 100,
         });
@@ -206,7 +209,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: 1000 * 0.1 * 0.15,
         });
@@ -236,7 +239,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           currency: 'JPY',
           amount: 250,
           application_fee_amount: 50,
@@ -251,7 +254,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: 1000 * 0.1 * 0.2,
         });
@@ -265,7 +268,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: undefined,
         });
@@ -295,7 +298,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1100,
           application_fee_amount: 1000 * 0.1 * 0.15 + 100,
         });
@@ -315,7 +318,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1100,
           application_fee_amount: undefined,
         });
@@ -339,7 +342,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: undefined,
         });

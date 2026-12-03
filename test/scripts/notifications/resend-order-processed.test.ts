@@ -213,7 +213,7 @@ describe('scripts/notifications/resend-order-processed', () => {
       await main();
       expect.fail('Should have thrown an error');
     } catch (error) {
-      expect(error.message).to.include('Invalid ID');
+      expect((error as Error).message).to.include('Invalid ID');
     } finally {
       process.argv = originalArgv;
     }
@@ -227,7 +227,7 @@ describe('scripts/notifications/resend-order-processed', () => {
       await main();
       expect.fail('Should have thrown an error');
     } catch (error) {
-      expect(error.message).to.include('not found');
+      expect((error as Error).message).to.include('not found');
     } finally {
       process.argv = originalArgv;
     }

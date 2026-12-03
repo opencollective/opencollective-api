@@ -2,14 +2,14 @@ import { expect } from 'chai';
 import config from 'config';
 import { createSandbox } from 'sinon';
 
-import models from '../../../server/models';
+import models, { Expense, User } from '../../../server/models';
 import { fakeExpense, fakeOpenCollectiveS3URL, fakeUser } from '../../test-helpers/fake-data';
 
 describe('server/models/ExpenseAttachedFile', () => {
   describe('url validation', () => {
     const sandbox = createSandbox();
-    let expense;
-    let user;
+    let expense: Expense;
+    let user: User;
 
     before(async () => {
       expense = await fakeExpense({ items: [] });

@@ -248,7 +248,7 @@ const processBacker = async (FromCollectiveId: number) => {
     }
   } catch (e) {
     console.error(e);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 };
 
@@ -326,7 +326,7 @@ const processCollective = async (CollectiveId: number): Promise<CollectiveReport
       order: [['createdAt', 'DESC']],
     }),
     collective.getNextGoal(endDate),
-  ];
+  ] as const;
 
   const results = await Promise.all(promises);
   console.log('***', collective.name, '***');

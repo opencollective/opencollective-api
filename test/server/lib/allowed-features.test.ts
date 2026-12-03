@@ -9,7 +9,7 @@ import {
   getFeaturesAccessMap,
   isFeatureBlockedForAccount,
 } from '../../../server/lib/allowed-features';
-import models from '../../../server/models';
+import models, { Collective } from '../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -23,7 +23,7 @@ import {
 import { getOrCreatePlatformAccount } from '../../utils';
 
 describe('server/lib/allowed-features', () => {
-  let platform;
+  let platform: Collective | null;
 
   before(async () => {
     platform = await getOrCreatePlatformAccount();

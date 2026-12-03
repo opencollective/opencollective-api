@@ -2,6 +2,7 @@ import config from 'config';
 import type express from 'express';
 import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import {
+  cloneDeep,
   difference,
   flatten,
   get,
@@ -615,7 +616,7 @@ const orderMutations = {
               );
             }
 
-            reportErrorToSentry(error, { req });
+            reportErrorToSentry(error as Error, { req });
             throw error;
           }
         } else {
@@ -629,7 +630,7 @@ const orderMutations = {
           try {
             await order.createResumeActivity(req.remoteUser, { UserTokenId: req.userToken?.id });
           } catch (error) {
-            reportErrorToSentry(error, { req });
+            reportErrorToSentry(error as Error, { req });
           }
         }
       }
@@ -844,8 +845,18 @@ const orderMutations = {
           );
         }
 
+        // Check the tier before writing anything
+        if (order.TierId) {
+          const tierForValidation = await req.loaders.Tier.byId.load(order.TierId);
+          OrdersLib.assertTierBelongsToAccount(tierForValidation, toAccount);
+        }
+
+        // Edits are saved before `markAsPaid`, which cannot run in the same DB transaction. Keep what we need
+        // to put them back if it fails without recording the payment.
+        let restoreEdits: (() => Promise<void>) | null = null;
         const hasChanges = !isEmpty(difference(keys(args.order), ['id', 'legacyId', 'publicId']));
         if (hasChanges) {
+          const originalOrderValues = cloneDeep(order.dataValues);
           const { amount, paymentProcessorFee, platformTip, hostFeePercent, processedAt, tax } = args.order;
 
           // Ensure amounts are provided with the right currency
@@ -958,20 +969,39 @@ const orderMutations = {
             }
           }
 
+          const previousOrderValues = pick(originalOrderValues, order.changed() || []);
+          const previousImportRowValues = transactionsImportRow && pick(transactionsImportRow, ['OrderId', 'status']);
           await sequelize.transaction(async transaction => {
             await order.save({ transaction });
             if (transactionsImportRow) {
               await transactionsImportRow.update({ OrderId: order.id, status: 'LINKED' }, { transaction });
             }
           });
+
+          const orderId = order.id;
+          restoreEdits = async () => {
+            await sequelize.transaction(async transaction => {
+              await models.Order.update(previousOrderValues, { where: { id: orderId }, transaction });
+              if (transactionsImportRow) {
+                await transactionsImportRow.update(previousImportRowValues, { transaction });
+              }
+            });
+          };
         }
 
-        if (order.TierId) {
-          const tierForValidation = await req.loaders.Tier.byId.load(order.TierId);
-          OrdersLib.assertTierBelongsToAccount(tierForValidation, toAccount);
+        try {
+          order = await order.markAsPaid(req.remoteUser);
+        } catch (error) {
+          // Only put the edits back if no payment was recorded: otherwise they match the ledger
+          if (restoreEdits && !(await models.Transaction.count({ where: { OrderId: order.id } }))) {
+            try {
+              await restoreEdits();
+            } catch (restoreError) {
+              reportErrorToSentry(restoreError as Error, { req, extra: { orderId: order.id } });
+            }
+          }
+          throw error;
         }
-
-        order = await order.markAsPaid(req.remoteUser);
 
         const tier = order.TierId && (await req.loaders.Tier.byId.load(order.TierId));
         await models.Activity.create({
@@ -1008,6 +1038,8 @@ const orderMutations = {
   },
   moveOrders: {
     type: new GraphQLNonNull(new GraphQLList(GraphQLOrder)),
+    // One per moved order
+    extensions: { cost: { listSize: 100 } },
     description: '[Root only] A mutation to move orders from one account to another',
     args: {
       orders: {
@@ -1370,7 +1402,7 @@ const orderMutations = {
         try {
           await checkCaptcha(args.guestInfo?.captcha, req.ip);
         } catch (err) {
-          throw new BadRequest(err.message, undefined, args.guestInfo?.captcha);
+          throw new BadRequest((err as Error).message, undefined, args.guestInfo?.captcha);
         }
       }
 

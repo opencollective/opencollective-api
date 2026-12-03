@@ -158,7 +158,7 @@ class TransactionsImport extends ModelWithPublicId<
     attributes: Omit<Parameters<typeof TransactionsImport.create>[0], 'CollectiveId'>,
     { UserTokenId, transaction }: { UserTokenId?: number; transaction?: SequelizeTransaction } = {},
   ): Promise<TransactionsImport> {
-    const runWithTransaction = async transaction => {
+    const runWithTransaction = async (transaction: SequelizeTransaction) => {
       const importInstance = await TransactionsImport.create(
         {
           ...attributes,
@@ -204,18 +204,19 @@ class TransactionsImport extends ModelWithPublicId<
     for (const importInstance of imports) {
       // Disconnect the provider
       try {
-        if (importInstance.connectedAccount.service === Service.PLAID) {
-          await disconnectPlaidAccount(importInstance.connectedAccount);
-        } else if (importInstance.connectedAccount.service === Service.GOCARDLESS) {
-          await disconnectGoCardlessAccount(importInstance.connectedAccount);
+        // `connectedAccount` is always loaded: `required: true` include
+        if (importInstance.connectedAccount!.service === Service.PLAID) {
+          await disconnectPlaidAccount(importInstance.connectedAccount!);
+        } else if (importInstance.connectedAccount!.service === Service.GOCARDLESS) {
+          await disconnectGoCardlessAccount(importInstance.connectedAccount!);
         }
 
-        await importInstance.connectedAccount.destroy({ transaction });
+        await importInstance.connectedAccount!.destroy({ transaction });
         disconnected.push(importInstance);
       } catch (error) {
         failures.push({
           import: importInstance,
-          error: { message: error.message, name: error.name },
+          error: { message: (error as Error).message, name: (error as Error).name },
         });
       }
 
@@ -226,7 +227,7 @@ class TransactionsImport extends ModelWithPublicId<
     return { disconnected, failures };
   }
 
-  async addRows(data, { transaction = undefined } = {}) {
+  async addRows(data, { transaction = undefined }: { transaction?: SequelizeTransaction } = {}) {
     return TransactionsImportRow.bulkCreate(
       data.map(row => ({ ...row, TransactionsImportId: this.id })),
       { transaction },
@@ -346,7 +347,7 @@ TransactionsImport.init(
         }
       },
       validate: {
-        isValid(value) {
+        isValid(value: unknown) {
           const result = settingsSchema.safeParse(value);
           if (!result.success) {
             throw new Error(`Invalid transactions import settings:\n${formatZodError(result.error)}`);
@@ -359,7 +360,7 @@ TransactionsImport.init(
       allowNull: true,
       defaultValue: {},
       validate: {
-        isValid(value) {
+        isValid(value: unknown) {
           const result = dataSchema.safeParse(value);
           if (!result.success) {
             throw new Error(`Invalid transactions import data:\n${formatZodError(result.error)}`);

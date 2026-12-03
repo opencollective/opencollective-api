@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { run } from '../../../cron/weekly/reconcile-stale-paypal-subscriptions';
 import ActivityTypes from '../../../server/constants/activities';
@@ -24,7 +24,7 @@ import {
 import { resetTestDB } from '../../utils';
 
 describe('cron/weekly/reconcile-stale-paypal-subscriptions', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
   let paypalRequestStub;
   let sendEmailSpy;
 

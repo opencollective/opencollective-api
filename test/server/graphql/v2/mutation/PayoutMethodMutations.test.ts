@@ -10,8 +10,8 @@ import {
   enableActivityDispatchTracking,
 } from '../../../../../server/lib/notifications/activity-dispatch-tracker';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models from '../../../../../server/models';
-import { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../../../server/models/PayoutMethod';
+import models, { User } from '../../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../../../server/models/PayoutMethod';
 import {
   fakeCollective,
   fakeConnectedAccount,
@@ -45,7 +45,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
 
     beforeEach(utils.resetTestDB);
 
-    let user, collective;
+    let user: User, collective;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective({
@@ -190,7 +190,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       }
     `;
 
-    let adminUser, randomUser, payoutMethod;
+    let adminUser: User, randomUser: User, payoutMethod: PayoutMethod;
     let mutationArgs;
 
     before(async () => {
@@ -265,7 +265,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
     });
 
     describe('PayPal OAuth disconnection', () => {
-      let paypalAdminUser;
+      let paypalAdminUser: User;
 
       before(async () => {
         paypalAdminUser = await fakeUser();
@@ -391,7 +391,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       }
     `;
 
-    let adminUser, randomUser, payoutMethod;
+    let adminUser: User, randomUser: User, payoutMethod;
     let mutationArgs;
 
     before(async () => {

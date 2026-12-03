@@ -1,5 +1,7 @@
 'use strict';
 
+import type { QueryInterface } from 'sequelize';
+
 import { getRecreateViewsQuery } from './lib/views';
 
 /**
@@ -150,7 +152,7 @@ const TABLES_TO_MIGRATE = [
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface, Sequelize) {
+  async up(queryInterface: QueryInterface, Sequelize: typeof import('sequelize')) {
     const defaultDate = '2016-01-01 00:00:00.000Z';
     const fixedColumnParams = { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.NOW };
 
@@ -241,7 +243,7 @@ module.exports = {
     }
   },
 
-  async down(queryInterface, Sequelize) {
+  async down(queryInterface: QueryInterface, Sequelize: typeof import('sequelize')) {
     const previousColumnParams = { type: Sequelize.DATE, allowNull: true, defaultValue: Sequelize.NOW };
 
     for (const table of TABLES_TO_MIGRATE) {

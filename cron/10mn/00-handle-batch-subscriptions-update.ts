@@ -253,8 +253,8 @@ export async function run() {
           await sleep(500);
         }
       } catch (e) {
-        logger.error(`Error while cancelling subscriptions for @${collectiveHandle}: ${e.message}`);
-        reportErrorToSentry(e, {
+        logger.error(`Error while cancelling subscriptions for @${collectiveHandle}: ${(e as Error).message}`);
+        reportErrorToSentry(e as Error, {
           feature: FEATURE.RECURRING_CONTRIBUTIONS,
           severity: 'error',
           extra: { collectiveHandle, order: order.info },

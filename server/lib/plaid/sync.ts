@@ -20,7 +20,7 @@ import { getPlaidClient, getPlaidErrorData } from './client';
  */
 export const requestPlaidAccountSync = async (connectedAccount: ConnectedAccount): Promise<void> => {
   try {
-    await getPlaidClient().transactions.refresh({
+    await getPlaidClient()!.transactions.refresh({
       /* eslint-disable camelcase */
       access_token: connectedAccount.token,
       /* eslint-enable camelcase */
@@ -29,8 +29,8 @@ export const requestPlaidAccountSync = async (connectedAccount: ConnectedAccount
     if (getPlaidErrorData(e)?.error_code === 'ITEM_LOGIN_REQUIRED') {
       throw new Error('The login details of this item have changed. Please reconnect the account.');
     } else {
-      reportErrorToSentry(e, { extra: { connectedAccountId: connectedAccount.id } });
-      throw new Error(`Failed to request a bank account sync: ${e.message}`);
+      reportErrorToSentry(e as Error, { extra: { connectedAccountId: connectedAccount.id } });
+      throw new Error(`Failed to request a bank account sync: ${(e as Error).message}`);
     }
   }
 };
@@ -94,7 +94,7 @@ const syncTransactionsImport = async (
   try {
     while (hasMore) {
       // See https://plaid.com/docs/api/products/transactions/#transactionssync
-      const data = await getPlaidClient().transactions.sync({
+      const data = await getPlaidClient()!.transactions.sync({
         /* eslint-disable camelcase */
         access_token: connectedAccount.token,
         cursor: cursor,
@@ -142,7 +142,8 @@ const syncTransactionsImport = async (
         }
 
         for (const row of existingRows) {
-          const transaction = nonPendingModifiedTransactions.find(tr => tr.transaction_id === row.sourceId);
+          // `existingRows` were fetched by `sourceId` from this same list, so there is always a match
+          const transaction = nonPendingModifiedTransactions.find(tr => tr.transaction_id === row.sourceId)!;
           const previousData = row.rawValue;
           await row.update({
             description: transaction.name?.substring(0, 255), // Comply with Transactions table description column length limit
@@ -193,7 +194,7 @@ const syncTransactionsImport = async (
           // happen (they don't actually insert the transactions). But it still provides
           // an extra layer of protection in case another process tries to insert the same
           // transaction at the same time, so it doesn't hurt to keep it.
-          if (!isRetryingAfterAnInsertConflict && e.name === 'SequelizeUniqueConstraintError') {
+          if (!isRetryingAfterAnInsertConflict && (e as Error).name === 'SequelizeUniqueConstraintError') {
             if (options.log) {
               logger.warn('One of the transactions already exists in the database, retrying');
             }
@@ -225,7 +226,7 @@ const syncTransactionsImport = async (
     // Record the error + sync attempt in the transaction import
     const newImportData = cloneDeep(transactionsImport.data) || {};
     update(newImportData, 'plaid.syncAttempt', syncAttempt => (syncAttempt || 0) + 1);
-    set(newImportData, 'plaid.lastSyncErrorMessage', e.message);
+    set(newImportData, 'plaid.lastSyncErrorMessage', (e as Error).message);
     await transactionsImport.update({ data: newImportData });
     throw e;
   }

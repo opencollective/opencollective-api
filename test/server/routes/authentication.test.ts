@@ -115,6 +115,9 @@ describe('REST session authentication and connected-account rate limiting', () =
       hostId = idEncode(host.id, IDENTIFIER_TYPES.ACCOUNT);
       payBatchSpy = sandbox.stub(transferwise, 'payExpensesBatchGroup').resolves({
         id: 'test-batch',
+        version: 1,
+        name: 'test-batch',
+        sourceCurrency: 'USD',
         status: 'COMPLETED',
         transferIds: [],
       });

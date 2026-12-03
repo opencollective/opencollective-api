@@ -141,7 +141,7 @@ export const fetchAllRepositories = async (req, res, next) => {
     }
     res.send(repos);
   } catch (e) {
-    if (e?.status === 401) {
+    if ((e as { status?: number })?.status === 401) {
       // The stored GitHub token was revoked or expired: this is a user-side state, ask them to reconnect
       logger.warn(`GitHub token rejected (401) while fetching repositories for connected account #${githubAccount.id}`);
       return next(

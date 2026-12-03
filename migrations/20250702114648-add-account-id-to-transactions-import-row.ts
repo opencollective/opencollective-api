@@ -3,7 +3,7 @@
 import { Op, QueryInterface } from 'sequelize';
 
 module.exports = {
-  up: async (queryInterface: QueryInterface, Sequelize) => {
+  up: async (queryInterface: QueryInterface, Sequelize: typeof import('sequelize')) => {
     await queryInterface.addColumn('TransactionsImportsRows', 'accountId', {
       type: Sequelize.STRING,
       allowNull: true,

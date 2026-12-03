@@ -13,7 +13,7 @@ import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
 import { notify } from '../../../../../server/lib/notifications/email';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
-import models, { PlatformSubscription } from '../../../../../server/models';
+import models, { PlatformSubscription, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
 import { fakeCollective, fakePlatformSubscription, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
@@ -264,7 +264,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       }
     `;
 
-    let adminUser, orgWithAdmin, twoFAUser, orgFor2FA, secretFor2FA;
+    let adminUser: User, orgWithAdmin, twoFAUser: User, orgFor2FA, secretFor2FA: string;
 
     beforeEach(async () => {
       adminUser = await fakeUser();

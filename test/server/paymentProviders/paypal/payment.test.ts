@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, stub } from 'sinon';
 
 import orderStatus from '../../../../server/constants/order-status';
 // import request from 'supertest';
@@ -13,7 +13,7 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { refundTransaction } from '../../../../server/lib/payments';
 import * as SentryLib from '../../../../server/lib/sentry';
-import models from '../../../../server/models';
+import models, { Transaction, User } from '../../../../server/models';
 import * as paypalPayment from '../../../../server/paymentProviders/paypal/payment';
 import type { PaypalSale, PaypalTransaction } from '../../../../server/types/paypal';
 // import * as store from '../../../stores';
@@ -183,7 +183,7 @@ describe('server/paymentProviders/paypal/payment', () => {
       });
 
       describe('payee', () => {
-        let sandbox, reportMessageStub;
+        let sandbox: SinonSandbox, reportMessageStub;
 
         beforeEach(() => {
           sandbox = createSandbox();
@@ -326,7 +326,7 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#recordPaypalSale', () => {
-      let collective, sandbox, reportMessageStub;
+      let collective, sandbox: SinonSandbox, reportMessageStub;
 
       before(async () => {
         const host = await fakeHost();
@@ -384,7 +384,7 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#refundPaypalCapture', () => {
-      let host, collective, transaction, user;
+      let host, collective, transaction: Transaction, user: User;
       const captureId = 'fake-capture-id';
       const refundId = 'fake-refund-id';
 

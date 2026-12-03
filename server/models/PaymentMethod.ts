@@ -1,7 +1,14 @@
 import config from 'config';
 import debugLib from 'debug';
 import { get, intersection } from 'lodash';
-import { CreationOptional, FindOptions, InferAttributes, InferCreationAttributes, WhereOptions } from 'sequelize';
+import {
+  CreationOptional,
+  FindOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  NonAttribute,
+  WhereOptions,
+} from 'sequelize';
 
 import { SupportedCurrency } from '../constants/currencies';
 import { maxInteger } from '../constants/math';
@@ -54,6 +61,7 @@ class PaymentMethod extends ModelWithPublicId<
   public static readonly tableName = 'PaymentMethods' as const;
 
   declare id: number;
+  declare features: NonAttribute<ReturnType<typeof findPaymentMethodProvider>['features']>;
   declare uuid: string;
   declare CreatedByUserId: number;
   declare CollectiveId: number;
@@ -86,7 +94,7 @@ class PaymentMethod extends ModelWithPublicId<
 
   // Instance methods
   declare getCollective: () => Promise<Collective>;
-  declare getOrders: (unknown) => Promise<Order[]>;
+  declare getOrders: (options?: unknown) => Promise<Order[]>;
   declare getBalanceForUser: (user: User) => Promise<{ amount: number; currency: SupportedCurrency }>;
   declare canBeUsedForOrder: (order: Order, user: User) => Promise<boolean>;
   declare isConfirmed: () => boolean;
@@ -396,7 +404,7 @@ PaymentMethod.prototype.canBeUsedForOrder = async function (order, user) {
   }
 
   // quick helper to get the name of a collective given its id to format better error messages
-  const fetchCollectiveName = CollectiveId => {
+  const fetchCollectiveName = (CollectiveId: number) => {
     return (
       CollectiveId &&
       Collective.findOne({
@@ -500,7 +508,7 @@ PaymentMethod.prototype.updateBalance = async function () {
     throw new Error('Can only update balance for paypal preapproved cards');
   }
   const paymentProvider = findPaymentMethodProvider(this);
-  return await paymentProvider.updateBalance(this);
+  return await paymentProvider.updateBalance!(this);
 };
 
 PaymentMethod.prototype.isPaypalPayment = async function () {

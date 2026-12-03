@@ -79,7 +79,9 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
     stubPlaidAPI = makePlaidClientStub(sandbox);
     stubPlaidAPI.link.createToken = sandbox.stub().resolves(plaidLinkTokenCreateResponse);
     stubPlaidAPI.item.exchangePublicToken = sandbox.stub().resolves(plaidItemPublicTokenExchangeResponse);
-    sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+    sandbox
+      .stub(PlaidClient, 'getPlaidClient')
+      .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
   });
 
   afterEach(() => {

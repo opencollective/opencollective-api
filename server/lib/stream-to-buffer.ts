@@ -9,7 +9,7 @@ export default function streamToBuffer(stream: Readable): Promise<Buffer> {
     },
   });
 
-  return new Promise((resolve: (Buffer) => void, reject: (Error) => void) => {
+  return new Promise((resolve: (value: Buffer) => void, reject: (reason: Error) => void) => {
     stream
       .on('error', (error: Error): void => {
         writable.emit('error', error);

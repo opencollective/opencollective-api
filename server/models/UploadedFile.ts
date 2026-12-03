@@ -145,7 +145,7 @@ class UploadedFile extends ModelWithPublicId<
     return isOpenCollectiveProtectedS3BucketURL(url);
   }
 
-  public static getFromProtectedURL(url: string): Promise<UploadedFile> {
+  public static getFromProtectedURL(url: string): Promise<UploadedFile | null> | null {
     if (!UploadedFile.isOpenCollectiveProtectedS3BucketURL(url)) {
       return null;
     }
@@ -246,7 +246,7 @@ class UploadedFile extends ModelWithPublicId<
   public static validateFile(
     file: FileUpload,
     supported: readonly SupportedFileType[] = SUPPORTED_FILE_TYPES,
-    ErrorClass: new (msg: string, ...additionalParams: unknown[]) => Error = Error,
+    ErrorClass: new (msg: string) => Error = Error,
   ): void {
     if (!file) {
       throw new ErrorClass('File is required');
@@ -285,7 +285,7 @@ class UploadedFile extends ModelWithPublicId<
           .toBuffer(); // The default behaviour, when withMetadata is not used, is to strip all metadata and convert to the device-independent sRGB colour space
         file.size = file.buffer.length;
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         throw new Error('The image is corrupted');
       }
     }
@@ -323,7 +323,7 @@ class UploadedFile extends ModelWithPublicId<
         CreatedByUserId: user?.id,
       });
     } catch (err) {
-      reportErrorToSentry(err, {
+      reportErrorToSentry(err as Error, {
         severity: 'error',
         extra: { kind, fileName, fileType: file.mimetype },
         user,
@@ -363,7 +363,7 @@ class UploadedFile extends ModelWithPublicId<
     };
 
     let size = 0;
-    const uploadStream = streamToS3(uploadParams);
+    const uploadStream = streamToS3(uploadParams)!;
     uploadStream.on('httpUploadProgress', progress => {
       size = progress.loaded;
       args?.onProgress?.(progress.loaded);
@@ -384,7 +384,7 @@ class UploadedFile extends ModelWithPublicId<
     });
   }
 
-  private static async getData(file, s3SHA256: string = null) {
+  private static async getData(file: FileUpload, s3SHA256: string | null | undefined = null) {
     if (UploadedFile.isSupportedImageMimeType(file.mimetype)) {
       const image = sharp(file.buffer);
       const { width, height } = await image.metadata();
@@ -398,7 +398,7 @@ class UploadedFile extends ModelWithPublicId<
           .toBuffer({ resolveWithObject: true });
         blurHash = encode(Uint8ClampedArray.from(data), info.width, info.height, 4, 4);
       } catch (err) {
-        reportErrorToSentry(err, {
+        reportErrorToSentry(err as Error, {
           severity: 'error',
         });
       }
@@ -410,7 +410,8 @@ class UploadedFile extends ModelWithPublicId<
   }
 
   private static getFilename(file?: FileUpload, fileNameFromArgs?: string | null, extension?: string) {
-    const expectedExtension = file && 'mimetype' in file ? SUPPORTED_FILE_EXTENSIONS[file.mimetype] : extension;
+    const expectedExtension =
+      file && 'mimetype' in file ? SUPPORTED_FILE_EXTENSIONS[file.mimetype as SUPPORTED_FILE_TYPES_UNION] : extension;
     const rawFileName = fileNameFromArgs || file?.originalname || uuid();
     const parsedFileName = path.parse(rawFileName);
     // S3 limits file names to 1024 characters. We're using 900 to be safe and give some room for the kind + uuid + extension.

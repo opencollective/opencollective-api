@@ -49,7 +49,7 @@ const run = async () => {
         continue;
       }
 
-      reportErrorToSentry(err, {
+      reportErrorToSentry(err as Error, {
         severity: err instanceof TransactionsImportLockedError ? 'warning' : 'error',
         extra: { importInstance: pick(importInstance, ['id', 'CollectiveId', 'ConnectedAccountId']) },
       });

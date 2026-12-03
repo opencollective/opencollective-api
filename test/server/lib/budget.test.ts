@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import ExpenseStatuses from '../../../server/constants/expense-status';
@@ -25,7 +25,7 @@ import {
   sumCollectivesTransactions,
 } from '../../../server/lib/budget';
 import * as libcurrency from '../../../server/lib/currency';
-import { sequelize } from '../../../server/models';
+import { sequelize, User } from '../../../server/models';
 import {
   fakeCollective,
   fakeExpense,
@@ -250,7 +250,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getCurrentCollectiveBalances', () => {
-    let collective, otherCollective, sandbox;
+    let collective, otherCollective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
       await resetTestDB();
@@ -431,7 +431,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getHistoricalCollectiveBalances', () => {
-    let collective, sandbox;
+    let collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
       await resetTestDB();
@@ -1150,8 +1150,8 @@ describe('server/lib/budget', () => {
 
   describe('getContributionsAndContributorsCount', () => {
     let collective;
-    let contributor1;
-    let contributor2;
+    let contributor1: User;
+    let contributor2: User;
 
     beforeEach(async () => {
       collective = await fakeCollective();

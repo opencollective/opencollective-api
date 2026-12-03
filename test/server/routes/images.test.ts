@@ -7,6 +7,7 @@ import { omit, pick } from 'lodash';
 import sharp from 'sharp';
 import request from 'supertest';
 
+import { User } from '../../../server/models';
 import { fakeUser } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
 import * as utils from '../../utils';
@@ -14,7 +15,7 @@ import * as utils from '../../utils';
 const application = utils.data('application');
 
 describe('server/routes/images', () => {
-  let user, expressApp;
+  let user: User, expressApp;
 
   before(async () => {
     expressApp = await startTestServer();

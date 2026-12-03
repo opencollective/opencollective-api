@@ -30,7 +30,7 @@ async function run(): Promise<void> {
         await models.Transaction.validate(transaction, { validateOppositeTransaction: true });
       } catch (err) {
         console.log(transaction.id, transaction.TransactionGroup);
-        console.log(err.message);
+        console.log((err as Error).message);
       }
     }
 

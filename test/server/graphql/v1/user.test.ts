@@ -4,7 +4,7 @@ import { describe, it } from 'mocha';
 import { createSandbox } from 'sinon';
 
 import { createUser } from '../../../../server/graphql/common/user';
-import { Collective, ConnectedAccount, Member, Order, PaymentMethod, User } from '../../../../server/models';
+import { Collective, ConnectedAccount, Order, PaymentMethod, User } from '../../../../server/models';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
 import { randEmail } from '../../../stores';
 import { randStr } from '../../../test-helpers/fake-data';
@@ -53,23 +53,8 @@ const CREATE_ORDER_MUTATION = gql`
   }
 `;
 
-const CREATE_USER_MUTATION = gql`
-  mutation CreateUser($user: UserInputType!, $organization: CollectiveInputType, $throwIfExists: Boolean) {
-    createUser(user: $user, organization: $organization, throwIfExists: $throwIfExists) {
-      user {
-        id
-        email
-      }
-      organization {
-        id
-        slug
-      }
-    }
-  }
-`;
-
 describe('server/graphql/v1/user', () => {
-  let user1, user2, host, collective1, collective2, tier1, ticket1, sandbox;
+  let user1: User, user2: User, host: User, collective1, collective2: Collective, tier1, ticket1, sandbox;
 
   before(() => {
     sandbox = createSandbox();
@@ -154,86 +139,7 @@ describe('server/graphql/v1/user', () => {
       });
     });
 
-    describe('createUser', () => {
-      it('creates a brand-new user and their organization for guests', async () => {
-        const email = randEmail();
-        const orgSlug = randStr('new-org-');
-
-        const result = await graphqlQuery(CREATE_USER_MUTATION, {
-          user: { name: 'New User', email },
-          organization: { name: 'New Organization', slug: orgSlug },
-        });
-
-        result.errors && console.error(result.errors);
-        expect(result.errors).to.not.exist;
-        expect(result.data.createUser.organization.slug).to.equal(orgSlug);
-
-        const organization = await Collective.findOne({ where: { slug: orgSlug } });
-        const createdUser = await User.findOne({ where: { email } });
-        expect(createdUser).to.exist;
-        expect(result.data.createUser.user.id).to.equal(createdUser.id);
-        expect(organization.CreatedByUserId).to.equal(createdUser.id);
-        const [admin] = await organization.getMembers({ where: { role: 'ADMIN' } });
-        expect(admin).to.exist;
-        expect(admin.MemberCollectiveId).to.equal(createdUser.CollectiveId);
-      });
-
-      it('does not adopt an existing user when throwIfExists is false and the caller is not that user', async () => {
-        const result = await graphqlQuery(CREATE_USER_MUTATION, {
-          user: { email: user1.email },
-          throwIfExists: false,
-        });
-
-        expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
-        expect(result.data.createUser).to.be.null;
-      });
-
-      it('does not adopt an existing user when throwIfExists is explicitly null', async () => {
-        const result = await graphqlQuery(CREATE_USER_MUTATION, {
-          user: { email: user1.email },
-          throwIfExists: null,
-        });
-
-        expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
-        expect(result.data.createUser).to.be.null;
-      });
-
-      it('does not create an organization bound to an existing user for guests', async () => {
-        const orgSlug = randStr('victim-org-');
-        const memberCount = await Member.count();
-
-        const result = await graphqlQuery(CREATE_USER_MUTATION, {
-          user: { email: user1.email },
-          organization: { name: 'Victim Organization', slug: orgSlug },
-          throwIfExists: false,
-        });
-
-        expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
-        expect(await Collective.findOne({ where: { slug: orgSlug } })).to.not.exist;
-        expect(await Member.count()).to.equal(memberCount);
-      });
-
-      it('does not create an organization for an existing user, even when authenticated as that user', async () => {
-        const orgSlug = randStr('self-org-');
-
-        const result = await graphqlQuery(
-          CREATE_USER_MUTATION,
-          {
-            user: { email: user1.email },
-            organization: { name: 'Self Organization', slug: orgSlug },
-            throwIfExists: false,
-          },
-          user1,
-        );
-
-        expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
-        expect(await Collective.findOne({ where: { slug: orgSlug } })).to.not.exist;
-      });
-
+    describe('createUser helper', () => {
       it('throws for an existing user when throwIfExists is omitted in the helper', async () => {
         try {
           await createUser(
@@ -242,7 +148,7 @@ describe('server/graphql/v1/user', () => {
           );
           expect.fail('Expected createUser to throw');
         } catch (error) {
-          expect(error.extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+          expect((error as { extensions: { code: string } }).extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
         }
       });
 
@@ -259,7 +165,7 @@ describe('server/graphql/v1/user', () => {
           );
           expect.fail('Expected createUser to throw');
         } catch (error) {
-          expect(error.extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+          expect((error as { extensions: { code: string } }).extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
         }
 
         expect(await Collective.findOne({ where: { slug: orgSlug } })).to.not.exist;

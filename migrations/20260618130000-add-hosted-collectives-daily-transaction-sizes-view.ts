@@ -15,7 +15,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "HostedCollectivesDailyTransactionSizes";`);
     await queryInterface.sequelize.query(`
       CREATE MATERIALIZED VIEW "HostedCollectivesDailyTransactionSizes" AS (
@@ -112,7 +112,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "HostedCollectivesDailyTransactionSizes";`);
   },
 };

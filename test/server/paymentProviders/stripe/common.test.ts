@@ -9,7 +9,7 @@ import type Stripe from 'stripe';
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import stripe from '../../../../server/lib/stripe';
-import models from '../../../../server/models';
+import models, { PaymentMethod, User } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import {
   fakeCollective,
@@ -29,7 +29,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, user;
+    let collective, user: User;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective();
@@ -56,7 +56,7 @@ describe('server/paymentProviders/stripe/common', () => {
       const stripeCustomer = await common.getOrCreateStripeCustomer('acc_test', collective, user);
 
       expect(stripeCustomer).to.equal('cus_test');
-      assert.notCalled(stripe.customers.create);
+      assert.notCalled(stubOf(stripe.customers.create));
     });
   });
 
@@ -66,7 +66,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, platformPaymentMethod;
+    let collective, platformPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
 
@@ -115,15 +115,15 @@ describe('server/paymentProviders/stripe/common', () => {
       expect(paymentMethod.customer).to.equal('cus_host_test');
       expect(paymentMethod.id).to.equal('pm_aclonedcardinhostaccount');
 
-      assert.calledWithMatch(stripe.tokens.retrieve, platformPaymentMethod.token);
+      assert.calledWithMatch(stubOf(stripe.tokens.retrieve), platformPaymentMethod.token);
       assert.calledWithMatch(
-        stripe.paymentMethods.create,
+        stubOf(stripe.paymentMethods.create),
         { customer: platformPaymentMethod.customerId, payment_method: 'card_platform' },
         { stripeAccount: 'acc_host_test' },
       );
 
       assert.calledWithMatch(
-        stripe.paymentMethods.attach,
+        stubOf(stripe.paymentMethods.attach),
         'pm_aclonedcardinhostaccount',
         { customer: 'cus_host_test' },
         { stripeAccount: 'acc_host_test' },
@@ -153,9 +153,9 @@ describe('server/paymentProviders/stripe/common', () => {
       expect(paymentMethod.customer).to.equal('cus_host_test');
       expect(paymentMethod.id).to.equal('pm_aclonedcardinhostaccount');
 
-      assert.notCalled(stripe.tokens.retrieve);
-      assert.notCalled(stripe.paymentMethods.create);
-      assert.notCalled(stripe.paymentMethods.attach);
+      assert.notCalled(stubOf(stripe.tokens.retrieve));
+      assert.notCalled(stubOf(stripe.paymentMethods.create));
+      assert.notCalled(stubOf(stripe.paymentMethods.attach));
     });
   });
 
@@ -165,7 +165,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, paymentMethod, user;
+    let collective, paymentMethod: PaymentMethod, user: User;
     beforeEach(async () => {
       collective = await fakeCollective();
       user = await fakeUser();
@@ -209,12 +209,14 @@ describe('server/paymentProviders/stripe/common', () => {
       expect(paymentMethod.data?.fingerprint).to.equal('fingerprint');
       expect(paymentMethod.data?.stripePaymentMethodId).to.equal('pm_platformcard123456789012');
 
-      assert.calledWithMatch(stripe.paymentMethods.create, {
+      assert.calledWithMatch(stubOf(stripe.paymentMethods.create), {
         type: 'card',
         card: { token: 'tok_platformcardtoken1234567' },
       });
 
-      assert.calledWithMatch(stripe.paymentMethods.attach, 'pm_platformcard123456789012', { customer: 'cus_platform' });
+      assert.calledWithMatch(stubOf(stripe.paymentMethods.attach), 'pm_platformcard123456789012', {
+        customer: 'cus_platform',
+      });
     });
   });
 
@@ -282,12 +284,12 @@ describe('server/paymentProviders/stripe/common', () => {
       expect(paymentMethod.customer).to.equal('cus_hostcustomer');
       expect(paymentMethod.id).to.equal('pm_clonedcard12345678901234');
 
-      assert.calledWithMatch(stripe.paymentMethods.create, {
+      assert.calledWithMatch(stubOf(stripe.paymentMethods.create), {
         customer: 'cus_platformcustomer',
         payment_method: 'pm_platformcard123456789012',
       });
 
-      assert.calledWithMatch(stripe.paymentMethods.attach, 'pm_clonedcard12345678901234', {
+      assert.calledWithMatch(stubOf(stripe.paymentMethods.attach), 'pm_clonedcard12345678901234', {
         customer: 'cus_hostcustomer',
       });
     });
@@ -309,8 +311,8 @@ describe('server/paymentProviders/stripe/common', () => {
       expect(paymentMethod.customer).to.equal('cus_hostcustomer');
       expect(paymentMethod.id).to.equal('pm_clonedcard12345678901234');
 
-      assert.notCalled(stripe.paymentMethods.create);
-      assert.notCalled(stripe.paymentMethods.attach);
+      assert.notCalled(stubOf(stripe.paymentMethods.create));
+      assert.notCalled(stubOf(stripe.paymentMethods.attach));
     });
 
     it('return platform card for platform host', async () => {
@@ -318,8 +320,8 @@ describe('server/paymentProviders/stripe/common', () => {
 
       expect(resolvedPM.id).to.equal(paymentMethod.data.stripePaymentMethodId);
 
-      assert.notCalled(stripe.paymentMethods.create);
-      assert.notCalled(stripe.paymentMethods.attach);
+      assert.notCalled(stubOf(stripe.paymentMethods.create));
+      assert.notCalled(stubOf(stripe.paymentMethods.attach));
     });
 
     it('return same card if it exists on host account', async () => {
@@ -339,8 +341,8 @@ describe('server/paymentProviders/stripe/common', () => {
 
       expect(resolvedPM.id).to.equal(order.paymentMethod.data.stripePaymentMethodId);
 
-      assert.notCalled(stripe.paymentMethods.create);
-      assert.notCalled(stripe.paymentMethods.attach);
+      assert.notCalled(stubOf(stripe.paymentMethods.create));
+      assert.notCalled(stubOf(stripe.paymentMethods.attach));
     });
 
     it('throws error if card is from another connected account', async () => {
@@ -361,8 +363,8 @@ describe('server/paymentProviders/stripe/common', () => {
         'Cannot clone payment method that are not attached to the platform account',
       );
 
-      assert.notCalled(stripe.paymentMethods.create);
-      assert.notCalled(stripe.paymentMethods.attach);
+      assert.notCalled(stubOf(stripe.paymentMethods.create));
+      assert.notCalled(stubOf(stripe.paymentMethods.attach));
     });
 
     it('throws error if card is from connected account and host is platform', async () => {
@@ -383,8 +385,8 @@ describe('server/paymentProviders/stripe/common', () => {
         'Cannot clone payment method from connected account to platform account',
       );
 
-      assert.notCalled(stripe.paymentMethods.create);
-      assert.notCalled(stripe.paymentMethods.attach);
+      assert.notCalled(stubOf(stripe.paymentMethods.create));
+      assert.notCalled(stubOf(stripe.paymentMethods.attach));
     });
   });
 
@@ -394,7 +396,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, otherAccountPaymentMethod;
+    let collective, otherAccountPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
       await fakeConnectedAccount({
@@ -413,9 +415,19 @@ describe('server/paymentProviders/stripe/common', () => {
 
       sandbox.stub(stripe.paymentMethods, 'retrieve').callsFake(async (id: string) => {
         if (id === 'pm_bancontact') {
-          return { id, type: 'bancontact', bancontact: {}, customer: 'cus_test' };
+          return {
+            id,
+            type: 'bancontact',
+            bancontact: {},
+            customer: 'cus_test',
+          } as Stripe.Response<Stripe.PaymentMethod>;
         } else if (id === 'pm_sepa') {
-          return { id, type: 'sepa_debit', sepa_debit: { bank_code: '123', last4: '4242' }, customer: 'cus_test' };
+          return {
+            id,
+            type: 'sepa_debit',
+            sepa_debit: { bank_code: '123', last4: '4242' },
+            customer: 'cus_test',
+          } as Stripe.Response<Stripe.PaymentMethod>;
         }
         throw new Error(`Unexpected payment method ${id}`);
       });

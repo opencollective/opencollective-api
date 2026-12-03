@@ -1,7 +1,9 @@
 import { LRUCache } from 'lru-cache';
 
-const makeMemoryProvider = opts => {
-  const cache = new LRUCache<string, unknown>(opts);
+import type { CacheGetOptions, CacheSetOptions } from './redis';
+
+const makeMemoryProvider = (opts: LRUCache.Options<string, NonNullable<unknown>, unknown>) => {
+  const cache = new LRUCache<string, NonNullable<unknown>>(opts);
   return {
     clear: async () => cache.clear(),
     delete: async (key: string | string[]) => {
@@ -19,10 +21,18 @@ const makeMemoryProvider = opts => {
         return deleted ? 1 : 0;
       }
     },
-    get: async key => cache.get(key),
-    has: async key => cache.has(key),
-    set: async (key, value, expirationInSeconds) => cache.set(key, value, { ttl: expirationInSeconds * 1000 }),
-    keys: async pattern => {
+    // Values are not serialized in memory: the options only keep the signature in line with the redis provider
+    get: async (key: string, options?: CacheGetOptions) => {
+      void options;
+      return cache.get(key);
+    },
+    has: async (key: string) => cache.has(key),
+    // Without `expirationInSeconds`, the TTL is NaN, which lru-cache treats as no expiry
+    set: async (key: string, value: unknown, expirationInSeconds?: number, options?: CacheSetOptions) => {
+      void options;
+      return cache.set(key, value as NonNullable<unknown>, { ttl: (expirationInSeconds as number) * 1000 });
+    },
+    keys: async (pattern: string) => {
       const k: string[] = [];
       const reg = new RegExp(`^${pattern.replace(/\*/g, '.*')}`);
       for (const key of cache.keys()) {

@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import { Expense, User } from '../../../../../server/models';
 import { fakeCollective, fakeExpense, fakeHost, fakeOrder, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2 } from '../../../../utils';
 
@@ -20,8 +21,8 @@ const SET_TAGS_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/TagsMutation', () => {
-  let adminUser;
-  let hostAdminUser;
+  let adminUser: User;
+  let hostAdminUser: User;
   let collective;
 
   before(async () => {
@@ -32,7 +33,7 @@ describe('server/graphql/v2/mutation/TagsMutation', () => {
   });
 
   describe('Set tags on Expense', () => {
-    let expense;
+    let expense: Expense;
 
     before(async () => {
       expense = await fakeExpense({ CollectiveId: collective.id });

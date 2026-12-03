@@ -4,7 +4,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import { cloneDeep, set } from 'lodash';
-import sinon, { assert, createSandbox } from 'sinon';
+import sinon, { assert, createSandbox, type SinonStub } from 'sinon';
 import Stripe from 'stripe';
 
 import ActivityTypes from '../../../../server/constants/activities';
@@ -20,7 +20,7 @@ import { MAX_RETRIES } from '../../../../server/lib/recurring-contributions';
 import * as SentryLib from '../../../../server/lib/sentry';
 import stripe from '../../../../server/lib/stripe';
 import * as transactions from '../../../../server/lib/transactions';
-import models, { Collective, Expense } from '../../../../server/models';
+import models, { Collective, Expense, PaymentMethod, Transaction, User } from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import * as webhook from '../../../../server/paymentProviders/stripe/webhook';
@@ -39,6 +39,8 @@ import {
   randStr,
 } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
+/** `sandbox.stub(obj, key)` replaces the method: cast it back to the sinon stub for chaining. */
+const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('webhook', () => {
   let sandbox, metricsCountStub;
@@ -62,7 +64,7 @@ describe('webhook', () => {
         try {
           await webhook.webhook({ body, headers: {} } as any); // eslint-disable-line @typescript-eslint/no-explicit-any
         } catch (e) {
-          error = e;
+          error = e as Error;
         }
         expect(error).to.exist;
         expect(error.message).to.equal('Source of event not recognized');
@@ -71,7 +73,7 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeCreated()', () => {
-    let order, user;
+    let order, user: User;
 
     beforeEach(async () => {
       const paymentMethod = await fakePaymentMethod({
@@ -133,7 +135,7 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeClosed()', () => {
-    let order, user, paymentMethod, collective;
+    let order, user: User, paymentMethod: PaymentMethod, collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
@@ -210,6 +212,31 @@ describe('webhook', () => {
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.PAID);
         });
+
+        for (const previousStatus of [
+          OrderStatuses.REFUNDED,
+          OrderStatuses.CANCELLED,
+          OrderStatuses.REJECTED,
+          OrderStatuses.EXPIRED,
+        ]) {
+          it(`restores an Order that was already ${previousStatus} instead of reviving it as PAID`, async () => {
+            await order.update({ SubscriptionId: null, status: previousStatus });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            // A redelivered event must not overwrite the saved status with DISPUTED
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+
+            // The open dispute stays visible through the DISPUTED status
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.DISPUTED);
+            expect(order.data.statusBeforeDispute).to.eql(previousStatus);
+            expect(await user.hasDisputedOrders()).to.be.true;
+
+            await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_won);
+            await order.reload();
+            expect(order.status).to.eql(previousStatus);
+            expect(order.data.statusBeforeDispute).to.be.undefined;
+          });
+        }
       });
 
       describe('when the User has other disputed Orders', () => {
@@ -271,6 +298,29 @@ describe('webhook', () => {
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.REFUNDED);
         });
+
+        it('restores an Order that was already REJECTED instead of marking it REFUNDED', async () => {
+          await order.update({ SubscriptionId: null, status: OrderStatuses.REJECTED });
+          await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+          await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
+
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.REJECTED);
+        });
+
+        for (const previousStatus of [OrderStatuses.CANCELLED, OrderStatuses.EXPIRED]) {
+          it(`marks an Order that was ${previousStatus} as REFUNDED, since the lost dispute refunds it`, async () => {
+            await order.update({ SubscriptionId: null, status: previousStatus });
+            await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+            await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
+
+            await order.reload();
+            expect(order.status).to.eql(OrderStatuses.REFUNDED);
+            expect(order.data.statusBeforeDispute).to.be.undefined;
+            const transactions = await order.getTransactions();
+            expect(transactions.filter(tx => tx.isRefund).length).to.eql(2);
+          });
+        }
       });
     });
 
@@ -504,7 +554,7 @@ describe('webhook', () => {
   });
 
   describe('reviewClosed()', () => {
-    let order, user, chargeTransaction;
+    let order, user: User, chargeTransaction: Transaction;
 
     beforeEach(async () => {
       const paymentMethod = await fakePaymentMethod({
@@ -832,7 +882,7 @@ describe('webhook', () => {
         await webhook.stripePaymentIntentSucceeded(event);
 
         assert.notCalled(reportStub);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('reports archived payment intents whose charge was never recorded', async () => {
@@ -855,7 +905,7 @@ describe('webhook', () => {
         await order.reload();
 
         expect(order.status).to.equal(OrderStatuses.PROCESSING);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('create transactions, send notifications, and updates the order', async () => {
@@ -863,12 +913,12 @@ describe('webhook', () => {
         sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -897,7 +947,7 @@ describe('webhook', () => {
 
         await order.reload();
         expect(order.status).to.equal(OrderStatuses.PROCESSING);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('does not process the order when PaymentIntent currency does not match', async () => {
@@ -907,7 +957,7 @@ describe('webhook', () => {
 
         await order.reload();
         expect(order.status).to.equal(OrderStatuses.PROCESSING);
-        assert.notCalled(common.createChargeTransactions);
+        assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
       it('calls applyContributionAccountingCategoryRules after processing stripe order', async () => {
@@ -919,12 +969,12 @@ describe('webhook', () => {
         sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -956,12 +1006,12 @@ describe('webhook', () => {
         await order.update({ interval: 'month', SubscriptionId: null });
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -998,12 +1048,12 @@ describe('webhook', () => {
         await order.update({ interval: 'month', SubscriptionId: subscription.id });
         await webhook.stripePaymentIntentSucceeded(event);
 
-        assert.calledOnceWithMatch(common.createChargeTransactions, event.data.object.charges.data[0], {
+        assert.calledOnceWithMatch(stubOf(common.createChargeTransactions), event.data.object.charges.data[0], {
           order: {
             dataValues: { id: order.id },
           },
         });
-        assert.calledOnceWithMatch(libPayments.sendEmailNotifications, {
+        assert.calledOnceWithMatch(stubOf(libPayments.sendEmailNotifications), {
           dataValues: { id: order.id },
         });
 
@@ -1097,7 +1147,7 @@ describe('webhook', () => {
 
         // Recurring charges (subscription already exists) should never display the "first payment" copy.
         assert.calledOnceWithMatch(
-          libPayments.sendEmailNotifications,
+          stubOf(libPayments.sendEmailNotifications),
           sinon.match(v => v.id === order.id),
           sinon.match.any,
           {
@@ -1122,7 +1172,7 @@ describe('webhook', () => {
 
         // First-time async confirmation of a recurring contribution should mark the email as a first payment.
         assert.calledOnceWithMatch(
-          libPayments.sendEmailNotifications,
+          stubOf(libPayments.sendEmailNotifications),
           sinon.match(v => v.id === order.id),
           sinon.match.any,
           {
@@ -1151,7 +1201,7 @@ describe('webhook', () => {
 
           await webhook.stripePaymentIntentSucceeded(event);
 
-          assert.calledOnce(common.createChargeTransactions);
+          assert.calledOnce(stubOf(common.createChargeTransactions));
           await order.reload();
           expect(order.status).to.equal(OrderStatuses.CANCELLED);
           expect(getOrCreateMembersSpy).to.have.been.called;
@@ -1288,7 +1338,7 @@ describe('webhook', () => {
         expect(order.status).to.equal(OrderStatuses.ERROR);
         expect(order.data.stripePaymentIntent.charges).to.not.be.null;
         assert.calledOnceWithMatch(
-          libPayments.sendOrderFailedEmail,
+          stubOf(libPayments.sendOrderFailedEmail),
           {
             dataValues: { id: order.id },
           },
@@ -1308,7 +1358,7 @@ describe('webhook', () => {
 
         expect(order.status).to.equal(OrderStatuses.ERROR);
         assert.calledOnceWithMatch(
-          libPayments.sendOrderFailedEmail,
+          stubOf(libPayments.sendOrderFailedEmail),
           { dataValues: { id: order.id } },
           sinon.match(/bank account was not verified within 10 days/),
         );
@@ -1406,7 +1456,7 @@ describe('webhook', () => {
 
           await webhook.stripePaymentIntentFailed(event);
 
-          assert.calledOnceWithMatch(libPayments.sendOrderFailedEmail, { dataValues: { id: order.id } });
+          assert.calledOnceWithMatch(stubOf(libPayments.sendOrderFailedEmail), { dataValues: { id: order.id } });
         });
       });
 
@@ -1423,7 +1473,7 @@ describe('webhook', () => {
         await order.reload();
 
         expect(order.status).to.equal(OrderStatuses.CANCELLED);
-        assert.calledOnceWithMatch(libPayments.sendOrderFailedEmail, { dataValues: { id: order.id } });
+        assert.calledOnceWithMatch(stubOf(libPayments.sendOrderFailedEmail), { dataValues: { id: order.id } });
       });
     });
   });

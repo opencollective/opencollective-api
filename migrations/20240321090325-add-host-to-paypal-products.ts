@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface, Sequelize) {
+  async up(queryInterface: import('sequelize').QueryInterface, Sequelize: typeof import('sequelize')) {
     await queryInterface.addColumn('PaypalProducts', 'HostCollectiveId', {
       type: Sequelize.INTEGER,
       references: { model: 'Collectives', key: 'id' },
@@ -23,7 +23,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.removeColumn('PaypalProducts', 'HostCollectiveId');
   },
 };

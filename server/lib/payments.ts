@@ -259,7 +259,8 @@ export async function refundTransaction(
     });
   } catch (e) {
     if (
-      (e.message.includes('has already been refunded') || e.message.includes('has been charged back')) &&
+      ((e as Error).message.includes('has already been refunded') ||
+        (e as Error).message.includes('has been charged back')) &&
       paymentMethodProvider &&
       paymentMethodProvider.refundTransactionOnlyInDatabase
     ) {

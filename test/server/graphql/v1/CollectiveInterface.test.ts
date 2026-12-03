@@ -3,6 +3,7 @@ import gqlV1 from 'fake-tag';
 
 import roles from '../../../../server/constants/roles';
 import { executeOrder } from '../../../../server/lib/payments';
+import { Collective, ConnectedAccount, User } from '../../../../server/models';
 import * as store from '../../../stores';
 import {
   fakeCollective,
@@ -55,7 +56,7 @@ const connectedAccountsQuery = gqlV1 /* GraphQL */ `
 `;
 
 describe('server/graphql/v1/CollectiveInterface', () => {
-  let adminUser, backerUser, user, incognitoCollective, hostCollective, collective, hostAdmin;
+  let adminUser, backerUser, user, incognitoCollective: Collective, hostCollective, collective, hostAdmin;
 
   before(async () => {
     await utils.resetTestDB();
@@ -142,7 +143,7 @@ describe('server/graphql/v1/CollectiveInterface', () => {
   });
 
   describe('connectedAccounts', () => {
-    let publicCollective, collectiveAdmin, nonAdminUser, connectedAccount;
+    let publicCollective, collectiveAdmin: User, nonAdminUser: User, connectedAccount: ConnectedAccount;
 
     /** Asserts that the response carries no connected account data at all */
     const expectNoConnectedAccountsLeak = res => {
@@ -240,7 +241,7 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
   /** Extracts the names of the member accounts (backers) returned by the query */
   const getMemberNames = result => (result.data.Collective.members || []).map(m => m.member?.name);
 
-  let rootAdmin, privateOrgAdmin, otherPrivateOrgAdmin, randomUser, publicBacker;
+  let rootAdmin: User, privateOrgAdmin: User, otherPrivateOrgAdmin: User, randomUser: User, publicBacker: User;
   let publicCollective, privateOrg, publicOrg;
 
   before(async () => {

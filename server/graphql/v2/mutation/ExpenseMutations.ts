@@ -975,8 +975,10 @@ const expenseMutations = {
         } catch (e) {
           // Don't block the payment (e.g. intent on a Stripe account the host no longer uses). The webhook
           // still refuses to record a second payment for the expense if this intent ever succeeds.
-          logger.warn(`Could not cancel archived payment intent ${archivedStripePaymentIntentId}: ${e.message}`);
-          reportErrorToSentry(e, { req, extra: { expenseId: expense.id, archivedStripePaymentIntentId } });
+          logger.warn(
+            `Could not cancel archived payment intent ${archivedStripePaymentIntentId}: ${(e as Error).message}`,
+          );
+          reportErrorToSentry(e as Error, { req, extra: { expenseId: expense.id, archivedStripePaymentIntentId } });
         }
       }
 

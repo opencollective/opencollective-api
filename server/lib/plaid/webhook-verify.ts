@@ -13,7 +13,7 @@ import { getPlaidClient } from './client';
 import { PlaidWebhookDecodedJWTToken } from './types';
 
 const updateKeysCache = async (keys: readonly string[]): Promise<Record<string, Plaid.JwkPublicKey>> => {
-  const PlaidClient = getPlaidClient();
+  const PlaidClient = getPlaidClient()!;
   const newCache: Record<string, Plaid.JwkPublicKey> = {};
 
   // Fetch valid keys
@@ -31,7 +31,7 @@ const updateKeysCache = async (keys: readonly string[]): Promise<Record<string, 
   results
     .filter(result => result.status === 'fulfilled')
     .map(result => result.value)
-    .filter(Boolean)
+    .filter((entry): entry is [string, Plaid.JwkPublicKey] => Boolean(entry))
     .forEach(([keyID, key]) => {
       newCache[keyID] = key;
     });
@@ -40,13 +40,13 @@ const updateKeysCache = async (keys: readonly string[]): Promise<Record<string, 
   try {
     await sessionCache.set('plaid:webhook-keys', newCache);
   } catch (e) {
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 
   return newCache;
 };
 
-function jwkToPem(jwk) {
+function jwkToPem(jwk: crypto.JsonWebKey) {
   const keyObject = crypto.createPublicKey({ key: jwk, format: 'jwk' });
   return keyObject.export({ type: 'spki', format: 'pem' });
 }
@@ -79,7 +79,7 @@ export const verifyPlaidWebhookRequest = async (req: Request) => {
   try {
     keysFromCache = (await sessionCache.get('plaid:webhook-keys')) || {};
   } catch (e) {
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 
   if (!keysFromCache[currentKeyID]) {
@@ -116,7 +116,7 @@ export const verifyPlaidWebhookRequest = async (req: Request) => {
   }
 
   const expectedBuffer = new Uint8Array(Buffer.from(claims.request_body_sha256));
-  const formattedJsonHash = sha256(JSON.stringify(JSON.parse(req.rawBody), null, 2)); // Format body to match Plaid's expectations
+  const formattedJsonHash = sha256(JSON.stringify(JSON.parse(req.rawBody!), null, 2)); // Format body to match Plaid's expectations
   const actualBuffer = new Uint8Array(Buffer.from(formattedJsonHash));
   // `timingSafeEqual` throws on buffers of different lengths
   return actualBuffer.length === expectedBuffer.length && crypto.timingSafeEqual(actualBuffer, expectedBuffer);

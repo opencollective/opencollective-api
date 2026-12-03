@@ -45,7 +45,7 @@ class Activity extends ModelWithPublicId<
 
 const scheduleActivityDispatch = (
   activity: Activity,
-  { transaction, onlyAwaitEmails = true }: { transaction?: Transaction; onlyAwaitEmails?: boolean } = {},
+  { transaction, onlyAwaitEmails = true }: { transaction?: Transaction | null; onlyAwaitEmails?: boolean } = {},
 ) => {
   const runDispatch = () => dispatch(activity, { onlyAwaitEmails });
 

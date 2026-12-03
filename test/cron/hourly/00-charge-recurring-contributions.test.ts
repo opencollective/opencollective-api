@@ -10,7 +10,7 @@
 
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import { assert as sinonAssert, createSandbox } from 'sinon';
+import { assert as sinonAssert, createSandbox, SinonSandbox } from 'sinon';
 
 import { run as runChargeRecurringContributions } from '../../../cron/hourly/00-charge-recurring-contributions';
 import OrderStatuses from '../../../server/constants/order-status';
@@ -48,7 +48,7 @@ const ARCHIVE_ACCOUNT_MUTATION = gql`
 const CHARGE_CRON_OPTIONS = { dryRun: true, limit: 500, concurrency: 3, simulate: false, orderIds: undefined };
 
 describe('cron/hourly/00-charge-recurring-contributions (regression #8915, #7701)', () => {
-  let sandbox, host;
+  let sandbox: SinonSandbox, host;
 
   beforeEach(async () => {
     await resetTestDB();

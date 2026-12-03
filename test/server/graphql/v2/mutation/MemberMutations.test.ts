@@ -8,7 +8,7 @@ import POLICIES from '../../../../../server/constants/policies';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import cache from '../../../../../server/lib/cache';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeHost,
@@ -19,7 +19,7 @@ import {
 } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
 
-let collectiveAdminUser, collectiveMemberUser, collective;
+let collectiveAdminUser: User, collectiveMemberUser: User, collective;
 
 describe('memberMutations', () => {
   before(async () => {
@@ -626,7 +626,7 @@ describe('memberMutations', () => {
       }
     `;
 
-    let contributorUser, receivingCollective, sandbox, cacheDeleteSpy;
+    let contributorUser: User, receivingCollective, sandbox, cacheDeleteSpy;
 
     const accountRef = account => ({ id: idEncode(account.id, IDENTIFIER_TYPES.ACCOUNT) });
     const membersOfContributor = () =>

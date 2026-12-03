@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
+import { User, VirtualCard } from '../../../../../server/models';
 import { fakeActiveHost, fakeCollective, fakeUser, fakeVirtualCard } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -16,7 +17,7 @@ const virtualCardQuery = gql`
 `;
 
 describe('server/graphql/v2/query/VirtualCardQuery', () => {
-  let hostAdminUser, host, collective, virtualCard;
+  let hostAdminUser: User, host, collective, virtualCard: VirtualCard;
 
   before(async () => {
     await resetTestDB();

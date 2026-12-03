@@ -77,7 +77,7 @@ async function reportCancelledOrdersWithActiveSubscriptions() {
     });
   } catch (e) {
     // The tripwire must never prevent the actual charging run
-    reportErrorToSentry(e, { severity: 'error', tags: { feature: FEATURE.RECURRING_CONTRIBUTIONS } });
+    reportErrorToSentry(e as Error, { severity: 'error', tags: { feature: FEATURE.RECURRING_CONTRIBUTIONS } });
   }
 }
 
@@ -140,8 +140,8 @@ export async function run(options: RunOptions) {
         await emailReport(orders, groupProcessedOrders(data), attachments);
       }
     } catch (err) {
-      console.log(`Error while generating report ${err.message}`);
-      reportErrorToSentry(err, { severity: 'fatal', tags: { feature: FEATURE.RECURRING_CONTRIBUTIONS } });
+      console.log(`Error while generating report ${(err as Error).message}`);
+      reportErrorToSentry(err as Error, { severity: 'fatal', tags: { feature: FEATURE.RECURRING_CONTRIBUTIONS } });
     }
 
     console.log('Finished running charge recurring contributions');

@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { default as gql, default as gqlV1 } from 'fake-tag';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { activities, roles } from '../../../../../server/constants';
 import OrderStatuses from '../../../../../server/constants/order-status';
@@ -13,7 +13,7 @@ import VirtualCardProviders from '../../../../../server/constants/virtual-card-p
 import { GraphQLProcessHostApplicationAction } from '../../../../../server/graphql/v2/enum';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { HostApplicationStatus } from '../../../../../server/models/HostApplication';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import * as stripeVirtualCardService from '../../../../../server/paymentProviders/stripe/virtual-cards';
@@ -166,7 +166,7 @@ const REMOVE_HOST_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
-  let rootUser, hostOSC, hostAdminOSC, platform;
+  let rootUser: User, hostOSC, hostAdminOSC: User, platform: Collective | null;
 
   before(async () => {
     await resetTestDB();
@@ -191,10 +191,10 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
   describe('processHostApplication', () => {
     let host,
       collective,
-      hostAdmin,
+      hostAdmin: User,
       application,
-      collectiveAdmin,
-      sandbox,
+      collectiveAdmin: User,
+      sandbox: SinonSandbox,
       children,
       sendEmailSpy,
       tiersInDifferentCurrency;
@@ -255,7 +255,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
     });
 
     describe('when the host is blocked for unpaid platform billing', () => {
-      let blockedHost, blockedHostAdmin, blockedCollective;
+      let blockedHost, blockedHostAdmin: User, blockedCollective;
 
       before(async () => {
         blockedHostAdmin = await fakeUser();
@@ -1247,7 +1247,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
   });
 
   describe('removeHost', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     before(() => {
       sandbox = createSandbox();

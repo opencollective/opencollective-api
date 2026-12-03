@@ -3,7 +3,7 @@
 import * as SentrySdk from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../server/constants/activities';
 import OrderStatuses from '../../../../server/constants/order-status';
@@ -103,7 +103,7 @@ async function setupPayPalSubscriptionContributionCredit(params: {
 }
 
 describe('server/paymentProviders/paypal/webhook', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(async () => {
     await resetTestDB();
@@ -231,7 +231,7 @@ describe('server/paymentProviders/paypal/webhook', () => {
 
       // The tier is removed from the order after the webhook loaded it, before it acquires the lock
       const lock = Order.prototype.lock;
-      sandbox.stub(Order.prototype, 'lock').callsFake(async function (...args) {
+      sandbox.stub(Order.prototype, 'lock').callsFake(async function (this: Order, ...args: Parameters<typeof lock>) {
         await models.Order.update({ TierId: null }, { where: { id: this.id } });
         return lock.apply(this, args);
       });

@@ -176,7 +176,7 @@ const HostApplicationMutations = {
           }
           shouldAutomaticallyApprove = Boolean(bypassGithubValidation);
         } catch (error) {
-          throw new ValidationFailed(error.message);
+          throw new ValidationFailed((error as Error).message);
         }
       }
 
@@ -483,7 +483,7 @@ const approveApplication = async (host: Collective, collective: Collective, req:
     });
   } catch (error) {
     // Ignore failed notification activity
-    reportErrorToSentry(error, {
+    reportErrorToSentry(error as Error, {
       req,
       extra: { host: host.info, collective: collective.info },
     });
@@ -548,7 +548,7 @@ const sendPrivateMessage = async (host, collective, message: string): Promise<vo
       },
     );
   } catch (e) {
-    reportErrorToSentry(e, { extra: { host: host.info, collective: collective.info, message } });
+    reportErrorToSentry(e as Error, { extra: { host: host.info, collective: collective.info, message } });
     throw new Error('Failed to send the contact message, please try again later');
   }
 };

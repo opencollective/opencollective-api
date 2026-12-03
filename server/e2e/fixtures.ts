@@ -80,12 +80,13 @@ export async function installE2EFixtures(app: Application): Promise<void> {
       const result = await arrangeFixture(owner.ownerRunId, req.body, () => disconnected);
       res.json(result);
     } catch (error) {
-      const status = error.status || 500;
+      const fixtureError = error as { status?: number; code?: string; safeMessage?: string };
+      const status = fixtureError.status || 500;
       res.status(status).json({
         error: {
-          code: error.code || 'FIXTURE_SETUP_FAILED',
+          code: fixtureError.code || 'FIXTURE_SETUP_FAILED',
           message:
-            error.safeMessage ||
+            fixtureError.safeMessage ||
             'Fixture setup failed. Repeat the same request identity to recover any committed result; database writes are atomic.',
           requestId: typeof req.body?.requestId === 'string' ? req.body.requestId.slice(0, 100) : undefined,
         },

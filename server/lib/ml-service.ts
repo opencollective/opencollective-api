@@ -35,7 +35,7 @@ export const fetchExpenseCategoryPredictions = async ({
     return [];
   }
 
-  const cleanStr = (str: string) => (!str ? '' : str.trim().toLocaleLowerCase());
+  const cleanStr = (str: string | undefined) => (!str ? '' : str.trim().toLocaleLowerCase());
   const urlParams = new URLSearchParams();
   urlParams.append('host_slug', hostSlug);
   urlParams.append('collective_slug', accountSlug);

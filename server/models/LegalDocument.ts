@@ -87,7 +87,15 @@ class LegalDocument extends ModelWithPublicId<
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   declare public data: any;
 
-  static findByTypeYearCollective = ({ documentType, year, collective }) => {
+  static findByTypeYearCollective = ({
+    documentType,
+    year,
+    collective,
+  }: {
+    documentType: LEGAL_DOCUMENT_TYPE;
+    year: number;
+    collective: Collective;
+  }) => {
     return LegalDocument.findOne({
       where: {
         year,
@@ -210,7 +218,7 @@ class LegalDocument extends ModelWithPublicId<
             where: { HostCollectiveId: hostIds, documentType: LEGAL_DOCUMENT_TYPE.US_TAX_FORM },
             attributes: ['HostCollectiveId'],
           });
-          const taxFormHostIds = new Set(requiredDocs.map(doc => doc.HostCollectiveId));
+          const taxFormHostIds = new Set<number | null | undefined>(requiredDocs.map(doc => doc.HostCollectiveId));
           const applicableExpenses = expenses.filter(expense =>
             taxFormHostIds.has(expense.HostCollectiveId ?? hostIdByCollectiveId.get(expense.CollectiveId)),
           );
@@ -227,7 +235,7 @@ class LegalDocument extends ModelWithPublicId<
         }
       }
     } catch (e) {
-      reportErrorToSentry(e, {
+      reportErrorToSentry(e as Error, {
         extra: { payeeId: (payee as { id: number })?.id, legalDocumentId: legalDocument?.id },
       });
     }
@@ -249,7 +257,7 @@ class LegalDocument extends ModelWithPublicId<
       HostCollectiveId?: number;
     } = {},
   ): Promise<LegalDocument> => {
-    let legalDocument: LegalDocument;
+    let legalDocument!: LegalDocument;
     let isNew = false;
     await sequelize.transaction(async transaction => {
       const [foundDocument, created] = await LegalDocument.findOrCreate({
@@ -464,7 +472,7 @@ class LegalDocument extends ModelWithPublicId<
     return nbUpdated;
   };
 
-  shouldBeRequested = function () {
+  shouldBeRequested = function (this: LegalDocument) {
     return (
       this.requestStatus === LEGAL_DOCUMENT_REQUEST_STATUS.NOT_REQUESTED ||
       this.requestStatus === LEGAL_DOCUMENT_REQUEST_STATUS.ERROR
@@ -474,7 +482,7 @@ class LegalDocument extends ModelWithPublicId<
   /**
    * Returns true if the tax form is accessible by the host.
    */
-  isAccessibleByHost = async function (host: Collective): Promise<boolean> {
+  isAccessibleByHost = async function (this: LegalDocument, host: Collective): Promise<boolean> {
     if (this.documentType !== LEGAL_DOCUMENT_TYPE.US_TAX_FORM) {
       return false;
     }
@@ -501,7 +509,7 @@ class LegalDocument extends ModelWithPublicId<
    *
    * Some links have been manually set to arbitrary values (e.g. Google Drive) by the support team in the past. Only "Official" S3 links can be downloaded.
    */
-  canDownload = function (): boolean {
+  canDownload = function (this: LegalDocument): boolean {
     if (!this.documentLink) {
       return false;
     }
@@ -542,9 +550,9 @@ class LegalDocument extends ModelWithPublicId<
       // `literal` only ever carries this constant expression, never user input.
       // `hooks: false` is required because a SQL-expression value would make
       // instance hooks read the expression object instead of the JSON value.
-      if (this.collective.data?.taxableCountry) {
-        await this.collective.update({ data: literal(`"data" - 'taxableCountry'`) }, { transaction, hooks: false });
-        await this.collective.reload({ transaction });
+      if (this.collective!.data?.taxableCountry) {
+        await this.collective!.update({ data: literal(`"data" - 'taxableCountry'`) }, { transaction, hooks: false });
+        await this.collective!.reload({ transaction });
       }
 
       // Create a new tax form request
@@ -572,7 +580,7 @@ class LegalDocument extends ModelWithPublicId<
           UserTokenId,
           data: {
             document: this.info,
-            collective: this.collective.info,
+            collective: this.collective!.info,
             host: host.info,
             message,
           },

@@ -10,7 +10,7 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../server/constants/transactions';
 import { createRefundTransaction } from '../../../server/lib/payments';
 import { getHostPlatformTipsAccount, getTaxesSummary } from '../../../server/lib/transactions';
-import type { Transaction } from '../../../server/models';
+import type { Collective, Expense, Transaction } from '../../../server/models';
 import models, { sequelize } from '../../../server/models';
 import { ExpenseType } from '../../../server/models/Expense';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
@@ -46,9 +46,9 @@ describe('cron/monthly/host-settlement', () => {
     newHost,
     migratedHost,
     smallMigratedHost,
-    smallMigratedHostDebtTransactions,
+    smallMigratedHostDebtTransactions: Transaction[],
     anomalyHost,
-    anomalyHostDebtTransactions,
+    anomalyHostDebtTransactions: Transaction[],
     eurCollective,
     gphHostSettlementExpense,
     eurHostSettlementExpense,
@@ -673,7 +673,7 @@ describe('cron/monthly/host-settlement', () => {
   });
 
   describe('NEW_PLATFORM_TIPS_LEDGER host', () => {
-    let newLedgerHost, platformTipsAccount, platformTipCredit, settlementExpense;
+    let newLedgerHost, platformTipsAccount: Collective | null, platformTipCredit: Transaction | null, settlementExpense;
 
     before(async () => {
       await utils.resetTestDB();
@@ -822,7 +822,12 @@ describe('cron/monthly/host-settlement', () => {
     // refunded. The refund pair carries a fresh OWED settlement (see createRefundTransaction), and
     // this month's run must deduct it from the Platform Tips invoice so the host is billed only the
     // net (held tip A minus refunded tip B).
-    let deductionHost, negativeNetHost, platformTipsAccount, heldTipCredit, refundTipDebit, negativeNetRefundDebit;
+    let deductionHost,
+      negativeNetHost,
+      platformTipsAccount: Collective | null,
+      heldTipCredit: Transaction,
+      refundTipDebit: Transaction | null,
+      negativeNetRefundDebit: Transaction | null;
 
     before(async () => {
       await utils.resetTestDB();
@@ -1079,7 +1084,7 @@ describe('cron/monthly/host-settlement', () => {
     // Tips collected while the flag was on must still be invoiced and released after the host
     // opts out mid-month — otherwise their settlements stay OWED forever and the vendor slice is
     // never emptied.
-    let optedOutHost, platformTipsAccount, platformTipCredit;
+    let optedOutHost, platformTipsAccount: Collective | null, platformTipCredit: Transaction | null;
 
     before(async () => {
       await utils.resetTestDB();
@@ -1177,7 +1182,11 @@ describe('cron/monthly/host-settlement', () => {
     // (against the platform-tips account), so the legacy deduction is no longer netted into the same
     // expense: it stays on the host's legacy bundle and, with no offsetting legacy tips, rolls
     // forward (stays OWED) while the new-flow tip is billed in full against platform-tips.
-    let mixedHost, platformTipsAccount, legacyRefundDebit, legacyOriginalDebtCredit, heldTipCredit;
+    let mixedHost,
+      platformTipsAccount: Collective | null,
+      legacyRefundDebit: Transaction,
+      legacyOriginalDebtCredit: Transaction,
+      heldTipCredit: Transaction | null;
 
     before(async () => {
       await utils.resetTestDB();
@@ -1322,7 +1331,7 @@ describe('cron/monthly/host-settlement', () => {
     // is recorded as 300€ directly — no EUR->USD->EUR round trip. The host is therefore billed
     // exactly what it collected, and the platform-tips account balance for the host nets to zero once
     // the tip is released at settlement.
-    let eurLedgerHost, platformTipsAccount, platformTipCredit, settlementExpense;
+    let eurLedgerHost, platformTipsAccount: Collective | null, platformTipCredit, settlementExpense: Expense;
     const TIP_EUR = 300e2;
 
     before(async () => {
@@ -1446,7 +1455,7 @@ describe('cron/monthly/host-settlement', () => {
     // Regression: when the run is skipped (here because totalAmountChargedInUsd < MIN_AMOUNT_USD),
     // no settlement expense may be created and the source PLATFORM_TIP TransactionSettlement rows must
     // stay OWED, so they are simply retried on a later run rather than billed below the threshold.
-    let belowThresholdHost, platformTipsAccount, platformTipCredit;
+    let belowThresholdHost, platformTipsAccount: Collective | null, platformTipCredit: Transaction | null;
     const SMALL_TIP = 300; // $3, well under the $10 minimum
 
     const platformTipsExpenses = () =>
@@ -1540,7 +1549,7 @@ describe('cron/monthly/host-settlement', () => {
   });
 
   describe('settlement guards', () => {
-    let ociHost, ociTipDebtCredit, softDeletedTsHost, fixedFeeOnlyHost;
+    let ociHost, ociTipDebtCredit: Transaction, softDeletedTsHost, fixedFeeOnlyHost;
 
     before(async () => {
       await utils.resetTestDB();
@@ -1722,7 +1731,7 @@ describe('cron/monthly/host-settlement', () => {
       return settlement.status;
     };
 
-    let host, owedContribution, invoicedContribution;
+    let host, owedContribution: Transaction, invoicedContribution: Transaction;
 
     beforeEach(async () => {
       await utils.resetTestDB();

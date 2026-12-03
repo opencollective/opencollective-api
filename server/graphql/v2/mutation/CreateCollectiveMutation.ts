@@ -113,7 +113,7 @@ async function createCollective(_, args, req) {
         }
         shouldAutomaticallyApprove = bypassGithubValidation;
       } catch (error) {
-        throw new ValidationFailed(error.message);
+        throw new ValidationFailed((error as Error).message);
       }
 
       if (githubHandle.includes('/')) {
@@ -139,7 +139,7 @@ async function createCollective(_, args, req) {
     try {
       collective = await models.Collective.create(collectiveData, { transaction });
     } catch (error) {
-      if (error.name === 'SequelizeUniqueConstraintError') {
+      if ((error as Error).name === 'SequelizeUniqueConstraintError') {
         throw new ValidationFailed('An account already exists for this URL, please choose another one.', null, {
           extraInfo: { slugExists: true },
         });
