@@ -10,6 +10,7 @@ import {
   GoCardlessRateLimitError,
   syncGoCardlessAccount,
 } from '../../../../server/lib/gocardless/sync';
+import models from '../../../../server/models';
 import { fakeCollective, fakeConnectedAccount, fakeTransactionsImport } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
@@ -171,6 +172,26 @@ describe('server/lib/gocardless/sync', () => {
       expect(getRateLimitResetSeconds(error)).to.equal(2531);
     });
 
+    it('uses the reset of the exhausted limit when both header families are present', () => {
+      const headers = Object.fromEntries([
+        [RATE_LIMIT_RESET_HEADER, '50000'],
+        ['http_x_ratelimit_account_success_remaining', '2'],
+        ['http_x_ratelimit_reset', '60'],
+        ['http_x_ratelimit_remaining', '0'],
+      ]);
+      expect(getRateLimitResetSeconds({ response: { status: 429, headers } })).to.equal(60);
+    });
+
+    it('uses the longest reset when both limits are exhausted', () => {
+      const headers = Object.fromEntries([
+        [RATE_LIMIT_RESET_HEADER, '50000'],
+        ['http_x_ratelimit_account_success_remaining', '0'],
+        ['http_x_ratelimit_reset', '60'],
+        ['http_x_ratelimit_remaining', '0'],
+      ]);
+      expect(getRateLimitResetSeconds({ response: { status: 429, headers } })).to.equal(50000);
+    });
+
     it('defaults to 6 hours', () => {
       expect(getRateLimitResetSeconds({ response: { status: 429 } })).to.equal(6 * 60 * 60);
     });
@@ -243,6 +264,10 @@ describe('server/lib/gocardless/sync', () => {
       getTransactions['acc-3'] = sinon.stub().resolves(transactionsResponse('tx-3'));
 
       await syncGoCardlessAccount(connectedAccount, transactionsImport);
+
+      // Only one fetch per account, even when new rows are inserted (each fetch counts against the daily quota)
+      expect(getTransactions['acc-1'].calledOnce).to.be.true;
+      expect(getTransactions['acc-3'].calledOnce).to.be.true;
 
       await transactionsImport.reload();
       expect(transactionsImport.lastSyncAt).to.exist;
@@ -331,6 +356,40 @@ describe('server/lib/gocardless/sync', () => {
       getTransactions['acc-2'] = sinon.stub().resolves(transactionsResponse());
       await syncGoCardlessAccount(connectedAccount, transactionsImport, { accounts: ['acc-2'] });
       expect(getTransactions['acc-2'].firstCall.args[0].dateFrom).to.be.undefined;
+    });
+
+    it('does not revert changes made to the import data by another process during the sync', async () => {
+      const { connectedAccount, transactionsImport } = await setup(['acc-1', 'acc-2']);
+      getTransactions['acc-1'] = sinon.stub().callsFake(async () => {
+        // Simulate a concurrent update (e.g. a reconnect renaming the accounts)
+        const other = await models.TransactionsImport.findByPk(transactionsImport.id);
+        await other.update({
+          data: {
+            ...other.data,
+            gocardless: { ...other.data.gocardless, accountsMetadata: [{ id: 'acc-1', name: 'Renamed' }] },
+          },
+        });
+        return transactionsResponse('tx-1');
+      });
+      getTransactions['acc-2'] = sinon.stub().resolves(transactionsResponse('tx-2'));
+
+      await syncGoCardlessAccount(connectedAccount, transactionsImport);
+
+      await transactionsImport.reload();
+      expect(transactionsImport.data.gocardless.accountsMetadata).to.deep.equal([{ id: 'acc-1', name: 'Renamed' }]);
+      expect(Object.keys(transactionsImport.data.gocardless.accountsSyncState)).to.have.members(['acc-1', 'acc-2']);
+    });
+
+    it('drops the sync state of accounts that are not part of the requisition anymore', async () => {
+      const { connectedAccount, transactionsImport } = await setup(['acc-1'], {
+        accountsSyncState: { 'old-account': { lastSyncAt: '2026-11-10T12:00:00.000Z' } },
+      });
+      getTransactions['acc-1'] = sinon.stub().resolves(transactionsResponse());
+
+      await syncGoCardlessAccount(connectedAccount, transactionsImport);
+
+      await transactionsImport.reload();
+      expect(Object.keys(transactionsImport.data.gocardless.accountsSyncState)).to.deep.equal(['acc-1']);
     });
 
     it('throws a GoCardlessRateLimitError when all accounts are rate limited', async () => {

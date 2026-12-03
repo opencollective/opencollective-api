@@ -1,9 +1,9 @@
-import { isNil, omitBy, trim, truncate, uniq } from 'lodash';
+import { isNil, omitBy, pick, trim, truncate, uniq } from 'lodash';
 import moment from 'moment';
 import NordigenClient from 'nordigen-node';
 
 import { Service } from '../../constants/connected-account';
-import { ConnectedAccount, TransactionsImport } from '../../models';
+import { ConnectedAccount, sequelize, TransactionsImport } from '../../models';
 import { floatAmountToCents } from '../currency';
 import logger from '../logger';
 import { sleep } from '../utils';
@@ -206,41 +206,54 @@ export class GoCardlessRateLimitError extends Error {
   retryAt: Date;
   constructor(retryAt: Date) {
     super(
-      `The bank data provider only allows a few syncs per day for each bank account. Please try again after ${retryAt.toISOString()}.`,
+      `The bank data provider only allows a few syncs per day for each bank account. Please try again ${moment(retryAt).fromNow()}.`,
     );
     this.name = 'GoCardlessRateLimitError';
     this.retryAt = retryAt;
   }
 }
 
-export const isGoCardlessRateLimitError = (error: unknown): boolean =>
+/** Whether the error is a raw HTTP 429 response from the GoCardless API (not to be confused with `GoCardlessRateLimitError`) */
+const is429Response = (error: unknown): boolean =>
   (error as { response?: { status?: number } })?.response?.status === 429;
 
 /**
  * Returns the number of seconds to wait before the rate limit resets, based on the 429 response.
- * GoCardless returns an `http_x_ratelimit_account_success_reset` header (seconds), and a
- * `detail` like "... Please try again in 2531 seconds".
+ * GoCardless can return two families of headers: the general `http_x_ratelimit_{limit,remaining,reset}` and the
+ * per-account `http_x_ratelimit_account_success_{limit,remaining,reset}`. We use the reset of the exhausted
+ * family (`remaining` = 0), or the longest one if both are. Falls back on the `detail` message
+ * ("... Please try again in 2531 seconds"), then on a default delay.
  */
 export const getRateLimitResetSeconds = (error: unknown): number => {
   const response = (error as { response?: { headers?: Record<string, unknown>; data?: { detail?: unknown } } })
     ?.response;
   const headers = response?.headers || {};
-  const getHeader = (name: string) => {
+  const getHeader = (name: string): number | null => {
     const value =
       typeof (headers as { get?: unknown }).get === 'function'
         ? (headers as { get: (n: string) => unknown }).get(name)
         : headers[name];
     const parsed = parseInt(value as string, 10);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
   };
 
-  const fromHeader =
-    getHeader('http_x_ratelimit_account_success_reset') ||
-    getHeader('x-ratelimit-account-success-reset') ||
-    getHeader('http_x_ratelimit_reset') ||
-    getHeader('x-ratelimit-reset');
-  if (fromHeader) {
-    return fromHeader;
+  const getFamily = (prefixes: string[]) => {
+    const find = (suffix: string) =>
+      prefixes.map(prefix => getHeader(`${prefix}${suffix}`)).find(value => value !== null) ?? null;
+    return { remaining: find('remaining'), reset: find('reset') };
+  };
+
+  const families = [
+    getFamily(['http_x_ratelimit_account_success_', 'x-ratelimit-account-success-']),
+    getFamily(['http_x_ratelimit_', 'x-ratelimit-']),
+  ].filter(family => family.reset);
+
+  const exhaustedResets = families.filter(family => family.remaining === 0).map(family => family.reset);
+  if (exhaustedResets.length) {
+    return Math.max(...exhaustedResets);
+  } else if (families.length) {
+    // We don't know which limit was hit: wait for the first one to reset (account-specific first)
+    return families[0].reset;
   }
 
   const detail = response?.data?.detail;
@@ -328,7 +341,7 @@ export const syncGoCardlessAccount = async (
         newState = { lastSyncAt: new Date().toISOString() };
         hasSyncedAnyAccount = true;
       } catch (e) {
-        if (isGoCardlessRateLimitError(e)) {
+        if (is429Response(e)) {
           const rateLimitedUntil = moment().add(getRateLimitResetSeconds(e), 'seconds').toDate();
           logger.info(`GoCardless account ${account} is rate limited until ${rateLimitedUntil.toISOString()}`);
           newState = {
@@ -376,20 +389,32 @@ const saveAccountSyncState = async (
   account: string,
   state: AccountSyncState,
 ) => {
-  if (!transactionsImport.data?.gocardless) {
-    return; // Should never happen for GoCardless imports, but the schema requires the `gocardless` object to be complete
-  }
+  // Reload with a row lock before writing, to not revert changes made to `data` by other processes during the sync
+  // (e.g. `accountsMetadata` updated by a reconnect)
+  await sequelize.transaction(async sqlTransaction => {
+    await transactionsImport.reload({ transaction: sqlTransaction, lock: true });
+    const gocardlessData = transactionsImport.data?.gocardless;
+    if (!gocardlessData) {
+      return; // Should never happen for GoCardless imports, but the schema requires the `gocardless` object to be complete
+    }
 
-  await transactionsImport.update({
-    data: {
-      ...transactionsImport.data,
-      gocardless: {
-        ...transactionsImport.data.gocardless,
-        accountsSyncState: {
-          ...transactionsImport.data.gocardless.accountsSyncState,
-          [account]: omitBy(state, isNil) as AccountSyncState,
+    // Drop the state of accounts that are not part of the requisition anymore (e.g. after a reconnect)
+    const currentAccounts = gocardlessData.requisition?.accounts;
+    const previousStates = currentAccounts
+      ? pick(gocardlessData.accountsSyncState || {}, currentAccounts)
+      : gocardlessData.accountsSyncState;
+
+    await transactionsImport.update(
+      {
+        data: {
+          ...transactionsImport.data,
+          gocardless: {
+            ...gocardlessData,
+            accountsSyncState: { ...previousStates, [account]: omitBy(state, isNil) as AccountSyncState },
+          },
         },
       },
-    },
+      { transaction: sqlTransaction },
+    );
   });
 };
