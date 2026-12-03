@@ -15,7 +15,9 @@ const unquotePath = (path: string): string => {
   const inner = path.slice(1, -1);
   for (let i = 0; i < inner.length; i++) {
     if (inner[i] !== '\\') {
-      bytes.push(...Buffer.from(inner[i]));
+      const char = String.fromCodePoint(inner.codePointAt(i)); // Whole characters, not UTF-16 halves
+      bytes.push(...Buffer.from(char));
+      i += char.length - 1;
     } else if (/[0-7]{3}/.test(inner.slice(i + 1, i + 4))) {
       bytes.push(parseInt(inner.slice(i + 1, i + 4), 8)); // UTF-8 bytes of non-ASCII characters
       i += 3;

@@ -354,6 +354,9 @@ describe('parseGitDiff', () => {
       'similarity index 100%',
       'rename from "src/core/a\\"b.ts"',
       'rename to "src/c\\"d.ts"',
+      'diff --git "a/docs/\\"\u{1F600}.md" "b/docs/\\"\u{1F600}.md"',
+      '@@ -1 +1 @@',
+      '+x',
     ].join('\n');
 
     const files = parseGitDiff(output);
@@ -363,19 +366,26 @@ describe('parseGitDiff', () => {
         { filename: 'src/core/Model"Variant.ts', previousFilename: undefined, additions: 1 },
         { filename: 'docs/café\tnotes.md', previousFilename: undefined, additions: 1 },
         { filename: 'src/c"d.ts', previousFilename: 'src/core/a"b.ts', additions: 0 },
+        { filename: 'docs/"\u{1F600}.md', previousFilename: undefined, additions: 1 },
       ],
     );
     assert.deepEqual(
       files.map(f => classifyFile(f, testConfig).tier),
-      ['critical', 'low', 'critical'],
+      ['critical', 'low', 'critical', 'low'],
     );
   });
 });
 
 describe('formatReport', () => {
   it('escapes file names that would break the table', () => {
-    const result = classify([file('docs/a|b.md'), file('docs/c`d.md'), file('docs/e\\|f.md')], testConfig);
-    assert.match(formatReport(result, testConfig), /`docs\/a\\\|b\.md`, `` docs\/c`d\.md ``, `docs\/e\\\\\\\|f\.md`/);
+    const result = classify(
+      [file('docs/a|b.md'), file('docs/c`d.md'), file('docs/e\\|f.md'), file('docs/g``h.md')],
+      testConfig,
+    );
+    assert.match(
+      formatReport(result, testConfig),
+      /`docs\/a\\\|b\.md`, `` docs\/c`d\.md ``, `docs\/e\\\\\\\|f\.md`, ``` docs\/g``h\.md ```/,
+    );
   });
 
   it('lists signals, then rules from the highest tier with their files', () => {

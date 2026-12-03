@@ -40,11 +40,11 @@ export const makeGitHubRequest =
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await response.text();
-    const data = text ? JSON.parse(text) : null;
     if (!response.ok && !allowedStatuses.includes(response.status)) {
+      // Error pages are not always JSON
       throw new Error(`GitHub ${method} ${path} failed with ${response.status}: ${text.slice(0, 500)}`);
     }
-    return { status: response.status, data };
+    return { status: response.status, data: text && response.ok ? JSON.parse(text) : null };
   };
 
 export const fetchPullRequest = async (

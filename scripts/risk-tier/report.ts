@@ -9,7 +9,10 @@ const tableCode = (text: string): string => {
     .replace(/[\r\n]+/g, ' ')
     .replace(/\\/g, '\\\\')
     .replace(/\|/g, '\\|');
-  return escaped.includes('`') ? `\`\` ${escaped} \`\`` : `\`${escaped}\``;
+  // The delimiter must be longer than any run of backticks inside the span
+  const longestRun = Math.max(0, ...(escaped.match(/`+/g) || []).map(run => run.length));
+  const fence = '`'.repeat(longestRun + 1);
+  return longestRun ? `${fence} ${escaped} ${fence}` : `${fence}${escaped}${fence}`;
 };
 
 export const formatReport = (result: Classification, riskConfig: RiskConfig): string => {
