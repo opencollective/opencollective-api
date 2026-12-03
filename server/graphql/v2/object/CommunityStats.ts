@@ -198,6 +198,7 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
       pendingContributorInfoRequest: {
         type: GraphQLPendingContributorInfoRequest,
         description: 'Legal name and address information requested by the host and not provided yet',
+        extensions: { cost: { weight: CostTier.Query } },
         async resolve(account, _, req: Express.Request) {
           const [host, profile] = await Promise.all([
             req.loaders.Collective.byId.load(account.dataValues.contextualHostCollectiveId),
