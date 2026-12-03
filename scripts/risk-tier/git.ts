@@ -38,6 +38,11 @@ const headerPath = (rest: string): string => {
   if (quoted) {
     return stripSide(quoted[0]);
   }
+  // Unquoted paths can contain " b/": when both sides are the same path, split in the middle
+  const half = (rest.length - 1) / 2;
+  if (rest.startsWith('a/') && rest.slice(half + 1).startsWith('b/') && rest.slice(2, half) === rest.slice(half + 3)) {
+    return rest.slice(half + 3);
+  }
   const unquoted = /^(?:"(?:[^"\\]|\\.)*"|a\/.*?) (b\/.*)$/.exec(rest);
   return unquoted ? stripSide(unquoted[1]) : rest;
 };
@@ -74,6 +79,8 @@ export const parseGitDiff = (output: string): ChangedFile[] => {
         file.deletions++;
       }
       hunkLines.push(line);
+    } else if (line.startsWith('--- ') && line !== '--- /dev/null') {
+      file.filename = stripSide(line.slice('--- '.length)); // The path of a removed file
     } else if (line.startsWith('+++ ') && line !== '+++ /dev/null') {
       file.filename = stripSide(line.slice('+++ '.length));
     } else if (line.startsWith('rename from ')) {

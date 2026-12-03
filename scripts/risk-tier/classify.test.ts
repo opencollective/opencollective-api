@@ -357,6 +357,15 @@ describe('parseGitDiff', () => {
       'diff --git "a/docs/\\"\u{1F600}.md" "b/docs/\\"\u{1F600}.md"',
       '@@ -1 +1 @@',
       '+x',
+      'diff --git a/src/core/a b/file.ts b/src/core/a b/file.ts',
+      'deleted file mode 100644',
+      '--- a/src/core/a b/file.ts',
+      '+++ /dev/null',
+      '@@ -1 +0,0 @@',
+      '-x',
+      'diff --git a/src/core/c b/mode.ts b/src/core/c b/mode.ts',
+      'old mode 100644',
+      'new mode 100755',
     ].join('\n');
 
     const files = parseGitDiff(output);
@@ -367,11 +376,13 @@ describe('parseGitDiff', () => {
         { filename: 'docs/café\tnotes.md', previousFilename: undefined, additions: 1 },
         { filename: 'src/c"d.ts', previousFilename: 'src/core/a"b.ts', additions: 0 },
         { filename: 'docs/"\u{1F600}.md', previousFilename: undefined, additions: 1 },
+        { filename: 'src/core/a b/file.ts', previousFilename: undefined, additions: 0 },
+        { filename: 'src/core/c b/mode.ts', previousFilename: undefined, additions: 0 },
       ],
     );
     assert.deepEqual(
       files.map(f => classifyFile(f, testConfig).tier),
-      ['critical', 'low', 'critical', 'low'],
+      ['critical', 'low', 'critical', 'low', 'critical', 'critical'],
     );
   });
 });
