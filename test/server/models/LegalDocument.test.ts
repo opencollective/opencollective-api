@@ -196,6 +196,48 @@ describe('server/models/LegalDocument', () => {
       expect(await build(notDeleted.id).canDownload()).to.be.false; // Must be marked as deleted by the merge
     });
 
+    it('refuses links whose path would be read back as a different key, even on old documents', async () => {
+      const owner = await fakeCollective();
+      for (const documentLink of [
+        taxFormUrl('US_TAX_FORM/2024/x/../../US_TAX_FORM/2023/Victim.pdf'),
+        taxFormUrl('US_TAX_FORM/2024/x?/../Victim.pdf'),
+        taxFormUrl('US_TAX_FORM/2024/x#/Victim.pdf'),
+        taxFormUrl('US_TAX_FORM/2024/x%2F..%2FVictim.pdf'),
+        taxFormUrl(`US_TAX_FORM/2025/x?/Name-${owner.id}.pdf`),
+      ]) {
+        const doc = LegalDocument.build({
+          CollectiveId: owner.id,
+          year: 2024,
+          documentLink,
+          createdAt: new Date('2024-06-01'),
+        });
+        expect(await doc.canDownload(), documentLink).to.be.false;
+      }
+    });
+
+    it('memoizes the merge chain lookups', async () => {
+      const owner = await fakeCollective();
+      const merged = await fakeCollective();
+      await merged.update({ data: { mergedIntoCollectiveId: owner.id } });
+      await merged.destroy();
+      const year = new Date().getFullYear();
+      const doc = LegalDocument.build({
+        CollectiveId: owner.id,
+        year,
+        documentLink: taxFormUrl(`US_TAX_FORM/${year}/Name-${merged.id}.pdf`),
+      });
+
+      const findByPkSpy = sinon.spy(models.Collective, 'findByPk');
+      try {
+        expect(await doc.canDownload()).to.be.true;
+        expect(await doc.isOwnerOrMergedIntoOwner(merged.id)).to.be.true; // e.g. the controller's metadata check
+        expect(await doc.canDownload()).to.be.true;
+        expect(findByPkSpy.callCount).to.eq(1);
+      } finally {
+        findByPkSpy.restore();
+      }
+    });
+
     it('accepts keys without an account ID only on documents created before 2025-01-10', async () => {
       const owner = await fakeCollective();
       const keysWithoutAccountId = [

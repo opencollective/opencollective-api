@@ -97,12 +97,20 @@ export const isTaxFormS3Key = (key: string): boolean => {
   return typeof key === 'string' && new RegExp(`^${LEGAL_DOCUMENT_TYPE.US_TAX_FORM}[/_].+`).test(key);
 };
 
+/**
+ * Account names are user-controlled and end up in the S3 key, then in the link stored on the legal document.
+ * Only keep characters that can't change how the link is parsed back (no `/`, `?`, `#`, `%`...).
+ */
+const sanitizeTaxFormFilenamePart = (value: string): string => {
+  const sanitized = (value || '').replace(/[^\p{L}\p{N} ._-]/gu, '_').trim();
+  return sanitized || 'account';
+};
+
 function createTaxFormFilename({ collective, year, documentType, valuesHash }) {
-  if (year >= 2023) {
-    return valuesHash && valuesHash !== 'none'
-      ? `${documentType}/${year}/${collective.name || collective.legalName}-${collective.id}_${valuesHash}.pdf`
-      : `${documentType}/${year}/${collective.name || collective.legalName}-${collective.id}.pdf`;
-  } else {
-    return `${documentType}_${year}_${collective.name}.pdf`;
-  }
+  // Keys always include the account ID (including for documents from before 2023, which used to be
+  // `US_TAX_FORM_<year>_<name>.pdf`: re-uploading one could overwrite another account's file with the same name)
+  const name = sanitizeTaxFormFilenamePart(collective.name || collective.legalName);
+  return valuesHash && valuesHash !== 'none'
+    ? `${documentType}/${year}/${name}-${collective.id}_${valuesHash}.pdf`
+    : `${documentType}/${year}/${name}-${collective.id}.pdf`;
 }

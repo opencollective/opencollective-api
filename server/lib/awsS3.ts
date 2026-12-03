@@ -146,6 +146,32 @@ export const parseS3Url = (s3Url: string): { bucket: string; key: string } => {
 };
 
 /**
+ * Whether `parseS3Url` reads back the path exactly as it is written in `s3Url`: no query string or fragment,
+ * no dot segments, no encoded or alternative path separators and no control characters. Links built from
+ * user-controlled values (e.g. account names in keys) could otherwise resolve to a different key.
+ */
+export const isUnambiguousS3Url = (s3Url: string): boolean => {
+  if (typeof s3Url !== 'string' || /[?#\\]/.test(s3Url)) {
+    return false;
+  } else if ([...s3Url].some(char => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) {
+    return false; // Control characters (e.g. tabs and newlines are silently removed by `new URL`)
+  }
+
+  try {
+    parseS3Url(s3Url);
+  } catch {
+    return false;
+  }
+
+  const rawPath = s3Url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
+  if (/%2f|%5c/i.test(rawPath)) {
+    return false;
+  }
+
+  return rawPath.split('/').every(segment => !/^(?:\.|%2e){1,2}$/i.test(segment));
+};
+
+/**
  * Generate an S3 URL from a bucket and key.
  */
 export const getS3URL = (bucket: string, key: string): string => {

@@ -19,7 +19,7 @@ import {
   US_TAX_FORM_VALIDITY_IN_YEARS,
 } from '../constants/tax-form';
 import { ValidationFailed } from '../graphql/errors';
-import { parseS3Url } from '../lib/awsS3';
+import { isUnambiguousS3Url, parseS3Url } from '../lib/awsS3';
 import { crypto, secretbox } from '../lib/encryption';
 import { trackActivityDispatch } from '../lib/notifications/activity-dispatch-tracker';
 import { notify } from '../lib/notifications/email';
@@ -67,6 +67,41 @@ const TAX_FORM_KEYS_INCLUDE_ACCOUNT_ID_SINCE = new Date('2025-01-10T00:00:00Z');
 
 /** Max length of a `mergedIntoCollectiveId` chain (A merged into B, B merged into C...) to follow */
 const MAX_ACCOUNT_MERGE_HOPS = 10;
+
+/** Per-instance cache for `isOwnerOrMergedIntoOwner` */
+const mergeChainCache = new WeakMap<object, Map<string, Promise<boolean>>>();
+
+/**
+ * Whether `collectiveId` was merged into `targetCollectiveId`, directly or through other merged accounts.
+ * Merging (`server/lib/merge-accounts.ts`, root only) soft-deletes the source account and sets `data.mergedIntoCollectiveId`.
+ */
+const isMergedInto = async (collectiveId: number, targetCollectiveId: number): Promise<boolean> => {
+  const CollectiveModel = sequelize.models.Collective as unknown as {
+    findByPk: (
+      id: number,
+      options: unknown,
+    ) => Promise<{ deletedAt?: Date | null; data?: { mergedIntoCollectiveId?: number } } | null>;
+  };
+
+  let currentId = collectiveId;
+  for (let hop = 0; hop < MAX_ACCOUNT_MERGE_HOPS; hop++) {
+    // Not using the `Collective.byId` loader: it's paranoid, and can't see the (deleted) merged accounts
+    const account = await CollectiveModel.findByPk(currentId, {
+      paranoid: false,
+      attributes: ['id', 'deletedAt', 'data'],
+    });
+    const mergedIntoId = account?.deletedAt ? Number(account.data?.mergedIntoCollectiveId) : null;
+    if (!mergedIntoId) {
+      return false;
+    } else if (mergedIntoId === targetCollectiveId) {
+      return true;
+    }
+
+    currentId = mergedIntoId;
+  }
+
+  return false;
+};
 
 export type LegalDocumentAttributes = InferAttributes<LegalDocument>;
 
@@ -549,7 +584,9 @@ class LegalDocument extends ModelWithPublicId<
       return false;
     }
 
-    if (parsed.bucket !== getTaxFormsS3Bucket() || !isTaxFormS3Key(parsed.key)) {
+    if (!isUnambiguousS3Url(this.documentLink)) {
+      return false; // e.g. an account name in the key that changes how the link is parsed (`/`, `?`, `#`, `..`)
+    } else if (parsed.bucket !== getTaxFormsS3Bucket() || !isTaxFormS3Key(parsed.key)) {
       return false;
     } else if (this.createdAt && new Date(this.createdAt) < TAX_FORM_KEYS_INCLUDE_ACCOUNT_ID_SINCE) {
       // Keys of older documents may not include the account ID. The S3 metadata check in the download controller
@@ -573,30 +610,19 @@ class LegalDocument extends ModelWithPublicId<
       return true;
     }
 
-    const CollectiveModel = sequelize.models.Collective as unknown as {
-      findByPk: (
-        id: number,
-        options: unknown,
-      ) => Promise<{ deletedAt?: Date | null; data?: { mergedIntoCollectiveId?: number } } | null>;
-    };
-
-    let currentId = collectiveId;
-    for (let hop = 0; hop < MAX_ACCOUNT_MERGE_HOPS; hop++) {
-      const account = await CollectiveModel.findByPk(currentId, {
-        paranoid: false,
-        attributes: ['id', 'deletedAt', 'data'],
-      });
-      const mergedIntoId = account?.deletedAt ? Number(account.data?.mergedIntoCollectiveId) : null;
-      if (!mergedIntoId) {
-        return false;
-      } else if (mergedIntoId === this.CollectiveId) {
-        return true;
-      }
-
-      currentId = mergedIntoId;
+    // Memoized per instance: the download controller checks both the key and the S3 metadata
+    let cache = mergeChainCache.get(this);
+    if (!cache) {
+      cache = new Map();
+      mergeChainCache.set(this, cache);
     }
 
-    return false;
+    const cacheKey = `${this.CollectiveId}:${collectiveId}`;
+    if (!cache.has(cacheKey)) {
+      cache.set(cacheKey, isMergedInto(collectiveId, this.CollectiveId));
+    }
+
+    return cache.get(cacheKey);
   };
 
   markAsInvalid = async (
