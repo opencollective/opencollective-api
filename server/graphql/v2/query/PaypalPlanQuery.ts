@@ -54,7 +54,7 @@ const PaypalPlanQuery = {
 
     const interval = getIntervalFromContributionFrequency(args.frequency);
     if (!interval) {
-      throw new Error('An interval must be provided to fetch PayPal plans');
+      throw new ValidationFailed('An interval must be provided to fetch PayPal plans');
     }
 
     const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -69,16 +69,21 @@ const PaypalPlanQuery = {
     const order =
       args.order && (await fetchOrderWithReference(args.order, { throwIfMissing: true, loaders: req.loaders }));
     if (tier && tier.CollectiveId !== collective.id) {
-      throw new Error('The tier does not belong to the account');
+      throw new ValidationFailed('The tier does not belong to the account');
     } else if (order && order.CollectiveId !== collective.id) {
-      throw new Error('The order does not belong to the account');
+      throw new ValidationFailed('The order does not belong to the account');
     }
 
     const allowedCurrencies = [collective.currency, tier?.currency, order?.currency].filter(Boolean);
     const amount = getValueInCentsFromAmountInput(args.amount, { allowNilCurrency: false });
     const currency = args.amount.currency;
-    if (!allowedCurrencies.includes(currency)) {
-      throw new Error(`This currency is not allowed for PayPal, must be one of: ${allowedCurrencies.join(', ')}`);
+    if (amount <= 0) {
+      // PayPal rejects plans without a positive price (422 INVALID_PARAMETER_VALUE)
+      throw new ValidationFailed('The amount of a PayPal recurring contribution must be greater than zero');
+    } else if (!allowedCurrencies.includes(currency)) {
+      throw new ValidationFailed(
+        `This currency is not allowed for PayPal, must be one of: ${allowedCurrencies.join(', ')}`,
+      );
     }
 
     const host = await collective.getHostCollective({ loaders: req.loaders });

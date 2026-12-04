@@ -2,6 +2,7 @@ import { GraphQLFloat, GraphQLInputObjectType, GraphQLInt } from 'graphql';
 import { isNil } from 'lodash';
 
 import { floatAmountToCents } from '../../../lib/currency';
+import { ValidationFailed } from '../../errors';
 import { GraphQLCurrency } from '../enum/Currency';
 
 import GraphQLCurrencyExchangeRateInput from './CurrencyExchangeRateInput';
@@ -49,7 +50,7 @@ export const getValueInCentsFromAmountInput = (
   } else if (!isNil(input.value)) {
     return floatAmountToCents(input.value);
   } else {
-    throw new Error('You must either set a `value` or a `valueInCents` when submitting an AmountInput');
+    throw new ValidationFailed('You must either set a `value` or a `valueInCents` when submitting an AmountInput');
   }
 };
 
