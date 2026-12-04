@@ -702,7 +702,9 @@ describe('test/stories/ledger', () => {
         currency: host.currency,
         FromCollectiveId: fromCollective.id,
         CollectiveId: collective.id,
-        legacyPayoutMethod: 'manual',
+        PayoutMethodId: (
+          await fakePayoutMethod({ type: PayoutMethodTypes.ACCOUNT_BALANCE, CollectiveId: fromCollective.id })
+        ).id,
         status: 'APPROVED',
         feesPayer,
       });

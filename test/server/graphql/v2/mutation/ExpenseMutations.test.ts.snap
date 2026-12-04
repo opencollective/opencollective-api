@@ -36,7 +36,7 @@ exports[`server/graphql/v2/mutation/ExpenseMutations processExpense PAY Records 
 "
 | type   | kind                  | amount | netAmountInCollectiveCurrency | paymentFee | currency | hostCurrency | hostCurrencyFxRate | To                      | From                    | Host | isRefund |
 | ------ | --------------------- | ------ | ----------------------------- | ---------- | -------- | ------------ | ------------------ | ----------------------- | ----------------------- | ---- | -------- |
-| CREDIT | EXPENSE               | 49000  | 49000                         | 0          | USD      | USD          | 1                  | Heroku                  | Babel                   | OSC  | false    |
+| CREDIT | EXPENSE               | 49000  | 49000                         | 0          | USD      | USD          | 1                  | Heroku                  | Babel                   | NULL | false    |
 | DEBIT  | EXPENSE               | -49000 | -49000                        | 0          | USD      | USD          | 1                  | Babel                   | Heroku                  | OSC  | false    |
 | CREDIT | PAYMENT_PROCESSOR_FEE | 1000   | 1000                          | 0          | USD      | USD          | 1                  | Other Payment Processor | Babel                   | NULL | false    |
 | DEBIT  | PAYMENT_PROCESSOR_FEE | -1000  | -1000                         | 0          | USD      | USD          | 1                  | Babel                   | Other Payment Processor | OSC  | false    |"

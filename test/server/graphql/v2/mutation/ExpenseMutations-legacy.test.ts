@@ -371,6 +371,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const payee = await fakeCollective({
         type: CollectiveType.ORGANIZATION,
         admin: user.collective,
+        HostCollectiveId: null,
         location: { address: null },
       });
       const expenseData = {
@@ -495,6 +496,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const payee = await fakeCollective({
         type: CollectiveType.ORGANIZATION,
         admin: user.collective,
+        HostCollectiveId: null,
         address: null,
       } as Parameters<typeof fakeCollective>[0]);
       const expenseData = { ...getValidExpenseData(), payee: { legacyId: payee.id }, customData };
@@ -2184,7 +2186,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const testWithPayoutMethodType = async type => {
           const paymentProcessorFee = 100;
           const payoutMethod = await fakePayoutMethod({ type });
-          const fromCollective = type === 'ACCOUNT_BALANCE' && (await fakeCollective());
+          const fromCollective = type === 'ACCOUNT_BALANCE' && (await fakeCollective({ HostCollectiveId: host.id }));
           const expense = await fakeExpense({
             amount,
             CollectiveId: collective.id,
@@ -2290,8 +2292,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         it('Records a manual payment with an active account', async () => {
           const paymentProcessorFeeInHostCurrency = 100;
           const totalAmountPaidInHostCurrency = 1700;
-          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
           const payeeHost = await fakeHost({ currency: 'NZD', name: 'PayeeHost' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payeeHost.id });
           const payee = await fakeCollective({ name: 'Payee', HostCollectiveId: payeeHost.id });
           const expense = await fakeExpense({
             amount: 100e2,

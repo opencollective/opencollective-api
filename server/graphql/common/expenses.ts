@@ -88,7 +88,7 @@ import Expense, {
 } from '../../models/Expense';
 import ExpenseAttachedFile from '../../models/ExpenseAttachedFile';
 import ExpenseItem, { ExpenseItemsDiff, sanitizeExpenseItemDescription } from '../../models/ExpenseItem';
-import { PayoutMethodTypes } from '../../models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../models/PayoutMethod';
 import User from '../../models/User';
 import paymentProviders from '../../paymentProviders';
 import { estimatePaypalPayoutFeeInExpenseCurrency } from '../../paymentProviders/paypal/payouts';
@@ -2073,6 +2073,8 @@ export const scheduleExpenseForPayment = async (
     }
 
     expense.PayoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
+    const payee = expense.fromCollective || (await req.loaders.Collective.byId.load(expense.FromCollectiveId));
+    await checkPayoutMethodIsValidForPayee(payee, host.id, expense.PayoutMethod);
     await checkHasBalanceToPayExpense(host, expense, expense.PayoutMethod);
     // Scheduling a PayPal payout is what authorizes it: the hourly cron pays it without anyone else involved. A Wise
     // payout only moves money when the batch is paid, which counts it towards the rolling limit at that point.
@@ -2307,6 +2309,28 @@ export const getPayoutMethodFromExpenseData = async (
     }
   } else {
     return null;
+  }
+};
+
+/**
+ * When the payee is an active hosted account, paying the expense credits its balance on its host
+ * (see `Transaction.createDoubleEntry`). The money must then stay with that host: on its balance when both
+ * accounts share the same host, or sent to a payout method of the payee's host for cross-host expenses.
+ */
+export const checkPayoutMethodIsValidForPayee = async (
+  payee: Collective,
+  payerHostId: number,
+  payoutMethod: PayoutMethod | null,
+): Promise<void> => {
+  const payeeHost = await payee.getHostCollective();
+  if (!payeeHost || payeeHost.id === payee.id) {
+    return; // Not hosted (no balance credited), or the host itself
+  } else if (payeeHost.id === payerHostId) {
+    if (payoutMethod?.type !== PayoutMethodTypes.ACCOUNT_BALANCE) {
+      throw new ValidationFailed('This payee can only be paid on its Open Collective balance.');
+    }
+  } else if (payoutMethod?.CollectiveId !== payeeHost.id) {
+    throw new ValidationFailed('This payee can only be paid with a payout method of its Fiscal Host.');
   }
 };
 
@@ -2890,6 +2914,10 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     fromCollective.type === CollectiveType.VENDOR
       ? await fromCollective.getPayoutMethods({ where: { isSaved: true } }).then(payoutMethods => first(payoutMethods))
       : await getPayoutMethodFromExpenseData(expenseData, remoteUser, fromCollective, collective, null);
+
+  if (payoutMethod) {
+    await checkPayoutMethodIsValidForPayee(fromCollective, collective.HostCollectiveId, payoutMethod);
+  }
 
   if (
     payoutMethod?.type === PayoutMethodTypes.STRIPE &&
@@ -3880,6 +3908,10 @@ export async function editExpense(
         payoutMethod = await getPayoutMethodFromExpenseData(expenseData, remoteUser, fromCollective, collective, null);
       }
 
+      if (payoutMethod) {
+        await checkPayoutMethodIsValidForPayee(fromCollective, collective.HostCollectiveId, payoutMethod);
+      }
+
       if (
         payoutMethod?.type === PayoutMethodTypes.STRIPE &&
         ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expenseType)
@@ -4520,6 +4552,7 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
     const paymentProcessorFeeInHostCurrency = args.paymentProcessorFeeInHostCurrency || 0;
     const payoutMethod = await expense.getPayoutMethod();
     const payoutMethodType = payoutMethod ? payoutMethod.type : expense.getPayoutMethodTypeFromLegacy();
+    await checkPayoutMethodIsValidForPayee(expense.fromCollective, host.id, payoutMethod);
     const { feesInHostCurrency } = await checkHasBalanceToPayExpense(host, expense, payoutMethod, {
       forceManual,
       totalAmountPaidInHostCurrency,
