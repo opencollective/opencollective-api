@@ -27,7 +27,7 @@ import {
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
 import type { Order, PaymentMethod, User } from '../../../server/models';
-import models, { sequelize } from '../../../server/models';
+import models from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
 import * as paypalAPI from '../../../server/paymentProviders/paypal/api';
@@ -43,6 +43,7 @@ import {
   fakeUser,
   randStr,
 } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
 /** `newPlatformTipsLedger` is an internal settings flag that is not part of the `Settings` type. */
@@ -125,20 +126,6 @@ const stubPaymentServices = sandbox => {
   sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
   const emailSendSpy = sandbox.spy(emailLib, 'send');
   return { metricsCountStub, emailSendSpy };
-};
-
-/**
- * `executeOrder` records the order confirmation (activity, emails) in the background, after the test is done.
- * Waiting for the connection pool to go idle before truncating avoids deadlocks between the TRUNCATE and
- * these late inserts (each deadlock costs ~2s in `resetTestDB` retries).
- */
-const waitForBackgroundQueries = async () => {
-  const pool = sequelize.connectionManager['pool'];
-  let idleChecks = 0;
-  for (let i = 0; i < 100 && idleChecks < 3; i++) {
-    await utils.sleep(5);
-    idleChecks = pool.using === 0 && pool.waiting === 0 ? idleChecks + 1 : 0;
-  }
 };
 
 describe('server/lib/payments', () => {
