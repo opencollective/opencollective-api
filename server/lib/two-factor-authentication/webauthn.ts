@@ -11,7 +11,7 @@ import * as simplewebauthn from '@simplewebauthn/server';
 import { decodeAttestationObject } from '@simplewebauthn/server/helpers';
 import config from 'config';
 
-import { ApolloError } from '../../graphql/errors';
+import { ApolloError, ValidationFailed } from '../../graphql/errors';
 import User from '../../models/User';
 import UserTwoFactorMethod, { UserTwoFactorMethodWebAuthnData } from '../../models/UserTwoFactorMethod';
 import { TOKEN_EXPIRATION_2FA } from '../auth';
@@ -97,15 +97,36 @@ export async function verifyRegistrationResponse(
   req,
   response: RegistrationResponseJSON,
 ): Promise<simplewebauthn.VerifiedRegistrationResponse> {
-  const expectedChallenge = await cache.get(`webauth-registration-challenge:${user.id}:${req.jwtPayload?.sessionId}`);
-  const verifyResponse = await simplewebauthn.verifyRegistrationResponse({
-    response,
-    expectedChallenge,
-    expectedOrigin: config.webauthn.expectedOrigins,
-    expectedRPID: config.webauthn.rpId,
-    requireUserVerification: false,
-    supportedAlgorithmIDs: SupportedPublicKeyAlgorithmIDs,
-  });
+  const challengeCacheKey = `webauth-registration-challenge:${user.id}:${req.jwtPayload?.sessionId}`;
+  const expectedChallenge = await cache.get(challengeCacheKey);
+  if (!expectedChallenge) {
+    throw new ValidationFailed(
+      'This device registration request has expired, please try again.',
+      'WEBAUTHN_REGISTRATION_CHALLENGE_EXPIRED',
+    );
+  }
+
+  let verifyResponse: simplewebauthn.VerifiedRegistrationResponse;
+  try {
+    verifyResponse = await simplewebauthn.verifyRegistrationResponse({
+      response,
+      expectedChallenge,
+      expectedOrigin: config.webauthn.expectedOrigins,
+      expectedRPID: config.webauthn.rpId,
+      requireUserVerification: false,
+      supportedAlgorithmIDs: SupportedPublicKeyAlgorithmIDs,
+    });
+  } catch (e) {
+    // Only the latest registration options are stored for a session: a response for older options (e.g. after
+    // clicking "Add device" twice, or registering from two tabs) no longer matches the stored challenge.
+    if ((e as Error)?.message?.startsWith('Unexpected registration response challenge')) {
+      throw new ValidationFailed(
+        'This device registration request is no longer valid, maybe because another one was started. Please try again.',
+        'WEBAUTHN_REGISTRATION_CHALLENGE_MISMATCH',
+      );
+    }
+    throw e;
+  }
 
   if (!verifyResponse.verified) {
     throw new Error('Invalid registration result.');
@@ -119,6 +140,7 @@ export async function verifyRegistrationResponse(
     }
   }
 
+  await cache.delete(challengeCacheKey); // A challenge must only be used once
   return verifyResponse;
 }
 
