@@ -200,20 +200,9 @@ export const PLATFORM_MANAGED_SETTINGS_KEYS = [
 ];
 
 /**
- * Internal flags that moved to `data` (migration 20261204120000). They are no longer read from `settings`, but they are
- * kept there, read-only like `PLATFORM_MANAGED_SETTINGS_KEYS`, for one release: if the code is rolled back without
- * running the down migration, the previous release still finds them in `settings`.
- * TODO: remove from this list, and from the stored settings, in the next release.
- */
-export const LEGACY_INTERNAL_SETTINGS_KEYS = ['budget', 'isPlatformRevenueDirectlyCollected', 'newPlatformTipsLedger'];
-
-const PRESERVED_SETTINGS_KEYS = [...PLATFORM_MANAGED_SETTINGS_KEYS, ...LEGACY_INTERNAL_SETTINGS_KEYS];
-
-/**
  * Restricts the collective settings to the known keys (oficonsortium/opencollective-security#457):
  * - keys in `COLLECTIVE_SETTINGS_KEYS_LIST` are kept, some of them reduced to their known sub-keys;
- * - keys in `PLATFORM_MANAGED_SETTINGS_KEYS` and `LEGACY_INTERNAL_SETTINGS_KEYS` keep their value from
- *   `previousSettings`, whatever is written;
+ * - keys in `PLATFORM_MANAGED_SETTINGS_KEYS` keep their value from `previousSettings`, whatever is written;
  * - any other key is dropped. Internal flags live in `data`, which no user mutation writes.
  *
  * Runs on every write of `Collective.settings` (model setter), so it covers every mutation that writes settings.
@@ -228,13 +217,13 @@ export function filterCollectiveSettings(
 
   const preparedSettings = pick(settings, COLLECTIVE_SETTINGS_KEYS_LIST);
   const droppedKeys = Object.keys(settings).filter(
-    key => !COLLECTIVE_SETTINGS_KEYS_LIST.includes(key) && !PRESERVED_SETTINGS_KEYS.includes(key),
+    key => !COLLECTIVE_SETTINGS_KEYS_LIST.includes(key) && !PLATFORM_MANAGED_SETTINGS_KEYS.includes(key),
   );
   if (droppedKeys.length) {
     logger.warn(`Dropped invalid collective setting keys: ${droppedKeys.join(', ')}`);
   }
 
-  for (const key of PRESERVED_SETTINGS_KEYS) {
+  for (const key of PLATFORM_MANAGED_SETTINGS_KEYS) {
     if (previousSettings && Object.prototype.hasOwnProperty.call(previousSettings, key)) {
       preparedSettings[key] = previousSettings[key];
     }
