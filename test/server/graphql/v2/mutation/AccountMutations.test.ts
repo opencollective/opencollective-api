@@ -2786,6 +2786,57 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       });
     });
 
+    describe('slug', () => {
+      const editSlugMutation = gql`
+        mutation EditAccountSlug($account: AccountUpdateInput!) {
+          editAccount(account: $account) {
+            id
+            slug
+          }
+        }
+      `;
+
+      it('updates the slug', async () => {
+        const user = await fakeUser();
+        const newSlug = randStr('new-slug-').toLowerCase();
+        const result = await graphqlQueryV2(
+          editSlugMutation,
+          { account: { id: idEncode(user.collective.id, 'account'), slug: newSlug } },
+          user,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.editAccount.slug).to.equal(newSlug);
+      });
+
+      it('returns a SLUG_USED error when the slug is used by another account', async () => {
+        const user = await fakeUser();
+        const otherAccount = await fakeCollective();
+        const result = await graphqlQueryV2(
+          editSlugMutation,
+          { account: { id: idEncode(user.collective.id, 'account'), slug: otherAccount.slug.toUpperCase() } },
+          user,
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.equal('SLUG_USED');
+        expect(result.errors[0].message).to.equal(
+          `The slug '${otherAccount.slug}' is already taken. Please use another one.`,
+        );
+      });
+
+      it('returns a SLUG_USED error when the slug is used by a deleted account', async () => {
+        const user = await fakeUser();
+        const deletedAccount = await fakeCollective();
+        await deletedAccount.destroy();
+        const result = await graphqlQueryV2(
+          editSlugMutation,
+          { account: { id: idEncode(user.collective.id, 'account'), slug: deletedAccount.slug } },
+          user,
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.equal('SLUG_USED');
+      });
+    });
+
     describe('hostFeePercent', () => {
       const editAccountHostFeeMutation = gql`
         mutation EditAccountHostFee($account: AccountUpdateInput!) {

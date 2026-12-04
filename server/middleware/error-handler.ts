@@ -37,6 +37,10 @@ const isClientAbortedRequestError = (error: ExpressError) => error.type === 'req
  */
 export default (err: ExpressError, req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) {
+    // We can't send an error response anymore, but unexpected errors must still be reported
+    if (!isKnownError(err) && !isClientAbortedRequestError(err)) {
+      reportErrorToSentry(err, { handler: HandlerType.EXPRESS, req });
+    }
     return next(err);
   }
 

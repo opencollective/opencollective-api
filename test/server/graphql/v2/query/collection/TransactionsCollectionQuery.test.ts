@@ -30,7 +30,7 @@ import {
   fakeUser,
   fakeUserToken,
 } from '../../../../../test-helpers/fake-data';
-import { graphqlQueryV2, oAuthGraphqlQueryV2, resetTestDB } from '../../../../../utils';
+import { getOrCreatePlatformAccount, graphqlQueryV2, oAuthGraphqlQueryV2, resetTestDB } from '../../../../../utils';
 
 const transactionsQuery = gql`
   query Transactions(
@@ -1417,10 +1417,14 @@ describe('server/graphql/v2/collection/TransactionCollection - searchTerm', () =
    * Runs the search with the search arms, then with the regular conditions, and expects the same transactions from
    * both. `withSearchArms: false` is for searches that never use the search arms.
    */
-  const expectSearchResults = async (variables, expectedTransactions, { withSearchArms = true } = {}) => {
+  const expectSearchResults = async (
+    variables,
+    expectedTransactions,
+    { withSearchArms = true, remoteUser = hostAdmin } = {},
+  ) => {
     const expectedIds = expectedTransactions.map(transaction => transaction.id).sort();
     const search = async () => {
-      const result = await graphqlQueryV2(searchQuery, variables, hostAdmin);
+      const result = await graphqlQueryV2(searchQuery, variables, remoteUser);
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       expect(result.data.transactions.totalCount).to.eq(expectedIds.length);
@@ -1531,8 +1535,13 @@ describe('server/graphql/v2/collection/TransactionCollection - searchTerm', () =
   });
 
   it('uses the regular conditions when the search has no host or account scope', async () => {
+    // Only root users can run platform-wide queries
+    const rootUser = await fakeUser({ data: { isRoot: true } });
+    const platform = await getOrCreatePlatformAccount();
+    await fakeMember({ MemberCollectiveId: rootUser.CollectiveId, CollectiveId: platform.id, role: roles.ADMIN });
     await expectSearchResults({ searchTerm: "Quentin O'Search" }, [fromContributor, onOtherHost], {
       withSearchArms: false,
+      remoteUser: rootUser,
     });
   });
 });
@@ -1629,5 +1638,94 @@ describe('server/graphql/v2/collection/TransactionCollection - filter options ca
     } finally {
       await removeTransaction();
     }
+  });
+});
+
+describe('server/graphql/v2/collection/TransactionCollection - platform-wide queries', () => {
+  const unscopedQuery = gql`
+    query PlatformTransactions($account: [AccountReferenceInput!], $limit: Int) {
+      transactions(account: $account, limit: $limit) {
+        totalCount
+        nodes {
+          id
+        }
+      }
+    }
+  `;
+
+  let rootUser: User, randomUser: User, contributor: User, collective;
+
+  before(async () => {
+    await resetTestDB();
+    rootUser = await fakeUser({ data: { isRoot: true } });
+    const platform = await getOrCreatePlatformAccount();
+    await fakeMember({ MemberCollectiveId: rootUser.CollectiveId, CollectiveId: platform.id, role: roles.ADMIN });
+    randomUser = await fakeUser();
+    collective = await fakeCollective();
+    contributor = await fakeUser();
+    await fakeTransaction(
+      { CollectiveId: collective.id, FromCollectiveId: contributor.CollectiveId, amount: 1000 },
+      { createDoubleEntry: true },
+    );
+  });
+
+  const expectAccountRequired = result => {
+    expect(result.errors).to.exist;
+    expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    expect(result.errors[0].message).to.eq(
+      'You must specify at least one account (`account`, `host` or `fromAccount`)',
+    );
+  };
+
+  it('requires an account for unauthenticated users', async () => {
+    expectAccountRequired(await graphqlQueryV2(unscopedQuery, { limit: 1 }));
+  });
+
+  it('requires an account for regular users', async () => {
+    expectAccountRequired(await graphqlQueryV2(unscopedQuery, { limit: 1 }, randomUser));
+  });
+
+  it('requires an account when the account list is empty', async () => {
+    expectAccountRequired(await graphqlQueryV2(unscopedQuery, { account: [] }, randomUser));
+  });
+
+  it('requires an account for root users without the root scope', async () => {
+    const userToken = await fakeUserToken({ user: rootUser, scope: ['transactions'] });
+    expectAccountRequired(await oAuthGraphqlQueryV2(unscopedQuery, { limit: 1 }, userToken));
+  });
+
+  it('allows root users to query transactions platform-wide', async () => {
+    const result = await graphqlQueryV2(unscopedQuery, {}, rootUser);
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.totalCount).to.eq(2);
+  });
+
+  it('treats an empty account list as no account filter for root users', async () => {
+    const result = await graphqlQueryV2(unscopedQuery, { account: [] }, rootUser);
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.totalCount).to.eq(2);
+  });
+
+  it('treats an empty account list as no account filter when another account is given', async () => {
+    const query = gql`
+      query ContributorTransactions($fromAccount: AccountReferenceInput, $account: [AccountReferenceInput!]) {
+        transactions(fromAccount: $fromAccount, account: $account) {
+          totalCount
+        }
+      }
+    `;
+    const result = await graphqlQueryV2(query, { fromAccount: { legacyId: contributor.CollectiveId }, account: [] });
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.totalCount).to.eq(1);
+  });
+
+  it('allows anyone to query the transactions of an account', async () => {
+    const result = await graphqlQueryV2(unscopedQuery, { account: [{ legacyId: collective.id }] });
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.totalCount).to.eq(1);
   });
 });

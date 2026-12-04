@@ -85,6 +85,11 @@ Sentry.init({
   integrations: compact([
     PROFILES_SAMPLE_RATE > 0 && nodeProfilingIntegration(),
     Sentry.graphqlIntegration({ ignoreResolveSpans: false }),
+    // Since v11, the Express integration captures errors where they are thrown, before our own error handler
+    // (`server/middleware/error-handler.ts`) runs. It only recognizes 4xx errors through `error.status`, so all our
+    // typed errors from `server/lib/errors` (`Unauthorized`, `NotFound`, ... which use `code`) ended up on Sentry
+    // (e.g. OC-API-7PW, OC-API-7Q0). Our error handler already reports the unexpected ones, let it be the only reporter.
+    Sentry.expressIntegration({ shouldHandleError: false }),
   ]),
   attachStacktrace: true,
   enabled: config.env !== 'test',

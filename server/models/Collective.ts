@@ -62,6 +62,7 @@ import PlatformConstants from '../constants/platform';
 import POLICIES, { DEFAULT_POLICIES, Policies, UseVendorPolicyValue } from '../constants/policies';
 import roles, { MemberRoleLabels } from '../constants/roles';
 import type { VirtualCardLimitIntervals } from '../constants/virtual-cards';
+import { NotFound } from '../graphql/errors';
 import {
   getBalanceAmount,
   getBalanceTimeSeries,
@@ -529,7 +530,7 @@ class Collective extends ModelWithPublicId<
       ...options,
     }).then(collective => {
       if (!collective && throwIfMissing) {
-        throw new Error(`No collective found with slug ${slug}`);
+        throw new NotFound(`No collective found with slug ${slug}`);
       }
       return collective;
     });
@@ -1092,6 +1093,8 @@ class Collective extends ModelWithPublicId<
   ): Promise<Collective> {
     if (this.type !== ORGANIZATION) {
       throw new Error('This account type cannot activate "Money Management".');
+    } else if (this.HostCollectiveId && this.HostCollectiveId !== this.id) {
+      throw new Error('Money Management cannot be activated for an account that is hosted by another account.');
     }
 
     const hasNewPricing = parseToBoolean(config.features?.newPricing);
