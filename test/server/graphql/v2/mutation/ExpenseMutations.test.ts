@@ -766,6 +766,50 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(result.errors[0].message).to.eq('Cross-host expenses are not allowed for private accounts.');
     });
 
+    describe('using a payout method from the payee host (expenses across hosts)', () => {
+      const setup = async ({ approved }: { approved: boolean }) => {
+        const user = await fakeUser();
+        const payeeHost = await fakeActiveHost({ currency: 'USD' });
+        const payeeHostPayoutMethod = await fakePayoutMethod({
+          CollectiveId: payeeHost.id,
+          type: PayoutMethodTypes.BANK_ACCOUNT,
+          data: { accountHolderName: 'Host Account', currency: 'USD', type: 'iban', details: { IBAN: 'BE123' } },
+        });
+        const collective = await fakeCollective({ HostCollectiveId: (await fakeActiveHost()).id, currency: 'USD' });
+        const payee = await fakeCollective({
+          type: CollectiveType.ORGANIZATION,
+          HostCollectiveId: payeeHost.id,
+          approvedAt: approved ? new Date() : null,
+          isActive: approved,
+          currency: 'USD',
+          admin: user.collective,
+        });
+        const expenseData = {
+          ...getValidExpenseData(),
+          payee: { legacyId: payee.id },
+          payoutMethod: { id: idEncode(payeeHostPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) },
+        };
+        return graphqlQueryV2(
+          createExpenseMutation,
+          { expense: expenseData, account: { legacyId: collective.id } },
+          user,
+        );
+      };
+
+      it('is allowed when the payee has been approved by the host', async () => {
+        const result = await setup({ approved: true });
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createExpense.payoutMethod.type).to.eq('BANK_ACCOUNT');
+      });
+
+      it('is refused when the payee only has a pending host application', async () => {
+        const result = await setup({ approved: false });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq("You don't have the permission to use this payout method.");
+      });
+    });
+
     it('private organization can submit expenses to collectives under the same fiscal host', async () => {
       const user = await fakeUser();
       const collectiveAdmin = await fakeUser();

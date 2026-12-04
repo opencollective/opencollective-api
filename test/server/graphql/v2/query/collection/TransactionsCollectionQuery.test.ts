@@ -1653,7 +1653,7 @@ describe('server/graphql/v2/collection/TransactionCollection - platform-wide que
     }
   `;
 
-  let rootUser: User, randomUser: User, collective;
+  let rootUser: User, randomUser: User, contributor: User, collective;
 
   before(async () => {
     await resetTestDB();
@@ -1662,7 +1662,11 @@ describe('server/graphql/v2/collection/TransactionCollection - platform-wide que
     await fakeMember({ MemberCollectiveId: rootUser.CollectiveId, CollectiveId: platform.id, role: roles.ADMIN });
     randomUser = await fakeUser();
     collective = await fakeCollective();
-    await fakeTransaction({ CollectiveId: collective.id, amount: 1000 }, { createDoubleEntry: true });
+    contributor = await fakeUser();
+    await fakeTransaction(
+      { CollectiveId: collective.id, FromCollectiveId: contributor.CollectiveId, amount: 1000 },
+      { createDoubleEntry: true },
+    );
   });
 
   const expectAccountRequired = result => {
@@ -1695,6 +1699,27 @@ describe('server/graphql/v2/collection/TransactionCollection - platform-wide que
     result.errors && console.error(result.errors);
     expect(result.errors).to.not.exist;
     expect(result.data.transactions.totalCount).to.eq(2);
+  });
+
+  it('treats an empty account list as no account filter for root users', async () => {
+    const result = await graphqlQueryV2(unscopedQuery, { account: [] }, rootUser);
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.totalCount).to.eq(2);
+  });
+
+  it('treats an empty account list as no account filter when another account is given', async () => {
+    const query = gql`
+      query ContributorTransactions($fromAccount: AccountReferenceInput, $account: [AccountReferenceInput!]) {
+        transactions(fromAccount: $fromAccount, account: $account) {
+          totalCount
+        }
+      }
+    `;
+    const result = await graphqlQueryV2(query, { fromAccount: { legacyId: contributor.CollectiveId }, account: [] });
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.totalCount).to.eq(1);
   });
 
   it('allows anyone to query the transactions of an account', async () => {

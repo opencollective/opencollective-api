@@ -278,8 +278,13 @@ export const TransactionsCollectionResolver = async (
     throw new Error('Cannot fetch more than 10,000 transactions at the same time, please adjust the limit');
   }
 
+  // An empty account list means no account filter
+  if (isEmpty(args.account)) {
+    args.account = undefined;
+  }
+
   // Platform-wide queries scan the whole Transactions table: only root users can run them
-  if (isEmpty(args.account) && !args.host && !args.fromAccount && !isRemoteUserRoot(req)) {
+  if (!args.account && !args.host && !args.fromAccount && !isRemoteUserRoot(req)) {
     throw new BadRequest('You must specify at least one account (`account`, `host` or `fromAccount`)');
   }
 
