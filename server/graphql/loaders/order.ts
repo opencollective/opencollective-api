@@ -1,5 +1,4 @@
 import DataLoader from 'dataloader';
-import { QueryTypes } from 'sequelize';
 
 import ACTIVITY from '../../constants/activities';
 import { TransactionKind } from '../../constants/transaction-kind';
@@ -100,37 +99,4 @@ export const generateOrderLastChargedAtLoader = (): DataLoader<number, Date | nu
     })) as unknown as { OrderId: number; lastChargedAt: Date }[];
 
     return sortResultsSimple(orderIds, results, result => result.OrderId).map(r => r?.lastChargedAt || null);
-  });
-
-/**
- * The host recorded on the order's most recent contribution transaction (the host that processed it),
- * or `null` if the order has no such transaction yet. Unlike the collective's `HostCollectiveId`, it
- * doesn't change when the collective moves to another host.
- */
-export const generateOrderHostIdFromTransactionsLoader = (): DataLoader<number, number | null> =>
-  new DataLoader(async (orderIds: readonly number[]) => {
-    const rows = await sequelize.query<{ OrderId: number; HostCollectiveId: number }>(
-      `
-      SELECT DISTINCT ON (t."OrderId") t."OrderId", t."HostCollectiveId"
-      FROM "Transactions" t
-      INNER JOIN "Orders" o ON o.id = t."OrderId"
-      WHERE t."OrderId" IN (:orderIds)
-      AND t."CollectiveId" = o."CollectiveId"
-      AND t."type" = :type
-      AND t."kind" IN (:kinds)
-      AND t."HostCollectiveId" IS NOT NULL
-      AND t."deletedAt" IS NULL
-      ORDER BY t."OrderId", t."id" DESC
-      `,
-      {
-        type: QueryTypes.SELECT,
-        replacements: {
-          orderIds,
-          type: TransactionTypes.CREDIT,
-          kinds: [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS],
-        },
-      },
-    );
-
-    return sortResultsSimple(orderIds, rows, row => row.OrderId).map(row => row?.HostCollectiveId ?? null);
   });

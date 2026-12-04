@@ -6,10 +6,11 @@ import { CollectiveType } from '../../constants/collectives';
 import { SupportedCurrency } from '../../constants/currencies';
 import status from '../../constants/order-status';
 import roles from '../../constants/roles';
+import { TransactionKind } from '../../constants/transaction-kind';
+import { TransactionTypes } from '../../constants/transactions';
 import { getBalanceAccountingCategoryIdForImportRow } from '../../lib/accounting/categorization/balance-accounts';
 import { purgeCacheForCollective } from '../../lib/cache';
 import { roundCentsAmount } from '../../lib/currency';
-import { isApprovedHostAdmin } from '../../lib/host-permissions';
 import { calcFee, executeOrder } from '../../lib/payments';
 import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../lib/sanitize-html';
@@ -353,39 +354,34 @@ export const isOrderHostAdmin = async (req: express.Request, order: Order): Prom
 };
 
 /**
- * Whether the remote user can read the host-only data of this order (private notes, memo, contributor
- * private info, private activities...). Unlike `isOrderHostAdmin`, which follows the collective's current
- * host for management actions, this follows the host that processed the contribution, and ignores
- * hosts that haven't approved the collective. See `server/lib/host-permissions.ts`.
+ * The host whose admins can see the host-only data of this order: the host that processed the contribution
+ * (recorded on its transactions, it doesn't change when the collective moves), or the collective's current host
+ * once it approved the collective.
  */
-export const isOrderApprovedHostAdmin = async (
-  req: express.Request,
-  order: Order,
-  {
-    includeAccountants = false,
-    dataCreatedAt = order.createdAt,
-  }: { includeAccountants?: boolean; dataCreatedAt?: Date } = {},
-): Promise<boolean> => {
+export const getOrderHostCollectiveId = async (req: express.Request, order: Order): Promise<number | null> => {
+  const transactions = await req.loaders.Transaction.byOrderId.load(order.id);
+  const contribution = transactions.findLast(
+    t =>
+      t.type === TransactionTypes.CREDIT &&
+      t.CollectiveId === order.CollectiveId &&
+      [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS].includes(t.kind) &&
+      t.HostCollectiveId,
+  );
+  if (contribution) {
+    return contribution.HostCollectiveId;
+  }
+
+  const toAccount = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
+  return toAccount?.approvedAt ? toAccount.HostCollectiveId : null;
+};
+
+const isOrderHostAdminOrAccountant = async (req: express.Request, order: Order): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
 
-  const toAccount = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
-  if (!toAccount) {
-    return false;
-  }
-
-  const dataHostId = await req.loaders.Order.hostIdFromTransactions.load(order.id);
-  return isApprovedHostAdmin(req.remoteUser, toAccount, {
-    includeAccountants,
-    dataHostId,
-    dataCreatedAt,
-    loaders: req.loaders,
-  });
+  return req.remoteUser.hasRole([roles.ADMIN, roles.ACCOUNTANT], await getOrderHostCollectiveId(req, order));
 };
-
-const isOrderHostAdminOrAccountant = (req: express.Request, order: Order): Promise<boolean> =>
-  isOrderApprovedHostAdmin(req, order, { includeAccountants: true });
 
 export const canMarkAsPaid = async (req: express.Request, order: Order): Promise<boolean> => {
   const allowedStatuses = [status.PENDING, status.EXPIRED];
@@ -403,7 +399,7 @@ export const canEdit = async (req: express.Request, order: Order): Promise<boole
 };
 
 export const canComment = async (req: express.Request, order: Order): Promise<boolean> => {
-  return validateOrderScope(req) && isOrderApprovedHostAdmin(req, order);
+  return validateOrderScope(req) && Boolean(req.remoteUser?.isAdmin(await getOrderHostCollectiveId(req, order)));
 };
 
 export const canSeeOrderPrivateActivities = async (req: express.Request, order: Order): Promise<boolean> => {
@@ -422,30 +418,17 @@ export const validateOrderScope = (req: express.Request, options: { throw?: bool
   return true;
 };
 
-/**
- * Import rows belong to the account that owns the import (the host that reconciled the order), not
- * to the order's current host: once linked, the row gives access to the whole import.
- */
 export const canSeeOrderTransactionImportRow = async (
   req: express.Request,
-  order: Order,
-  row: TransactionsImportRow | null | undefined,
+  row: TransactionsImportRow | null,
 ): Promise<boolean> => {
-  if (!row || !validateOrderScope(req)) {
+  if (!row || !req.remoteUser || !validateOrderScope(req)) {
     return false;
   }
 
+  // Admins and accountants of the account that owns the import, which may not be the order's current host
   const transactionsImport = await req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
-  if (!transactionsImport) {
-    return false;
-  }
-
-  const toAccount = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
-  return isApprovedHostAdmin(req.remoteUser, toAccount, {
-    includeAccountants: true,
-    dataHostId: transactionsImport.CollectiveId,
-    loaders: req.loaders,
-  });
+  return req.remoteUser.hasRole([roles.ADMIN, roles.ACCOUNTANT], transactionsImport?.CollectiveId);
 };
 
 export const canSetOrderTags = async (req: express.Request, order: Order): Promise<boolean> => {

@@ -25,12 +25,11 @@ import { expenseKycStatus } from '../../../lib/kyc/expenses/kyc-expenses-check';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
-import models, { Activity, UploadedFile } from '../../../models';
+import models, { Activity, Op, UploadedFile } from '../../../models';
 import { CommentType } from '../../../models/Comment';
 import ExpenseModel, { ExpenseTaxDefinition } from '../../../models/Expense';
 import LegalDocument, { LEGAL_DOCUMENT_TYPE, LegalDocumentAttributes } from '../../../models/LegalDocument';
 import transferwise from '../../../paymentProviders/transferwise';
-import { getCommentTypesFilter } from '../../common/comment';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as ExpenseLib from '../../common/expenses';
 import { checkScope, isRemoteUserRoot } from '../../common/scope-check';
@@ -360,18 +359,30 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
             type.push(CommentType.PRIVATE_NOTE);
           }
 
-          // Private notes written under a previous host are filtered out
-          const typeFilter = await getCommentTypesFilter(req, expense, type);
+          // Private notes written before the current host approved the collective belong to a previous host
+          const collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
+          const isPaidByItsHost = expense.status === expenseStatus.PAID && expense.HostCollectiveId;
+          const notesSince = type.includes(CommentType.PRIVATE_NOTE) && !isPaidByItsHost && collective?.approvedAt;
+          const where = notesSince
+            ? {
+                ExpenseId: expense.id,
+                [Op.or]: [
+                  { type: CommentType.COMMENT },
+                  { type: CommentType.PRIVATE_NOTE, createdAt: { [Op.gte]: notesSince } },
+                ],
+              }
+            : { ExpenseId: expense.id, type };
+
           return {
             offset,
             limit,
             totalCount: async () =>
-              typeFilter.isDateFiltered
-                ? models.Comment.count({ where: { ExpenseId: expense.id, ...typeFilter.where } })
+              notesSince
+                ? models.Comment.count({ where })
                 : req.loaders.Comment.countByExpenseAndType.load({ ExpenseId: expense.id, type }),
             nodes: async () =>
               models.Comment.findAll({
-                where: { ExpenseId: expense.id, ...typeFilter.where },
+                where,
                 order: [[orderBy.field, orderBy.direction]],
                 offset,
                 limit,
@@ -868,7 +879,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
           '[Host admins only] If the expense associated with a transactions import row, this field will reference it',
         async resolve(expense, _, req: Express.Request) {
           const row = await req.loaders.TransactionsImportRow.byExpenseId.load(expense.id);
-          if (await ExpenseLib.canSeeExpenseTransactionImportRow(req, expense, row)) {
+          if (await ExpenseLib.canSeeExpenseTransactionImportRow(req, row)) {
             return row;
           }
         },

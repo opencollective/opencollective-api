@@ -18,9 +18,8 @@ import { getHostFeePercent } from '../../../lib/payments';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
-import models from '../../../models';
+import models, { Op } from '../../../models';
 import { CommentType } from '../../../models/Comment';
-import { getCommentTypesFilter } from '../../common/comment';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as OrdersLib from '../../common/orders';
 import { enforceScope } from '../../common/scope-check';
@@ -230,7 +229,8 @@ export const GraphQLOrder = new GraphQLObjectType({
       fromAccount: {
         type: GraphQLAccount,
         async resolve(order, _, req) {
-          if (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })) {
+          const hostCollectiveId = await OrdersLib.getOrderHostCollectiveId(req, order);
+          if (req.remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId)) {
             allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, order.FromCollectiveId);
             allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_LOCATION, order.FromCollectiveId);
           }
@@ -316,7 +316,8 @@ export const GraphQLOrder = new GraphQLObjectType({
          * @param {import("../../../models/Order").default} order
          */
         async resolve(order, _, req) {
-          if (!(await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true }))) {
+          const hostCollectiveId = await OrdersLib.getOrderHostCollectiveId(req, order);
+          if (!req.remoteUser || !req.remoteUser.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId)) {
             return null;
           }
 
@@ -448,7 +449,8 @@ export const GraphQLOrder = new GraphQLObjectType({
           if (!order.BalanceAccountingCategoryId) {
             return null;
           }
-          if (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })) {
+          const hostCollectiveId = await OrdersLib.getOrderHostCollectiveId(req, order);
+          if (req.remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId)) {
             return req.loaders.AccountingCategory.byId.load(order.BalanceAccountingCategoryId);
           }
           return null;
@@ -515,7 +517,8 @@ export const GraphQLOrder = new GraphQLObjectType({
             return null;
           }
 
-          if (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })) {
+          const hostCollectiveId = await OrdersLib.getOrderHostCollectiveId(req, order);
+          if (req.remoteUser && req.remoteUser.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId)) {
             return order.data?.memo;
           } else {
             return null;
@@ -536,18 +539,18 @@ export const GraphQLOrder = new GraphQLObjectType({
               user.CollectiveId,
               order.FromCollectiveId,
             ]);
+            const hostCollectiveId = await OrdersLib.getOrderHostCollectiveId(req, order);
             const hasContextPermission =
               !(fromCollective instanceof Error) &&
               fromCollective?.data?.UserId === order.CreatedByUserId &&
               getContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, fromCollective.id);
+            const isHostAdminOrAccountant = req.remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId);
             if (
               userCollective &&
               !(userCollective instanceof Error) &&
               fromCollective &&
               !(fromCollective instanceof Error) &&
-              (canSeeIncognitoProfile(req, fromCollective) ||
-                hasContextPermission ||
-                (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })))
+              (canSeeIncognitoProfile(req, fromCollective) || hasContextPermission || isHostAdminOrAccountant)
             ) {
               return userCollective;
             }
@@ -610,10 +613,16 @@ export const GraphQLOrder = new GraphQLObjectType({
             return null;
           }
 
-          // Private notes written under a previous host are filtered out
-          const typeFilter = await getCommentTypesFilter(req, order, [CommentType.PRIVATE_NOTE]);
+          // Private notes written before the current host approved the collective belong to a previous host
+          const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
+          const hostCollectiveId = await OrdersLib.getOrderHostCollectiveId(req, order);
+          const notesSince = hostCollectiveId === collective?.HostCollectiveId && collective?.approvedAt;
           const { rows: nodes, count: totalCount } = await models.Comment.findAndCountAll({
-            where: { OrderId: order.id, ...typeFilter.where },
+            where: {
+              OrderId: order.id,
+              type: CommentType.PRIVATE_NOTE,
+              ...(notesSince ? { createdAt: { [Op.gte]: notesSince } } : {}),
+            },
             order: [[orderBy.field, orderBy.direction]],
             offset,
             limit,
@@ -633,7 +642,7 @@ export const GraphQLOrder = new GraphQLObjectType({
           '[Host admins only] If the order was associated with a transactions import row, this field will reference it',
         async resolve(order, _, req) {
           const row = await req.loaders.TransactionsImportRow.byOrderId.load(order.id);
-          if (await OrdersLib.canSeeOrderTransactionImportRow(req, order, row)) {
+          if (await OrdersLib.canSeeOrderTransactionImportRow(req, row)) {
             return row;
           }
         },

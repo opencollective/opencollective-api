@@ -230,7 +230,7 @@ const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
       'closedReason',
     ];
 
-    const isHostAdmin = await OrdersLib.isOrderApprovedHostAdmin(req, order);
+    const isHostAdmin = Boolean(req.remoteUser?.isAdmin(await OrdersLib.getOrderHostCollectiveId(req, order)));
     if (isHostAdmin) {
       allowContextPermission(req, PERMISSION_TYPE.SEE_PAYMENT_METHOD_DETAILS, order.PaymentMethodId);
       allowContextPermission(req, PERMISSION_TYPE.SEE_SUBSCRIPTION_PRIVATE_DETAILS, order.SubscriptionId);

@@ -1231,7 +1231,6 @@ export const generateLoaders = req => {
       activities: orderLoaders.generateOrderActivitiesLoader(),
       totalContributed: orderLoaders.generateOrderTotalContributedLoader(),
       lastChargedAt: orderLoaders.generateOrderLastChargedAtLoader(),
-      hostIdFromTransactions: orderLoaders.generateOrderHostIdFromTransactionsLoader(),
     },
     Member: {
       ...context.loaders.Member,

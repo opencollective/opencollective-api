@@ -59,7 +59,6 @@ import { simulateDBEntriesDiff } from '../../lib/data';
 import { getExpenseUrl } from '../../lib/email-urls';
 import { getExpenseHost } from '../../lib/expenses';
 import { formatAddress } from '../../lib/format-address';
-import { getApprovedHost, isApprovedHostAdmin } from '../../lib/host-permissions';
 import { handleExpensePayoutMethodChange } from '../../lib/kyc/expenses/kyc-expenses-check';
 import logger from '../../lib/logger';
 import { fetchExpenseCategoryPredictions } from '../../lib/ml-service';
@@ -306,12 +305,10 @@ const isAdminOfCollectiveWithPermissivePayoutMethodPermissions = async (
     }
   }
 
-  // This policy is set by the host and only applies to the expenses it manages: not while the account
-  // is still applying, and not to expenses paid by a previous host.
-  const approvedHost = await getApprovedHost(expense.collective, { loaders: req.loaders });
-  if (!approvedHost) {
+  // The policy is set by the collective's (approved) host and doesn't apply to expenses paid by a previous host
+  if (!expense.collective.approvedAt) {
     return false;
-  } else if (expense.HostCollectiveId && expense.HostCollectiveId !== approvedHost.hostId) {
+  } else if (expense.HostCollectiveId && expense.HostCollectiveId !== expense.collective.HostCollectiveId) {
     return false;
   }
 
@@ -603,33 +600,18 @@ export const canSeeExpenseDraftPrivateDetails: ExpensePermissionEvaluator = asyn
   }
 };
 
-/**
- * Mirrors `canSeeOrderTransactionImportRow`: import rows belong to the account that owns the import,
- * not to the expense's host.
- */
 export const canSeeExpenseTransactionImportRow = async (
   req: express.Request,
-  expense: Expense,
-  row: TransactionsImportRow | null | undefined,
+  row: TransactionsImportRow | null,
 ): Promise<boolean> => {
-  if (!row || !validateExpenseScope(req)) {
+  if (!row || !req.remoteUser || !validateExpenseScope(req)) {
     return false;
   }
 
+  // Mirrors canSeeOrderTransactionImportRow: admins and accountants of the account that owns the import
   const transactionsImport = await req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
-  if (!transactionsImport) {
-    return false;
-  }
-
-  if (!expense.collective) {
-    expense.collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
-  }
-
-  return isApprovedHostAdmin(req.remoteUser, expense.collective, {
-    includeAccountants: true,
-    dataHostId: transactionsImport.CollectiveId,
-    loaders: req.loaders,
-  });
+  const ownerId = transactionsImport?.CollectiveId;
+  return Boolean(ownerId && (req.remoteUser.isAdmin(ownerId) || req.remoteUser.hasRole(roles.ACCOUNTANT, ownerId)));
 };
 
 /**

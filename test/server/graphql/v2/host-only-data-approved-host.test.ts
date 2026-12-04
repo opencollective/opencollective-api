@@ -1,6 +1,6 @@
 /**
  * Host-only data must only be readable by the host that manages it: not by a host the account only
- * applied to, and not by the next host after the account moves. See `server/lib/host-permissions.ts`.
+ * applied to, and not by the next host after the account moves.
  */
 
 import { expect } from 'chai';
@@ -77,7 +77,7 @@ const freshUser = async (user: User): Promise<User> => {
 
 const asUser = async (query: string, variables: Record<string, unknown>, user: User) => {
   const result = await graphqlQueryV2(query, variables, await freshUser(user));
-  result.errors && console.error(result.errors);  
+  result.errors && console.error(result.errors);
   expect(result.errors).to.not.exist;
   return result.data;
 };
@@ -345,7 +345,7 @@ describe('server/graphql/v2/host-only-data-approved-host', () => {
       expect(JSON.stringify(notes)).to.not.contain(NOTE_EXPENSE);
       expect(JSON.stringify(notes)).to.not.contain(NOTE_ORDER);
       expect(notes.expense.comments.totalCount).to.eq(0);
-      expect(notes.order.comments).to.be.null; // The order predates the new host
+      expect(notes.order.comments.totalCount).to.eq(0);
 
       for (const id of [expenseNoteId, orderNoteId]) {
         const edit = await graphqlQueryV2(
