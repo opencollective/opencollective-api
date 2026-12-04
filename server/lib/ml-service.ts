@@ -60,6 +60,11 @@ export const fetchExpenseCategoryPredictions = async ({
     timeoutInMs,
   });
 
+  if (!response.ok) {
+    // The service answers 400 for unsupported hosts and 500 when a model is unavailable
+    throw new Error(`ML service returned HTTP ${response.status} for expense category predictions`);
+  }
+
   const data = await response.json();
-  return data.predictions as ExpenseCategoryPrediction[];
+  return (data?.predictions || []) as ExpenseCategoryPrediction[];
 };

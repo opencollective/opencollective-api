@@ -10,6 +10,7 @@ describe('server/lib/ml-service', () => {
 
   beforeEach(() => {
     fetchStub = sinon.stub(FetchLib, 'fetchWithTimeout').resolves({
+      ok: true,
       json: () => Promise.resolve({ predictions: [] }),
     } as Response);
   });
@@ -34,6 +35,19 @@ describe('server/lib/ml-service', () => {
       const url = fetchStub.firstCall.args[0] as string;
       expect(url).to.include('is_host_expense=true');
       expect(url).to.include('include_host_only=false');
+    });
+
+    it('throws an error without the query params when the service answers with an error status', async () => {
+      fetchStub.resolves({ ok: false, status: 500, json: () => Promise.resolve({ detail: 'Model not available' }) });
+      await expect(
+        fetchExpenseCategoryPredictions({
+          hostSlug: 'opensource',
+          accountSlug: 'babel',
+          type: ExpenseType.RECEIPT,
+          description: 'private description',
+          items: [],
+        }),
+      ).to.be.rejectedWith('ML service returned HTTP 500 for expense category predictions');
     });
   });
 });
