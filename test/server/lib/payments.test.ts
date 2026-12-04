@@ -1324,6 +1324,10 @@ describe('server/lib/payments', () => {
 
   afterEach(() => sandbox.restore());
 
+  // The DB is not reset between these tests: let the background work of `executeOrder` (activities, emails)
+  // finish so that it doesn't leak into the next tests or test files.
+  afterEach(waitForBackgroundQueries);
+
   describe('sendOrderPendingEmail', () => {
     let order;
 
