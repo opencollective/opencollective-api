@@ -59,9 +59,6 @@ const MATERIALIZED_VIEWS_TO_RESET = [
   'HostedCollectivesDailyFinancialActivity',
 ];
 
-/** Above this size (heap + indexes + toast), a table emptied with DELETE gets truncated to drop its dead rows */
-const MAX_DIRTY_TABLE_SIZE = 8 * 1024 * 1024;
-
 let hasDoneFullReset = false;
 
 const getModelTableNames = (): string[] => values(sequelize.models).map(m => m.tableName);
@@ -90,11 +87,9 @@ const fullResetTestDB = async ({ groupedTruncate }: { groupedTruncate: boolean }
 /**
  * Brings the DB to the same state as `fullResetTestDB` (all model tables empty, their identity sequences restarted,
  * materialized views consistent with the empty tables) in a single round trip, only touching what changed:
- * - non-empty tables are emptied with `DELETE` (FK triggers disabled through `session_replication_role`, which
- *   requires a superuser like in dev and CI), which is much cheaper than `TRUNCATE` on small tables. Autovacuum is
- *   disabled on these tables (and the `ALTER TABLE` invalidates the cached insertion target page) so that new rows
- *   keep being appended in insertion order, as they would after a `TRUNCATE`.
- * - tables that grew too big with dead rows get truncated (cascading to the tables that reference them, all empty).
+ * - only the non-empty tables get truncated, in a single statement. Truncating every table is what makes the full
+ *   reset slow; truncating a handful is cheap. We don't use `DELETE`: it leaves free space that later inserts can
+ *   reuse, so rows would stop coming back in insertion order and break snapshots of queries without `ORDER BY`.
  * - sequences that were used get restarted with `setval`.
  * - materialized views get refreshed only if they're not empty: their sources are all model tables, and they
  *   return no rows when these are empty.
@@ -112,18 +107,12 @@ const incrementalResetTestDB = async () => {
       has_rows boolean;
       to_truncate text[] := '{}';
     BEGIN
-      PERFORM set_config('session_replication_role', 'replica', true);
       FOREACH tbl IN ARRAY ${tablesArray} LOOP
         EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_rows;
         IF has_rows THEN
-          EXECUTE format('DELETE FROM %I', tbl);
-          EXECUTE format('ALTER TABLE %I SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)', tbl);
-          IF pg_total_relation_size(format('%I', tbl)::regclass) > ${MAX_DIRTY_TABLE_SIZE} THEN
-            to_truncate := to_truncate || format('%I', tbl);
-          END IF;
+          to_truncate := to_truncate || format('%I', tbl);
         END IF;
       END LOOP;
-      PERFORM set_config('session_replication_role', 'origin', true);
 
       IF array_length(to_truncate, 1) > 0 THEN
         EXECUTE format('TRUNCATE TABLE %s RESTART IDENTITY CASCADE', array_to_string(to_truncate, ', '));
@@ -186,7 +175,7 @@ export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) 
         `Error while resetting the DB for connection ${JSON.stringify(config.database)}. Error: ${JSON.stringify(e)}\nRetrying...`,
       );
       // Retry the incremental reset once (e.g. after a deadlock with a query left running by the previous test),
-      // then fall back on the full reset (e.g. if the DB user can't set session_replication_role)
+      // then fall back on the full reset
       isRetry = t >= 2;
       await sleep(100 * t);
       t++;
