@@ -405,6 +405,10 @@ describe('server/graphql/v2/object/Host', () => {
         const unpaidAccount = await fakeCollective({ type: CollectiveType.ORGANIZATION });
         await fakeLegalDocument({ CollectiveId: unpaidAccount.id, requestStatus: 'RECEIVED' });
 
+        // Neither counts towards the host's expenses nor the tax form requirement
+        await pay(unpaidAccount.id, { status: 'DRAFT' });
+        await (await pay(unpaidAccount.id)).destroy();
+
         filterCases = [
           {},
           { limit: 2, offset: 1 },
@@ -429,6 +433,9 @@ describe('server/graphql/v2/object/Host', () => {
       };
 
       it('returns the same documents as the host-wide query', async () => {
+        // The host has 4 counted expenses (2 from the parent setup, 2 from this one) plus a DRAFT and a
+        // deleted one: it stays below a threshold of 5, and reaches a threshold of 4.
+        const threshold = sandbox.stub(TAX_FORM_CANDIDATES_THRESHOLDS, 'largeHostExpensesCount').value(5);
         const spy = sandbox.spy(SQLQueries, 'getTaxFormsRequiredForAccounts');
         const hostWideResults = await queryAllCases();
         expect(hostWideResults[0].totalCount).to.eql(5); // 2 from the parent setup, 2 + 1 from this one
@@ -441,14 +448,14 @@ describe('server/graphql/v2/object/Host', () => {
         ).to.have.length(1); // Only the `accounts` filter is scoped on a small host
 
         spy.resetHistory();
-        sandbox.stub(TAX_FORM_CANDIDATES_THRESHOLDS, 'largeHostExpensesCount').value(0);
+        threshold.value(4);
         const scopedResults = await queryAllCases();
         expect(scopedResults).to.deep.eq(hostWideResults);
         expect(spy.getCalls().every(call => Array.isArray(call.args[0].CollectiveId))).to.be.true;
       });
 
       it('falls back to the host-wide query when there are too many candidates', async () => {
-        sandbox.stub(TAX_FORM_CANDIDATES_THRESHOLDS, 'largeHostExpensesCount').value(0);
+        sandbox.stub(TAX_FORM_CANDIDATES_THRESHOLDS, 'largeHostExpensesCount').value(4);
         sandbox.stub(TAX_FORM_CANDIDATES_THRESHOLDS, 'maxCandidateAccounts').value(1);
         const reportMessage = sandbox.stub(SentryLib, 'reportMessageToSentry');
         const spy = sandbox.spy(SQLQueries, 'getTaxFormsRequiredForAccounts');
