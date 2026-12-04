@@ -38,7 +38,7 @@ import { PayoutMethodTypes } from '../../../../models/PayoutMethod';
 import { validateExpenseCustomData } from '../../../common/expenses';
 import { isRemoteUserRoot } from '../../../common/scope-check';
 import { searchCollectionWeight } from '../../../cost/argument-costs';
-import { Forbidden, NotFound, Unauthorized } from '../../../errors';
+import { BadRequest, Forbidden, NotFound, Unauthorized } from '../../../errors';
 import { GraphQLExpenseCollection } from '../../collection/ExpenseCollection';
 import { GraphQLActivityType } from '../../enum/ActivityType';
 import GraphQLExpenseKYCStatusFilter from '../../enum/ExpenseKYCStatusFilter';
@@ -592,7 +592,7 @@ export const ExpensesCollectionQueryResolver = async (
 
   // Check arguments
   if (args.limit > 1000 && !isRemoteUserRoot(req)) {
-    throw new Error('Cannot fetch more than 1,000 expenses at the same time, please adjust the limit');
+    throw new BadRequest('Cannot fetch more than 1,000 expenses at the same time, please adjust the limit');
   }
 
   // Load accounts
@@ -874,7 +874,9 @@ export const ExpensesCollectionQueryResolver = async (
     if (args.status.includes('ON_HOLD') && args.status.length === 1) {
       where['onHold'] = true;
     } else if (args.status.includes('READY_TO_PAY')) {
-      assert(args.status.length === 1, 'READY_TO_PAY cannot be combined with other statuses');
+      if (args.status.length !== 1) {
+        throw new BadRequest('READY_TO_PAY cannot be combined with other statuses');
+      }
       await updateFilterConditionsForReadyToPay(where, include, host, req.loaders);
     } else {
       where['status'] = args.status;

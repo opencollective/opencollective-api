@@ -275,7 +275,7 @@ export const TransactionsCollectionResolver = async (
     args.offset = 0;
   }
   if (args.limit > TRANSACTIONS_COLLECTION_MAX_LIMIT && !isRemoteUserRoot(req)) {
-    throw new Error('Cannot fetch more than 10,000 transactions at the same time, please adjust the limit');
+    throw new BadRequest('Cannot fetch more than 10,000 transactions at the same time, please adjust the limit');
   }
 
   // An empty account list means no account filter

@@ -379,7 +379,7 @@ const CommunityQuery = {
       args.offset = 0;
     }
     if (args.limit > DEFAULT_LIMIT && !isRemoteUserRoot(req)) {
-      throw new Error(`Cannot fetch more than ${DEFAULT_LIMIT} members at the same time, please adjust the limit`);
+      throw new BadRequest(`Cannot fetch more than ${DEFAULT_LIMIT} members at the same time, please adjust the limit`);
     }
 
     const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });

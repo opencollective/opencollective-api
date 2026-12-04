@@ -1470,7 +1470,15 @@ const orderMutations = {
         };
       } catch (e) {
         logger.error(e);
-        throw new Error('Sorry, but we cannot support this payment method for this particular transaction.');
+        // Amounts outside of what Stripe accepts for the currency are user input errors (OC-API-40C). Other errors
+        // (misconfigured host account, Stripe outage...) are reported with their original cause.
+        if (!['amount_too_small', 'amount_too_large'].includes((e as { code?: string })?.code)) {
+          reportErrorToSentry(e as Error, {
+            req,
+            extra: { toAccountId: toAccount.id, stripeAccount: hostStripeAccount.username },
+          });
+        }
+        throw new BadRequest('Sorry, but we cannot support this payment method for this particular transaction.');
       }
     },
   },
