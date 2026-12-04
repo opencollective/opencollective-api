@@ -121,6 +121,18 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       expect(createdOrg.hasNewPlatformTipsLedger()).to.be.false;
     });
 
+    it('returns a SLUG_USED error when the slug is used by a deleted account', async () => {
+      const user = await fakeUser();
+      const deletedAccount = await fakeCollective();
+      await deletedAccount.destroy();
+
+      const variables = { organization: { name: 'Test Organization', slug: deletedAccount.slug, description: 'Test' } };
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].extensions.code).to.equal('SLUG_USED');
+      expect(result.errors[0].message).to.match(/is already taken/);
+    });
+
     it('fails if user is not logged in', async () => {
       const variables = {
         organization: {

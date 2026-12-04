@@ -12,6 +12,7 @@ import status from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import plans from '../../../server/constants/plans';
 import POLICIES from '../../../server/constants/policies';
+import { NotFound } from '../../../server/graphql/errors';
 import { getFxRate } from '../../../server/lib/currency';
 import emailLib from '../../../server/lib/email';
 import * as ImagesLib from '../../../server/lib/images';
@@ -263,6 +264,20 @@ describe('server/models/Collective', () => {
     const collective = await Collective.create({ name: 'incognito', isIncognito: true });
     expect(collective.slug).to.contain('incognito-');
     expect(collective.slug.length).to.equal(18);
+  });
+
+  describe('findBySlug', () => {
+    it('throws a typed NotFound error when the collective does not exist', async () => {
+      // A typed error is not reported to Sentry by the GraphQL plugin, whatever the query path (e.g. aliases)
+      const error = await models.Collective.findBySlug('this-slug-does-not-exist').catch(e => e);
+      expect(error).to.be.instanceOf(NotFound);
+      expect(error.message).to.eq('No collective found with slug this-slug-does-not-exist');
+      expect(error.extensions.code).to.eq('NotFound');
+    });
+
+    it('returns null when throwIfMissing is false', async () => {
+      expect(await models.Collective.findBySlug('this-slug-does-not-exist', null, false)).to.be.null;
+    });
   });
 
   describe('getOrCreateIncognitoProfile', () => {
@@ -746,6 +761,17 @@ describe('server/models/Collective', () => {
       expect(deletedStripe).to.be.null;
       expect(deletedTransferwise).to.be.null;
       expect(keptOther).to.not.be.null;
+    });
+
+    it('refuses to activate Money Management for an organization hosted by another account', async () => {
+      const host = await fakeActiveHost();
+      const organization = await fakeOrganization({ HostCollectiveId: host.id, hasMoneyManagement: false });
+      await expect(organization.activateMoneyManagement({ silent: true })).to.be.rejectedWith(
+        'Money Management cannot be activated for an account that is hosted by another account.',
+      );
+      await organization.reload();
+      expect(organization.hasMoneyManagement).to.be.false;
+      expect(organization.HostCollectiveId).to.equal(host.id);
     });
 
     it('deletes Stripe and Transferwise connected accounts when a self-hosted collective changes host', async () => {
