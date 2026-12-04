@@ -15,10 +15,10 @@ const paypalPlanQuery = gql`
 describe('server/graphql/v2/query/PaypalPlanQuery', () => {
   before(resetTestDB);
 
-  const queryForCollective = collective =>
+  const queryForCollective = (collective, amount: Record<string, unknown> = { valueInCents: 1000, currency: 'USD' }) =>
     graphqlQueryV2(paypalPlanQuery, {
       account: { legacyId: collective.id },
-      amount: { valueInCents: 1000, currency: 'USD' },
+      amount,
       frequency: 'MONTHLY',
     });
 
@@ -44,5 +44,29 @@ describe('server/graphql/v2/query/PaypalPlanQuery', () => {
     expect(result.errors[0].message).to.eq(
       'This account does not have an active fiscal host and cannot accept PayPal contributions',
     );
+  });
+
+  describe('amount validation', () => {
+    let collective;
+    before(async () => {
+      const host = await fakeHost({ currency: 'USD' });
+      collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+    });
+
+    it('returns a validation error if the amount has no value', async () => {
+      const result = await queryForCollective(collective, { valueInCents: null, currency: 'USD' });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq(
+        'You must either set a `value` or a `valueInCents` when submitting an AmountInput',
+      );
+      expect(result.errors[0].extensions.code).to.eq('ValidationFailed');
+    });
+
+    it('returns a validation error if the amount is zero', async () => {
+      const result = await queryForCollective(collective, { valueInCents: 0, currency: 'USD' });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('The amount of a PayPal recurring contribution must be greater than zero');
+      expect(result.errors[0].extensions.code).to.eq('ValidationFailed');
+    });
   });
 });
