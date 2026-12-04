@@ -1015,6 +1015,67 @@ describe('server/graphql/v2/interface/Account', () => {
       await resetTestDB();
     });
 
+    it('orders memberships by the number of backers of each account', async () => {
+      const org = await fakeOrganization();
+      const [small, big, medium] = await Promise.all([fakeCollective(), fakeCollective(), fakeCollective()]);
+      for (const collective of [small, big, medium]) {
+        await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: org.id, role: MemberRoles.HOST });
+      }
+      const addBackers = async (collective, count: number) => {
+        for (let i = 0; i < count; i++) {
+          const backer = await fakeUser();
+          await fakeMember({
+            CollectiveId: collective.id,
+            MemberCollectiveId: backer.CollectiveId,
+            role: MemberRoles.BACKER,
+          });
+        }
+      };
+      await addBackers(small, 1);
+      await addBackers(big, 3);
+      await addBackers(medium, 2);
+      // Deleted backers and other roles are not counted
+      const deletedBacker = await fakeUser();
+      const deletedMember = await fakeMember({
+        CollectiveId: small.id,
+        MemberCollectiveId: deletedBacker.CollectiveId,
+        role: MemberRoles.BACKER,
+      });
+      await deletedMember.destroy();
+      for (let i = 0; i < 3; i++) {
+        const attendee = await fakeUser();
+        await fakeMember({
+          CollectiveId: small.id,
+          MemberCollectiveId: attendee.CollectiveId,
+          role: MemberRoles.ATTENDEE,
+        });
+      }
+
+      const result = await graphqlQueryV2(
+        gql`
+          query MemberOfByMemberCount($slug: String!) {
+            account(slug: $slug) {
+              memberOf(role: [HOST], orderBy: { field: MEMBER_COUNT, direction: DESC }) {
+                nodes {
+                  account {
+                    slug
+                  }
+                }
+              }
+            }
+          }
+        `,
+        { slug: org.slug },
+      );
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.memberOf.nodes.map(n => n.account.slug)).to.deep.equal([
+        big.slug,
+        medium.slug,
+        small.slug,
+      ]);
+    });
+
     it('filters active or inactive memberships', async () => {
       const user = await fakeUser();
       const collective = await fakeCollective();
