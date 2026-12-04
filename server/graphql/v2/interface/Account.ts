@@ -7,6 +7,7 @@ import { Order, QueryTypes, Sequelize, WhereOptions } from 'sequelize';
 
 import ActivityTypes from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
+import { Service } from '../../../constants/connected-account';
 import FEATURE from '../../../constants/feature';
 import FEATURE_STATUS from '../../../constants/feature-status';
 import PlatformConstants from '../../../constants/platform';
@@ -588,11 +589,9 @@ const accountFieldsDefinition = () => ({
   },
   transferwise: {
     type: GraphQLTransferWise,
-    async resolve(collective: Collective) {
-      const connectedAccount = await models.ConnectedAccount.findOne({
-        where: { service: 'transferwise', CollectiveId: collective.id },
-      });
-      if (connectedAccount) {
+    async resolve(collective: Collective, _, req: Express.Request) {
+      const connectedAccounts = await req.loaders.Collective.connectedAccounts.load(collective.id);
+      if (connectedAccounts.some(connectedAccount => connectedAccount.service === Service.TRANSFERWISE)) {
         return collective;
       } else {
         return null;
