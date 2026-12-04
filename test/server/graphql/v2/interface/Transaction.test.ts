@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { get, set } from 'lodash';
+import { get, set, uniq } from 'lodash';
 
 import { roles } from '../../../../../server/constants';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
@@ -24,6 +24,16 @@ describe('Transaction', () => {
   after(() => {
     config.ledger.separatePaymentProcessorFees = originalSeparatePaymentProcessorFees;
   });
+
+  /** The `transactions` query requires an account: scope it to every account involved in the expense's transactions */
+  const getExpenseQueryVariables = async () => {
+    const transactions = await models.Transaction.findAll({
+      where: { ExpenseId: expense.id },
+      attributes: ['CollectiveId'],
+    });
+    const accounts = uniq(transactions.map(transaction => transaction.CollectiveId)).map(legacyId => ({ legacyId }));
+    return { legacyExpenseId: expense.id, accounts };
+  };
 
   beforeEach(async () => {
     hostAdmin = await fakeUser();
@@ -55,8 +65,8 @@ describe('Transaction', () => {
 
   it('returns the transaction uuid as the permissions id', async () => {
     const query = `
-      query Transactions($legacyExpenseId: Int!) {
-        transactions(expense: { legacyId: $legacyExpenseId }) {
+      query Transactions($legacyExpenseId: Int!, $accounts: [AccountReferenceInput!]) {
+        transactions(expense: { legacyId: $legacyExpenseId }, account: $accounts) {
           nodes {
             id
             uuid
@@ -68,7 +78,7 @@ describe('Transaction', () => {
       }
     `;
 
-    const result = await graphqlQueryV2(query, { legacyExpenseId: expense.id }, hostAdmin);
+    const result = await graphqlQueryV2(query, await getExpenseQueryVariables(), hostAdmin);
     result.errors && console.error(result.errors);
     expect(result.errors).to.not.exist;
     result.data.transactions.nodes.forEach(node => {
@@ -79,8 +89,8 @@ describe('Transaction', () => {
 
   it('should fetch the correct payment processor fee', async () => {
     const query = `
-      query Transactions($legacyExpenseId: Int!) {
-        transactions(expense: { legacyId: $legacyExpenseId }) {
+      query Transactions($legacyExpenseId: Int!, $accounts: [AccountReferenceInput!]) {
+        transactions(expense: { legacyId: $legacyExpenseId }, account: $accounts) {
           nodes {
             id
             type
@@ -109,7 +119,7 @@ describe('Transaction', () => {
       }
     `;
 
-    const result = await graphqlQueryV2(query, { legacyExpenseId: expense.id }, hostAdmin);
+    const result = await graphqlQueryV2(query, await getExpenseQueryVariables(), hostAdmin);
     result.errors && console.error(result.errors);
     expect(result.errors).to.not.exist;
     expect(result.data.transactions.nodes).to.containSubset([
