@@ -78,8 +78,9 @@ const SENSITIVE_VARIABLE_KEYS = ['formData', 'accountDetails', 'location'];
 // Keys whose `name` is a person's name (`GuestInfoInput`, `IndividualCreateInput`)
 const PERSONAL_NAME_PARENT_KEYS: ReadonlyArray<string | undefined> = ['guestInfo', 'individual', 'memberInfo', 'user'];
 
-// Email addresses can also be typed in free text fields (e.g. `searchTerm`)
-const EMAIL_IN_TEXT_REGEX = /[^\s@"<>()[\],;:]+@[^\s@"<>()[\],;:]+\.[^\s@"<>()[\],;:]+/g;
+// Email addresses can also be typed in free text fields (e.g. `searchTerm`). The local part is bounded to its maximum
+// length (64, RFC 5321) so that matching stays linear on long strings without an `@`.
+const EMAIL_IN_TEXT_REGEX = /[^\s@"<>()[\],;:]{1,64}@[^\s@"<>()[\],;:]+\.[^\s@"<>()[\],;:]+/g;
 
 // Keys whose `data` is sensitive (e.g. a payout method's `data` holds bank account details)
 const SENSITIVE_VARIABLE_PARENT_KEYS: ReadonlyArray<string | undefined> = [
@@ -163,7 +164,9 @@ export const redactGraphQLVariables = (value: unknown, parentKey?: string, depth
       }),
     );
   } else if (typeof value === 'string') {
-    return value.replace(EMAIL_IN_TEXT_REGEX, '[REDACTED EMAIL]');
+    // The whole output is truncated to MAX_VARIABLES_LENGTH anyway: no need to scan more than that
+    const text = value.length > MAX_VARIABLES_LENGTH ? `${value.slice(0, MAX_VARIABLES_LENGTH)}… [TRUNCATED]` : value;
+    return text.replace(EMAIL_IN_TEXT_REGEX, '[REDACTED EMAIL]');
   } else {
     return value;
   }

@@ -146,6 +146,18 @@ describe('server/lib/sentry', () => {
       });
     });
 
+    it('redacts emails in long strings in linear time', () => {
+      const longText = 'a'.repeat(200_000);
+      const start = Date.now();
+      const result = SentryLib.redactGraphQLVariables({ searchTerm: `test@example.com ${longText}` }) as {
+        searchTerm: string;
+      };
+      // With an unbounded local part, the email regex takes several seconds on such a string
+      expect(Date.now() - start).to.be.below(1000);
+      expect(result.searchTerm).to.match(/^\[REDACTED EMAIL\] a+… \[TRUNCATED\]$/);
+      expect(result.searchTerm.length).to.be.below(10_100);
+    });
+
     it('redacts variables declared with a sensitive input type, whatever their name', () => {
       const operation = parse(
         'mutation ($input: PayoutMethodInput!, $account: AccountReferenceInput!) { createPayoutMethod(payoutMethod: $input, account: $account) { id } }',
