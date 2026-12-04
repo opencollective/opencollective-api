@@ -434,13 +434,14 @@ const createSubscription = async (order: Order, paypalSubscriptionId) => {
   });
 };
 
-export const fetchPaypalSubscription = async (hostCollective, subscriptionId): Promise<PayPalSubscription> => {
-  return paypalRequest(
-    `billing/subscriptions/${subscriptionId}`,
-    null,
-    hostCollective,
-    'GET',
-  ) as Promise<PayPalSubscription>;
+export const fetchPaypalSubscription = async (
+  hostCollective,
+  subscriptionId,
+  { shouldReportErrors = true } = {},
+): Promise<PayPalSubscription> => {
+  return paypalRequest(`billing/subscriptions/${subscriptionId}`, null, hostCollective, 'GET', {
+    shouldReportErrors,
+  }) as Promise<PayPalSubscription>;
 };
 
 export const fetchPaypalTransactionsForSubscription = async (
