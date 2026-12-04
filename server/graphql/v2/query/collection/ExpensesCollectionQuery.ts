@@ -595,6 +595,22 @@ export const ExpensesCollectionQueryResolver = async (
     throw new Error('Cannot fetch more than 1,000 expenses at the same time, please adjust the limit');
   }
 
+  // A search with no account scope tests every public expense: only logged-in users can run it
+  const hasAccountScope = [
+    args.account,
+    args.accounts,
+    args.fromAccount,
+    args.fromAccounts,
+    args.host,
+    args.fromHost,
+    args.createdByAccount,
+  ].some(scope => !isEmpty(scope));
+  if (args.searchTerm?.trim() && !hasAccountScope && !req.remoteUser) {
+    throw new Unauthorized(
+      'You must be logged in to search expenses across all accounts. Pass `account` or `host` to search the expenses of specific accounts.',
+    );
+  }
+
   // Load accounts
   const {
     fromAccounts,
