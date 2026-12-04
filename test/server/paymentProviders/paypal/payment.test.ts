@@ -11,6 +11,7 @@ import orderStatus from '../../../../server/constants/order-status';
 // import app from '../../../../server/index';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
+import { BadRequest } from '../../../../server/graphql/errors';
 import { refundTransaction } from '../../../../server/lib/payments';
 import * as SentryLib from '../../../../server/lib/sentry';
 import models, { Transaction, User } from '../../../../server/models';
@@ -498,6 +499,35 @@ describe('server/paymentProviders/paypal/payment', () => {
 
         await refundedTransaction.reload();
         expect(refundedTransaction.RefundTransactionId).to.exist;
+      });
+
+      it('does not report to Sentry when the capture is too old to be refunded', async () => {
+        const oldCaptureId = 'fake-old-capture-id';
+        nock('https://api.sandbox.paypal.com')
+          .post(`/v2/payments/captures/${oldCaptureId}/refund`)
+          .reply(422, {
+            name: 'UNPROCESSABLE_ENTITY',
+            message:
+              'The requested action could not be performed, semantically incorrect, or failed business validation.',
+            details: [{ issue: 'REFUND_TIME_LIMIT_EXCEEDED', description: 'Refund time limit exceeded.' }],
+          });
+
+        const reportErrorStub = stub(SentryLib, 'reportErrorToSentry');
+        const reportMessageStub = stub(SentryLib, 'reportMessageToSentry');
+        try {
+          await expect(
+            paypalPayment.refundPaypalCapture(transaction, oldCaptureId, user, 'Some reason'),
+          ).to.be.rejectedWith(BadRequest, /too old to refund through PayPal/);
+          expect(reportErrorStub.called).to.be.false;
+          expect(reportMessageStub.called).to.be.false;
+        } finally {
+          reportErrorStub.restore();
+          reportMessageStub.restore();
+        }
+
+        // The refund flag is cleared so that the webhook is not ignored
+        await transaction.reload();
+        expect(transaction.data.isRefundedFromOurSystem).to.not.exist;
       });
 
       it('converts the refunded PayPal fee from the capture currency to the host currency', async () => {
