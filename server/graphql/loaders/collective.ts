@@ -350,6 +350,16 @@ async function getAccountIdsWithPrivateInfoAccess(
 
 const collectiveLoaders = {
   /**
+   * Returns the (non-deleted) collective for a lowercased slug. Lets several fields of the same
+   * GraphQL request that reference the same account by slug share a single query.
+   */
+  bySlug: (): DataLoader<string, Collective | null> => {
+    return new DataLoader(async (slugs: readonly string[]) => {
+      const collectives = await models.Collective.findAll({ where: { slug: { [Op.in]: slugs as string[] } } });
+      return sortResultsSimple(slugs, collectives, result => result.slug, null);
+    });
+  },
+  /**
    * Returns the collective (account) for this user ID, including incognito profiles
    */
   byUserId: (): DataLoader<number, Collective> => {
