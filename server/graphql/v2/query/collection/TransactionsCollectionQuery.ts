@@ -5,7 +5,7 @@ import express from 'express';
 import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { Expression, sql, SqlBool } from 'kysely';
-import { cloneDeep, flatten, intersection, isEmpty, isNil, pick, pickBy, uniq } from 'lodash';
+import { castArray, cloneDeep, flatten, intersection, isEmpty, isNil, isPlainObject, pick, pickBy, uniq } from 'lodash';
 import { Op, type Order as SequelizeOrder, Utils as SequelizeUtils, WhereOptions } from 'sequelize';
 
 import { CollectiveType } from '../../../../constants/collectives';
@@ -19,7 +19,7 @@ import { EntityShortIdPrefix } from '../../../../lib/permalink/entity-map';
 import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
 import { buildSearchArms, buildSearchConditions } from '../../../../lib/sql-search';
 import { getTransactionKindPriorityCase } from '../../../../lib/transactions/kind-priority';
-import { parseToBoolean } from '../../../../lib/utils';
+import { md5, parseToBoolean } from '../../../../lib/utils';
 import { AccountingCategory, Collective, Expense, PaymentMethod, sequelize } from '../../../../models';
 import Order from '../../../../models/Order';
 import Transaction, { MERCHANT_ID_PATHS } from '../../../../models/Transaction';
@@ -845,11 +845,7 @@ const getCacheKey = (resource, condition) => {
   }
 };
 
-const fetchWithCache = async <T>(resource: string, condition, fetchFunction: () => Promise<T>): Promise<T> => {
-  let cacheKey;
-  if (condition) {
-    cacheKey = getCacheKey(resource, condition);
-  }
+const fetchWithCache = async <T>(cacheKey: string | undefined, fetchFunction: () => Promise<T>): Promise<T> => {
   if (cacheKey) {
     const fromCache = await cache.get(cacheKey);
     if (fromCache) {
@@ -863,10 +859,56 @@ const fetchWithCache = async <T>(resource: string, condition, fetchFunction: () 
   return results;
 };
 
-const fetchTransactionsKinds = async (whereKinds): Promise<TransactionKind[]> => {
-  const condition = whereKinds.length === 1 ? whereKinds[0] : null;
+/** Whether one of the conditions is on a host or account listed in `config.performance` */
+const targetsAccountWithManyTransactions = (conditions: WhereOptions[]): boolean =>
+  conditions.some(condition => {
+    if (!isPlainObject(condition) || Reflect.ownKeys(condition).length !== 1) {
+      return false;
+    } else if ('HostCollectiveId' in condition) {
+      return config.performance.hostsWithManyTransactions.includes(condition.HostCollectiveId);
+    } else if ('CollectiveId' in condition) {
+      const collectiveIds = castArray(condition.CollectiveId); // An operator object (`Op.notIn`) never matches
+      return intersection(config.performance.collectivesWithManyTransactions, collectiveIds).length > 0;
+    } else {
+      return false;
+    }
+  });
 
-  return fetchWithCache('kinds', condition, () =>
+/** Turns Sequelize conditions into plain values, with `Op` symbols as strings since `JSON.stringify` drops symbol keys */
+const serializeConditions = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(serializeConditions);
+  } else if (isPlainObject(value)) {
+    return Object.fromEntries(
+      Reflect.ownKeys(value as object).map(key => [
+        typeof key === 'symbol' ? `Op.${key.description}` : key,
+        serializeConditions(value[key]),
+      ]),
+    );
+  } else {
+    return value;
+  }
+};
+
+/**
+ * The filter options (`kinds`, `paymentMethodTypes`) scan every transaction matching the base conditions. For the
+ * accounts listed in `config.performance`, cache them for any combination of conditions: the public transactions page
+ * of such an account also filters on its children and its host (27 s to 70 s per scan in production, 2026-12-03).
+ */
+const getFilterOptionsCacheKey = (resource: string, conditions: WhereOptions[]): string | undefined => {
+  if (conditions.length === 1) {
+    const cacheKey = getCacheKey(resource, conditions[0]);
+    if (cacheKey) {
+      return cacheKey;
+    }
+  }
+  if (targetsAccountWithManyTransactions(conditions)) {
+    return `transactions_${resource}_conditions_${md5(JSON.stringify(serializeConditions(conditions)))}`;
+  }
+};
+
+const fetchTransactionsKinds = async (whereKinds): Promise<TransactionKind[]> => {
+  return fetchWithCache(getFilterOptionsCacheKey('kinds', whereKinds), () =>
     Transaction.findAll({
       attributes: ['kind'],
       where: whereKinds,
@@ -877,9 +919,7 @@ const fetchTransactionsKinds = async (whereKinds): Promise<TransactionKind[]> =>
 };
 
 const fetchTransactionsPaymentMethodTypes = async (whereKinds): Promise<AnyPaymentMethodType[]> => {
-  const condition = whereKinds.length === 1 ? whereKinds[0] : null;
-
-  return fetchWithCache('paymentMethodTypes', condition, () =>
+  return fetchWithCache(getFilterOptionsCacheKey('paymentMethodTypes', whereKinds), () =>
     Transaction.findAll({
       attributes: ['PaymentMethod.type'],
       where: whereKinds,
@@ -893,7 +933,9 @@ const fetchTransactionsPaymentMethodTypes = async (whereKinds): Promise<AnyPayme
 const fetchTransactionsCount = async (queryParameters): Promise<number> => {
   const condition = queryParameters.where[Op.and].length === 1 ? queryParameters.where[Op.and][0] : null;
 
-  return fetchWithCache('count', condition, () => Transaction.count(pick(queryParameters, ['where', 'include'])));
+  return fetchWithCache(condition && getCacheKey('count', condition), () =>
+    Transaction.count(pick(queryParameters, ['where', 'include'])),
+  );
 };
 
 const getCollectiveIdsWithGiftCardTransactions = memoize(

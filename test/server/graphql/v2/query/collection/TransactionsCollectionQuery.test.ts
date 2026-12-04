@@ -1,12 +1,15 @@
 import { expect } from 'chai';
+import config from 'config';
 import gql from 'fake-tag';
 import sinon from 'sinon';
 import type Stripe from 'stripe';
 
 import { roles } from '../../../../../../server/constants';
+import { CollectiveType } from '../../../../../../server/constants/collectives';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
+import cache from '../../../../../../server/lib/cache';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
 import { Collective, ManualPaymentProvider, Transaction, User } from '../../../../../../server/models';
 import type { Transfer } from '../../../../../../server/types/transferwise';
@@ -1531,5 +1534,100 @@ describe('server/graphql/v2/collection/TransactionCollection - searchTerm', () =
     await expectSearchResults({ searchTerm: "Quentin O'Search" }, [fromContributor, onOtherHost], {
       withSearchArms: false,
     });
+  });
+});
+
+describe('server/graphql/v2/collection/TransactionCollection - filter options cache', () => {
+  const filterOptionsQuery = gql`
+    query TransactionsFilterOptions(
+      $account: [AccountReferenceInput!]
+      $includeChildrenTransactions: Boolean
+      $includeEditedReversedTransactions: Boolean
+    ) {
+      transactions(
+        account: $account
+        includeChildrenTransactions: $includeChildrenTransactions
+        includeEditedReversedTransactions: $includeEditedReversedTransactions
+      ) {
+        kinds
+        paymentMethodTypes
+      }
+    }
+  `;
+
+  let sandbox, host, collective, child;
+
+  before(async () => {
+    await resetTestDB();
+    host = await fakeActiveHost();
+    collective = await fakeCollective({ HostCollectiveId: host.id });
+    child = await fakeCollective({
+      type: CollectiveType.PROJECT,
+      ParentCollectiveId: collective.id,
+      HostCollectiveId: host.id,
+    });
+    await fakeTransaction({
+      kind: TransactionKind.CONTRIBUTION,
+      CollectiveId: collective.id,
+      HostCollectiveId: host.id,
+    });
+    await fakeTransaction({ kind: TransactionKind.EXPENSE, CollectiveId: child.id, HostCollectiveId: host.id });
+  });
+
+  beforeEach(async () => {
+    sandbox = sinon.createSandbox();
+    await cache.clear();
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
+  const fetchFilterOptions = async (variables = {}) => {
+    const result = await graphqlQueryV2(filterOptionsQuery, {
+      account: [{ legacyId: collective.id }],
+      includeChildrenTransactions: true,
+      ...variables,
+    });
+    expect(result.errors).to.not.exist;
+    return result.data.transactions;
+  };
+
+  const addTransaction = async () => {
+    const transaction = await fakeTransaction({
+      kind: TransactionKind.ADDED_FUNDS,
+      CollectiveId: child.id,
+      HostCollectiveId: host.id,
+    });
+    return () => transaction.destroy({ force: true });
+  };
+
+  it('caches them for an account with many transactions, with its children and its host', async () => {
+    sandbox
+      .stub(config, 'performance')
+      .value({ ...config.performance, collectivesWithManyTransactions: [collective.id] });
+    const first = await fetchFilterOptions();
+    expect(first.kinds).to.eqInAnyOrder(['CONTRIBUTION', 'EXPENSE']);
+
+    const removeTransaction = await addTransaction();
+    try {
+      // Served from the cache: the new kind does not show up
+      expect((await fetchFilterOptions()).kinds).to.eqInAnyOrder(['CONTRIBUTION', 'EXPENSE']);
+      // Other conditions have their own entry
+      const withoutEdits = await fetchFilterOptions({ includeEditedReversedTransactions: false });
+      expect(withoutEdits.kinds).to.eqInAnyOrder(['CONTRIBUTION', 'EXPENSE', 'ADDED_FUNDS']);
+    } finally {
+      await removeTransaction();
+    }
+  });
+
+  it('does not cache them for other accounts', async () => {
+    expect((await fetchFilterOptions()).kinds).to.eqInAnyOrder(['CONTRIBUTION', 'EXPENSE']);
+    const removeTransaction = await addTransaction();
+    try {
+      expect((await fetchFilterOptions()).kinds).to.eqInAnyOrder(['CONTRIBUTION', 'EXPENSE', 'ADDED_FUNDS']);
+    } finally {
+      await removeTransaction();
+    }
   });
 });
