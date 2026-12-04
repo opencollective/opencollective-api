@@ -5,7 +5,6 @@ import { omit } from 'lodash';
 
 import { activities } from '../constants';
 import { ENGINEERING_DOMAINS } from '../constants/engineering-domains';
-import { BadRequest } from '../graphql/errors';
 import * as auth from '../lib/auth';
 import cache, { sessionCache } from '../lib/cache';
 import { checkCaptcha, isCaptchaSetup } from '../lib/check-captcha';
@@ -22,7 +21,7 @@ import * as webauthn from '../lib/two-factor-authentication/webauthn';
 import { isValidEmail, parseToBoolean } from '../lib/utils';
 import models, { sequelize } from '../models';
 
-const { Unauthorized, TooManyRequests } = errors;
+const { BadRequest, Unauthorized, TooManyRequests } = errors;
 
 const { User } = models;
 
