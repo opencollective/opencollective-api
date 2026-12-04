@@ -82,6 +82,7 @@ import {
   generateBankSynchronizationTransactionsStatsLoader,
   generateTransactionsImportStatsLoader,
 } from './transactions-import';
+import { generateTransferwiseAvailableCurrenciesLoader } from './transferwise';
 import updatesLoader from './updates';
 import { generateUserByCollectiveIdLoader, generateUserHasTwoFactorAuthEnabled } from './user';
 import { generateCollectiveVirtualCardLoader, generateHostCollectiveVirtualCardLoader } from './virtual-card';
@@ -221,6 +222,7 @@ export const generateLoaders = req => {
       mainProfileFromIncognito: collectiveLoaders.mainProfileFromIncognito(),
       isApproved: collectiveLoaders.isApproved(),
       featureProbes: generateFeatureProbesLoader(),
+      transferwiseAvailableCurrencies: generateTransferwiseAvailableCurrenciesLoader(),
       hostByCollectiveId: new DataLoader<number, Collective>(ids =>
         Collective.findAll({
           attributes: ['id'],
