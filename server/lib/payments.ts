@@ -511,14 +511,18 @@ async function refundPaymentProcessorFee(
         { sqlTransaction },
       );
       if (!processorFeeTransaction) {
-        // If there is no processor fee on the original transaction and no separate processor fee transaction, there is nothing to refund
-        reportMessageToSentry('No processor fee found for refund with refundedPaymentProcessorFee set', {
-          severity: 'warning',
-          extra: {
-            refundedPaymentProcessorFee: refundedPaymentProcessorFeeInHostCurrency,
-            transaction: transaction.info,
-          },
-        });
+        // If there is no processor fee on the original transaction and no separate processor fee transaction, there is nothing to refund.
+        // This is the normal case for fee-less transactions (added funds, most manual payments), so only report when
+        // the processor says it returned a fee we never recorded.
+        if (refundedPaymentProcessorFeeInHostCurrency) {
+          reportMessageToSentry('No processor fee found for refund with refundedPaymentProcessorFee set', {
+            severity: 'warning',
+            extra: {
+              refundedPaymentProcessorFee: refundedPaymentProcessorFeeInHostCurrency,
+              transaction: transaction.info,
+            },
+          });
+        }
         return;
       } else {
         originalProcessorFeeInHostCurrency = processorFeeTransaction.amountInHostCurrency;
