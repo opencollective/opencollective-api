@@ -37,6 +37,7 @@ import { purgeAllCachesForAccount, purgeCacheForCollective } from '../../../lib/
 import { checkCaptcha } from '../../../lib/check-captcha';
 import { roundCentsAmount } from '../../../lib/currency';
 import logger from '../../../lib/logger';
+import { assertNotBlockedByHost } from '../../../lib/moderation/blocked-accounts';
 import {
   createOrderUpdatedActivity,
   moveBackerMembership,
@@ -701,6 +702,14 @@ const orderMutations = {
             'This order cannot be updated because the collective is not able to receive financial contributions',
           );
         }
+      }
+
+      // Blocked contributors can't change their contribution. Cancelling it remains possible.
+      if (!req.remoteUser.isAdmin(order.collective.HostCollectiveId)) {
+        await assertNotBlockedByHost(order.collective.HostCollectiveId, {
+          user: req.remoteUser,
+          accounts: [order.fromCollective],
+        });
       }
 
       // Check 2FA
@@ -1636,6 +1645,13 @@ const orderMutations = {
           throw new BadRequest((err as Error).message, undefined, args.guestInfo?.captcha);
         }
       }
+
+      // Logged out visitors are matched through the account that uses their email
+      const guestEmail = !req.remoteUser && args.guestInfo.email.toLowerCase();
+      await assertNotBlockedByHost(toAccount.HostCollectiveId, {
+        user: req.remoteUser || (await models.User.findOne({ where: { email: guestEmail } })),
+        accounts: [fromAccount],
+      });
 
       await checkOrdersLimit(
         {

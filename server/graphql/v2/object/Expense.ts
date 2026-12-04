@@ -25,6 +25,7 @@ import { expenseKycStatus } from '../../../lib/kyc/expenses/kyc-expenses-check';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
+import { getHostBlockSecurityChecks } from '../../../lib/security/expense';
 import { Activity, UploadedFile } from '../../../models';
 import { CommentType } from '../../../models/Comment';
 import ExpenseModel, { ExpenseTaxDefinition } from '../../../models/Expense';
@@ -810,6 +811,14 @@ export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = 
             return null;
           } else if (await ExpenseLib.canSeeExpenseSecurityChecks(req, expense)) {
             return req.loaders.Expense.securityChecks.load(expense);
+          } else if (await ExpenseLib.isHostAdmin(req, expense)) {
+            // Block warnings are shown to all host admins, even without access to the other security checks
+            const collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
+            const checks = await getHostBlockSecurityChecks(
+              expense.HostCollectiveId || collective?.HostCollectiveId,
+              expense,
+            );
+            return checks.length ? checks : null;
           }
         },
       },

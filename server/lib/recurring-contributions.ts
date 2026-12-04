@@ -11,6 +11,7 @@ import roles from '../constants/roles';
 import type { Order } from '../models';
 import models, { sequelize } from '../models';
 
+import { isBlockedByHost } from './moderation/blocked-accounts';
 import { notify } from './notifications/email';
 import {
   mapErrorToType,
@@ -184,6 +185,15 @@ export async function processOrderWithSubscription(
       logger.info(`skipping order: ${order.id}, deleted, deactivated or updated since it was fetched.`);
       return;
     }
+  }
+
+  // Silently skip blocked contributors: the order is left untouched
+  const isBlocked = await isBlockedByHost(order.collective.HostCollectiveId, {
+    user: await models.User.findByPk(order.CreatedByUserId),
+    accounts: [order.fromCollective],
+  });
+  if (isBlocked) {
+    return;
   }
 
   logger.info(
