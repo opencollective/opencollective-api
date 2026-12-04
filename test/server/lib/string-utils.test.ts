@@ -34,6 +34,8 @@ describe('server/lib/string-utils', () => {
       expect(containsProtectedBrandName('    0fic02   ')).to.be.true;
       expect(containsProtectedBrandName('ofi co')).to.be.true;
       expect(containsProtectedBrandName('0fi co')).to.be.true;
+      expect(containsProtectedBrandName('ofica')).to.be.true;
+      expect(containsProtectedBrandName('ofitec')).to.be.true;
     });
 
     it('does not trigger false positives', () => {
@@ -43,6 +45,8 @@ describe('server/lib/string-utils', () => {
       expect(containsProtectedBrandName('open-family-collective')).to.be.false;
       expect(containsProtectedBrandName('ofinew')).to.be.false;
       expect(containsProtectedBrandName('backyourstack')).to.be.false;
+      expect(containsProtectedBrandName('Nico')).to.be.false;
+      expect(containsProtectedBrandName('Oxytech')).to.be.false;
     });
   });
 });

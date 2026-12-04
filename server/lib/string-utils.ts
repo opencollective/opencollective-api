@@ -42,8 +42,10 @@ export const containsProtectedBrandName = (str: string): boolean => {
       return true;
     }
 
-    // Otherwise, compute the distance between the sanitized name and the brand
+    // Otherwise, compute the distance between the sanitized name and the brand. Short brands only tolerate one edit,
+    // otherwise common short names are rejected (e.g. "Nico" is 2 edits away from "ofico", "Oxytech" from "ofitech").
+    const maxDistance = brand.length >= 10 ? 2 : 1;
     const distance = levenshtein.get(sanitizedStr, brand);
-    return distance <= 2;
+    return distance <= maxDistance;
   });
 };
