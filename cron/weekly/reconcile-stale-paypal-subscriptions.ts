@@ -17,6 +17,7 @@
  */
 import '../../server/env';
 
+import { get } from 'lodash';
 import moment from 'moment';
 
 import ActivityTypes from '../../server/constants/activities';
@@ -45,7 +46,8 @@ const ACTIVITY_LOOKBACK_DAYS = 30;
 /** PayPal statuses that mean the subscription is definitely over */
 const TERMINAL_PAYPAL_STATUSES = ['CANCELLED', 'EXPIRED'] as const;
 
-type ReconciliationOutcome = 'cancelled' | 'cancelledWithActivity' | 'stillActive' | 'suspended' | 'skipped';
+type ReconciliationOutcome =
+  'cancelled' | 'cancelledWithActivity' | 'stillActive' | 'suspended' | 'notFound' | 'skipped';
 
 type RunOptions = {
   dryRun?: boolean;
@@ -173,7 +175,29 @@ const reconcileStaleContribution = async (
   }
 
   // PayPal is the source of truth: we only mark the contribution as cancelled if PayPal confirms it
-  const paypalSubscription = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
+  let paypalSubscription: PayPalSubscription;
+  try {
+    paypalSubscription = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId, {
+      shouldReportErrors: false,
+    });
+  } catch (e) {
+    if (get(e, 'metadata.status') !== 404) {
+      throw e;
+    }
+
+    // The subscription does not exist on the host's PayPal account (e.g. the host connected another PayPal account).
+    // We can't know its status, so the contribution is left untouched for a manual review.
+    logger.warn(
+      `Order #${order.id}: PayPal subscription ${subscription.paypalSubscriptionId} not found on @${host.slug}'s PayPal account`,
+    );
+    reportMessageToSentry(`PayPal subscription not found on the host's PayPal account`, {
+      feature: FEATURE.PAYPAL_DONATIONS,
+      severity: 'warning',
+      extra: { orderId: order.id, paypalSubscriptionId: subscription.paypalSubscriptionId, hostSlug: host.slug },
+    });
+    return 'notFound';
+  }
+
   if (TERMINAL_PAYPAL_STATUSES.includes(paypalSubscription.status as (typeof TERMINAL_PAYPAL_STATUSES)[number])) {
     const msg = `Order #${order.id}: PayPal subscription ${subscription.paypalSubscriptionId} is ${paypalSubscription.status} on PayPal, marking the contribution as cancelled`;
     logger.info(dryRun ? `DRY RUN: ${msg}` : msg);
@@ -246,6 +270,7 @@ export const run = async (options: RunOptions = {}): Promise<void> => {
     cancelledWithActivity: 0,
     stillActive: 0,
     suspended: 0,
+    notFound: 0,
     skipped: 0,
     error: 0,
   };
