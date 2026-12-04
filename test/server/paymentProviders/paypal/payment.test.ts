@@ -230,17 +230,24 @@ describe('server/paymentProviders/paypal/payment', () => {
           expect(reportMessageStub.firstCall.args[1].extra.hostId).to.eq(host.id);
           expect(reportMessageStub.firstCall.args[1].tags.hostId).to.eq(String(host.id));
           expect(reportMessageStub.firstCall.args[1].fingerprint).to.deep.eq(['paypal-host-merchant-id-lookup-failed']);
+          expect(reportMessageStub.firstCall.args[1].extra.error).to.match(/PayPal request failed \(401\)/);
+          expect(reportMessageStub.firstCall.args[1].extra).to.not.have.property('userInfoFields');
         });
 
         it('lets the payment through and reports to Sentry if userinfo returns no payer_id', async () => {
           mockPaypalOrderDetail({ payee: { merchant_id: 'OTHER-MERCHANT-ID' } });
-          const userInfoNock = mockHostUserInfo({ body: {} as never });
+          const userInfoNock = mockHostUserInfo({ body: { user_id: 'https://www.paypal.com/user/xyz' } as never });
           const transaction = await paypalPayment.processOrder(order);
           expect(userInfoNock.isDone()).to.be.true;
           expect(transaction).to.exist;
           expect(reportMessageStub.calledOnce).to.be.true;
           expect(reportMessageStub.firstCall.args[0]).to.eq('Could not retrieve the PayPal merchant ID of the host');
           expect(reportMessageStub.firstCall.args[1].fingerprint).to.deep.eq(['paypal-host-merchant-id-lookup-failed']);
+          // Diagnostics: which fields PayPal returned, and whether the app grants the scope that exposes `payer_id`
+          const extra = reportMessageStub.firstCall.args[1].extra;
+          expect(extra).to.not.have.property('error');
+          expect(extra.userInfoFields).to.deep.eq(['user_id']);
+          expect(extra.hasPaypalAttributesScope).to.be.false;
         });
 
         it('rejects if the payee is not the host PayPal account', async () => {
