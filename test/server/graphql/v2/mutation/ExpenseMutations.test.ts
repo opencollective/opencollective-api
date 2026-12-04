@@ -3361,6 +3361,52 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(expense.status).to.equal(expenseStatus.PENDING);
       });
 
+      it('falls back on the original payee when submitting a DRAFT without a payee', async () => {
+        const payeeUser = await fakeUser();
+        const collective = await fakeCollective();
+        const expense = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type: ExpenseTypes.INVOICE,
+          CollectiveId: collective.id,
+          data: { draftKey: 'fake-key', payee: payeeUser.collective.minimal },
+        });
+
+        const updatedExpenseData = {
+          id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+          description: 'Submitted without a payee',
+          payoutMethod: { type: 'OTHER', data: { content: 'Bank transfer', currency: 'USD' } },
+        };
+
+        const result = await graphqlQueryV2(
+          editExpenseMutation,
+          { expense: updatedExpenseData, draftKey: 'fake-key' },
+          payeeUser,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editExpense.payee.legacyId).to.equal(payeeUser.collective.id);
+        expect(result.data.editExpense.description).to.equal(updatedExpenseData.description);
+      });
+
+      it('returns a validation error when submitting a DRAFT without any payee', async () => {
+        const collective = await fakeCollective();
+        const expense = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type: ExpenseTypes.INVOICE,
+          CollectiveId: collective.id,
+          data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+        });
+
+        const updatedExpenseData = {
+          id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+          description: 'Submitted without a payee',
+        };
+
+        const result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData, draftKey: 'fake-key' });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('A payee is required to submit this expense draft');
+      });
+
       it('rejects a DRAFT submission on behalf of a payee the user does not administer, even with the draft key', async () => {
         const randomUser = await fakeUser();
         const payeeHost = await fakeHost();

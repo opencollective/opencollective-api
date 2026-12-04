@@ -3138,7 +3138,9 @@ export async function submitExpenseDraft(
     allowContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, existingExpense.id);
   }
 
-  await checkLockedFields(existingExpense, { ...expenseData, payee: requestedPayee || args.expense.payee });
+  // When submitting without a payee (e.g. the invited payee or the author of a recurring draft), fallback on the original payee
+  const payeeAccount = requestedPayee || (!args.expense.payee && originalPayee) || null;
+  await checkLockedFields(existingExpense, { ...expenseData, payee: payeeAccount || args.expense.payee });
 
   const collective = await models.Collective.findByPk(existingExpense.CollectiveId, {
     include: [
@@ -3147,7 +3149,7 @@ export async function submitExpenseDraft(
     ],
   });
   checkCanReceiveExpense(collective);
-  const fromCollective = expenseData.fromCollective || requestedPayee || existingExpense.fromCollective;
+  const fromCollective = expenseData.fromCollective || payeeAccount || existingExpense.fromCollective;
   await checkExpenseType(
     expenseData.type || existingExpense.type,
     fromCollective,
@@ -3164,14 +3166,17 @@ export async function submitExpenseDraft(
     skipPermissionCheck: true,
     skipActivity: true,
   };
-  if (requestedPayee) {
+  if (payeeAccount) {
     // Also allow admins of the payee's fiscal host (e.g. a host admin completing a cross-host
     // draft invite on behalf of one of their hosted collectives)
-    if (!req.remoteUser?.isAdminOfCollectiveOrHost(requestedPayee)) {
+    if (!req.remoteUser?.isAdminOfCollectiveOrHost(payeeAccount)) {
       throw new Forbidden(
         'User needs to be an admin of the payee (or its fiscal host) to submit an expense on their behalf',
       );
     }
+    expenseData.fromCollective = expenseData.fromCollective || payeeAccount;
+  } else if (!args.expense.payee) {
+    throw new ValidationFailed('A payee is required to submit this expense draft');
   } else {
     const { organization: organizationData, ...payee } = args.expense.payee;
     const { user, organization } = await createUser(
