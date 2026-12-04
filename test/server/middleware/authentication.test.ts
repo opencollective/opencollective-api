@@ -23,10 +23,6 @@ describe('server/middleware/authentication', () => {
     await stopTestServer();
   });
 
-  beforeEach(async () => {
-    await resetTestDB();
-  });
-
   describe('authenticateUser', () => {
     it('should authenticate user with valid JWT in Authorization header', async () => {
       const user = await fakeUser();
