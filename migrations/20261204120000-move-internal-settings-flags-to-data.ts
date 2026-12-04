@@ -9,10 +9,10 @@ import { QueryInterface, QueryTypes } from 'sequelize';
  * - `settings.budget.version` -> `data.budgetVersion`
  * - `settings.isPlatformRevenueDirectlyCollected` -> `data.isPlatformRevenueDirectlyCollected`
  * - `settings.newPlatformTipsLedger` -> `data.newPlatformTipsLedger`
- * - `settings.automaticBillingMigration` -> `data.automaticBillingMigration`, only for the hosts that the pricing
- *   migration script actually migrated (a `platform.subscription.updated` activity with `isAutomaticMigration`).
- *   Admins could write this key until now, and host settlement trusts the `data` copy. The settings copy stays, for
- *   the dashboard banner.
+ * - `data.automaticBillingMigration`: set from the `startDate` of the `platform.subscription.updated` activity that
+ *   the pricing migration script recorded (`isAutomaticMigration`), only for hosts that have one. Not copied from
+ *   `settings.automaticBillingMigration`, which admins could write until now, since host settlement trusts the `data`
+ *   value. The settings copy stays, for the dashboard banner.
  *
  * The values are copied, not moved: they stay in `settings`, read-only (`LEGACY_INTERNAL_SETTINGS_KEYS`), so that
  * the previous release reads the same thing while the deploy rolls out, or after a rollback of the code.
@@ -237,8 +237,10 @@ const rebuildBalanceViews = async (queryInterface: QueryInterface, budgetVersion
       await swap();
       return;
     } catch (error) {
-      const isLockTimeout = (error as { original?: { code?: string } })?.original?.code === '55P03';
-      if (!isLockTimeout || attempt >= 10) {
+      // 55P03: lock timeout, 40P01: deadlock with a concurrent query on the views.
+      const code = (error as { original?: { code?: string } })?.original?.code;
+      const isRetryable = code === '55P03' || code === '40P01';
+      if (!isRetryable || attempt >= 10) {
         throw error;
       }
       await new Promise(resolve => setTimeout(resolve, 30_000));
@@ -255,20 +257,27 @@ module.exports = {
         'budgetVersion', NULLIF("settings"->'budget'->'version', '""'::jsonb),
         'isPlatformRevenueDirectlyCollected', "settings"->'isPlatformRevenueDirectlyCollected',
         'newPlatformTipsLedger', "settings"->'newPlatformTipsLedger',
-        'automaticBillingMigration', CASE
-          WHEN EXISTS (
-            SELECT 1 FROM "Activities" a
-            WHERE a."CollectiveId" = c.id
-            AND a."type" = 'platform.subscription.updated'
-            AND (a."data"->>'isAutomaticMigration')::boolean IS TRUE
-          )
-          THEN "settings"->'automaticBillingMigration'
-        END
+        -- Taken from the activity that the pricing script recorded, not from the settings copy, which admins could edit.
+        'automaticBillingMigration', (
+          SELECT a."data"->'startDate'
+          FROM "Activities" a
+          WHERE a."CollectiveId" = c.id
+          AND a."type" = 'platform.subscription.updated'
+          AND (a."data"->>'isAutomaticMigration')::boolean IS TRUE
+          AND a."data" ? 'startDate'
+          ORDER BY a."createdAt" DESC
+          LIMIT 1
+        )
       ))
       WHERE "settings"->'budget' ? 'version'
       OR "settings" ? 'isPlatformRevenueDirectlyCollected'
       OR "settings" ? 'newPlatformTipsLedger'
-      OR "settings" ? 'automaticBillingMigration'
+      OR c.id IN (
+        SELECT a."CollectiveId" FROM "Activities" a
+        WHERE a."type" = 'platform.subscription.updated'
+        AND (a."data"->>'isAutomaticMigration')::boolean IS TRUE
+        AND a."data" ? 'startDate'
+      )
     `);
 
     await rebuildBalanceViews(queryInterface, NEW_BUDGET_VERSION);
