@@ -371,7 +371,8 @@ PayoutMethod.init(
       type: DataTypes.JSONB,
       allowNull: false,
       validate: {
-        isValidValue(value): void {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- raw JSONB input, validated below
+        isValidValue(value: any): void {
           // General checks
           if (value && value.currency) {
             if (typeof value.currency !== 'string' || !SUPPORTED_CURRENCIES.includes(value.currency)) {

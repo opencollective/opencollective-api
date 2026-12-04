@@ -36,6 +36,7 @@ type CreateUserOptions = {
   creationRequest?: {
     ip: string;
     userAgent: string;
+    createdByUserId?: number;
   };
   transaction?: Sequelize.Transaction;
 };
@@ -46,7 +47,7 @@ export const createUser = (
     legalName?: string;
     email: string;
     newsletterOptIn?: boolean;
-    location: Record<string, unknown>;
+    location?: Record<string, unknown>;
   },
   {
     organizationData,
@@ -125,7 +126,7 @@ export const createUser = (
           transaction,
         });
       } catch (e) {
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           user,
           extra: { userData: user.minimal, organizationData, throwIfExists, redirect, websiteUrl, creationRequest },
         });
@@ -261,7 +262,7 @@ export const requestUserEmailChange = async (user: User, newEmail: string): Prom
       sendEvenIfNotProduction: true,
     });
   } catch (e) {
-    reportErrorToSentry(e, { user, extra: { newEmail } });
+    reportErrorToSentry(e as Error, { user, extra: { newEmail } });
     await rateLimit.unregisterCall(); // Not the user's fault, give the attempt back
     throw new Error('Error while sending the verification email, please try again later');
   }

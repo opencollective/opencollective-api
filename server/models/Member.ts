@@ -20,9 +20,8 @@ import { ModelWithPublicId } from './ModelWithPublicId';
 import Tier from './Tier';
 import User from './User';
 
-const invalidateContributorsCacheUsingInstance = instance => {
+const invalidateContributorsCacheUsingInstance = (instance: Member): void => {
   invalidateContributorsCache(instance.CollectiveId);
-  return null;
 };
 
 class Member extends ModelWithPublicId<
@@ -90,7 +89,7 @@ class Member extends ModelWithPublicId<
     childCollective: Collective,
     parentCollective: Collective,
     user: User,
-    memberInfo,
+    memberInfo: { description?: string; since?: Date },
     options: { transaction?: Transaction } = {},
   ) {
     const CONNECTED_ACCOUNT_ACCEPTED_TYPES = [
@@ -116,7 +115,7 @@ class Member extends ModelWithPublicId<
       CollectiveId: parentCollective.id,
     };
 
-    const createMembership = async transaction => {
+    const createMembership = async (transaction: Transaction) => {
       const existingMember = await Member.findOne({ where: uniqueMemberAttributes, transaction });
       if (existingMember) {
         return existingMember;

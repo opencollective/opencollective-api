@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 
 import { roles } from '../../../../../server/constants';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import { User } from '../../../../../server/models';
 import { fakeCollective, fakeHost, fakeMemberInvitation, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -44,7 +45,7 @@ const memberInvitationsQuery = gql`
 describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
   before(resetTestDB);
 
-  let collectiveAdminUser, hostAdminUser, randomUser, collective, host;
+  let collectiveAdminUser: User, hostAdminUser: User, randomUser: User, collective, host;
 
   before(async () => {
     // Create users

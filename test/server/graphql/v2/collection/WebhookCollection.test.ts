@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 
 import { activities, channels } from '../../../../../server/constants';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
+import { User } from '../../../../../server/models';
 import { fakeCollective, fakeNotification, fakeUser, fakeUserToken } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, oAuthGraphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -25,7 +26,7 @@ const accountWebhooksQuery = gql`
 
 describe('server/graphql/v2/collection/WebhookCollection', () => {
   const secretUrl = 'https://hooks.slack.com/services/TXXXX/BXXXX/TEST_ONLY_SECRET';
-  let admin, otherUser, collective;
+  let admin: User, otherUser: User, collective;
 
   before(async () => {
     await resetTestDB();

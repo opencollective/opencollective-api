@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import { flatten, reduce, times } from 'lodash';
 
 import MemberRoles from '../../../server/constants/roles';
-import type { User } from '../../../server/models';
+import type { Collective, User } from '../../../server/models';
 import models, { Op } from '../../../server/models';
 import { randEmail } from '../../stores';
 import {
@@ -41,7 +41,7 @@ describe('server/models/Update', () => {
   tomorrow.setDate(today.getDate() + 1);
   tomorrow.setUTCHours(0, 0, 0, 0);
 
-  let user, collective;
+  let user: User, collective: Collective;
   before(() => utils.resetTestDB());
   before('create a user', () =>
     models.User.createUserWithCollective({
@@ -149,12 +149,12 @@ describe('server/models/Update', () => {
   describe('Update audience', () => {
     let collective,
       parentCollective,
-      collectiveAdmins,
-      parentCollectiveAdmins,
-      parentCollectiveBackers,
-      individualBackersUsers,
+      collectiveAdmins: User[],
+      parentCollectiveAdmins: User[],
+      parentCollectiveBackers: User[],
+      individualBackersUsers: User[],
       backerOrganizations,
-      expectedTotal;
+      expectedTotal: number;
 
     const adminsOfMemberOrganizations: Record<string, User[]> = {};
     const countAdminsOfMemberOrganizations = () => {

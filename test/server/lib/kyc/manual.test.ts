@@ -9,6 +9,12 @@ import { KYCVerificationStatus } from '../../../../server/models/KYCVerification
 import { fakeKYCVerification, fakeOrganization, fakeUser, fakeUserToken } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
+// `handleKycRequested` and `handleKycVerified` are protected, so sinon can't stub them through the public type
+const manualKycProviderInternals = manualKycProvider as unknown as {
+  handleKycRequested: (...args: unknown[]) => Promise<void>;
+  handleKycVerified: (...args: unknown[]) => Promise<void>;
+};
+
 describe('server/lib/kyc/manual', () => {
   describe('request', () => {
     let sandbox: sinon.SinonSandbox;
@@ -50,7 +56,7 @@ describe('server/lib/kyc/manual', () => {
     });
 
     it('it creates PENDING verification', async () => {
-      const handleKycRequestedStub = sandbox.stub(manualKycProvider, 'handleKycRequested').resolves();
+      const handleKycRequestedStub = sandbox.stub(manualKycProviderInternals, 'handleKycRequested').resolves();
 
       const org = await fakeOrganization();
       const otherOrg = await fakeOrganization();
@@ -158,7 +164,7 @@ describe('server/lib/kyc/manual', () => {
     });
 
     it('it creates VERIFIED verification', async () => {
-      const handleKycVerifiedStub = sandbox.stub(manualKycProvider, 'handleKycVerified').resolves();
+      const handleKycVerifiedStub = sandbox.stub(manualKycProviderInternals, 'handleKycVerified').resolves();
 
       const org = await fakeOrganization();
       const otherOrg = await fakeOrganization();
@@ -208,7 +214,7 @@ describe('server/lib/kyc/manual', () => {
     });
 
     it('it creates VERIFIED verification without legal address', async () => {
-      const handleKycVerifiedStub = sandbox.stub(manualKycProvider, 'handleKycVerified').resolves();
+      const handleKycVerifiedStub = sandbox.stub(manualKycProviderInternals, 'handleKycVerified').resolves();
       const org = await fakeOrganization();
       const user = await fakeUser();
 

@@ -13,7 +13,7 @@ import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/ide
 import emailLib from '../../../../../server/lib/email';
 import * as PDFLib from '../../../../../server/lib/pdf';
 import * as TaxFormLib from '../../../../../server/lib/tax-forms';
-import models, { LegalDocument, sequelize } from '../../../../../server/models';
+import models, { LegalDocument, sequelize, User } from '../../../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
@@ -30,7 +30,7 @@ import {
 import { graphqlQueryV2, oAuthGraphqlQueryV2, waitForCondition } from '../../../../utils';
 
 describe('LegalDocumentsMutations', () => {
-  let sandbox, sendEmailSpy, host, hostAdmin, collective, collectiveAdmin;
+  let sandbox, sendEmailSpy, host, hostAdmin: User, collective, collectiveAdmin: User;
 
   const YEAR = moment().year();
   const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;

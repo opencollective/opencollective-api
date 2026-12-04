@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { flatten } from 'lodash';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import { PlatformSubscriptionTiers, PlatformSubscriptionTierTypes } from '../../../../../server/constants/plans';
@@ -10,10 +10,10 @@ import MemberRoles from '../../../../../server/constants/roles';
 import { TAX_FORM_CANDIDATES_THRESHOLDS } from '../../../../../server/graphql/v2/object/Host';
 import SQLQueries from '../../../../../server/lib/queries';
 import * as SentryLib from '../../../../../server/lib/sentry';
-import models, { PlatformSubscription } from '../../../../../server/models';
+import models, { HostApplication, PlatformSubscription, User } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { BillingMonth } from '../../../../../server/models/PlatformSubscription';
-import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
+import VirtualCard, { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -248,8 +248,8 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let sandbox;
-    let host, hostAdmin, payee, otherPayee;
+    let sandbox: SinonSandbox;
+    let host, hostAdmin: User, payee, otherPayee;
 
     const setup = async () => {
       hostAdmin = await fakeUser();
@@ -531,7 +531,7 @@ describe('server/graphql/v2/object/Host', () => {
       const result = await graphqlQueryV2(query, { slug: host.slug }, hostAdmin);
       expect(result.data.host.hostedVirtualCards.totalCount).to.eql(3);
 
-      expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+      expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
         {
           id: vc1.id,
           status: 'ACTIVE',
@@ -579,7 +579,7 @@ describe('server/graphql/v2/object/Host', () => {
 
       expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
 
-      expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+      expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
         {
           id: vc1.id,
           status: 'ACTIVE',
@@ -592,7 +592,7 @@ describe('server/graphql/v2/object/Host', () => {
     });
 
     describe('filter virtual cards by expense date', async () => {
-      let hostAdmin, host, vc1, vc2, vc3;
+      let hostAdmin: User, host, vc1: VirtualCard, vc2: VirtualCard, vc3: VirtualCard;
       before(async () => {
         hostAdmin = await fakeUser();
         host = await fakeActiveHost({ admin: hostAdmin });
@@ -645,7 +645,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(3);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -669,7 +669,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(1);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -685,7 +685,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -705,7 +705,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -725,7 +725,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc2.id,
             status: 'INACTIVE',
@@ -745,7 +745,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(1);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc2.id,
             status: 'INACTIVE',
@@ -778,7 +778,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin,
+    let hostAdmin: User,
       host,
       account,
       collectiveA,
@@ -913,7 +913,7 @@ describe('server/graphql/v2/object/Host', () => {
         user,
       );
 
-      result.error && console.error(result.error);
+      result.errors && console.error(result.errors);
 
       expect(result.data.host.vendors.nodes.map(n => n.slug).sort()).to.deep.eq(
         [vendor.slug, knownVendor.slug, vendorVisibleToCollectiveA.slug, vendorVisibleToCollectiveAAndB.slug].sort(),
@@ -1029,7 +1029,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin, host, account, application, otherHostApplication;
+    let hostAdmin: User, host, account, application: HostApplication, otherHostApplication: HostApplication;
     before(async () => {
       await resetTestDB();
       hostAdmin = await fakeUser();
@@ -1103,7 +1103,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin, host, hostedAccount;
+    let hostAdmin: User, host, hostedAccount;
     before(async () => {
       await resetTestDB();
       hostAdmin = await fakeUser();
@@ -1596,7 +1596,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let host, hostAccountant, randomUser;
+    let host, hostAccountant: User, randomUser: User;
     before(async () => {
       const hostAdmin = await fakeUser();
       host = await fakeActiveHost({ admin: hostAdmin });

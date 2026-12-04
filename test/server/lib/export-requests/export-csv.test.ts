@@ -402,7 +402,7 @@ describe('server/lib/export-requests/export-csv', () => {
         await processTransactionsRequest(exportRequest, abortController.signal);
         expect.fail('Should have thrown an error');
       } catch (error) {
-        expect(error.message).to.equal('Upload failed to S3');
+        expect((error as Error).message).to.equal('Upload failed to S3');
       }
 
       await exportRequest.reload();

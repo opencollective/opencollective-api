@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 import { times } from 'lodash';
 
 import MemberRoles from '../../../../../server/constants/roles';
+import { User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeEmojiReaction,
@@ -197,7 +198,15 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
   });
 
   describe('userCanSeeUpdate', () => {
-    let project, parentCollective, host, allUsers, backers, indirectBacker, accountAdmins, hostAdmins, notAllowedUsers;
+    let project,
+      parentCollective,
+      host,
+      allUsers: (User | null)[],
+      backers: [User, User],
+      indirectBacker,
+      accountAdmins: [User, User],
+      hostAdmins: [User],
+      notAllowedUsers: [User, null];
 
     before(async () => {
       host = await fakeHost();

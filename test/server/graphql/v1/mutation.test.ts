@@ -3,18 +3,18 @@ import * as chai from 'chai';
 import config from 'config';
 import gqlV1 from 'fake-tag';
 import { describe, it } from 'mocha';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import roles from '../../../../server/constants/roles';
 import { createOrder } from '../../../../server/graphql/v1/mutations/orders';
-import models from '../../../../server/models';
+import models, { Collective, User } from '../../../../server/models';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
 import { fakeActiveHost, fakeCollective, fakeProject, fakeUser } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
-let host, user1, user2, user3, collective1;
-let sandbox;
+let host: User, user1: User, user2: User, user3: User, collective1: Collective;
+let sandbox: SinonSandbox;
 
 const { expect } = chai;
 
@@ -361,7 +361,7 @@ describe('server/graphql/v1/mutation', () => {
   });
 
   describe('createOrder tests', () => {
-    let localSandbox, metricsCountStub;
+    let localSandbox: SinonSandbox, metricsCountStub;
 
     // Enough card data for the fraud-protection card fingerprinting
     const fakeCreditCardPaymentMethodInput = () => ({

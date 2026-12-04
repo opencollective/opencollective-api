@@ -14,13 +14,16 @@ import { isTrustedWebhookProviderUrl, toDiscordSlackCompatibleWebhookUrl } from 
 export const OPEN_COLLECTIVE_SLACK_CHANNEL = {
   ABUSE: 'abuse',
   ENGINEERING_ALERTS: 'engineeringAlerts',
-};
+} as const;
+
+type OpenCollectiveSlackChannel = (typeof OPEN_COLLECTIVE_SLACK_CHANNEL)[keyof typeof OPEN_COLLECTIVE_SLACK_CHANNEL];
+type SlackMessageOptions = Record<string, unknown>;
 
 export default {
   /*
    * Post a given activity to a public channel (meaning scrubbed info only)
    */
-  postActivityOnPublicChannel(activity, webhookUrl) {
+  postActivityOnPublicChannel(activity, webhookUrl: string) {
     const { message, options } = activitiesLib.formatMessageForPublicChannel(activity, 'slack');
     return this.postMessage(message, webhookUrl, options);
   },
@@ -29,8 +32,12 @@ export default {
    * Post a message on Open Collective's Slack. Channel must be a valid key of
    * `config.slack.webhooks`. Use the `OPEN_COLLECTIVE_SLACK_CHANNEL` helper.
    */
-  postMessageToOpenCollectiveSlack(message, channel, options = undefined) {
-    const webhookUrl = config.slack.webhooks[channel];
+  postMessageToOpenCollectiveSlack(
+    message: string,
+    channel: OpenCollectiveSlackChannel,
+    options: SlackMessageOptions | undefined = undefined,
+  ) {
+    const webhookUrl = config.slack!.webhooks![channel];
     if (webhookUrl) {
       return this.postMessage(message, webhookUrl, options);
     } else if (typeof webhookUrl === 'undefined') {
@@ -41,7 +48,7 @@ export default {
   /*
    * Posts a message to a slack webhook
    */
-  async postMessage(msg, webhookUrl, options) {
+  async postMessage(msg: string, webhookUrl: string, options?: SlackMessageOptions) {
     if (!options) {
       options = {};
     }
@@ -67,12 +74,12 @@ export default {
     try {
       return await axios.post(targetUrl, slackOptions);
     } catch (err) {
-      reportErrorToSentry(err, { extra: { targetUrl, slackOptions } });
+      reportErrorToSentry(err as Error, { extra: { targetUrl, slackOptions } });
       throw err;
     }
   },
 
-  isSlackWebhookUrl(url) {
+  isSlackWebhookUrl(url: string) {
     return isTrustedWebhookProviderUrl(url);
   },
 };

@@ -15,6 +15,7 @@ import type User from '../models/User';
 import templates, { EmailTemplates } from './emailTemplates';
 import { timingSafeEqualString } from './encryption';
 import logger from './logger';
+import { redactSecrets, redactSecretsFromError, redactSecretsFromString } from './redact-secrets';
 import { reportErrorToSentry } from './sentry';
 import { isEmailInternal, sha512 } from './utils';
 
@@ -25,9 +26,8 @@ type SendMessageOptions = Pick<
   SendMailOptions,
   'from' | 'cc' | 'to' | 'bcc' | 'subject' | 'text' | 'html' | 'headers' | 'attachments'
 > & {
-  tag?;
-  replyTo?;
-  attachments?;
+  tag?: string;
+  replyTo?: string;
   sendEvenIfNotProduction?: boolean;
   type?: EmailTemplates | 'onboarding';
   isTransactional?: boolean;
@@ -41,7 +41,7 @@ type SendMessageData = {
   notificationTypeLabel?: string;
   unsubscribeUrl?: string;
   interval?: string;
-  config?;
+  config?: unknown;
   theme?: typeof EmailTheme;
 } & Record<string, unknown>;
 
@@ -73,18 +73,18 @@ const getTemplateRenderer = (template: string): (typeof templates)[EmailTemplate
     return undefined;
   }
 
-  const renderer = templates[template];
+  const renderer = templates[template as EmailTemplates];
   return typeof renderer === 'function' ? renderer : undefined;
 };
 
-const render = (template: EmailTemplates, data: Record<string, unknown>) => {
+const render = (template: string, data: Record<string, unknown>) => {
   const renderTemplate = getTemplateRenderer(template);
   if (!renderTemplate) {
     throw new Error(`Invalid email template: ${template}`);
   }
 
   const collectiveImage = (data.collective as { image?: string } | undefined)?.image;
-  data.imageNotSvg = Boolean(collectiveImage) && !collectiveImage.endsWith('.svg');
+  data.imageNotSvg = Boolean(collectiveImage) && !collectiveImage!.endsWith('.svg');
   data = merge({}, data);
   delete data.config;
   data.config = { host: config.host };
@@ -94,7 +94,7 @@ const render = (template: EmailTemplates, data: Record<string, unknown>) => {
   return { text, html };
 };
 
-const generateUnsubscribeToken = (email, collectiveSlug, type) => {
+const generateUnsubscribeToken = (email: string, collectiveSlug: string | null | undefined, type: string) => {
   const uid = `${email}.${collectiveSlug || 'any'}.${type}.${config.keys.opencollective.emailUnsubscribeSecret}`;
   return sha512(uid);
 };
@@ -102,7 +102,12 @@ const generateUnsubscribeToken = (email, collectiveSlug, type) => {
 /**
  * Legacy MD5 tokens (emails sent before June 2020) are no longer accepted.
  */
-const isValidUnsubscribeToken = (token, email, collectiveSlug, type) => {
+const isValidUnsubscribeToken = (
+  token: string | null | undefined,
+  email: string,
+  collectiveSlug: string | null | undefined,
+  type: string,
+) => {
   return timingSafeEqualString(token, emailLib.generateUnsubscribeToken(email, collectiveSlug, type));
 };
 
@@ -112,8 +117,8 @@ const isValidUnsubscribeToken = (token, email, collectiveSlug, type) => {
 export const getTemplateAttributes = (str: string) => {
   let index = 0;
   const lines = str.split('\n');
-  const attributes = { body: '', subject: '' };
-  let tokens;
+  const attributes: { body: string; subject: string; [attribute: string]: string } = { body: '', subject: '' };
+  let tokens: RegExpMatchArray | null;
   do {
     tokens = lines[index++].match(/^([a-z]+):(.+)/i);
     if (tokens) {
@@ -125,13 +130,13 @@ export const getTemplateAttributes = (str: string) => {
   return attributes;
 };
 
-const filterBccForTestEnv = emails => {
+const filterBccForTestEnv = (emails: SendMailOptions['bcc']): SendMailOptions['bcc'] => {
   if (!emails) {
     return emails;
   }
 
   const isString = typeof emails === 'string';
-  const list = isString ? emails.split(',') : emails;
+  const list = isString ? emails.split(',') : (emails as string[]);
   const filtered = list.filter(isEmailInternal);
   return isString ? filtered.join(',') : filtered;
 };
@@ -166,7 +171,7 @@ const sendMessage = (
     subject = `[TESTING] ${subject}`;
   }
 
-  let to;
+  let to: string | undefined;
   if (recipients.length > 0) {
     to = recipients.join(', ');
   }
@@ -185,7 +190,10 @@ const sendMessage = (
 
     let sendToBcc = true;
     // Don't send to BCC if sendEvenIfNotProduction and NOT in testing env
-    if (options.sendEvenIfNotProduction === true && !['ci', 'test'].includes(config.env)) {
+    if (
+      options.sendEvenIfNotProduction === true &&
+      !(['ci', 'test'] as Array<string | undefined>).includes(config.env)
+    ) {
       sendToBcc = false;
     }
     if (sendToBcc) {
@@ -209,7 +217,8 @@ const sendMessage = (
 
       // only attach tag in production to keep data clean
       const tag = config.env === 'production' ? options.tag : 'internal';
-      const headers = { 'X-Mailgun-Tag': tag, 'X-Mailgun-Dkim': 'yes' };
+      // `tag` can be undefined when `sendMessage` is called directly without one
+      const headers: Record<string, string> = { 'X-Mailgun-Tag': tag as string, 'X-Mailgun-Dkim': 'yes' };
       if (replyTo) {
         headers['Reply-To'] = replyTo;
       }
@@ -232,9 +241,9 @@ const sendMessage = (
       return mailer.sendMail({ from, cc, to, bcc, subject, text, html, headers, attachments }, (err, info) => {
         if (err) {
           debug('>>> mailer.sendMail error', err);
-          reportErrorToSentry(err, {
+          reportErrorToSentry(redactSecretsFromError(err), {
             transactionName: 'emailLib.sendMessage',
-            extra: { recipients, subject, html, options },
+            extra: redactSecrets({ recipients, subject, html, options }) as Record<string, unknown>,
           });
           if (isDev && err.message.includes('ECONNREFUSED')) {
             return resolve();
@@ -256,14 +265,15 @@ const sendMessage = (
  * Get the label to unsubscribe from the email notification
  * Shown in the footer of the email following "To unsubscribe from "
  */
-const getNotificationLabel = (template): string => {
-  const notificationTypeLabels = {
+const getNotificationLabel = (template: string): string | undefined => {
+  const notificationTypeLabels: Record<string, string> = {
     'collective.apply.for.host': 'notifications of new collectives applying to this host',
     'collective.order.created': 'notifications of new donations for this collective',
     'collective.comment.created': 'notifications of new comments submitted to this collective',
     'collective.expense.created': 'notifications of new expenses submitted to this collective',
     'collective.expense.approved.for.host': 'notifications of new expenses approved under this host',
     'collective.expense.paid.for.host': 'notifications of new expenses paid under this host',
+    'collective.expense.scheduledForPayment.for.host': 'notifications of PayPal payouts scheduled under this host',
     'collective.member.created': 'notifications of new members',
     'collective.update.published': 'notifications of new updates from this collective',
     'collective.transaction.created': 'notifications of new transactions for this collective',
@@ -283,8 +293,8 @@ const getNotificationLabel = (template): string => {
  * Given a template, recipient and data, generates email.
  */
 const generateEmailFromTemplate = (
-  template,
-  recipient,
+  template: string,
+  recipient: string,
   data: SendMessageData = {},
   options: SendMessageOptions = {},
 ): ReturnType<typeof render> => {
@@ -305,8 +315,10 @@ const generateEmailFromTemplate = (
   if (!isArray(recipient) && !options?.isTransactional) {
     data.notificationTypeLabel = getNotificationLabel(emailId);
     if (data.notificationTypeLabel) {
-      const encodedEmail = encodeURIComponent(recipient || options.bcc);
-      const unsubscribeToken = generateUnsubscribeToken(recipient || options.bcc, slug || 'undefined', emailId);
+      // `bcc` is used when there is no recipient: both calls below already stringify it
+      const unsubscribeEmail = String(recipient || options.bcc);
+      const encodedEmail = encodeURIComponent(unsubscribeEmail);
+      const unsubscribeToken = generateUnsubscribeToken(unsubscribeEmail, slug || 'undefined', emailId);
       // We don't support unsubscribe at the event/project level, so we use the collective `slug`. See https://github.com/opencollective/opencollective/issues/7243.
       data.unsubscribeUrl = `${config.host.website}/email/unsubscribe/${encodedEmail}/${slug || 'undefined'}/${emailId}/${unsubscribeToken}`;
     }
@@ -385,17 +397,16 @@ const generateEmailFromTemplateAndSend = async (
     debug(`Sending email to: ${recipient} subject: ${attributes.subject}`);
     return emailLib.sendMessage(recipient, attributes.subject, attributes.body, options);
   } catch (err) {
-    logger.error(err.message);
-    logger.debug(err);
-    reportErrorToSentry(err, {
+    logger.error(redactSecretsFromString((err as Error).message));
+    reportErrorToSentry(redactSecretsFromError(err as Error), {
       severity: 'error',
       domain: ENGINEERING_DOMAINS.EMAIL_NOTIFICATIONS,
-      extra: { template, recipient, data, options },
+      extra: redactSecrets({ template, recipient, data, options }) as Record<string, unknown>,
     });
   }
 };
 
-const generateFromEmailHeader = (name, email = 'no-reply@opencollective.com') => {
+const generateFromEmailHeader = (name: string, email = 'no-reply@opencollective.com') => {
   // Remove extra spaces/newlines and replace `"` by another quote character to avoid errors
   const sanitizedName = name.replace(/\s+/g, ' ').trim().replaceAll('"', '“');
   return `"${sanitizedName}" <${email}>`;

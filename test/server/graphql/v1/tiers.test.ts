@@ -5,12 +5,12 @@ import { createSandbox } from 'sinon';
 
 import { VAT_OPTIONS } from '../../../../server/constants/vat';
 import stripe from '../../../../server/lib/stripe';
-import models, { sequelize } from '../../../../server/models';
+import models, { Collective, sequelize, User } from '../../../../server/models';
 import { fakeCollective, fakePrivateHost, fakeTier, fakeUser, randStr } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
 describe('server/graphql/v1/tiers', () => {
-  let user1, host, collective1, collective2;
+  let user1: User, host: User, collective1, collective2: Collective;
   let sandbox;
 
   beforeEach(() => utils.resetTestDB());

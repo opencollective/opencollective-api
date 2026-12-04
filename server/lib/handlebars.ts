@@ -11,7 +11,7 @@ import { getAccountUrl, getAccountUrlWithParent, getCollectiveExpensesUrl, getFu
 import { capitalize, formatCurrency, formatCurrencyObject, pluralize, resizeImage } from './utils';
 
 // from https://stackoverflow.com/questions/8853396/logical-operator-in-a-handlebars-js-if-conditional
-handlebars.registerHelper('ifCond', function (v1, operator, v2, options) {
+handlebars.registerHelper('ifCond', function (this: unknown, v1, operator, v2, options) {
   switch (operator) {
     case '==':
       // eslint-disable-next-line eqeqeq
@@ -78,7 +78,7 @@ handlebars.registerHelper('increment', str => {
   return `${Number(str) + 1}`;
 });
 
-const col = (str, size, trim = true) => {
+const col = (str: string, size: number, trim = true): string => {
   if (str.length >= size) {
     if (str.match(/[0-9]\.00$/)) {
       return col(str.replace(/\.00$/, ''), size, trim);
@@ -257,7 +257,7 @@ handlebars.registerHelper('escapeForSubject', str => {
  */
 handlebars.registerHelper('getPlatformFeatureDetails', featureKey => {
   return (
-    FeatureDetails[featureKey] || {
+    FeatureDetails[featureKey as keyof typeof FeatureDetails] || {
       label: startCase(lowerCase(featureKey)),
       documentationUrl: null,
     }

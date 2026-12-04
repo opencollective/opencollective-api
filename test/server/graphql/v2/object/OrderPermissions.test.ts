@@ -4,7 +4,7 @@ import { omit } from 'lodash';
 
 import FEATURE from '../../../../../server/constants/feature';
 import OrderStatuses from '../../../../../server/constants/order-status';
-import { PlatformSubscription } from '../../../../../server/models';
+import { PlatformSubscription, User } from '../../../../../server/models';
 import { fakeCollective, fakeOrder, fakePlatformSubscription, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -23,7 +23,7 @@ const orderQuery = gql`
 describe('server/graphql/v2/object/OrderPermissions', () => {
   before(resetTestDB);
 
-  let order, collective, owner, collectiveAdmin, hostAdmin, randomUser;
+  let order, collective, owner: User, collectiveAdmin: User, hostAdmin: User, randomUser: User;
 
   beforeEach(async () => {
     collective = await fakeCollective();

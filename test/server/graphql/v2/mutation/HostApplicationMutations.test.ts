@@ -1,7 +1,7 @@
 import { expect } from 'chai';
-import gql from 'fake-tag';
+import { default as gql, default as gqlV1 } from 'fake-tag';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { activities, roles } from '../../../../../server/constants';
 import OrderStatuses from '../../../../../server/constants/order-status';
@@ -13,7 +13,7 @@ import VirtualCardProviders from '../../../../../server/constants/virtual-card-p
 import { GraphQLProcessHostApplicationAction } from '../../../../../server/graphql/v2/enum';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { HostApplicationStatus } from '../../../../../server/models/HostApplication';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import * as stripeVirtualCardService from '../../../../../server/paymentProviders/stripe/virtual-cards';
@@ -33,7 +33,13 @@ import {
   fakeUser,
   fakeVirtualCard,
 } from '../../../../test-helpers/fake-data';
-import { getOrCreatePlatformAccount, graphqlQueryV2, resetTestDB, waitForCondition } from '../../../../utils';
+import {
+  getOrCreatePlatformAccount,
+  graphqlQuery,
+  graphqlQueryV2,
+  resetTestDB,
+  waitForCondition,
+} from '../../../../utils';
 
 const APPLY_TO_HOST_MUTATION = gql`
   mutation ApplyToHost(
@@ -126,6 +132,14 @@ const PROCESS_HOST_APPLICATION_BY_APPLICATION_MUTATION = gql`
   }
 `;
 
+const EDIT_COLLECTIVE_V1_MUTATION = gqlV1 /* GraphQL */ `
+  mutation EditCollective($collective: CollectiveInputType!) {
+    editCollective(collective: $collective) {
+      id
+    }
+  }
+`;
+
 const REMOVE_HOST_MUTATION = gql`
   mutation UnhostAccount(
     $account: AccountReferenceInput!
@@ -152,7 +166,7 @@ const REMOVE_HOST_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
-  let rootUser, hostOSC, hostAdminOSC, platform;
+  let rootUser: User, hostOSC, hostAdminOSC: User, platform: Collective | null;
 
   before(async () => {
     await resetTestDB();
@@ -177,10 +191,10 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
   describe('processHostApplication', () => {
     let host,
       collective,
-      hostAdmin,
+      hostAdmin: User,
       application,
-      collectiveAdmin,
-      sandbox,
+      collectiveAdmin: User,
+      sandbox: SinonSandbox,
       children,
       sendEmailSpy,
       tiersInDifferentCurrency;
@@ -241,7 +255,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
     });
 
     describe('when the host is blocked for unpaid platform billing', () => {
-      let blockedHost, blockedHostAdmin, blockedCollective;
+      let blockedHost, blockedHostAdmin: User, blockedCollective;
 
       before(async () => {
         blockedHostAdmin = await fakeUser();
@@ -1058,10 +1072,182 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(collectiveForMultiApply.HostCollectiveId).to.eq(host1.id);
       expect(collectiveForMultiApply.approvedAt).to.not.be.null;
     });
+
+    it('cannot apply to a new host when the account already has an active host', async () => {
+      const adminUser = await fakeUser();
+      const currentHost = await fakeActiveHost();
+      const newHost = await fakeActiveHost({ settings: { apply: true } });
+      const collective = await fakeCollective({
+        HostCollectiveId: currentHost.id,
+        admin: adminUser,
+        isActive: true,
+        approvedAt: new Date(),
+      });
+
+      const result = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: newHost.slug }, collective: { slug: collective.slug } },
+        adminUser,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors[0].extensions.code).to.eq('ValidationFailed');
+      expect(result.errors[0].message).to.eq(
+        'This account already has an active host. It must leave its current host before applying to a new one.',
+      );
+
+      await collective.reload();
+      expect(collective.HostCollectiveId).to.eq(currentHost.id);
+      expect(collective.approvedAt).to.not.be.null;
+      const hostMember = await models.Member.findOne({
+        where: { CollectiveId: collective.id, MemberCollectiveId: currentHost.id, role: roles.HOST },
+      });
+      expect(hostMember).to.exist;
+      const newApplication = await models.HostApplication.findOne({
+        where: { CollectiveId: collective.id, HostCollectiveId: newHost.id },
+      });
+      expect(newApplication).to.not.exist;
+    });
+
+    it('expires the pending application when the collective withdraws it', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({
+        plan: 'start-plan-2021',
+        currency: 'USD',
+        hasHosting: true,
+        settings: { apply: true },
+        admin: hostAdmin,
+      });
+      const collectiveAdmin = await fakeUser();
+      const collective = await fakeCollective({ HostCollectiveId: null, admin: collectiveAdmin });
+
+      const applyResult = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: host.slug }, collective: { slug: collective.slug } },
+        collectiveAdmin,
+      );
+      expect(applyResult.errors).to.not.exist;
+      const application = await models.HostApplication.findOne({
+        where: { CollectiveId: collective.id, HostCollectiveId: host.id },
+      });
+      expect(application.status).to.eq(HostApplicationStatus.PENDING);
+
+      // Withdraw the application (what the frontend sends)
+      const withdrawResult = await graphqlQuery(
+        EDIT_COLLECTIVE_V1_MUTATION,
+        { collective: { id: collective.id, HostCollectiveId: null } },
+        collectiveAdmin,
+      );
+      expect(withdrawResult.errors).to.not.exist;
+      await application.reload();
+      expect(application.status).to.eq(HostApplicationStatus.EXPIRED);
+
+      // The host can no longer approve it
+      const approveResult = await graphqlQueryV2(
+        PROCESS_HOST_APPLICATION_BY_APPLICATION_MUTATION,
+        { hostApplication: { id: idEncode(application.id, IDENTIFIER_TYPES.HOST_APPLICATION) }, action: 'APPROVE' },
+        hostAdmin,
+      );
+      expect(approveResult.errors).to.exist;
+      await collective.reload();
+      expect(collective.HostCollectiveId).to.be.null;
+      expect(collective.approvedAt).to.be.null;
+      expect(collective.isActive).to.be.false;
+    });
+
+    it('expires pending applications to other hosts when the collective is automatically approved', async () => {
+      const host1Admin = await fakeUser();
+      const host1 = await fakeActiveHost({
+        plan: 'start-plan-2021',
+        currency: 'USD',
+        hasHosting: true,
+        settings: { apply: true },
+        admin: host1Admin,
+      });
+      const collectiveAdmin = await fakeUser();
+      // The collective admin is also an admin of host2, so the application to host2 is automatically approved
+      const host2 = await fakeActiveHost({
+        plan: 'start-plan-2021',
+        currency: 'USD',
+        hasHosting: true,
+        settings: { apply: true },
+        admin: collectiveAdmin,
+      });
+      const collective = await fakeCollective({ HostCollectiveId: null, admin: collectiveAdmin });
+
+      await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: host1.slug }, collective: { slug: collective.slug } },
+        collectiveAdmin,
+      );
+      const appHost1 = await models.HostApplication.findOne({
+        where: { CollectiveId: collective.id, HostCollectiveId: host1.id },
+      });
+      expect(appHost1.status).to.eq(HostApplicationStatus.PENDING);
+
+      const applyToHost2 = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: host2.slug }, collective: { slug: collective.slug } },
+        collectiveAdmin,
+      );
+      expect(applyToHost2.errors).to.not.exist;
+      await collective.reload();
+      expect(collective.HostCollectiveId).to.eq(host2.id);
+      expect(collective.approvedAt).to.not.be.null;
+      await appHost1.reload();
+      expect(appHost1.status).to.eq(HostApplicationStatus.EXPIRED);
+
+      // After leaving host2, host1 can no longer approve the old application
+      const removeResult = await graphqlQueryV2(
+        REMOVE_HOST_MUTATION,
+        { account: { slug: collective.slug } },
+        collectiveAdmin,
+      );
+      expect(removeResult.errors).to.not.exist;
+      const approveResult = await graphqlQueryV2(
+        PROCESS_HOST_APPLICATION_BY_APPLICATION_MUTATION,
+        { hostApplication: { id: idEncode(appHost1.id, IDENTIFIER_TYPES.HOST_APPLICATION) }, action: 'APPROVE' },
+        host1Admin,
+      );
+      expect(approveResult.errors).to.exist;
+      await collective.reload();
+      expect(collective.HostCollectiveId).to.be.null;
+      expect(collective.isActive).to.be.false;
+    });
+
+    it('marks the application REJECTED when the host rejects it', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({
+        plan: 'start-plan-2021',
+        currency: 'USD',
+        hasHosting: true,
+        settings: { apply: true },
+        admin: hostAdmin,
+      });
+      const collectiveAdmin = await fakeUser();
+      const collective = await fakeCollective({ HostCollectiveId: null, admin: collectiveAdmin });
+      await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: host.slug }, collective: { slug: collective.slug } },
+        collectiveAdmin,
+      );
+      const application = await models.HostApplication.findOne({
+        where: { CollectiveId: collective.id, HostCollectiveId: host.id },
+      });
+
+      const rejectResult = await graphqlQueryV2(
+        PROCESS_HOST_APPLICATION_BY_APPLICATION_MUTATION,
+        { hostApplication: { id: idEncode(application.id, IDENTIFIER_TYPES.HOST_APPLICATION) }, action: 'REJECT' },
+        hostAdmin,
+      );
+      expect(rejectResult.errors).to.not.exist;
+      await application.reload();
+      expect(application.status).to.eq(HostApplicationStatus.REJECTED);
+    });
   });
 
   describe('removeHost', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     before(() => {
       sandbox = createSandbox();

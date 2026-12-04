@@ -75,7 +75,7 @@ describe('server/controllers/connectedAccounts', () => {
       });
       req.remoteUser = user;
       const res = httpMocks.createResponse();
-      res.redirect = sandbox.stub();
+      sandbox.stub(res, 'redirect');
 
       await createOrUpdate(req, res, next, accessToken, makeGithubOAuthData(username));
 
@@ -111,7 +111,7 @@ describe('server/controllers/connectedAccounts', () => {
       });
       req.remoteUser = user;
       const res = httpMocks.createResponse();
-      res.redirect = sandbox.stub();
+      sandbox.stub(res, 'redirect');
 
       await createOrUpdate(req, res, next, newToken, makeGithubOAuthData(username));
 
@@ -134,7 +134,7 @@ describe('server/controllers/connectedAccounts', () => {
       });
       req.remoteUser = user;
       const res = httpMocks.createResponse();
-      res.redirect = sandbox.stub();
+      sandbox.stub(res, 'redirect');
 
       await createOrUpdate(req, res, next, randStr('gh-token-'), makeGithubOAuthData(username));
 
@@ -266,7 +266,7 @@ describe('server/controllers/connectedAccounts', () => {
         { fork: true, stargazers_count: 100, name: 'forked-repo' },
         { fork: false, stargazers_count: 10, name: 'small-repo' },
         { fork: false, stargazers_count: 50, name: 'popular-repo' },
-      ]);
+      ] as Awaited<ReturnType<typeof github.getAllUserPublicRepos>>);
 
       const next = sandbox.stub();
       const send = sandbox.stub();

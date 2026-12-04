@@ -200,7 +200,7 @@ type HelloWorksTaxFormInstance = {
   };
 };
 
-const tryAndDecryptInstance = (encryptedFormData: string): HelloWorksTaxFormInstance => {
+const tryAndDecryptInstance = (encryptedFormData: string): HelloWorksTaxFormInstance | null => {
   try {
     return JSON.parse(LegalDocument.decrypt(Buffer.from(encryptedFormData, 'base64')).toString());
   } catch {

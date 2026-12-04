@@ -12,7 +12,7 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import emailLib from '../../../server/lib/email';
 import { createRefundTransaction, executeOrder, sendOrderPendingEmail } from '../../../server/lib/payments';
 import stripe from '../../../server/lib/stripe';
-import models from '../../../server/models';
+import models, { Order, User } from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import stripeMocks from '../../mocks/stripe';
 import {
@@ -50,7 +50,7 @@ const SNAPSHOT_COLUMNS = [
 ];
 
 describe('server/lib/payments-legacy', () => {
-  let host, user, user2, collective, order, collective2, sandbox, emailSendSpy;
+  let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy;
 
   before(() => {
     nock('https://data.fixer.io', { encodedQueryParams: true })
@@ -286,7 +286,7 @@ describe('server/lib/payments-legacy', () => {
         });
 
         describe('recurringly', () => {
-          let order2;
+          let order2: Order;
 
           beforeEach(() =>
             models.Order.create({

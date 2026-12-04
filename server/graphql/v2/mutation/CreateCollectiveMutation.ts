@@ -67,10 +67,6 @@ async function createCollective(_, args, req) {
       isPrivate,
     };
 
-    if (!isProd && args.testPayload) {
-      collectiveData['data'] = args.testPayload.data;
-    }
-
     if (!canUseSlug(collectiveData.slug, remoteUser)) {
       throw new Error(`The slug '${collectiveData.slug}' is not allowed.`);
     }
@@ -117,7 +113,7 @@ async function createCollective(_, args, req) {
         }
         shouldAutomaticallyApprove = bypassGithubValidation;
       } catch (error) {
-        throw new ValidationFailed(error.message);
+        throw new ValidationFailed((error as Error).message);
       }
 
       if (githubHandle.includes('/')) {
@@ -143,7 +139,7 @@ async function createCollective(_, args, req) {
     try {
       collective = await models.Collective.create(collectiveData, { transaction });
     } catch (error) {
-      if (error.name === 'SequelizeUniqueConstraintError') {
+      if ((error as Error).name === 'SequelizeUniqueConstraintError') {
         throw new ValidationFailed('An account already exists for this URL, please choose another one.', null, {
           extraInfo: { slugExists: true },
         });
@@ -257,10 +253,6 @@ const createCollectiveMutation = {
     applicationData: {
       type: GraphQLJSON,
       description: 'Further information about collective applying to host',
-    },
-    testPayload: {
-      type: GraphQLJSON,
-      description: 'Additional data for the collective creation. This argument has no effect in production',
     },
     skipDefaultAdmin: {
       description: 'Create a Collective without a default admin (authenticated user or user)',

@@ -1,12 +1,14 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import { createSandbox, match } from 'sinon';
+import { createSandbox, match, SinonSandbox } from 'sinon';
 
 import { frequencies } from '../../../../../server/constants';
 import ActivityTypes from '../../../../../server/constants/activities';
+import PlatformConstants from '../../../../../server/constants/platform';
 import VirtualCardProviders from '../../../../../server/constants/virtual-card-providers';
 import { VirtualCardLimitIntervals } from '../../../../../server/constants/virtual-cards';
-import models, { sequelize } from '../../../../../server/models';
+import stripe from '../../../../../server/lib/stripe';
+import models, { sequelize, User } from '../../../../../server/models';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import * as stripeVirtualCards from '../../../../../server/paymentProviders/stripe/virtual-cards';
 import {
@@ -90,6 +92,42 @@ const CREATE_VIRTUAL_CARD_MUTATION = gql`
   }
 `;
 
+// Same document and variables shape as `AssignVirtualCardModal` in opencollective-frontend
+const ASSIGN_NEW_VIRTUAL_CARD_MUTATION = gql`
+  mutation AssignNewVirtualCard(
+    $virtualCard: VirtualCardInput!
+    $account: AccountReferenceInput!
+    $assignee: AccountReferenceInput!
+  ) {
+    assignNewVirtualCard(virtualCard: $virtualCard, account: $account, assignee: $assignee) {
+      id
+      name
+      last4
+      data
+    }
+  }
+`;
+
+// Same query as `collectiveMembersQuery` in opencollective-frontend, used by the modal to pick the assignee
+const COLLECTIVE_MEMBERS_QUERY = gql`
+  query CollectiveMembers($slug: String!) {
+    account(slug: $slug) {
+      id
+      members(role: ADMIN) {
+        nodes {
+          id
+          account {
+            id
+            name
+            imageUrl
+            slug
+          }
+        }
+      }
+    }
+  }
+`;
+
 const PAUSE_VIRTUAL_CARD_MUTATION = gql`
   mutation PauseVirtualCard($virtualCard: VirtualCardReferenceInput!) {
     pauseVirtualCard(virtualCard: $virtualCard) {
@@ -130,8 +168,8 @@ const expectPublicVirtualCardSnapshot = (snapshot, virtualCard) => {
 
 describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   describe('deleteVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -256,8 +294,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('editVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -580,8 +618,116 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
     });
   });
 
-  describe('createVirtualCard', () => {
+  describe('assignNewVirtualCard', () => {
     let hostAdminUser, collectiveAdminUser, host, collective;
+    let sandbox;
+
+    const stripeCard = {
+      id: 'ic_assignNewVirtualCardTest',
+      object: 'issuing.card',
+      type: 'virtual',
+      last4: '4242',
+      number: '4242424242424242',
+      cvc: '123',
+      // eslint-disable-next-line camelcase
+      exp_month: 12,
+      // eslint-disable-next-line camelcase
+      exp_year: 2030,
+      currency: 'usd',
+      status: 'active',
+      // eslint-disable-next-line camelcase
+      spending_controls: { spending_limits: [{ amount: 100000, interval: 'monthly' }] },
+    };
+
+    // Variables built the same way as `AssignVirtualCardModal.onSubmit` in opencollective-frontend
+    const getModalVariables = async ({ cardNumber = '4242  4242  4242  4242', cvv = '123' } = {}) => {
+      const membersResult = await graphqlQueryV2(COLLECTIVE_MEMBERS_QUERY, { slug: collective.slug }, hostAdminUser);
+      expect(membersResult.errors).to.not.exist;
+      const assignee = membersResult.data.account.members.nodes[0].account;
+      const expiryDate = '12/2030';
+      return {
+        virtualCard: {
+          privateData: {
+            cardNumber: cardNumber.replace(/\s+/g, ''),
+            cvv,
+            expiryDate,
+            expireDate: expiryDate,
+          },
+          provider: 'STRIPE',
+          name: 'Assigned card',
+        },
+        assignee: { id: assignee.id },
+        account: { legacyId: collective.id },
+      };
+    };
+
+    beforeEach(resetTestDB);
+    beforeEach(async () => {
+      hostAdminUser = await fakeUser();
+      collectiveAdminUser = await fakeUser();
+      // The platform host uses the default Stripe client, which lets us stub the Stripe API calls
+      host = await fakeHost({ id: PlatformConstants.PlatformCollectiveId, admin: hostAdminUser });
+      collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdminUser });
+    });
+
+    beforeEach(() => {
+      sandbox = createSandbox();
+      sandbox.stub(stripe.issuing.cards, 'list').resolves({ data: [stripeCard] } as any); // eslint-disable-line @typescript-eslint/no-explicit-any
+      sandbox.stub(stripe.issuing.cards, 'retrieve').resolves(stripeCard as any); // eslint-disable-line @typescript-eslint/no-explicit-any
+    });
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    it('requires host admin', async () => {
+      const variables = await getModalVariables();
+      const result = await graphqlQueryV2(ASSIGN_NEW_VIRTUAL_CARD_MUTATION, variables, collectiveAdminUser);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(`You don't have permission to edit this collective`);
+    });
+
+    it('assigns an existing Stripe card with the variables sent by the frontend', async () => {
+      const variables = await getModalVariables();
+      const result = await graphqlQueryV2(ASSIGN_NEW_VIRTUAL_CARD_MUTATION, variables, hostAdminUser);
+
+      expect(result.errors).to.not.exist;
+      const virtualCard = await models.VirtualCard.findByPk(stripeCard.id);
+      expect(virtualCard).to.exist;
+      // `id` resolves to the public id outside of tests, see `isEntityMigratedToPublicId`
+      expect([virtualCard.id, virtualCard.publicId]).to.include(result.data.assignNewVirtualCard.id);
+      expect(result.data.assignNewVirtualCard).to.deep.include({ name: 'Assigned card', last4: '4242' });
+      expect(result.data.assignNewVirtualCard.data).to.include({ id: stripeCard.id, status: 'active' });
+      expect(result.data.assignNewVirtualCard.data).to.not.have.property('number');
+      expect(result.data.assignNewVirtualCard.data).to.not.have.property('cvc');
+
+      expect(virtualCard).to.include({
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        UserId: collectiveAdminUser.id,
+        provider: VirtualCardProviders.STRIPE,
+        spendingLimitAmount: 100000,
+        spendingLimitInterval: VirtualCardLimitIntervals.MONTHLY,
+        currency: 'USD',
+      });
+
+      const activity = await models.Activity.findOne({
+        where: { type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_ADDED, CollectiveId: collective.id },
+      });
+      expect(activity).to.exist;
+      expect(activity.UserId).to.equal(hostAdminUser.id);
+    });
+
+    it('rejects a card that does not match the Stripe card', async () => {
+      const variables = await getModalVariables({ cvv: '999' });
+      const result = await graphqlQueryV2(ASSIGN_NEW_VIRTUAL_CARD_MUTATION, variables, hostAdminUser);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Could not find a Stripe Card matching the submitted card');
+      expect(await models.VirtualCard.count()).to.equal(0);
+    });
+  });
+
+  describe('createVirtualCard', () => {
+    let hostAdminUser: User, collectiveAdminUser, host, collective;
     let sandbox;
 
     beforeEach(resetTestDB);
@@ -689,8 +835,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('resumeVirtualCard', () => {
-    let hostAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -738,7 +884,7 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('requestVirtualCard', () => {
-    let collectiveAdminUser, host, collective;
+    let collectiveAdminUser: User, host, collective;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -887,8 +1033,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('pauseVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {
@@ -999,8 +1145,8 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
   });
 
   describe('resumeVirtualCard', () => {
-    let hostAdminUser, collectiveAdminUser, host, collective;
-    let sandbox;
+    let hostAdminUser: User, collectiveAdminUser: User, host, collective;
+    let sandbox: SinonSandbox;
 
     beforeEach(resetTestDB);
     beforeEach(async () => {

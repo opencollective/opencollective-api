@@ -62,10 +62,11 @@ export async function downloadFidoMetadata(): Promise<Metadata> {
   }
 
   const text = await response.text();
-  const decodedMetadataJwt = jwt.decode(text, { complete: true });
+  // Throws below if the metadata is not a valid JWT, as before
+  const decodedMetadataJwt = jwt.decode(text, { complete: true })!;
   const certs = (
     typeof decodedMetadataJwt.header.x5c === 'string' ? [decodedMetadataJwt.header.x5c] : decodedMetadataJwt.header.x5c
-  )
+  )!
     .map(base64Pem => new crypto.X509Certificate(new Uint8Array(Buffer.from(base64Pem, 'base64'))))
     .join('\n');
 
@@ -89,7 +90,7 @@ export async function updateCachedFidoMetadata() {
       cachedMetadata = newMetadata;
     });
   } catch (e) {
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 }
 

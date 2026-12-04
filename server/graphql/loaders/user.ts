@@ -7,14 +7,14 @@ import User from '../../models/User';
 import { sortResultsSimple } from './helpers';
 
 export const generateUserByCollectiveIdLoader = (): DataLoader<number, User> => {
-  return new DataLoader(async (collectiveIds: number[]) => {
+  return new DataLoader(async (collectiveIds: readonly number[]) => {
     const users = await models.User.findAll({ where: { CollectiveId: collectiveIds } });
     return sortResultsSimple(collectiveIds, users, user => user.CollectiveId);
   });
 };
 
 export const generateUserHasTwoFactorAuthEnabled = (): DataLoader<number, boolean> =>
-  new DataLoader(async (userIds: number[]) => {
+  new DataLoader(async (userIds: readonly number[]) => {
     const results: { UserId: number; hasTwoFactorAuthEnabled: boolean }[] = await sequelize.query(
       `
     SELECT u.id "UserId", (count(utfm.id) > 0) "hasTwoFactorAuthEnabled"

@@ -3,13 +3,14 @@
 import * as SentrySdk from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../server/constants/activities';
 import OrderStatuses from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../../server/constants/transactions';
+import errors from '../../../../server/lib/errors';
 import * as PaymentsLib from '../../../../server/lib/payments';
 import * as PaypalLib from '../../../../server/lib/paypal';
 import * as Sentry from '../../../../server/lib/sentry';
@@ -103,7 +104,7 @@ async function setupPayPalSubscriptionContributionCredit(params: {
 }
 
 describe('server/paymentProviders/paypal/webhook', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(async () => {
     await resetTestDB();
@@ -112,6 +113,64 @@ describe('server/paymentProviders/paypal/webhook', () => {
 
   afterEach(() => {
     sandbox.restore();
+  });
+
+  describe('malformed requests', () => {
+    const callWithRawHostId = (hostId: string, body: Record<string, unknown>) =>
+      paypalWebhook(makeGenericRequest({ params: { hostId }, body }));
+
+    for (const hostId of ['notanid', 'abc', '%20', 'Infinity', '1e5', "1'", '-1', '0x1', '99999999999']) {
+      it(`rejects invalid host ID "${hostId}" with a 400, without reporting to sentry`, async () => {
+        const reportErrorStub = sandbox.stub(Sentry, 'reportErrorToSentry');
+        const error = await callWithRawHostId(hostId, {
+          event_type: 'PAYMENT.CAPTURE.COMPLETED',
+          resource: { id: 'x' },
+        }).catch(e => e);
+        expect(error).to.be.instanceOf(errors.BadRequest);
+        expect(error.code).to.eq(400);
+        expect(reportErrorStub).to.not.have.been.called;
+      });
+    }
+
+    for (const eventType of [
+      'PAYMENT.CAPTURE.COMPLETED',
+      'PAYMENT.SALE.COMPLETED',
+      'BILLING.SUBSCRIPTION.ACTIVATED',
+      'PAYMENT.CAPTURE.REFUNDED',
+    ]) {
+      it(`rejects ${eventType} events without a resource with a 400, without reporting to sentry`, async () => {
+        const host = await fakeHost();
+        const reportErrorStub = sandbox.stub(Sentry, 'reportErrorToSentry');
+        for (const resource of [undefined, null, 'x', ['x']]) {
+          const error = await callPayPalWebhook(host.id, { id: 'WH-T', event_type: eventType, resource }).catch(e => e);
+          expect(error).to.be.instanceOf(errors.BadRequest);
+          expect(error.code).to.eq(400);
+        }
+        expect(reportErrorStub).to.not.have.been.called;
+      });
+    }
+
+    it('still ignores unhandled events without a resource', async () => {
+      const host = await fakeHost();
+      await expect(callPayPalWebhook(host.id, { event_type: 'PAYMENT.PAYOUTSBATCH.SUCCESS' })).to.be.fulfilled;
+      await expect(callPayPalWebhook(host.id, { event_type: 'UNKNOWN.EVENT' })).to.be.fulfilled;
+    });
+
+    it('rejects PAYMENT.CAPTURE.REFUNDED for unknown hosts or hosts without PayPal with a 404, without reporting', async () => {
+      const reportErrorStub = sandbox.stub(Sentry, 'reportErrorToSentry');
+      const validateStub = sandbox.stub(PaypalLib, 'validateWebhookEvent').resolves();
+      const hostWithoutPaypal = await fakeHost();
+      for (const hostId of [999999999, hostWithoutPaypal.id]) {
+        const error = await callPayPalWebhook(hostId, {
+          event_type: 'PAYMENT.CAPTURE.REFUNDED',
+          resource: { id: '1AB12345CD678901E' },
+        }).catch(e => e);
+        expect(error).to.be.instanceOf(errors.NotFound);
+        expect(error.code).to.eq(404);
+      }
+      expect(validateStub).to.not.have.been.called;
+      expect(reportErrorStub).to.not.have.been.called;
+    });
   });
 
   describe('PAYMENT.SALE.COMPLETED', () => {
@@ -123,20 +182,47 @@ describe('server/paymentProviders/paypal/webhook', () => {
       await expect(callPaymentSaleCompleted(host.id, { resource: {} })).to.be.fulfilled;
     });
 
-    it('fails if order does not exists', async () => {
+    it('succeeds if order does not exist (left to the ledger sync), but logs a warning to sentry', async () => {
       const host = await fakeHost();
-      await expect(
-        callPaymentSaleCompleted(host.id, { resource: { billing_agreement_id: 'FakeBillingAgreement' } }),
-      ).to.be.rejectedWith('No order found for subscription FakeBillingAgreement');
+      const reportMessageStub = sandbox.stub(Sentry, 'reportMessageToSentry');
+      const reportErrorStub = sandbox.stub(Sentry, 'reportErrorToSentry');
+      const body = { resource: { billing_agreement_id: 'FakeBillingAgreement' } };
+      await expect(callPaymentSaleCompleted(host.id, body)).to.be.fulfilled;
+      expect(reportErrorStub).to.not.have.been.called;
+      expect(reportMessageStub).to.have.been.calledOnce;
+      expect(reportMessageStub.args[0][0]).to.eq('No order found for PayPal subscription sale');
+      expect(reportMessageStub.args[0][1]).to.deep.eq({
+        feature: 'PAYPAL_DONATIONS',
+        severity: 'warning',
+        extra: { body: { event_type: 'PAYMENT.SALE.COMPLETED', ...body } },
+      });
     });
 
-    it('fails if collective has no host', async () => {
+    it('succeeds if collective has no host (order not matched for hostId)', async () => {
       const host = await fakeHost();
       const collective = await fakeCollective({ HostCollectiveId: null });
       const order = await createOrderWithSubscription({ CollectiveId: collective.id });
-      await expect(
-        callPaymentSaleCompleted(host.id, { resource: { billing_agreement_id: order.paymentMethod.token } }),
-      ).to.be.rejectedWith(`No order found for subscription ${order.paymentMethod.token}`);
+      const reportMessageStub = sandbox.stub(Sentry, 'reportMessageToSentry');
+      await expect(callPaymentSaleCompleted(host.id, { resource: { billing_agreement_id: order.paymentMethod.token } }))
+        .to.be.fulfilled;
+      expect(reportMessageStub).to.have.been.calledOnce;
+    });
+
+    it('fails with a conflict, without reporting to sentry, if the order is locked', async () => {
+      const host = await fakeHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const order = await createOrderWithSubscription({ CollectiveId: collective.id });
+      await order.update({ data: { ...order.data, lockedAt: new Date() } });
+      const reportErrorStub = sandbox.stub(Sentry, 'reportErrorToSentry');
+      const validateStub = sandbox.stub(PaypalLib, 'validateWebhookEvent').resolves();
+      const error = await callPaymentSaleCompleted(host.id, {
+        resource: { billing_agreement_id: order.paymentMethod.token },
+      }).catch(e => e);
+      expect(error).to.be.instanceOf(errors.ConflictError);
+      expect(error.code).to.eq(409);
+      expect(error.message).to.eq('This order is already been processed, please try again later');
+      expect(reportErrorStub).to.not.have.been.called;
+      expect(validateStub).to.not.have.been.called;
     });
 
     it('fails if host does not have PayPal', async () => {
@@ -231,7 +317,7 @@ describe('server/paymentProviders/paypal/webhook', () => {
 
       // The tier is removed from the order after the webhook loaded it, before it acquires the lock
       const lock = Order.prototype.lock;
-      sandbox.stub(Order.prototype, 'lock').callsFake(async function (...args) {
+      sandbox.stub(Order.prototype, 'lock').callsFake(async function (this: Order, ...args: Parameters<typeof lock>) {
         await models.Order.update({ TierId: null }, { where: { id: this.id } });
         return lock.apply(this, args);
       });
@@ -812,7 +898,7 @@ describe('server/paymentProviders/paypal/webhook', () => {
 
     it('ignores when resource.id is missing or falsy', async () => {
       const host = await fakeHost();
-      await expect(callPaymentSaleReversed(host.id, {})).to.be.fulfilled;
+      await expect(callPaymentSaleReversed(host.id, {})).to.be.rejectedWith('missing resource'); // malformed event
       await expect(callPaymentSaleReversed(host.id, { resource: {} })).to.be.fulfilled;
       await expect(callPaymentSaleReversed(host.id, { resource: { id: null } })).to.be.fulfilled;
       await expect(callPaymentSaleReversed(host.id, { resource: { id: '' } })).to.be.fulfilled;

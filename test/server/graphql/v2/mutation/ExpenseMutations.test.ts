@@ -4,8 +4,9 @@ import gql from 'fake-tag';
 import { cloneDeep, defaultsDeep, get, omit, pick, sumBy } from 'lodash';
 import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
-import type { SinonSpy, SinonStub } from 'sinon';
+import type { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 import { createSandbox } from 'sinon';
+import type Stripe from 'stripe';
 
 import { activities, expenseStatus, expenseTypes } from '../../../../../server/constants';
 import { CollectiveType } from '../../../../../server/constants/collectives';
@@ -29,16 +30,25 @@ import { crypto } from '../../../../../server/lib/encryption';
 import * as kycExpensesCheck from '../../../../../server/lib/kyc/expenses/kyc-expenses-check';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
 import stripe from '../../../../../server/lib/stripe';
+import * as transferwiseLib from '../../../../../server/lib/transferwise';
 import {
   TwoFactorAuthenticationHeader,
   TwoFactorMethod,
 } from '../../../../../server/lib/two-factor-authentication/lib';
 import { sleep } from '../../../../../server/lib/utils';
-import models, { Comment, Expense, ExpenseAttachedFile, sequelize, UploadedFile } from '../../../../../server/models';
+import models, {
+  Collective,
+  Comment,
+  Expense,
+  ExpenseAttachedFile,
+  sequelize,
+  UploadedFile,
+  User,
+} from '../../../../../server/models';
 import { BalanceSheetAccountingCategoryKind } from '../../../../../server/models/AccountingCategory';
 import type { ExpenseTaxDefinition } from '../../../../../server/models/Expense';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
-import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { RecurringExpenseIntervals } from '../../../../../server/models/RecurringExpense';
 import UserTwoFactorMethod from '../../../../../server/models/UserTwoFactorMethod';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
@@ -438,6 +448,22 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       expect(result.errors).to.exist;
       expect(result.errors[0].message).to.eq('Expenses can only be submitted to active entities.');
+    });
+
+    it('fails if the collective has been archived (deactivatedAt set)', async () => {
+      const user = await fakeUser();
+      const host = await fakeActiveHost();
+      // Even if `isActive` was left to true, an archived account must not receive expenses
+      const collective = await fakeCollective({ HostCollectiveId: host.id, deactivatedAt: new Date() });
+      const expenseData = { ...getValidExpenseData(), payee: { legacyId: user.CollectiveId } };
+      const result = await graphqlQueryV2(
+        createExpenseMutation,
+        { expense: expenseData, account: { legacyId: collective.id } },
+        user,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('Expenses cannot be submitted to archived accounts.');
     });
 
     it('fails if the event is archived', async () => {
@@ -842,7 +868,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('with FX rate', () => {
-      let user, usdCollective;
+      let user: User, usdCollective;
 
       before(async () => {
         user = await fakeUser();
@@ -1933,7 +1959,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
   describe('editExpense', () => {
     describe('payout method change', () => {
-      let sandbox;
+      let sandbox: SinonSandbox;
 
       beforeEach(async () => {
         await resetTestDB();
@@ -2399,11 +2425,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         // Trigger all the edits at the same time. This is to ensure that we don't run into concurrency issues
         const allResults = await Promise.all(
-          [
-            [expense.User, null],
-            [collectiveAdmin, category2],
-            [hostAdmin, category3],
-          ].map(([user, accountingCategory]) =>
+          (
+            [
+              [expense.User, null],
+              [collectiveAdmin, category2],
+              [hostAdmin, category3],
+            ] as const
+          ).map(([user, accountingCategory]) =>
             graphqlQueryV2(
               editExpenseMutation,
               {
@@ -2454,7 +2482,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         for (const [user, accountingCategory] of [
           [expense.User, null],
           [hostAdmin, category3],
-        ]) {
+        ] as const) {
           const result = await graphqlQueryV2(
             editExpenseMutation,
             {
@@ -3199,7 +3227,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('DRAFT', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -4646,7 +4674,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('field-level permissions', () => {
-      let hostAdmin, collectiveAdmin, owner, host, collective;
+      let hostAdmin: User, collectiveAdmin: User, owner: User, host, collective;
 
       const forbiddenPermissionsMessage = /do not have the necessary permissions|don't have permission to edit/i;
 
@@ -5272,7 +5300,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('platform-generated expense permissions (PLATFORM_BILLING, SETTLEMENT)', () => {
-    let platform, platformAdmin, billedHost, billedHostAdmin;
+    let platform: Collective | null, platformAdmin: User, billedHost, billedHostAdmin: User;
 
     before(async () => {
       await resetTestDB();
@@ -5993,7 +6021,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('processExpense', () => {
-    let collective, host, collectiveAdmin, hostAdmin;
+    let collective, host, collectiveAdmin: User, hostAdmin: User;
 
     before(async () => {
       await resetTestDB();
@@ -6026,7 +6054,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('APPROVE', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -6755,7 +6783,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       describe('With transferwise', () => {
         const fee = 1.74;
-        let quoteExpense, expense;
+        let quoteExpense, expense: Expense;
         const quote = {
           payOut: 'BANK_TRANSFER',
           paymentOption: {
@@ -7570,7 +7598,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
 
       describe('Taxes', () => {
-        let sandbox;
+        let sandbox: SinonSandbox;
 
         beforeEach(() => {
           sandbox = createSandbox();
@@ -7738,7 +7766,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
 
       describe('when the host requires 2FA for admins', () => {
-        let hostWith2FAPolicy, hostWith2FAPolicyAdmin, hostedCollective;
+        let hostWith2FAPolicy, hostWith2FAPolicyAdmin: User, hostedCollective;
 
         before(async () => {
           hostWith2FAPolicyAdmin = await fakeUser();
@@ -7795,6 +7823,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           });
 
           const expense = await fakeApprovedPaypalExpense();
+          await expense.update({ data: { ...expense.data, existingKey: 'kept' } });
           const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
           const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostWith2FAPolicyAdmin, null, {
             [TwoFactorAuthenticationHeader]: `totp ${generateSync({ secret })}`,
@@ -7802,12 +7831,335 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           expect(result.data.processExpense.status).to.eq('SCHEDULED_FOR_PAYMENT');
+
+          // Who scheduled the payout is recorded with the status, for the PayPal payout cron, without losing other data
+          await expense.reload();
+          expect(expense.data.scheduledForPaymentByUserId).to.eq(hostWith2FAPolicyAdmin.id);
+          expect(expense.data.existingKey).to.eq('kept');
+        });
+      });
+
+      describe('with the payouts rolling limit', () => {
+        let rollingLimitHost, rollingLimitHostAdmin: User, rollingLimitCollective, secret: string;
+
+        const connectPaypal = () =>
+          fakeConnectedAccount({
+            CollectiveId: rollingLimitHost.id,
+            service: 'paypal',
+            clientId: randStr('client-'),
+            token: 'faketoken',
+          });
+
+        const fakeApprovedPaypalExpense = async amount => {
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.PAYPAL });
+          return fakeExpense({
+            amount,
+            currency: 'USD',
+            CollectiveId: rollingLimitCollective.id,
+            status: 'APPROVED',
+            PayoutMethodId: payoutMethod.id,
+          });
+        };
+
+        const schedule = (expense, headers = undefined) =>
+          graphqlQueryV2(
+            processExpenseMutation,
+            { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' },
+            rollingLimitHostAdmin,
+            null,
+            headers,
+          );
+
+        before(async () => {
+          await resetCaches();
+          rollingLimitHostAdmin = await fakeUser();
+          rollingLimitHost = await fakeActiveHost({
+            admin: rollingLimitHostAdmin.collective,
+            currency: 'USD',
+            settings: {
+              features: { paypalPayouts: true },
+              payoutsTwoFactorAuth: { enabled: true, rollingLimit: 500_00 },
+            },
+          });
+          await fakePlatformSubscription({
+            CollectiveId: rollingLimitHost.id,
+            plan: { features: { [FEATURE.PAYPAL_PAYOUTS]: true } },
+          });
+          rollingLimitCollective = await fakeCollective({ HostCollectiveId: rollingLimitHost.id, currency: 'USD' });
+          await fakeTransaction({
+            type: 'CREDIT',
+            CollectiveId: rollingLimitCollective.id,
+            HostCollectiveId: rollingLimitHost.id,
+            amount: 10_000_00,
+            currency: 'USD',
+          });
+          await rollingLimitHostAdmin.populateRoles();
+          secret = generateSecret({ length: 64 });
+          await UserTwoFactorMethod.create({
+            UserId: rollingLimitHostAdmin.id,
+            method: TwoFactorMethod.TOTP,
+            name: 'TOTP',
+            data: { secret: crypto.encrypt(secret) },
+          });
+        });
+
+        it('does not count a payout that could not be scheduled', async () => {
+          // A 2FA code opens the session and restarts the count
+          const paypalAccount = await connectPaypal();
+          const first = await schedule(await fakeApprovedPaypalExpense(100_00), {
+            [TwoFactorAuthenticationHeader]: `totp ${generateSync({ secret })}`,
+          });
+          expect(first.errors).to.not.exist;
+
+          // PayPal is disconnected: 400 is counted by the 2FA check, then scheduling fails
+          await paypalAccount.destroy();
+          const failing = await fakeApprovedPaypalExpense(400_00);
+          const failed = await schedule(failing);
+          expect(failed.errors).to.exist;
+          expect(failed.errors[0].extensions.code).to.not.eq('2FA_REQUIRED');
+          await failing.reload();
+          expect(failing.status).to.eq('APPROVED');
+
+          // The failed 400 was released: another 400 still fits in the 500 limit without a new code
+          await connectPaypal();
+          const next = await schedule(await fakeApprovedPaypalExpense(400_00));
+          next.errors && console.error(next.errors);
+          expect(next.errors).to.not.exist;
+          expect(next.data.processExpense.status).to.eq('SCHEDULED_FOR_PAYMENT');
         });
       });
     });
 
+    describe('UNSCHEDULE_PAYMENT', () => {
+      let sandbox, wiseHost, wiseHostAdmin: User, wiseCollective;
+
+      before(async () => {
+        wiseHostAdmin = await fakeUser();
+        wiseHost = await fakeActiveHost({
+          admin: wiseHostAdmin.collective,
+          currency: 'USD',
+        });
+        await fakePlatformSubscription({
+          CollectiveId: wiseHost.id,
+          plan: { features: { [FEATURE.TRANSFERWISE]: true } },
+        });
+        wiseCollective = await fakeCollective({ HostCollectiveId: wiseHost.id, currency: 'USD' });
+        await fakeTransaction({
+          type: 'CREDIT',
+          CollectiveId: wiseCollective.id,
+          HostCollectiveId: wiseHost.id,
+          amount: 1000e2,
+          currency: 'USD',
+        });
+        await fakeConnectedAccount({ CollectiveId: wiseHost.id, service: 'transferwise', token: 'faketoken' });
+        await wiseHostAdmin.populateRoles();
+      });
+
+      beforeEach(() => {
+        sandbox = createSandbox();
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      it('unschedules a Wise expense and the rest of its batch', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        const batchGroup = { id: 'unschedule-mutation-batch', version: 3 };
+        const [expense, otherExpenseInBatch] = await Promise.all(
+          [1, 2].map(() =>
+            fakeExpense({
+              amount: 1000,
+              CollectiveId: wiseCollective.id,
+              status: 'SCHEDULED_FOR_PAYMENT',
+              PayoutMethodId: payoutMethod.id,
+              data: { batchGroup, quote: { id: 'fake-quote' } },
+            }),
+          ),
+        );
+
+        // Only stub the Wise API: the provider itself runs and resets the status of every expense in the batch
+        sandbox.stub(transferwiseLib, 'getBatchGroup').resolves(batchGroup);
+        const cancelBatchGroup = sandbox
+          .stub(transferwiseLib, 'cancelBatchGroup')
+          .resolves({ ...batchGroup, status: 'MARKED_FOR_CANCELLATION' });
+
+        const mutationParams = { expenseId: expense.id, action: 'UNSCHEDULE_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.processExpense.status).to.eq('APPROVED');
+        expect(cancelBatchGroup.calledOnce).to.be.true;
+
+        await Promise.all([expense.reload(), otherExpenseInBatch.reload()]);
+        expect(expense.status).to.eq('APPROVED');
+        expect(expense.lastEditedById).to.eq(wiseHostAdmin.id);
+        expect(expense.data).to.not.have.property('batchGroup');
+        expect(otherExpenseInBatch.status).to.eq('APPROVED');
+
+        const activities = await models.Activity.findAll({
+          where: { ExpenseId: expense.id, type: 'collective.expense.unscheduledForPayment' },
+        });
+        expect(activities).to.have.length(1);
+      });
+
+      it('does not call Wise if the expense changed since it was loaded', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        const expense = await fakeExpense({
+          amount: 1000,
+          CollectiveId: wiseCollective.id,
+          status: 'SCHEDULED_FOR_PAYMENT',
+          PayoutMethodId: payoutMethod.id,
+          data: { batchGroup: { id: 'fake-batch-group' }, isLocked: true },
+        });
+        const unscheduleStub = sandbox.stub(paymentProviders.transferwise, 'unscheduleExpenseForPayment');
+
+        const mutationParams = { expenseId: expense.id, action: 'UNSCHEDULE_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.include('already been processed');
+        expect(unscheduleStub.called).to.be.false;
+      });
+
+      it('does not override a status changed after the Wise batch was canceled', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        const expense = await fakeExpense({
+          amount: 1000,
+          CollectiveId: wiseCollective.id,
+          status: 'SCHEDULED_FOR_PAYMENT',
+          PayoutMethodId: payoutMethod.id,
+          data: { batchGroup: { id: 'fake-batch-group' } },
+        });
+
+        sandbox.stub(paymentProviders.transferwise, 'unscheduleExpenseForPayment').callsFake(async () => {
+          await models.Expense.update({ status: 'APPROVED', data: {} }, { where: { id: expense.id } });
+          // Concurrent request landing right after the provider committed
+          await models.Expense.update({ status: 'PENDING' }, { where: { id: expense.id } });
+        });
+
+        const mutationParams = { expenseId: expense.id, action: 'UNSCHEDULE_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.include('The status of this expense changed (PENDING)');
+        await expense.reload();
+        expect(expense.status).to.eq('PENDING');
+      });
+
+      it('SCHEDULE_FOR_PAYMENT does not override a status changed while the provider reloads the expense', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        const expense = await fakeExpense({
+          amount: 1000,
+          currency: 'USD',
+          CollectiveId: wiseCollective.id,
+          status: 'APPROVED',
+          PayoutMethodId: payoutMethod.id,
+        });
+
+        sandbox.stub(paymentProviders.transferwise, 'quoteExpense').resolves({
+          payOut: 'BANK_TRANSFER',
+          paymentOption: { fee: { total: 1 }, sourceCurrency: 'USD', targetCurrency: 'USD', disabled: false },
+        });
+        // Like the real implementation, the provider reloads the expense instance it receives
+        sandbox.stub(paymentProviders.transferwise, 'scheduleExpenseForPayment').callsFake(async expenseInstance => {
+          // Concurrent unapprove while the Wise transfer is being created
+          await models.Expense.update({ status: 'PENDING' }, { where: { id: expense.id } });
+          await expenseInstance.reload();
+          return expenseInstance;
+        });
+
+        const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.include('The status of this expense changed (PENDING)');
+        await expense.reload();
+        expect(expense.status).to.eq('PENDING');
+      });
+
+      it('SCHEDULE_FOR_PAYMENT does not call Wise if the expense is being processed', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        const expense = await fakeExpense({
+          amount: 1000,
+          currency: 'USD',
+          CollectiveId: wiseCollective.id,
+          status: 'APPROVED',
+          PayoutMethodId: payoutMethod.id,
+          data: { isLocked: true },
+        });
+        const quoteStub = sandbox.stub(paymentProviders.transferwise, 'quoteExpense');
+        const scheduleStub = sandbox.stub(paymentProviders.transferwise, 'scheduleExpenseForPayment');
+
+        const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.include('already been processed');
+        expect(quoteStub.called).to.be.false;
+        expect(scheduleStub.called).to.be.false;
+      });
+
+      it('SCHEDULE_FOR_PAYMENT holds the processing lock while Wise is called', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        const expense = await fakeExpense({
+          amount: 1000,
+          currency: 'USD',
+          CollectiveId: wiseCollective.id,
+          status: 'APPROVED',
+          PayoutMethodId: payoutMethod.id,
+        });
+
+        const quote = {
+          payOut: 'BANK_TRANSFER',
+          paymentOption: { fee: { total: 1 }, sourceCurrency: 'USD', targetCurrency: 'USD', disabled: false },
+        };
+        sandbox.stub(paymentProviders.transferwise, 'quoteExpense').resolves(quote);
+        let concurrentResult, isLockedDuringWiseCall;
+        sandbox.stub(paymentProviders.transferwise, 'scheduleExpenseForPayment').callsFake(async expenseInstance => {
+          // Like the real implementation, store the quote by spreading the data of the instance it receives
+          await expenseInstance.update({ data: { ...expenseInstance.data, quote } });
+          isLockedDuringWiseCall = (await models.Expense.findByPk(expense.id)).data?.isLocked;
+          // Another admin tries to unapprove while the Wise transfer is being created
+          concurrentResult = await graphqlQueryV2(
+            processExpenseMutation,
+            { expenseId: expense.id, action: 'UNAPPROVE' },
+            wiseHostAdmin,
+          );
+          await expenseInstance.reload();
+          return expenseInstance;
+        });
+
+        const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.processExpense.status).to.eq('SCHEDULED_FOR_PAYMENT');
+
+        expect(isLockedDuringWiseCall).to.be.true;
+        expect(concurrentResult.errors).to.exist;
+        expect(concurrentResult.errors[0].message).to.include('currently being processed');
+
+        await expense.reload();
+        expect(expense.status).to.eq('SCHEDULED_FOR_PAYMENT');
+        expect(expense.data.isLocked).to.be.false;
+      });
+
+      it('unschedules a non-Wise expense', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+        const expense = await fakeExpense({
+          amount: 1000,
+          CollectiveId: wiseCollective.id,
+          status: 'SCHEDULED_FOR_PAYMENT',
+          PayoutMethodId: payoutMethod.id,
+        });
+
+        const mutationParams = { expenseId: expense.id, action: 'UNSCHEDULE_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.processExpense.status).to.eq('APPROVED');
+      });
+    });
+
     describe('MARK_AS_INCOMPLETE', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -7888,14 +8240,14 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     let collective,
       host,
       collectiveAdmin,
-      hostAdmin,
+      hostAdmin: User,
       sandbox,
-      expense1,
-      expense2,
-      expense3,
-      expense4,
-      user,
-      payoutMethod;
+      expense1: Expense,
+      expense2: Expense,
+      expense3: Expense,
+      expense4: Expense,
+      user: User,
+      payoutMethod: PayoutMethod;
     const quote = {
       payOut: 'BANK_TRANSFER',
       paymentOption: {
@@ -8139,7 +8491,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('amount counted towards the rolling limit', () => {
-      let admin, twoFactorHeaders, cacheKey;
+      let admin: User, twoFactorHeaders, cacheKey: string;
 
       const fakeBankAccountExpense = amount =>
         fakeExpense({
@@ -8260,7 +8612,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         it('is not lowered by a payment that fails after a new 2FA token restarted the count', async () => {
           const payWithWise = paymentProviders.transferwise.payExpense as SinonStub;
           const slowExpense = await fakeBankAccountExpense(30000);
-          let signalReachedWise, failSlowWisePayment, slowPayment;
+          let signalReachedWise: (value: void | PromiseLike<void>) => void, failSlowWisePayment, slowPayment;
           const hasReachedWise = new Promise<void>(resolve => {
             signalReachedWise = resolve;
           });
@@ -8394,7 +8746,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('draftExpenseAndInviteUser and resendDraftExpenseInvite', () => {
-    let sandbox, collective, expense, user;
+    let sandbox: SinonSandbox, collective, expense, user: User;
 
     const draftExpenseAndInviteUserMutation = gql`
       mutation DraftExpenseAndInviteUser(
@@ -8922,7 +9274,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('restricted collective (disablePublicExpenseSubmission)', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     before(() => {
       sandbox = createSandbox();
@@ -9201,5 +9553,97 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(expense.data.stripePaymentIntent.id).to.equal('pi_new'); // overwritten with the fresh PI
       });
     }
+
+    it('keeps changes a webhook makes to the expense while Stripe is called', async () => {
+      const { hostAdmin, expense } = await setupStripeExpense();
+      sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_test' });
+      sandbox.stub(stripe.paymentIntents, 'create').callsFake(async () => {
+        // A webhook archives another intent while the new one is being created
+        await models.Expense.update(
+          { data: { previousStripePaymentIntents: [{ id: 'pi_from_webhook' } as Stripe.PaymentIntent] } },
+          { where: { id: expense.id } },
+        );
+        // eslint-disable-next-line camelcase
+        return { id: 'pi_new', client_secret: 'cs_new', status: 'requires_payment_method' };
+      });
+
+      const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
+
+      expect(result.errors).to.not.exist;
+      await expense.reload();
+      expect(expense.data.stripePaymentIntent.id).to.equal('pi_new');
+      expect(expense.data.previousStripePaymentIntents.map(pi => pi.id)).to.include('pi_from_webhook');
+    });
+
+    it('cancels archived PaymentIntents that are still live before creating a new one', async () => {
+      const { hostAdmin, expense } = await setupStripeExpense();
+      await expense.update({
+        data: {
+          previousStripePaymentIntents: [
+            { id: 'pi_declined', status: 'requires_payment_method' } as Stripe.PaymentIntent,
+            { id: 'pi_done', status: 'succeeded' } as Stripe.PaymentIntent,
+          ],
+        },
+      });
+      const retrieveStub = sandbox
+        .stub(stripe.paymentIntents, 'retrieve')
+        .resolves({ id: 'pi_declined', amount: 1000, currency: 'usd', status: 'requires_payment_method' });
+      const cancelStub = sandbox
+        .stub(stripe.paymentIntents, 'cancel')
+        .resolves({ id: 'pi_declined', status: 'canceled' });
+      sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_test' });
+      sandbox
+        .stub(stripe.paymentIntents, 'create')
+        // eslint-disable-next-line camelcase
+        .resolves({ id: 'pi_new', client_secret: 'cs_new', status: 'requires_payment_method' });
+
+      const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.createExpenseStripePaymentIntent.id).to.equal('pi_new');
+      expect(retrieveStub.calledOnce).to.be.true; // succeeded intents are not checked again
+      expect(cancelStub.calledOnce).to.be.true;
+      expect(cancelStub.firstCall.args[0]).to.equal('pi_declined');
+
+      // The cancellation is stored, so the intent is not fetched again on the next call
+      await expense.reload();
+      const archivedStatuses = expense.data.previousStripePaymentIntents.map(pi => [pi.id, pi.status]);
+      expect(archivedStatuses).to.deep.include(['pi_declined', 'canceled']);
+      expect(archivedStatuses).to.deep.include(['pi_done', 'succeeded']);
+    });
+
+    it('cancels the stored PaymentIntent before creating a new one when it no longer matches the expense', async () => {
+      const { hostAdmin, expense } = await setupStripeExpense({
+        stripePaymentIntent: { id: 'pi_outdated', amount: 500, currency: 'usd' },
+      });
+      sandbox.stub(stripe.paymentIntents, 'retrieve').resolves({
+        id: 'pi_outdated',
+        amount: 500,
+        currency: 'usd',
+        status: 'requires_payment_method',
+      });
+      const cancelStub = sandbox
+        .stub(stripe.paymentIntents, 'cancel')
+        .resolves({ id: 'pi_outdated', status: 'canceled' });
+      sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_test' });
+      sandbox
+        .stub(stripe.paymentIntents, 'create')
+        // eslint-disable-next-line camelcase
+        .resolves({ id: 'pi_new', client_secret: 'cs_new', status: 'requires_payment_method' });
+
+      const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.createExpenseStripePaymentIntent.id).to.equal('pi_new');
+      expect(cancelStub.calledOnce).to.be.true;
+      expect(cancelStub.firstCall.args[0]).to.equal('pi_outdated');
+
+      await expense.reload();
+      expect(expense.data.stripePaymentIntent.id).to.equal('pi_new');
+      expect(expense.data.previousStripePaymentIntents.map(pi => [pi.id, pi.status])).to.deep.include([
+        'pi_outdated',
+        'canceled',
+      ]);
+    });
   });
 });

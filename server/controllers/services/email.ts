@@ -105,7 +105,7 @@ export const messageSupport = async (req: Request, res: Response) => {
   try {
     await emailLib.sendMessage(recipient, topic, html, options);
   } catch (e) {
-    reportErrorToSentry(e, {
+    reportErrorToSentry(e as Error, {
       user: remoteUser,
       extra: {
         body,

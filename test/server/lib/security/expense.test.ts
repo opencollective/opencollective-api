@@ -7,7 +7,7 @@ import { Service } from '../../../../server/constants/connected-account';
 import OrderStatuses from '../../../../server/constants/order-status';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { checkExpense, checkExpensesBatch } from '../../../../server/lib/security/expense';
-import models from '../../../../server/models';
+import models, { Expense } from '../../../../server/models';
 import LegalDocument, {
   LEGAL_DOCUMENT_REQUEST_STATUS,
   LEGAL_DOCUMENT_SERVICE,
@@ -77,7 +77,7 @@ describe('lib/security/expense', () => {
   });
 
   describe('checkExpense() and checkExpenses()', () => {
-    let expense;
+    let expense: Expense;
     before(async () => {
       const ip = '192.168.0.27';
       const [user] = await multiple(fakeUser, 2, { data: { lastSignInRequest: { ip } }, updatedAt: new Date() });

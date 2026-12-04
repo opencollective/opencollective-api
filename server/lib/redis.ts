@@ -39,7 +39,7 @@ export async function createRedisClient(
     return;
   }
 
-  const redisOptions = { url };
+  const redisOptions: { url: string; socket?: { tls: true; rejectUnauthorized: boolean } } = { url };
   if (redisOptions.url.includes('rediss://')) {
     redisOptions['socket'] = { tls: true, rejectUnauthorized: false };
   }

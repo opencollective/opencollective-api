@@ -12,7 +12,7 @@ type Options = {
 export async function formatAddress(
   { country, structured }: Location,
   { includeCountry = false, lineDivider = ', ' }: Options = {},
-): Promise<string> {
+): Promise<string | null> {
   if (!structured) {
     return null;
   }
@@ -40,7 +40,7 @@ export async function formatAddress(
       return formatted.split('\n').filter(Boolean).join(lineDivider);
     }
   } catch (error) {
-    reportErrorToSentry(error);
+    reportErrorToSentry(error as Error);
 
     // Use fallback formatting (US format)
     return [address1, address2, [city, normalizedZone, postalCode].filter(Boolean).join(' ')]

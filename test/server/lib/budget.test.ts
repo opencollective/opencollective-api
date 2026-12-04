@@ -1,5 +1,6 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { QueryTypes } from 'sequelize';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import ExpenseStatuses from '../../../server/constants/expense-status';
@@ -22,10 +23,11 @@ import {
   getTotalAmountSpentTimeSeries,
   getTotalMoneyManagedAmount,
   getYearlyBudgets,
+  lockCollectiveBalance,
   sumCollectivesTransactions,
 } from '../../../server/lib/budget';
 import * as libcurrency from '../../../server/lib/currency';
-import { sequelize } from '../../../server/models';
+import { sequelize, User } from '../../../server/models';
 import {
   fakeCollective,
   fakeExpense,
@@ -38,6 +40,51 @@ import { makeRequest, resetTestDB } from '../../utils';
 
 describe('server/lib/budget', () => {
   before(resetTestDB);
+
+  describe('lockCollectiveBalance', () => {
+    const getLockTimeout = async transaction => {
+      const [{ lockTimeout }] = await sequelize.query<{ lockTimeout: string }>(
+        `SELECT current_setting('lock_timeout') AS "lockTimeout"`,
+        { type: QueryTypes.SELECT, transaction },
+      );
+      return lockTimeout;
+    };
+
+    it('throws a retryable error when the lock is held for longer than the timeout', async () => {
+      const collective = await fakeCollective();
+      let releaseHolder;
+      const holderReleased = new Promise(resolve => (releaseHolder = resolve));
+      let holderLocked;
+      const holderHasLock = new Promise(resolve => (holderLocked = resolve));
+      const holder = sequelize.transaction(async transaction => {
+        await lockCollectiveBalance(collective.id, transaction);
+        holderLocked();
+        await holderReleased;
+      });
+
+      try {
+        await holderHasLock;
+        await expect(
+          sequelize.transaction(transaction => lockCollectiveBalance(collective.id, transaction, { timeoutMs: 50 })),
+        ).to.be.rejectedWith('Another operation on this account balance is in progress, please try again in a moment.');
+      } finally {
+        releaseHolder();
+        await holder;
+      }
+
+      // Once released, the lock can be taken again
+      await sequelize.transaction(transaction => lockCollectiveBalance(collective.id, transaction, { timeoutMs: 50 }));
+    });
+
+    it("restores the transaction's previous lock_timeout", async () => {
+      const collective = await fakeCollective();
+      await sequelize.transaction(async transaction => {
+        await sequelize.query(`SET LOCAL lock_timeout = '42s'`, { transaction });
+        await lockCollectiveBalance(collective.id, transaction, { timeoutMs: 50 });
+        expect(await getLockTimeout(transaction)).to.eq('42s');
+      });
+    });
+  });
 
   describe('getYearlyBudget', () => {
     it('returns 0 for collective without transactions', async () => {
@@ -250,7 +297,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getCurrentCollectiveBalances', () => {
-    let collective, otherCollective, sandbox;
+    let collective, otherCollective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
       await resetTestDB();
@@ -431,7 +478,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getHistoricalCollectiveBalances', () => {
-    let collective, sandbox;
+    let collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
       await resetTestDB();
@@ -1150,8 +1197,8 @@ describe('server/lib/budget', () => {
 
   describe('getContributionsAndContributorsCount', () => {
     let collective;
-    let contributor1;
-    let contributor2;
+    let contributor1: User;
+    let contributor2: User;
 
     beforeEach(async () => {
       collective = await fakeCollective();

@@ -6,6 +6,7 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { canMarkAsUnpaid, checkCanCreateExpenseForCollective } from '../../../../../server/graphql/common/expenses';
 import { canAddFundsFromAccount, canCancelOrder } from '../../../../../server/graphql/common/orders';
+import { User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -19,7 +20,7 @@ import {
 import { getOrCreatePlatformAccount, makeRequest, oAuthGraphqlQueryV2 } from '../../../../utils';
 
 describe('GraphQL v2 mutation root scope', () => {
-  let root;
+  let root: User;
 
   before(async () => {
     const platform = await getOrCreatePlatformAccount();

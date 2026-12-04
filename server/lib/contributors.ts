@@ -80,7 +80,7 @@ const storeContributorsInCache = (collectiveId: number, allContributors: Contrib
   const cacheKey = getCacheKey(collectiveId);
 
   // Store contributors by tier. TierId can be null for custom donations.
-  const contributorsByTier = allContributors.reduce((tiers, contributor) => {
+  const contributorsByTier = allContributors.reduce<Record<string, Contributor[]>>((tiers, contributor) => {
     contributor.tiersIds.forEach(tierId => {
       if (!tierId) {
         return;
@@ -192,7 +192,7 @@ type ContributorsFilteringFunc = (contributors: Contributor) => boolean;
  * roles are BACKER, MEMBER and ADMIN so for most of them we'll only check a boolean.
  */
 const getContributorsFilteringFuncForRoles = (roles: Array<MemberRoles>): ContributorsFilteringFunc => {
-  const rolesCheckFuncs = roles.map(role => {
+  const rolesCheckFuncs = roles.map((role): ContributorsFilteringFunc => {
     if (role === MemberRoles.BACKER) {
       return c => c.isBacker;
     } else if (role === MemberRoles.ADMIN) {

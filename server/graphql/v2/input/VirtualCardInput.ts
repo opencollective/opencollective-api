@@ -1,4 +1,4 @@
-import { GraphQLInputObjectType, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLInputObjectType, GraphQLString } from 'graphql';
 import { GraphQLJSONObject } from 'graphql-scalars';
 
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
@@ -8,8 +8,8 @@ export const GraphQLVirtualCardInput = new GraphQLInputObjectType({
   name: 'VirtualCardInput',
   fields: () => ({
     id: {
-      type: new GraphQLNonNull(GraphQLString),
-      description: `The public id identifying the virtual card (ie: ${EntityShortIdPrefix.VirtualCard}_xxxxxxxx)`,
+      type: GraphQLString,
+      description: `The public id identifying the virtual card (ie: ${EntityShortIdPrefix.VirtualCard}_xxxxxxxx). Not used by \`assignNewVirtualCard\`, which creates the card.`,
     },
     name: { type: GraphQLString },
     last4: { type: GraphQLString },

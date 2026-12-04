@@ -50,8 +50,8 @@ class PersonalToken extends ModelWithPublicId<
     return randomBytes(20).toString('hex');
   }
 
-  hasScope(scope): boolean {
-    return Boolean(this.scope && this.scope.includes(scope));
+  hasScope(scope: `${oAuthScopes}`): boolean {
+    return Boolean(this.scope && (this.scope as readonly string[]).includes(scope));
   }
 }
 
@@ -106,7 +106,7 @@ PersonalToken.init(
       type: DataTypes.JSONB,
       allowNull: true,
       validate: {
-        isValid(value) {
+        isValid(value: unknown) {
           if (value) {
             personelTokenDataSchema.parse(value);
           }

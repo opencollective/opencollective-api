@@ -1,6 +1,5 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import { PlaidApi } from 'plaid';
 import sinon from 'sinon';
 
 import { activities } from '../../../server/constants';
@@ -14,13 +13,22 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import * as GoCardlessConnect from '../../../server/lib/gocardless/connect';
 import * as PlaidClient from '../../../server/lib/plaid/client';
 import * as SentryLib from '../../../server/lib/sentry';
-import { Activity, PlatformSubscription, RequiredLegalDocument } from '../../../server/models';
+import {
+  Activity,
+  ConnectedAccount,
+  PlatformSubscription,
+  RequiredLegalDocument,
+  TransactionsImport,
+  TransactionsImportRow,
+  User,
+} from '../../../server/models';
 import {
   BillingMonth,
   BillingPeriod,
   consolidateSubscriptionsForBillingPeriod,
   UtilizationType,
 } from '../../../server/models/PlatformSubscription';
+import { makePlaidClientStub, PlaidClientStub } from '../../mocks/plaid';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -580,14 +588,20 @@ describe('server/models/PlatformSubscriptions', () => {
       });
 
       describe('Off-platform transactions', () => {
-        let admin, host, connectedAccount, transactionsImport, row;
+        let admin: User,
+          host,
+          connectedAccount: ConnectedAccount,
+          transactionsImport: TransactionsImport,
+          row: TransactionsImportRow;
 
         describe('Plaid', () => {
-          let stubPlaidAPI: sinon.SinonStubbedInstance<PlaidApi>;
+          let stubPlaidAPI: PlaidClientStub;
 
           beforeEach(async () => {
-            stubPlaidAPI = sandbox.createStubInstance(PlaidApi);
-            sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+            stubPlaidAPI = makePlaidClientStub(sandbox);
+            sandbox
+              .stub(PlaidClient, 'getPlaidClient')
+              .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
 
             admin = await fakeUser();
             host = await fakeActiveHost({ admin });
@@ -619,8 +633,8 @@ describe('server/models/PlatformSubscriptions', () => {
             await row.reload({ paranoid: false });
             expect(row.deletedAt).to.be.null; // Rows should be preserved
 
-            expect(stubPlaidAPI.itemRemove).to.have.been.calledOnce;
-            expect(stubPlaidAPI.itemRemove).to.have.been.calledWith({
+            expect(stubPlaidAPI.item.remove).to.have.been.calledOnce;
+            expect(stubPlaidAPI.item.remove).to.have.been.calledWith({
               /* eslint-disable camelcase */
               access_token: connectedAccount.token,
               /* eslint-enable camelcase */
@@ -641,7 +655,7 @@ describe('server/models/PlatformSubscriptions', () => {
             await row.reload({ paranoid: false });
             expect(row.deletedAt).to.be.null; // Rows should be preserved
 
-            expect(stubPlaidAPI.itemRemove).to.not.have.been.called;
+            expect(stubPlaidAPI.item.remove).to.not.have.been.called;
           });
         });
 

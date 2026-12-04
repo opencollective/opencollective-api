@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import type { JwtPayload } from 'jsonwebtoken';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import request from 'supertest';
 
 import ActivityTypes from '../../../../../server/constants/activities';
@@ -32,7 +32,7 @@ const callConfirmGuestAccount = (email, emailConfirmationToken, remoteUser = nul
 };
 
 describe('server/graphql/v2/mutation/GuestMutations', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(async () => {
     await resetTestDB();

@@ -7,12 +7,20 @@ import moment from 'moment';
 import { assert, createSandbox } from 'sinon';
 
 import { TransferwiseError } from '../../../../server/graphql/errors';
-import cache from '../../../../server/lib/cache';
+import cache, { sessionCache } from '../../../../server/lib/cache';
 import * as transferwiseLib from '../../../../server/lib/transferwise';
 import models from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import transferwise from '../../../../server/paymentProviders/transferwise';
 import { hashObject } from '../../../../server/paymentProviders/utils';
+import {
+  BalanceV4,
+  BatchGroup,
+  ProfileV2,
+  QuoteV3,
+  RecipientAccount,
+  Transfer,
+} from '../../../../server/types/transferwise';
 import {
   fakeCollective,
   fakeConnectedAccount,
@@ -54,7 +62,7 @@ describe('server/paymentProviders/transferwise/index', () => {
         disabled: false,
       },
     ],
-  };
+  } as unknown as QuoteV3;
 
   let createQuote,
     cancelBatchGroup,
@@ -80,14 +88,14 @@ describe('server/paymentProviders/transferwise/index', () => {
     sandbox.stub(transferwiseLib, 'getTemporaryQuote').resolves(quote);
     getProfiles = sandbox.stub(transferwiseLib, 'getProfiles').resolves([
       {
-        id: 217896,
-        type: 'personal',
+        id: '217896',
+        type: 'PERSONAL',
       },
       {
-        id: 220192,
-        type: 'business',
+        id: '220192',
+        type: 'BUSINESS',
       },
-    ]);
+    ] as ProfileV2[]);
     createRecipientAccount = sandbox.stub(transferwiseLib, 'createRecipientAccount').resolves({
       id: 123,
       accountHolderName: 'Leo Kewitz',
@@ -97,44 +105,43 @@ describe('server/paymentProviders/transferwise/index', () => {
       details: {
         IBAN: 'DE89370400440532013000',
       },
-    });
-    createTransfer = sandbox.stub(transferwiseLib, 'createTransfer').resolves({ id: 123 });
-    fundTransfer = sandbox.stub(transferwiseLib, 'fundTransfer').resolves({ status: 'COMPLETED' });
+    } as unknown as RecipientAccount);
+    createTransfer = sandbox.stub(transferwiseLib, 'createTransfer').resolves({ id: '123' } as Transfer);
+    fundTransfer = sandbox.stub(transferwiseLib, 'fundTransfer').resolves({ status: 'COMPLETED', errorCode: null });
     cancelTransfer = sandbox.stub(transferwiseLib, 'cancelTransfer').resolves();
     sandbox.stub(transferwiseLib, 'getCurrencyPairs').resolves({
       sourceCurrencies: [
         {
           currencyCode: 'USD',
+          maxInvoiceAmount: 1000000,
           targetCurrencies: [
-            { currencyCode: 'EUR', minInvoiceAmount: 1 },
-            { currencyCode: 'GBP', minInvoiceAmount: 1 },
-            { currencyCode: 'BRL', minInvoiceAmount: 1 },
-            { currencyCode: 'INR', minInvoiceAmount: 1 },
-            { currencyCode: 'PKR', minInvoiceAmount: 1 },
-            { currencyCode: 'BTC', minInvoiceAmount: 1 },
+            { currencyCode: 'EUR', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'GBP', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'BRL', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'INR', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'PKR', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
+            { currencyCode: 'BTC', minInvoiceAmount: 1, fixedTargetPaymentAllowed: true },
           ],
         },
       ],
     });
-    getAccountRequirements = sandbox.stub(transferwiseLib, 'getAccountRequirements').resolves({ success: true });
-    validateAccountRequirements = sandbox
-      .stub(transferwiseLib, 'validateAccountRequirements')
-      .resolves({ success: true });
-    createBatchGroup = sandbox.stub(transferwiseLib, 'createBatchGroup').resolves({ transferIds: [] });
+    getAccountRequirements = sandbox.stub(transferwiseLib, 'getAccountRequirements').resolves([]);
+    validateAccountRequirements = sandbox.stub(transferwiseLib, 'validateAccountRequirements').resolves([]);
+    createBatchGroup = sandbox.stub(transferwiseLib, 'createBatchGroup').resolves({ transferIds: [] } as BatchGroup);
     fundBatchGroup = sandbox.stub(transferwiseLib, 'fundBatchGroup').resolves();
     createBatchGroupTransfer = sandbox.stub(transferwiseLib, 'createBatchGroupTransfer');
     completeBatchGroup = sandbox.stub(transferwiseLib, 'completeBatchGroup').resolves();
-    getBatchGroup = sandbox.stub(transferwiseLib, 'getBatchGroup').resolves({ transferIds: [] });
+    getBatchGroup = sandbox.stub(transferwiseLib, 'getBatchGroup').resolves({ transferIds: [] } as BatchGroup);
     cancelBatchGroup = sandbox.stub(transferwiseLib, 'cancelBatchGroup');
     getExchangeRates = sandbox
       .stub(transferwiseLib, 'getExchangeRates')
-      .resolves([{ source: 'USD', target: 'EUR', rate: 0.9044 }]);
+      .resolves([{ source: 'USD', target: 'EUR', rate: 0.9044, time: '2021-03-18T12:45:00Z' }]);
     listBalancesAccount = sandbox.stub(transferwiseLib, 'listBalancesAccount').resolves(
       ['EUR', 'USD'].map(currency => ({
         currency,
         type: 'STANDARD',
         amount: { value: 1000000, currency },
-      })),
+      })) as BalanceV4[],
     );
 
     cacheSpy = sandbox.spy(cache);
@@ -350,6 +357,31 @@ describe('server/paymentProviders/transferwise/index', () => {
       );
     });
 
+    it('should throw and cancel the transfer if Wise rejects the funding', async () => {
+      const rejectedExpense = await fakeExpense({
+        payoutMethod: 'transferwise',
+        status: 'PENDING',
+        amount: 10000,
+        CollectiveId: host.id,
+        currency: 'USD',
+        FromCollectiveId: payoutMethod.id,
+        type: 'INVOICE',
+      });
+
+      // Wise answers with a success HTTP status and `status: 'REJECTED'` when it refuses to fund the transfer
+      fundTransfer.resolves({ status: 'REJECTED', errorCode: 'balance.insufficient-funds' });
+      cancelTransfer.resetHistory();
+
+      try {
+        await expect(transferwise.payExpense(connectedAccount, payoutMethod, rejectedExpense))
+          .to.be.rejectedWith(TransferwiseError, 'balance.insufficient-funds')
+          .and.eventually.have.nested.property('extensions.code', 'transferwise.error.balance.insufficient-funds');
+        expect(cancelTransfer).to.have.been.calledOnceWith(connectedAccount, '123');
+      } finally {
+        fundTransfer.resolves({ status: 'COMPLETED' });
+      }
+    });
+
     describe('payment outcome metrics', () => {
       let metricsSandbox, metricsCountStub;
 
@@ -431,13 +463,16 @@ describe('server/paymentProviders/transferwise/index', () => {
         }
       });
 
-      it('records the failure metric even when cancelling the transfer fails', async () => {
+      it('records the failure metric and rethrows the funding error even when cancelling the transfer fails', async () => {
         const wiseExpense = await fakeWiseExpense();
         fundTransfer.rejects(new Error('Funding exploded'));
         cancelTransfer.rejects(new Error('Cancel exploded'));
 
         try {
-          await expect(transferwise.payExpense(connectedAccount, payoutMethod, wiseExpense)).to.be.rejected;
+          await expect(transferwise.payExpense(connectedAccount, payoutMethod, wiseExpense)).to.be.rejectedWith(
+            'Funding exploded',
+          );
+          expect(cancelTransfer).to.have.been.called;
 
           expect(metricsCountStub).to.have.been.calledOnce;
           expect(metricsCountStub.firstCall.args).to.deep.equal([
@@ -769,12 +804,65 @@ describe('server/paymentProviders/transferwise/index', () => {
       expect(fundBatchGroup.secondCall).to.not.have.nested.property('args[3]');
     });
 
+    it('should refuse an OTT token used by another user than the one who started the payment', async () => {
+      const otherUser = await fakeUser();
+      const fundCallsBefore = fundBatchGroup.callCount;
+      const call = transferwise.approveExpenseBatchGroupPayment({
+        host,
+        expenses: [expense],
+        x2faApproval: ottToken,
+        remoteUser: otherUser,
+      });
+      await expect(call).to.be.eventually.rejectedWith(
+        'This batch payment can only be approved by the admin who started it',
+      );
+      expect(fundBatchGroup.callCount).to.be.equal(fundCallsBefore);
+    });
+
+    it('should refuse an OTT token used for other expenses than the ones of the batch', async () => {
+      const otherExpense = await fakeExpense({ CollectiveId: collective.id, status: 'SCHEDULED_FOR_PAYMENT' });
+      const fundCallsBefore = fundBatchGroup.callCount;
+      for (const expenses of [[otherExpense], [expense, otherExpense], []]) {
+        const call = transferwise.approveExpenseBatchGroupPayment({
+          host,
+          expenses,
+          x2faApproval: ottToken,
+          remoteUser: hostAdmin,
+        });
+        await expect(call).to.be.eventually.rejectedWith('The expenses do not match the batch payment being approved');
+      }
+      expect(fundBatchGroup.callCount).to.be.equal(fundCallsBefore);
+    });
+
     it('should retry batchGroup if OTT token is provided', async () => {
       fundBatchGroup.resolves({ id: randStr() });
-      await transferwise.approveExpenseBatchGroupPayment({ host, x2faApproval: ottToken, remoteUser: hostAdmin });
+      await transferwise.approveExpenseBatchGroupPayment({
+        host,
+        expenses: [expense],
+        x2faApproval: ottToken,
+        remoteUser: hostAdmin,
+      });
 
       expect(fundBatchGroup.getCall(2)).to.have.nested.property('args[2]', batchGroupId);
       expect(fundBatchGroup.getCall(2)).to.have.nested.property('args[3]', ottToken);
+    });
+
+    it('should keep a new approval request from Wise, bound to the same admin and expenses', async () => {
+      const pendingApproval = { batchGroupId, UserId: hostAdmin.id, ExpenseIds: [expense.id] };
+      await sessionCache.set(`transferwise_ott_first-code`, pendingApproval, 60);
+      fundBatchGroup.resolves({ status: 403, headers: { 'x-2fa-approval': 'second-code' } });
+
+      const response = await transferwise.approveExpenseBatchGroupPayment({
+        host,
+        expenses: [expense],
+        x2faApproval: 'first-code',
+        remoteUser: hostAdmin,
+      });
+
+      expect(response).to.have.property('status', 403);
+      expect(response).to.have.nested.property('headers.x-2fa-approval', 'second-code');
+      expect(await sessionCache.get('transferwise_ott_first-code')).to.be.undefined;
+      expect(await sessionCache.get('transferwise_ott_second-code')).to.deep.equal(pendingApproval);
     });
 
     it('should fail if batchGroup status === COMPLETED and alreadyPaid is true', async () => {
@@ -877,6 +965,17 @@ describe('server/paymentProviders/transferwise/index', () => {
         Error,
         `Expenses requested do not match the transfers added to batch group ${batchGroupId}`,
       );
+    });
+
+    it('should throw if the expenses do not cover a batch group that is completed but not paid for', async () => {
+      fundBatchGroup.resetHistory();
+      getBatchGroup.resolves({ id: batchGroupId, version: 2, transferIds: [800, 546], status: 'COMPLETED' });
+      const call = transferwise.payExpensesBatchGroup({ host, expenses: [expense], remoteUser: hostAdmin });
+      await expect(call).to.be.eventually.rejectedWith(
+        Error,
+        `Expenses requested do not match the transfers added to batch group ${batchGroupId}`,
+      );
+      expect(fundBatchGroup.called).to.be.false;
     });
   });
 

@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../../server/constants/activities';
 import channels from '../../../../../server/constants/channels';
@@ -9,12 +9,12 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models from '../../../../../server/models';
+import models, { Collective, Update, User } from '../../../../../server/models';
 import { fakeCollective, fakeUpdate, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
 
-let host, user1, user2, collective1, event1, update1;
-let sandbox, sendEmailSpy;
+let host: User, user1: User, user2: User, collective1: Collective, event1: Collective, update1: Update;
+let sandbox: SinonSandbox, sendEmailSpy;
 
 describe('server/graphql/v2/mutation/UpdateMutations', () => {
   /* SETUP
@@ -113,7 +113,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
   });
 
   describe('create a changelog update', () => {
-    let user3, opencollective, changelogUpdate;
+    let user3: User, opencollective, changelogUpdate;
     before(async () => {
       sendEmailSpy.resetHistory();
       user3 = await models.User.createUserWithCollective(utils.data('user3'));
@@ -216,7 +216,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
     });
 
     describe('publishes an update', async () => {
-      let result, noOneAudienceResult, update2, user4, unsubscribedUser;
+      let result, noOneAudienceResult, update2, user4: User, unsubscribedUser: User;
 
       before(async () => {
         sendEmailSpy.resetHistory();

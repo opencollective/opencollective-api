@@ -15,7 +15,7 @@ module.exports = {
     });
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: QueryInterface) {
     await queryInterface.removeIndex('ExpenseItems', ['ExpenseId']);
     await queryInterface.removeIndex('ExpenseItems', ['CollectiveId']);
   },

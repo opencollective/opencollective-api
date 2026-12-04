@@ -46,7 +46,7 @@ const main = async () => {
         validateOppositeTransaction: !options.ignoreOppositeTransaction,
       });
     } catch (e) {
-      console.error(`${transaction.type} Transaction #${transaction.id} is invalid: ${e.message}`);
+      console.error(`${transaction.type} Transaction #${transaction.id} is invalid: ${(e as Error).message}`);
       nbInvalid++;
     }
   }

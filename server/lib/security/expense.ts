@@ -25,7 +25,7 @@ import { SupportedCurrency } from '../../constants/currencies';
 import status from '../../constants/expense-status';
 import expenseType from '../../constants/expense-type';
 import type { ConvertToCurrencyArgs } from '../../graphql/loaders/currency-exchange-rate';
-import models, { Collective, ExpenseAttachedFile, ExpenseItem, Op, sequelize, UploadedFile } from '../../models';
+import models, { Collective, ExpenseAttachedFile, ExpenseItem, Op, sequelize, UploadedFile, User } from '../../models';
 import Expense from '../../models/Expense';
 import LegalDocument, { LEGAL_DOCUMENT_REQUEST_STATUS, LEGAL_DOCUMENT_TYPE } from '../../models/LegalDocument';
 import { PayoutMethodTypes, PaypalPayoutMethodData } from '../../models/PayoutMethod';
@@ -67,11 +67,20 @@ export type SecurityCheck = {
   details?: string;
 };
 
-const stringifyUser = user => (user.collective ? user.collective.slug : `#${user.id}`);
-const stringifyUserList = users => compact(users.map(stringifyUser)).join(', ');
-const isDefinedButNotEqual = (a, b) => !isNil(a) && !isNil(b) && !isEqual(a, b);
+const stringifyUser = (user: User) => (user.collective ? user.collective.slug : `#${user.id}`);
+const stringifyUserList = (users: User[]) => compact(users.map(stringifyUser)).join(', ');
+const isDefinedButNotEqual = (a: unknown, b: unknown) => !isNil(a) && !isNil(b) && !isEqual(a, b);
 
-type ExpenseStats = { count: number; lastCreatedAt: Date; status: status; CollectiveId: number };
+/** A row of `getGroupedExpensesStats`: the grouping column (`UserId`, `FromCollectiveId` or `PayoutMethodId`) is set */
+type ExpenseStats = {
+  count: number;
+  lastCreatedAt: Date;
+  status: status;
+  CollectiveId: number;
+  UserId?: number;
+  FromCollectiveId?: number;
+  PayoutMethodId?: number;
+};
 
 type ExpenseAmountStats = {
   amountInHostCurrency: number;
@@ -115,8 +124,13 @@ const aggregateByStatus = (stats: ExpenseStats[]) =>
 
 // Runs statistical analysis of past Expenses based on different conditionals
 const checkExpenseStats = (
-  stats,
-  { expense, checks, scope, details }: { scope: Scope; details?: string; checks: Array<SecurityCheck>; expense },
+  stats: ExpenseStats[],
+  {
+    expense,
+    checks,
+    scope,
+    details,
+  }: { scope: Scope; details?: string; checks: Array<SecurityCheck>; expense: Expense },
 ) => {
   const platformStats = aggregateByStatus(stats);
   const collectiveStats = aggregateByStatus(filter(stats, { CollectiveId: expense.CollectiveId }));
@@ -232,18 +246,21 @@ const buildExpenseAttachmentChecker = async (req: Express.Request, expenses: Arr
     .filter(f => f instanceof models.UploadedFile)
     .filter(f => Boolean(f.data?.s3SHA256));
 
-  const checksumToExpenseIds: Record<string, number[]> = filesWithChecksum.reduce((result, file) => {
-    if (result[file.data.s3SHA256]) {
-      result[file.data.s3SHA256] = uniq([...result[file.data.s3SHA256], ...urlToExpenseId[file.getDataValue('url')]]);
+  const checksumToExpenseIds = filesWithChecksum.reduce<Record<string, number[]>>((result, file) => {
+    if (result[file.data!.s3SHA256!]) {
+      result[file.data!.s3SHA256!] = uniq([
+        ...result[file.data!.s3SHA256!],
+        ...urlToExpenseId[file.getDataValue('url')],
+      ]);
     } else {
-      result[file.data.s3SHA256] = urlToExpenseId[file.getDataValue('url')];
+      result[file.data!.s3SHA256!] = urlToExpenseId[file.getDataValue('url')];
     }
     return result;
   }, {});
 
   // Load attachments that match checksums, despite their expense
   const similarFiles = flatten(
-    (await req.loaders.UploadedFile.byChecksum.loadMany(filesWithChecksum.map(f => f.data.s3SHA256))) as Array<
+    (await req.loaders.UploadedFile.byChecksum.loadMany(filesWithChecksum.map(f => f.data!.s3SHA256!))) as Array<
       UploadedFile[]
     >,
   ).filter(f => f instanceof models.UploadedFile);
@@ -269,7 +286,7 @@ const buildExpenseAttachmentChecker = async (req: Express.Request, expenses: Arr
   const checkExpense = (checks: Array<SecurityCheck>, expense: Expense) => {
     forIn(checksumToExpenseIds, (expenseIds, checksum) => {
       if (expenseIds.includes(expense.id) && expenseIds.length > 1) {
-        const files = uniq(similarFiles.filter(f => f.data.s3SHA256 === checksum).map(f => f.fileName));
+        const files = uniq(similarFiles.filter(f => f.data!.s3SHA256! === checksum).map(f => f.fileName));
         checks.push({
           scope: Scope.ATTACHMENTS,
           level: Level.HIGH,
@@ -284,10 +301,10 @@ const buildExpenseAttachmentChecker = async (req: Express.Request, expenses: Arr
 };
 
 const getGroupedExpensesStats = (expenses: Array<Expense>) => {
-  const expensesStatsConditions = [];
+  const expensesStatsConditions: Array<Partial<Record<'UserId' | 'FromCollectiveId' | 'PayoutMethodId', number>>> = [];
   expenses.forEach(expense => {
     expensesStatsConditions.push({ UserId: expense.UserId });
-    if (expense.User.CollectiveId !== expense.FromCollectiveId) {
+    if (expense.User!.CollectiveId !== expense.FromCollectiveId) {
       expensesStatsConditions.push({ FromCollectiveId: expense.FromCollectiveId });
     }
     if (
@@ -319,7 +336,7 @@ const getGroupedExpensesStats = (expenses: Array<Expense>) => {
  */
 const getExpensesAmountsStats = async (
   expenses: Array<Expense>,
-  displayCurrency,
+  displayCurrency: string,
 ): Promise<Record<string, ExpenseAmountStats>> => {
   const collectiveIds = uniq(expenses.map(e => e.CollectiveId));
   const expenseIds = uniq(expenses.map(e => e.id));
@@ -390,9 +407,9 @@ const getExpensesAmountsStats = async (
  * displaying these warnings for fiscal hosts, the assumption is that the currency of the
  * host is the one that should be used; regardless of the other expenses in the batch.
  */
-const getDisplayCurrency = async expenses => {
-  const host = await expenses[0].collective.getHostCollective();
-  return host?.currency || expenses[0].collective.currency;
+const getDisplayCurrency = async (expenses: Expense[]) => {
+  const host = await expenses[0].collective!.getHostCollective();
+  return host?.currency || expenses[0].collective!.currency;
 };
 
 const getCollectiveBalances = async (
@@ -593,10 +610,10 @@ const checkLegalDocumentIdentity = (
   payeeLocation?: LocationType | null,
   bankAccount?: BankAccountIdentity | null,
 ) => {
-  const payeeName = expense.fromCollective.legalName || expense.fromCollective.name;
+  const payeeName = expense.fromCollective!.legalName || expense.fromCollective!.name;
   const payeeAddress =
-    expense.payeeLocation?.structured || payeeLocation?.structured || expense.fromCollective.data?.address;
-  const payeeCountry = expense.payeeLocation?.country || payeeLocation?.country || expense.fromCollective.countryISO;
+    expense.payeeLocation?.structured || payeeLocation?.structured || expense.fromCollective!.data?.address;
+  const payeeCountry = expense.payeeLocation?.country || payeeLocation?.country || expense.fromCollective!.countryISO;
 
   const nameMismatchDetails = getLegalDocumentNameMismatchDetails(identity, payeeName);
   if (nameMismatchDetails) {
@@ -705,23 +722,23 @@ export const checkExpensesBatch = async (
   const expensesAmountsStats = await getExpensesAmountsStats(expenses, displayCurrency);
   const collectiveBalances = await getCollectiveBalances(req, expenses, displayCurrency);
   const usersByIpConditions = expenses.map(expense => {
-    const ip = expense.User.getLastKnownIp();
+    const ip = expense.User!.getLastKnownIp();
     const timeWindows = compact([
       // Same users that logged in around the time this expense was created
       { lastLoginAt: getTimeWindowFromDate(expense.createdAt, 3, 'days') },
       // Same users that logged in around the time this expense was updated
       expense.updatedAt !== expense.createdAt && { lastLoginAt: getTimeWindowFromDate(expense.updatedAt, 3, 'days') },
       // Same users that logged in around the same time the author
-      expense.User.lastLoginAt && { lastLoginAt: getTimeWindowFromDate(expense.User.lastLoginAt, 3, 'days') },
+      expense.User!.lastLoginAt && { lastLoginAt: getTimeWindowFromDate(expense.User!.lastLoginAt, 3, 'days') },
       // Same users created around the same period
-      { createdAt: getTimeWindowFromDate(expense.User.createdAt, 3, 'days') },
+      { createdAt: getTimeWindowFromDate(expense.User!.createdAt, 3, 'days') },
     ]);
     return {
       [Op.and]: [
         {
           [Op.or]: timeWindows,
         },
-        { id: { [Op.ne]: expense.User.id } },
+        { id: { [Op.ne]: expense.User!.id } },
         { [Op.or]: [{ data: { creationRequest: { ip } } }, { data: { lastSignInRequest: { ip } } }] },
       ],
     };
@@ -742,32 +759,32 @@ export const checkExpensesBatch = async (
     expenses.map(async expense => {
       const checks: SecurityCheck[] = [];
 
-      if (!expense.User.collective) {
-        expense.User.collective = await req.loaders.Collective.byId.load(expense.User.CollectiveId);
+      if (!expense.User!.collective) {
+        expense.User!.collective = await req.loaders.Collective.byId.load(expense.User!.CollectiveId);
       }
-      await expense.User.populateRoles();
+      await expense.User!.populateRoles();
       checkExpenseAttachments(checks, expense);
 
       // Sock puppet detection: checks related users by correlating recently used IP address when logging in and creating new accounts.
       const relatedUsersByIp = uniqBy(
         filter(usersByIp, u => {
-          const ip = expense.User.getLastKnownIp();
-          return (
-            u.id !== expense.User.id &&
+          const ip = expense.User!.getLastKnownIp();
+          return Boolean(
+            u.id !== expense.User!.id &&
             ip &&
-            (u.data?.creationRequest?.ip === ip || u.data?.lastSignInRequest?.ip === ip)
+            (u.data?.creationRequest?.ip === ip || u.data?.lastSignInRequest?.ip === ip),
           );
         }),
         'id',
       );
-      const relatedUsersByConnectedAccounts = await expense.User.findRelatedUsersByConnectedAccounts();
+      const relatedUsersByConnectedAccounts = await expense.User!.findRelatedUsersByConnectedAccounts();
       const details = [];
       if (relatedUsersByIp.length > 0) {
-        details.push(`${stringifyUserList([expense.User, ...relatedUsersByIp])} were all accessed from the same IP.`);
+        details.push(`${stringifyUserList([expense.User!, ...relatedUsersByIp])} were all accessed from the same IP.`);
       }
       if (relatedUsersByConnectedAccounts.length > 0) {
         details.push(
-          `${stringifyUserList([expense.User, ...relatedUsersByConnectedAccounts])} share connected account usernames.`,
+          `${stringifyUserList([expense.User!, ...relatedUsersByConnectedAccounts])} share connected account usernames.`,
         );
       }
       addBooleanCheck(checks, relatedUsersByIp.length > 0 || relatedUsersByConnectedAccounts.length > 0, {
@@ -780,18 +797,18 @@ export const checkExpensesBatch = async (
       // Author Security Check: Checks if the author of the expense has 2FA enabled or not.
       addBooleanCheck(
         checks,
-        await req.loaders.User.hasTwoFactorAuthEnabled.load(expense.User.id),
+        await req.loaders.User.hasTwoFactorAuthEnabled.load(expense.User!.id),
         {
           scope: Scope.USER,
           level: Level.PASS,
           message: 'User has 2FA enabled',
-          details: `Expense submitted by ${expense.User.collective.name} (${expense.User.collective.slug})`,
+          details: `Expense submitted by ${expense.User!.collective.name} (${expense.User!.collective.slug})`,
         },
         {
           scope: Scope.USER,
           level: Level.MEDIUM,
           message: 'User is not using 2FA',
-          details: `Expense submitted by ${expense.User.collective.name} (${expense.User.collective.slug})`,
+          details: `Expense submitted by ${expense.User!.collective.name} (${expense.User!.collective.slug})`,
         },
       );
 
@@ -801,18 +818,18 @@ export const checkExpensesBatch = async (
       // `Expenses.HostCollectiveId` is only set when the expense gets paid, fall back on the collective's approved host
       const hostId =
         expense.HostCollectiveId || (expense.collective?.isActive ? expense.collective.HostCollectiveId : null);
-      const userIsHostAdmin = expense.User.isAdmin(hostId);
+      const userIsHostAdmin = expense.User!.isAdmin(hostId);
       addBooleanCheck(checks, userIsHostAdmin, {
         scope: Scope.USER,
         level: Level.PASS,
         message: 'User is the admin of this fiscal host',
-        details: `Expense submitted by ${expense.User.collective.name} (${expense.User.collective.slug})`,
+        details: `Expense submitted by ${expense.User!.collective.name} (${expense.User!.collective.slug})`,
       });
-      addBooleanCheck(checks, !userIsHostAdmin && expense.User.isAdminOfCollective(expense.collective), {
+      addBooleanCheck(checks, !userIsHostAdmin && expense.User!.isAdminOfCollective(expense.collective), {
         scope: Scope.USER,
         level: Level.LOW,
         message: `User is the admin of this collective`,
-        details: `Expense submitted by ${expense.User.collective.name} (${expense.User.collective.slug})`,
+        details: `Expense submitted by ${expense.User!.collective.name} (${expense.User!.collective.slug})`,
       });
 
       // Statistical analysis of the user who submitted the expense.
@@ -820,15 +837,15 @@ export const checkExpensesBatch = async (
         expense,
         checks,
         scope: Scope.USER,
-        details: `Expense submitted by ${expense.User.collective.name} (${expense.User.collective.slug})`,
+        details: `Expense submitted by ${expense.User!.collective.name} (${expense.User!.collective.slug})`,
       });
       // If the user sho submitted the expense is not the same being paid for the expense, run another statistical analysis of the payee.
-      if (expense.User.CollectiveId !== expense.FromCollectiveId) {
+      if (expense.User!.CollectiveId !== expense.FromCollectiveId) {
         checkExpenseStats(filter(expensesStats, { FromCollectiveId: expense.FromCollectiveId }), {
           expense,
           checks,
           scope: Scope.PAYEE,
-          details: `Payee of the expense is ${expense.fromCollective.name} (${expense.fromCollective.slug})`,
+          details: `Payee of the expense is ${expense.fromCollective!.name} (${expense.fromCollective!.slug})`,
         });
       }
 
@@ -847,7 +864,7 @@ export const checkExpensesBatch = async (
         });
 
         // Check if this Payout Method is being used by someone other user or collective
-        const similarPayoutMethods = await expense.PayoutMethod.findSimilar({
+        const similarPayoutMethods = await expense.PayoutMethod!.findSimilar({
           include: [
             {
               model: models.Collective,
@@ -871,10 +888,10 @@ export const checkExpensesBatch = async (
 
         if (payoutMethod.type === PayoutMethodTypes.BANK_ACCOUNT) {
           const pmAddress = (payoutMethod.data as BankAccountPayoutMethodData)?.details?.address;
-          const payeeAddress = expense.payeeLocation?.structured || expense.fromCollective.data?.address;
+          const payeeAddress = expense.payeeLocation?.structured || expense.fromCollective!.data?.address;
 
           const pmCountry = pmAddress?.country;
-          const payeeCountry = expense.payeeLocation?.country || expense.fromCollective.countryISO;
+          const payeeCountry = expense.payeeLocation?.country || expense.fromCollective!.countryISO;
           const isDifferentCountry = isDefinedButNotEqual(pmCountry, payeeCountry);
 
           const pmCity = pmAddress?.city;
@@ -915,7 +932,7 @@ export const checkExpensesBatch = async (
           if (isVerified) {
             const paypalName = paypalData?.paypalUserInfo?.name;
             if (paypalName) {
-              const payeeLegalName = expense.fromCollective.legalName || expense.fromCollective.name;
+              const payeeLegalName = expense.fromCollective!.legalName || expense.fromCollective!.name;
               const nameMatchLevel = getNameMatchLevel(paypalName, payeeLegalName);
               addBooleanCheck(checks, nameMatchLevel === NameMatchLevel.PARTIAL, {
                 scope: Scope.PAYOUT_METHOD,
@@ -974,7 +991,8 @@ export const checkExpensesBatch = async (
             numOrders12M: number;
           } = await req.loaders.Collective.stats.orders.load(expense.CollectiveId);
       if (orderStats) {
-        const checkVector = (stats, threshold) => stats.every((stat, index) => stat >= threshold[index]);
+        const checkVector = (stats: number[], threshold: number[]) =>
+          stats.every((stat, index) => stat >= threshold[index]);
         // Current month error rate above 30% and more than 10 orders
         addBooleanCheck(checks, checkVector([orderStats.errorRate1M, orderStats.numOrders1M], [0.3, 10]), {
           scope: Scope.COLLECTIVE,
@@ -1032,7 +1050,8 @@ export const checkExpense = async (expense: Expense, { req }: { req?: Request } 
       { model: models.PayoutMethod },
     ],
   });
-  expense.items = await req.loaders.Expense.items.load(expense.id);
-  expense.attachedFiles = await req.loaders.Expense.attachedFiles.load(expense.id);
-  return checkExpensesBatch(req, [expense]).then(checks => first(checks));
+  // `req` is required here: its loaders are used throughout the checks
+  expense.items = await req!.loaders.Expense.items.load(expense.id);
+  expense.attachedFiles = await req!.loaders.Expense.attachedFiles.load(expense.id);
+  return checkExpensesBatch(req!, [expense]).then(checks => first(checks)!);
 };

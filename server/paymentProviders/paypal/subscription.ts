@@ -1,5 +1,5 @@
 import config from 'config';
-import { get, pick, truncate } from 'lodash';
+import { get, isNil, pick, truncate } from 'lodash';
 import moment from 'moment';
 
 import { SupportedCurrency } from '../../constants/currencies';
@@ -73,7 +73,7 @@ export const cancelPaypalSubscription = async (
       return;
     }
 
-    logger.error(`PayPal cancel subscription error: ${e.message}`);
+    logger.error(`PayPal cancel subscription error: ${(e as Error).message}`);
     throw e;
   }
 };
@@ -315,7 +315,8 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     'paypalSubscriptionId',
   ]);
 
-  // TODO handle case where a payment arrives on a cancelled subscription
+  // A late payment on the replaced subscription is not matched by the PayPal webhook. The daily PayPal ledger sync
+  // finds its order through `SubscriptionHistories`.
   // TODO refactor payment method to PayPal<>Subscription
   // Prepare the subscription in DB, cancel the existing one if necessary
   try {
@@ -341,7 +342,7 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     }
   } catch (e) {
     logger.error(`[PayPal] Error while creating subscription: ${e}`);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
 
     // Restore the initial subscription
     if (existingSubscription) {
@@ -361,7 +362,7 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     }
   } catch (e) {
     logger.error(`[PayPal] Error while activating subscription: ${e}`);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
 
     // Restore the initial subscription, as the new PayPal subscription was never activated
     if (existingSubscription) {
@@ -407,7 +408,7 @@ export const setPaypalSubscriptionOrderId = async (
       { shouldReportErrors: false },
     );
   } catch (e) {
-    reportErrorToSentry(e, { extra: { paypalSubscriptionId, customId } });
+    reportErrorToSentry(e as Error, { extra: { paypalSubscriptionId, customId } });
   }
 };
 
@@ -460,6 +461,12 @@ export const fetchPaypalTransactionsForSubscription = async (
 const verifySubscription = async (order: Order, paypalSubscription: PayPalSubscription) => {
   if (paypalSubscription.status !== 'APPROVED') {
     throw new Error('Subscription must be approved to be activated');
+  } else if (paypalSubscription.plan_overridden) {
+    // Overridden plan attributes (e.g. pricing) mean PayPal would not charge `plan.amount`
+    throw new Error('PayPal subscriptions with a customized plan are not supported');
+  } else if (!isNil(paypalSubscription.quantity) && Number(paypalSubscription.quantity) !== 1) {
+    // A missing quantity defaults to 1 on PayPal's side; anything else (including "" or a non-numeric value) is rejected
+    throw new Error('PayPal subscription quantity must be 1');
   }
 
   // The plan is created for the tier the contributor is moving to, which stays pending until PayPal charges it
@@ -559,7 +566,10 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
       );
     } catch (e) {
       // Subscription might already be cancelled, let's confirm that
-      if (e?.metadata?.error?.details?.[0]?.issue === 'SUBSCRIPTION_STATUS_INVALID') {
+      if (
+        (e as { metadata?: { error?: { details?: Array<{ issue?: string }> } } })?.metadata?.error?.details?.[0]
+          ?.issue === 'SUBSCRIPTION_STATUS_INVALID'
+      ) {
         let subscriptionFromApi;
         try {
           subscriptionFromApi = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
@@ -578,14 +588,14 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
             });
           }
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             feature: FEATURE.PAYPAL_DONATIONS,
             extra: { subscriptionId: subscription.id, reason },
           });
         }
       } else {
         logger.error(`[PayPal] Error while pausing subscription: ${e}`);
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           feature: FEATURE.PAYPAL_DONATIONS,
           extra: { subscriptionId: subscription.id, reason },
         });
@@ -627,7 +637,10 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
 
       return { resumed: true, shouldCancel: false };
     } catch (e) {
-      if (e?.metadata?.error?.details?.[0]?.issue === 'SUBSCRIPTION_STATUS_INVALID') {
+      if (
+        (e as { metadata?: { error?: { details?: Array<{ issue?: string }> } } })?.metadata?.error?.details?.[0]
+          ?.issue === 'SUBSCRIPTION_STATUS_INVALID'
+      ) {
         let subscriptionFromApi;
         try {
           subscriptionFromApi = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
@@ -645,13 +658,13 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
             return { resumed: false, shouldCancel: false };
           }
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             feature: FEATURE.PAYPAL_DONATIONS,
             extra: { subscriptionId: subscription.id, reason },
           });
         }
       } else {
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           feature: FEATURE.PAYPAL_DONATIONS,
           extra: { subscriptionId: subscription.id, reason },
         });

@@ -25,7 +25,7 @@ export const deepJSONBSet = (field: string, path: string[], value: string) => {
   return deepJSONBSetRecursive(field, path, value, 0);
 };
 
-const deepJSONBSetRecursive = (field: string, path: string[], value: string, level: number) => {
+const deepJSONBSetRecursive = (field: string, path: string[], value: string, level: number): string => {
   if (level === path.length) {
     return value;
   }

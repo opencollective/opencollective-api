@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { activities, channels } from '../../../../../server/constants';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import { fakeCollective, fakeNotification, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -39,7 +39,7 @@ const deleteWebhookMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/WebhookMutations', () => {
-  let admin, randomUser, collective;
+  let admin: User, randomUser: User, collective;
 
   before(async () => {
     await resetTestDB();

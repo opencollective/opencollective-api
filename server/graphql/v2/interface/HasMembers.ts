@@ -329,7 +329,10 @@ export const HasMembersFields = {
         where,
         limit: args.limit,
         offset: args.offset,
-        order: [[args.orderBy.field, args.orderBy.direction]],
+        order: [
+          [args.orderBy.field, args.orderBy.direction],
+          ['id', args.orderBy.direction], // Stable order for pagination, same tie-break as `orderByTotalContributed`
+        ],
         attributes: { include: [inheritedAttribute] },
         include: [memberCollectiveInclude],
       });

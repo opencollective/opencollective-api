@@ -44,6 +44,8 @@ import {
   checkRemoteUserCanUseTransactions,
   checkRemoteUserCanUseVirtualCards,
 } from '../../common/scope-check';
+import { getTimeSeriesListSize } from '../../cost/argument-costs';
+import { CostTier } from '../../cost/extensions';
 import { Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAgreementCollection } from '../collection/AgreementCollection';
@@ -245,6 +247,7 @@ export const GraphQLHost = new GraphQLObjectType({
         },
       },
       hostTransactionsReports: {
+        extensions: { cost: { weight: CostTier.Report } },
         type: GraphQLHostTransactionReports,
         description: 'EXPERIMENTAL (this may change or be removed)',
         args: {
@@ -449,6 +452,8 @@ export const GraphQLHost = new GraphQLObjectType({
         },
       },
       hostStats: {
+        // Loads the IDs of the hosted accounts
+        extensions: { cost: { weight: CostTier.Query } },
         type: new GraphQLNonNull(GraphQLHostStats),
         args: {
           hostContext: {
@@ -505,6 +510,8 @@ export const GraphQLHost = new GraphQLObjectType({
       },
       hostMetricsTimeSeries: {
         type: new GraphQLNonNull(GraphQLHostMetricsTimeSeries),
+        // The series below share the range and the time unit. Some have one node per kind or settlement status.
+        extensions: { cost: { listSize: getTimeSeriesListSize({ labels: 5 }) } },
         args: {
           account: {
             type: new GraphQLList(new GraphQLNonNull(GraphQLAccountReferenceInput)),
@@ -534,6 +541,7 @@ export const GraphQLHost = new GraphQLObjectType({
       },
       metrics: hostMetricsField,
       hostExpensesReport: {
+        extensions: { cost: { weight: CostTier.Report } },
         type: GraphQLHostExpensesReports,
         description: 'EXPERIMENTAL (this may change or be removed)',
         args: {
@@ -611,6 +619,7 @@ export const GraphQLHost = new GraphQLObjectType({
         },
       },
       hostContributionsReport: {
+        extensions: { cost: { weight: CostTier.Report } },
         type: GraphQLHostExpensesReports,
         description: 'EXPERIMENTAL (this may change or be removed)',
         args: {

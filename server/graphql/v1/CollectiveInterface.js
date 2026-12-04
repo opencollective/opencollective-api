@@ -462,7 +462,7 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
 /**
  * Builds a fresh set of Sequelize conditions restricting the visibility of private accounts for
  * the requesting user. This mirrors the logic used by the GraphQL V2 `HasMembers` interface and by
- * the V1 `allMembers` query: root users see everything, users with an ADMIN/ACCOUNTANT role see the
+ * the V1 members queries: root users see everything, users with an ADMIN/ACCOUNTANT role see the
  * related private accounts, everyone else only sees public accounts.
  */
 const getPrivateAccountsVisibilityConditions = req => {
