@@ -27,6 +27,14 @@ describe('server/lib/expenses', () => {
   });
 
   describe('getSupportedExpenseTypes', () => {
+    it('ignores unknown expense types from settings', async () => {
+      // Legacy or hand-edited settings can contain keys that are not valid expense types
+      const settings = { expenseTypes: { invoices: true, RECEIPT: true } } as Record<string, unknown>;
+      const collective = await fakeCollective({ settings });
+      const result = await getSupportedExpenseTypes(collective);
+      expect(result).to.deep.equal(['INVOICE', 'RECEIPT']);
+    });
+
     it('returns default expense types (INVOICE, RECEIPT) when no settings are configured', async () => {
       const collective = await fakeCollective();
       const result = await getSupportedExpenseTypes(collective);

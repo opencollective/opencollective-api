@@ -2,6 +2,7 @@ import type express from 'express';
 import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
 
+import { CollectiveType } from '../../../constants/collectives';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import type { Collective, Conversation, Expense, Order, Transaction, Update } from '../../../models';
 import ActivityModel from '../../../models/Activity';
@@ -83,7 +84,8 @@ export const GraphQLActivity = new GraphQLObjectType({
         }
 
         const userCollective = await req.loaders.Collective.byUserId.load(activity.UserId);
-        if (!userCollective) {
+        // A few legacy users are linked to a non-USER profile (e.g. an organization): it can't be returned as an `Individual`
+        if (!userCollective || userCollective.type !== CollectiveType.USER) {
           return null;
         }
 
