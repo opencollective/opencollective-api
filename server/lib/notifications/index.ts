@@ -147,7 +147,8 @@ const dispatch = async (
           }
           reportErrorToSentry(e as Error, {
             tags: { notificationChannel: notifConfig.channel },
-            requestPath: e instanceof AxiosError ? '[REDACTED]' : undefined,
+            // Group failures per channel (and status, added by the Sentry lib) without exposing the URL
+            requestPath: e instanceof AxiosError ? `${notifConfig.channel}/[REDACTED]` : undefined,
             extra: {
               activityId: activity.id,
               activityType: activity.type,

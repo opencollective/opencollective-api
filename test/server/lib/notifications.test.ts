@@ -108,7 +108,7 @@ describe('server/lib/notification', () => {
 
         assert.calledOnce(reportStub);
         const params = reportStub.firstCall.args[1];
-        expect(params.requestPath).to.eq('[REDACTED]');
+        expect(params.requestPath).to.eq('slack/[REDACTED]');
         expect(params.extra).to.deep.include({ notificationId: notification.id, activityId: activity.id });
         expect(JSON.stringify(params)).to.not.include('secret-token');
       });

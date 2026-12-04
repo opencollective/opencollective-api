@@ -95,9 +95,16 @@ export default {
         // A user's webhook was deleted on the provider's side (Slack, Discord...): a configuration issue on their side
         logger.warn(`Slack-compatible webhook returned ${err.response.status}, it was probably deleted`);
       } else {
-        // The webhook path holds the secret, only report the hostname
+        // The webhook path holds the secret, only report the hostname. The message itself can hold personal data
+        // (e.g. application answers), so only report its shape.
         const hostname = getWebhookHostname(targetUrl);
-        reportErrorToSentry(err as Error, { requestPath: `${hostname}/[REDACTED]`, extra: { hostname, slackOptions } });
+        reportErrorToSentry(err as Error, {
+          requestPath: `${hostname}/[REDACTED]`,
+          extra: {
+            hostname,
+            attachmentsCount: Array.isArray(slackOptions.attachments) ? slackOptions.attachments.length : 0,
+          },
+        });
       }
       throw err;
     }

@@ -224,8 +224,9 @@ describe('server/lib/slack', () => {
         expect(reportStub.calledOnce).to.be.true;
         const params = reportStub.firstCall.args[1];
         expect(params.requestPath).to.eq('discord.com/[REDACTED]');
-        expect(params.extra).to.deep.eq({ hostname: 'discord.com', slackOptions: params.extra.slackOptions });
+        expect(params.extra).to.deep.eq({ hostname: 'discord.com', attachmentsCount: 0 });
         expect(JSON.stringify(params)).to.not.include('secret-token');
+        expect(JSON.stringify(params)).to.not.include(message);
       });
     });
 
