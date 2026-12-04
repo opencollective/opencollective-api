@@ -2726,11 +2726,14 @@ const tryToPredictExpenseCategory = async (
       }
     }
   } catch (e) {
+    // Predictions are optional: the expense is created without a category. Only send ids to Sentry,
+    // the expense data contains descriptions and other user-provided content.
     reportErrorToSentry(e as Error, {
       req,
       user: req.remoteUser,
       feature: FEATURE.USE_EXPENSES,
-      extra: { expenseData },
+      severity: 'warning',
+      extra: { CollectiveId: collective.id, HostCollectiveId: host?.id, expenseType: expenseData.type },
     });
   }
 };
