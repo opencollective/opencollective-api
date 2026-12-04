@@ -853,11 +853,28 @@ describe('webhook', () => {
       it('reports succeeded payment intents that match no order to Sentry', async () => {
         const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
         set(event, 'data.object.id', randStr('pi_notfound'));
-        set(event, 'data.object.metadata', { orderId: `${order.id}` });
+        set(event, 'data.object.metadata', {
+          to: `${config.host.website}/${order.collective.slug}`,
+          orderId: `${order.id}`,
+        });
         await webhook.stripePaymentIntentSucceeded(event);
 
         assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Order for succeeded Payment Intent'));
       });
+
+      for (const [label, metadata] of [
+        ['created by another deployment', { to: 'http://localhost:3999/some-collective', orderId: '1' }],
+        ['created by a third party app on a connected account', { origin: 'some-app', orderId: 'some-uuid' }],
+      ]) {
+        it(`does not report unmatched payment intents ${label}`, async () => {
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+          set(event, 'data.object.id', randStr('pi_foreign'));
+          set(event, 'data.object.metadata', metadata);
+          await webhook.stripePaymentIntentSucceeded(event);
+
+          assert.notCalled(reportStub);
+        });
+      }
 
       it('does not report unmatched payment intents that were not created by us', async () => {
         const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
@@ -892,7 +909,10 @@ describe('webhook', () => {
         await order.update({ data: { previousStripePaymentIntents: [{ id: paymentIntentId }] } });
         set(event, 'data.object.id', paymentIntentId);
         set(event, 'data.object.charges.data[0].id', randStr('ch_missing'));
-        set(event, 'data.object.metadata', { orderId: `${order.id}` });
+        set(event, 'data.object.metadata', {
+          to: `${config.host.website}/${order.collective.slug}`,
+          orderId: `${order.id}`,
+        });
         await webhook.stripePaymentIntentSucceeded(event);
 
         assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Order for succeeded Payment Intent'));
@@ -1973,7 +1993,7 @@ describe('webhook', () => {
         await expense.update({ data: { stripePaymentIntent: { id: randStr('pi_fake') } as Stripe.PaymentIntent } });
         event.account = 'testUserName';
         event.data.object.id = randStr('pi_unknown');
-        event.data.object.metadata = { expenseId: `${expense.id}` };
+        event.data.object.metadata = { to: `${config.host.website}/some-payee`, expenseId: `${expense.id}` };
 
         await webhook.stripePaymentIntentSucceeded(event);
 
@@ -1981,6 +2001,20 @@ describe('webhook', () => {
         expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
         expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
         assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Expense for succeeded Payment Intent'));
+      });
+
+      it('does not report an unmatched expense intent created by another deployment', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        await expense.update({ data: { stripePaymentIntent: { id: randStr('pi_fake') } as Stripe.PaymentIntent } });
+        event.account = 'testUserName';
+        event.data.object.id = randStr('pi_unknown');
+        event.data.object.metadata = { to: 'http://localhost:3999/some-payee', expenseId: `${expense.id}` };
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+        assert.notCalled(reportStub);
       });
 
       it('does not record a second payment for an expense that is already paid', async () => {
