@@ -319,7 +319,8 @@ describe('server/graphql/v2/mutation/KYCMutations', () => {
     });
   });
   describe('revokeKYCVerification', () => {
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
     const sandbox = sinon.createSandbox();
