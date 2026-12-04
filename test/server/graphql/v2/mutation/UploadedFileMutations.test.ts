@@ -4,6 +4,7 @@ import config from 'config';
 import gql from 'fake-tag';
 import { times } from 'lodash';
 import moment from 'moment';
+import sharp from 'sharp';
 import sinon from 'sinon';
 import { v4 as uuid } from 'uuid';
 
@@ -95,6 +96,19 @@ describe('server/graphql/v2/mutation/UploadedFileMutations', () => {
       expect(result.errors[0].extensions.code).to.eq('ValidationFailed');
       expect(uploadToS3Stub.callCount).to.eq(0);
       expect(reportErrorToSentryStub.called).to.be.false;
+    });
+
+    it('still reports unexpected image processing errors to Sentry', async () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      sandbox.stub(sharp.prototype, 'toBuffer').rejects(new RangeError('Unexpected failure'));
+      const user = await fakeUser();
+      const args = { files: [{ kind: 'EXPENSE_ITEM', file: getMockFileUpload() }] };
+      const result = await graphqlQueryV2(uploadFileMutation, args, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('There was a problem while processing the image');
+      expect(uploadToS3Stub.callCount).to.eq(0);
+      expect(reportErrorToSentryStub.calledOnce).to.be.true;
+      expect(reportErrorToSentryStub.firstCall.args[0]).to.be.instanceOf(RangeError);
     });
 
     it('simply uploads a file', async () => {

@@ -286,9 +286,14 @@ class UploadedFile extends ModelWithPublicId<
           .toBuffer(); // The default behaviour, when withMetadata is not used, is to strip all metadata and convert to the device-independent sRGB colour space
         file.size = file.buffer.length;
       } catch (e) {
-        // Sharp only fails here on the file itself (truncated or invalid data, unsupported format, too many
-        // pixels...), so this is not reported: the user is asked to fix the file instead.
+        // Sharp rejects bad files (truncated or invalid data, unsupported format, too many pixels...) with a plain
+        // `Error`: these are not reported, the user is asked to fix the file instead. Anything else (a `TypeError`,
+        // a `RangeError`, libvips running out of memory...) is our problem, so it is still reported.
         const message = (e as Error)?.message || '';
+        if (!(e instanceof Error) || e.constructor !== Error || /out of memory/i.test(message)) {
+          reportErrorToSentry(e as Error, { user });
+          throw new Error('There was a problem while processing the image');
+        }
         logger.warn(`Could not process uploaded image: ${message}`);
         if (/heif|hevc/i.test(message)) {
           // HEIC photos (iPhone default) are often uploaded with a .jpg name or an image/jpeg type, and our sharp build
