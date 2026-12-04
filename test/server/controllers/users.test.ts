@@ -12,6 +12,7 @@ import { OTP_RATE_LIMIT_MAX_ATTEMPTS, OTP_SESSION_MAX_AGE } from '../../../serve
 import cache, { sessionCache } from '../../../server/lib/cache';
 import emailLib from '../../../server/lib/email';
 import logger from '../../../server/lib/logger';
+import * as mutexLib from '../../../server/lib/mutex';
 import * as sentryLib from '../../../server/lib/sentry';
 import models from '../../../server/models';
 import { fakeUser, randEmail, randIPV4 } from '../../test-helpers/fake-data';
@@ -862,6 +863,35 @@ describe('server/controllers/users', () => {
       const verifyResponse = await makeVerifyOtpRequest(email, otp, sessionId, randIPV4());
       expect(verifyResponse._getStatusCode()).to.eql(200);
       expect(verifyResponse._getData().success).to.be.true;
+    });
+
+    it('answers a retryable error without reporting to Sentry when the same challenge is already being verified', async () => {
+      sandbox.stub(emailLib, 'send').resolves();
+      const email = randEmail();
+      const otpResponse = await makeSignupRequest(email, randIPV4());
+      const { sessionId } = otpResponse._getData();
+      const otp = (emailLib.send as sinon.SinonStub).getCall(0).args[2].otp;
+
+      // Simulates a concurrent request (e.g. a double submit) holding the lock
+      const lockStub = sandbox.stub(mutexLib, 'lockUntilOrThrow').callsFake(async key => {
+        throw new mutexLib.MutexLockError(`Failed to acquire lock for key lock:${key}`);
+      });
+      sandbox.stub(sentryLib, 'reportErrorToSentry');
+
+      const verifyResponse = await makeVerifyOtpRequest(email, otp, sessionId, randIPV4());
+      expect(verifyResponse._getStatusCode()).to.eql(409);
+      expect(verifyResponse._getData().error.type).to.eql('OTP_VERIFICATION_IN_PROGRESS');
+      expect(sentryLib.reportErrorToSentry).to.not.have.been.called;
+
+      // The lock key must not contain the email address: it ends up in Redis and in error messages
+      const lockKey = lockStub.getCall(0).args[0];
+      expect(lockKey).to.not.include(email);
+      expect(lockKey).to.not.include(email.split('@')[0]);
+
+      // The challenge is untouched and can still be completed
+      lockStub.restore();
+      const retryResponse = await makeVerifyOtpRequest(email, otp, sessionId, randIPV4());
+      expect(retryResponse._getStatusCode()).to.eql(200);
     });
   });
 
