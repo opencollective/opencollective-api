@@ -2,7 +2,7 @@
  * Slack message sending logic
  */
 
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import config from 'config';
 
 import activitiesLib from '../lib/activities';
@@ -18,6 +18,22 @@ export const OPEN_COLLECTIVE_SLACK_CHANNEL = {
 
 type OpenCollectiveSlackChannel = (typeof OPEN_COLLECTIVE_SLACK_CHANNEL)[keyof typeof OPEN_COLLECTIVE_SLACK_CHANNEL];
 type SlackMessageOptions = Record<string, unknown>;
+
+/** HTTP statuses returned by Slack (`no_service`) and Discord (`Unknown Webhook`) once a webhook has been deleted */
+const DEAD_WEBHOOK_STATUSES = new Set([404, 410]);
+
+export const isDeadWebhookError = (
+  err: unknown,
+): err is AxiosError & { response: NonNullable<AxiosError['response']> } =>
+  axios.isAxiosError(err) && DEAD_WEBHOOK_STATUSES.has(err.response?.status);
+
+const getWebhookHostname = (url: string): string => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return 'invalid-url';
+  }
+};
 
 export default {
   /*
@@ -74,7 +90,15 @@ export default {
     try {
       return await axios.post(targetUrl, slackOptions);
     } catch (err) {
-      reportErrorToSentry(err as Error, { extra: { targetUrl, slackOptions } });
+      const isOpenCollectiveWebhook = Object.values(config.slack?.webhooks || {}).includes(webhookUrl);
+      if (isDeadWebhookError(err) && !isOpenCollectiveWebhook) {
+        // A user's webhook was deleted on the provider's side (Slack, Discord...): a configuration issue on their side
+        logger.warn(`Slack-compatible webhook returned ${err.response.status}, it was probably deleted`);
+      } else {
+        // The webhook path holds the secret, only report the hostname
+        const hostname = getWebhookHostname(targetUrl);
+        reportErrorToSentry(err as Error, { requestPath: `${hostname}/[REDACTED]`, extra: { hostname, slackOptions } });
+      }
       throw err;
     }
   },

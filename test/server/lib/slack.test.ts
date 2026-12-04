@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { expect } from 'chai';
 import config from 'config';
 import _ from 'lodash';
@@ -6,6 +6,7 @@ import { createSandbox, SinonSandbox, stub } from 'sinon';
 
 import activitiesLib from '../../../server/lib/activities';
 import logger from '../../../server/lib/logger';
+import * as SentryLib from '../../../server/lib/sentry';
 import slackLib, { OPEN_COLLECTIVE_SLACK_CHANNEL } from '../../../server/lib/slack';
 
 describe('server/lib/slack', () => {
@@ -187,6 +188,45 @@ describe('server/lib/slack', () => {
 
       expect(axiosPost.calledOnce).to.be.true;
       expect(axiosPost.firstCall.args[0]).to.equal(webhookUrl);
+    });
+
+    describe('when the webhook returns an error', () => {
+      const webhookUrl = 'https://discord.com/api/webhooks/123/secret-token';
+      const axiosErrorWithStatus = (status: number) =>
+        new AxiosError(`Request failed with status code ${status}`, 'ERR_BAD_REQUEST', undefined, undefined, {
+          status,
+          statusText: '',
+          data: {},
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+        });
+
+      for (const status of [404, 410]) {
+        it(`only logs a warning when the webhook no longer exists (${status})`, async () => {
+          sandbox.stub(axios, 'post').rejects(axiosErrorWithStatus(status));
+          const reportStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+          const warnStub = sandbox.stub(logger, 'warn');
+
+          await expect(slackLib.postMessage(message, webhookUrl, undefined)).to.be.rejectedWith(AxiosError);
+
+          expect(reportStub.called).to.be.false;
+          expect(warnStub.calledOnce).to.be.true;
+          expect(warnStub.firstCall.args[0]).to.not.include('secret-token');
+        });
+      }
+
+      it('reports other errors to Sentry without the webhook URL', async () => {
+        sandbox.stub(axios, 'post').rejects(axiosErrorWithStatus(500));
+        const reportStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+
+        await expect(slackLib.postMessage(message, webhookUrl, undefined)).to.be.rejectedWith(AxiosError);
+
+        expect(reportStub.calledOnce).to.be.true;
+        const params = reportStub.firstCall.args[1];
+        expect(params.requestPath).to.eq('discord.com/[REDACTED]');
+        expect(params.extra).to.deep.eq({ hostname: 'discord.com', slackOptions: params.extra.slackOptions });
+        expect(JSON.stringify(params)).to.not.include('secret-token');
+      });
     });
 
     it('does not modify non-Discord webhook URLs', async () => {

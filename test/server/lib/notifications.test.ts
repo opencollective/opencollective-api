@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { expect } from 'chai';
 import { before } from 'mocha';
 import { assert, createSandbox, SinonSandbox } from 'sinon';
@@ -9,6 +9,7 @@ import roles from '../../../server/constants/roles';
 import emailLib from '../../../server/lib/email';
 import notifyLib from '../../../server/lib/notifications';
 import { notify, notifyByEmail } from '../../../server/lib/notifications/email';
+import * as SentryLib from '../../../server/lib/sentry';
 import slackLib from '../../../server/lib/slack';
 import { Activity, User } from '../../../server/models';
 import { CommentType } from '../../../server/models/Comment';
@@ -62,6 +63,54 @@ describe('server/lib/notification', () => {
   });
 
   describe('notify', () => {
+    describe('with channels.SLACK', () => {
+      const axiosErrorWithStatus = (status: number) =>
+        new AxiosError(`Request failed with status code ${status}`, 'ERR_BAD_REQUEST', undefined, undefined, {
+          status,
+          statusText: '',
+          data: {},
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+        });
+
+      const setupSlackNotification = async () => {
+        const collective = await fakeCollective();
+        const notification = await fakeNotification({
+          channel: channels.SLACK,
+          type: activities.COLLECTIVE_APPLY,
+          CollectiveId: collective.host.id,
+          webhookUrl: 'https://hooks.slack.com/services/xxxxx/yyyyy/secret-token',
+        });
+        const activity = await generateCollectiveActivity(collective, activities.COLLECTIVE_APPLY);
+        return { notification, activity };
+      };
+
+      it('does not report to Sentry when the webhook no longer exists', async () => {
+        const { activity } = await setupSlackNotification();
+        slackPostActivityOnPublicChannelStub.rejects(axiosErrorWithStatus(404));
+        const reportStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+
+        await notifyLib(activity);
+
+        assert.calledOnce(slackPostActivityOnPublicChannelStub);
+        assert.notCalled(reportStub);
+      });
+
+      it('reports other errors to Sentry without the webhook URL', async () => {
+        const { notification, activity } = await setupSlackNotification();
+        slackPostActivityOnPublicChannelStub.rejects(axiosErrorWithStatus(500));
+        const reportStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+
+        await notifyLib(activity);
+
+        assert.calledOnce(reportStub);
+        const params = reportStub.firstCall.args[1];
+        expect(params.requestPath).to.eq('[REDACTED]');
+        expect(params.extra).to.deep.include({ notificationId: notification.id, activityId: activity.id });
+        expect(JSON.stringify(params)).to.not.include('secret-token');
+      });
+    });
+
     describe('with channels.WEBHOOK', () => {
       it('posts to regular webhooks', async () => {
         const collective = await fakeCollective();
