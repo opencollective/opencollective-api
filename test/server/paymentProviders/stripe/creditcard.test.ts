@@ -3,12 +3,13 @@
 import { expect } from 'chai';
 import type { SinonStub } from 'sinon';
 import { assert, createSandbox } from 'sinon';
-import type Stripe from 'stripe';
+import Stripe from 'stripe';
 
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../../server/constants/platform';
 import cache from '../../../../server/lib/cache';
+import * as SentryLib from '../../../../server/lib/sentry';
 import stripe from '../../../../server/lib/stripe';
 import type { Transaction } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
@@ -118,6 +119,30 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
       const transaction = (await creditcard.processOrder(order)) as Transaction;
       expect(transaction.taxAmount).to.be.equal(-100);
+    });
+
+    describe('errors', () => {
+      it('forwards card errors to the payer without reporting them to Sentry', async () => {
+        const sentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+        const message =
+          "Your card's balance, credit limit, or transaction amount limit was exceeded. Contact your card issuer.";
+        stubOf(stripe.paymentIntents.confirm).rejects(
+          new Stripe.errors.StripeCardError({ type: 'card_error', message, code: 'card_declined' }),
+        );
+
+        await expect(creditcard.processOrder(order)).to.be.rejectedWith(message);
+        assert.notCalled(sentryStub);
+      });
+
+      it('reports unknown non-card Stripe errors to Sentry', async () => {
+        const sentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+        stubOf(stripe.paymentIntents.confirm).rejects(
+          new Stripe.errors.StripeAPIError({ type: 'api_error', message: 'Something unexpected happened' }),
+        );
+
+        await expect(creditcard.processOrder(order)).to.be.rejectedWith(common.UNKNOWN_ERROR_MSG);
+        assert.calledOnce(sentryStub);
+      });
     });
 
     describe('stored paymentIntent reuse', () => {

@@ -235,6 +235,15 @@ export default {
         throw new Error(userFriendlyError);
       }
 
+      // Any other card error (decline, limit exceeded, etc.) is an expected outcome on the payer's side, not a bug.
+      // Stripe writes these messages to be shown to the payer, so we forward them as is instead of reporting them.
+      if (stripeError.type === 'StripeCardError') {
+        logger.warn(
+          `Stripe Card Error: ${(error as Error).message}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
+        );
+        throw error;
+      }
+
       logger.error(`Unknown Stripe Payment Error: ${(error as Error).message}`);
       logger.error(error);
       logger.error((error as Error).stack);

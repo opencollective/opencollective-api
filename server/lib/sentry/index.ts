@@ -408,8 +408,9 @@ const IGNORED_GQL_ERRORS = [
     ],
   },
   {
+    // Also thrown on purpose by `checkOrdersLimit` (anti card-testing rate limit)
     message: /^Your card was declined.$/,
-    path: [['createOrder']],
+    path: [['createOrder'], ['createStripePaymentIntent']],
   },
   {
     message: /The slug .+ is already taken/,
