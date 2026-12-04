@@ -205,7 +205,7 @@ export const HasMembersFields = {
         args.offset = 0;
       }
       if (args.limit > 1000 && !isRemoteUserRoot(req)) {
-        throw new Error('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
+        throw new BadRequest('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
       }
 
       // TODO: isn't it a better practice to return null?

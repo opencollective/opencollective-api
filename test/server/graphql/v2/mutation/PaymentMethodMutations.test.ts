@@ -1,10 +1,13 @@
 import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
+import { createSandbox } from 'sinon';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../../../server/lib/rate-limit';
+import stripe from '../../../../../server/lib/stripe';
 import models, { User } from '../../../../../server/models';
+import * as StripeCreditCardLib from '../../../../../server/paymentProviders/stripe/creditcard';
 import { fakeActiveHost, fakeOrganization, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -167,6 +170,26 @@ describe('server/graphql/v2/mutation/PaymentMethodMutations', () => {
         `Accounts cannot have more than ${config.limits.maxCreditCardsPerAccount} credit cards`,
       );
       expect(result.errors[0].extensions.code).to.equal('RateLimitExceeded');
+    });
+
+    it('returns declined cards as a typed error (not reported to Sentry)', async () => {
+      const sandbox = createSandbox();
+      try {
+        // eslint-disable-next-line camelcase
+        sandbox.stub(stripe.tokens, 'retrieve').resolves({ card: { exp_month: 11, exp_year: 2030 } } as never);
+        sandbox.stub(StripeCreditCardLib, 'setupCreditCard').rejects(
+          Object.assign(new Error('Your card was declined.'), {
+            type: 'StripeCardError',
+            raw: { message: 'Your card was declined.' },
+          }),
+        );
+        const result = await graphqlQueryV2(addCreditCardMutation, variables(), adminUser);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.equal('Your card was declined.');
+        expect(result.errors[0].extensions.code).to.equal('BadRequest');
+      } finally {
+        sandbox.restore();
+      }
     });
   });
 });

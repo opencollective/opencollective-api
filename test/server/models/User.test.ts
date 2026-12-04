@@ -8,6 +8,7 @@ import { stub, useFakeTimers } from 'sinon';
 
 import { Service } from '../../../server/constants/connected-account';
 import MemberRoles from '../../../server/constants/roles';
+import { ValidationFailed } from '../../../server/graphql/errors';
 import * as auth from '../../../server/lib/auth';
 import models from '../../../server/models';
 import { randEmail } from '../../stores';
@@ -284,6 +285,20 @@ describe('server/models/User', () => {
           expect(user2.collective.slug).to.match(/^xavier-damman-[0-9a-f]{8}$/);
           expect(user2.collective.name).to.equal('Xavier Damman');
         });
+    });
+  });
+
+  describe('setPassword', () => {
+    it('rejects passwords that are too long or too short with a typed validation error', async () => {
+      const user = await fakeUser();
+      await expect(user.setPassword('a'.repeat(73))).to.be.rejectedWith(
+        ValidationFailed,
+        'Password is too long, should not be more than 72 bytes.',
+      );
+      await expect(user.setPassword('abc')).to.be.rejectedWith(
+        ValidationFailed,
+        'Password must be at least 6 characters long.',
+      );
     });
   });
 

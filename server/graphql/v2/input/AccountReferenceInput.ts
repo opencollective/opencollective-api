@@ -4,7 +4,7 @@ import { FindOptions, InferAttributes, ProjectionAlias } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import models, { Collective, Op } from '../../../models';
-import { NotFound } from '../../errors';
+import { BadRequest, NotFound } from '../../errors';
 import { idDecode } from '../identifiers';
 
 export const AccountReferenceInputFields = {
@@ -120,7 +120,7 @@ export const fetchAccountWithReference = async (
       lock,
     });
   } else {
-    throw new Error('Please provide an id or a slug');
+    throw new BadRequest('Please provide an id or a slug');
   }
   if (!collective && throwIfMissing) {
     throw new NotFound('Account Not Found');
@@ -171,7 +171,7 @@ export const fetchAccountsWithReferences = async (
       } else if (input.slug) {
         conditions.push({ slug: input.slug.toLowerCase() });
       } else {
-        throw new Error('Please provide an id or a slug');
+        throw new BadRequest('Please provide an id or a slug');
       }
     });
 
