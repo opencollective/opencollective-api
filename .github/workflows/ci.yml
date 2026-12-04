@@ -148,9 +148,14 @@ jobs:
       - name: Build
         run: npm run build
 
-  test:
+  test-shard:
+    name: test (${{ matrix.shard }}/4)
     runs-on: ${{ vars.CI_RUNNER_LARGE || vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     env:
       PG_DATABASE: opencollective_test
     services:
@@ -191,13 +196,22 @@ jobs:
         env:
           USE_DOCKER: true
 
+      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster
+      - name: Tune Postgres for tests
+        run: >-
+          docker exec ${{ job.services.postgres.id }} psql -U postgres
+          -c "ALTER SYSTEM SET fsync = off"
+          -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off"
+          -c "SELECT pg_reload_conf()"
+
       - name: Test
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-        run: npm run test:ci -- --ignore "test/server/graphql/**"
+        run: npm run test:ci -- $(node scripts/ci/list-test-shard.mts ${{ matrix.shard }} 4 --exclude test/server/graphql)
 
       - name: Test with coverage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: npm run test:coverage -- --ignore "test/server/graphql/**"
+        run: npm run test:coverage -- $(node scripts/ci/list-test-shard.mts ${{ matrix.shard }} 4 --exclude test/server/graphql)
 
       - name: Report coverage
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -215,9 +229,14 @@ jobs:
           files: test-results.xml
           report_type: test_results
 
-  test-graphql:
+  test-graphql-shard:
+    name: test-graphql (${{ matrix.shard }}/2)
     runs-on: ${{ vars.CI_RUNNER_LARGE || vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     env:
       PG_DATABASE: opencollective_test
@@ -259,13 +278,22 @@ jobs:
         env:
           USE_DOCKER: true
 
+      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster
+      - name: Tune Postgres for tests
+        run: >-
+          docker exec ${{ job.services.postgres.id }} psql -U postgres
+          -c "ALTER SYSTEM SET fsync = off"
+          -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off"
+          -c "SELECT pg_reload_conf()"
+
       - name: Test
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
-        run: npm run test:ci test/server/graphql
+        run: npm run test:ci -- $(node scripts/ci/list-test-shard.mts ${{ matrix.shard }} 2 --only test/server/graphql)
 
       - name: Test with coverage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: npm run test:coverage test/server/graphql
+        run: npm run test:coverage -- $(node scripts/ci/list-test-shard.mts ${{ matrix.shard }} 2 --only test/server/graphql)
 
       - name: Report coverage
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -281,6 +309,21 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: test-results.xml
           report_type: test_results
+
+  # Required status checks are named `test` and `test-graphql`: these jobs pass only when every shard passed
+  test:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
+    needs: test-shard
+    if: ${{ !cancelled() }}
+    steps:
+      - run: test "${{ needs.test-shard.result }}" = success
+
+  test-graphql:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
+    needs: test-graphql-shard
+    if: ${{ !cancelled() }}
+    steps:
+      - run: test "${{ needs.test-graphql-shard.result }}" = success
 
   schema-update:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-26.04' }}
