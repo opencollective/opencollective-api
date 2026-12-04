@@ -223,7 +223,9 @@ export function filterCollectiveSettings(
   previousSettings: Record<string, unknown> | null = null,
 ): Record<string, unknown> {
   if (!settings) {
-    return null;
+    // Clearing the settings must not clear the keys that users cannot change
+    const preserved = pick(previousSettings ?? {}, PRESERVED_SETTINGS_KEYS);
+    return Object.keys(preserved).length ? preserved : null;
   }
 
   const preparedSettings = pick(settings, COLLECTIVE_SETTINGS_KEYS_LIST);
