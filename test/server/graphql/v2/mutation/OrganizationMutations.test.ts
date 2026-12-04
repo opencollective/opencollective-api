@@ -93,6 +93,34 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       expect(invitation.CreatedByUserId).to.equal(user.id);
     });
 
+    // oficonsortium/opencollective-security#457 (create mutations spread the input settings)
+    it('does not store internal flags passed in settings', async () => {
+      const user = await fakeUser();
+      const variables = {
+        organization: {
+          name: 'Test Organization',
+          slug: randStr('test-org-'),
+          description: 'This is a test organization',
+          settings: {
+            tos: 'https://example.com/tos',
+            isPlatformRevenueDirectlyCollected: false,
+            newPlatformTipsLedger: true,
+            budget: { version: 'v3' },
+          },
+        },
+      };
+
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.not.exist;
+      const createdOrg = await models.Collective.findByPk(result.data.createOrganization.legacyId);
+      expect(createdOrg.settings.tos).to.eq('https://example.com/tos');
+      expect(createdOrg.settings).to.not.have.property('isPlatformRevenueDirectlyCollected');
+      expect(createdOrg.settings).to.not.have.property('newPlatformTipsLedger');
+      expect(createdOrg.settings).to.not.have.property('budget');
+      expect(createdOrg.data?.isPlatformRevenueDirectlyCollected).to.be.undefined;
+      expect(createdOrg.hasNewPlatformTipsLedger()).to.be.false;
+    });
+
     it('fails if user is not logged in', async () => {
       const variables = {
         organization: {

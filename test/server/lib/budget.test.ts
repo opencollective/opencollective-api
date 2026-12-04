@@ -8,9 +8,11 @@ import OrderStatuses from '../../../server/constants/order-status';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../server/constants/transactions';
 import {
+  getBalanceAmount,
   getBalances,
   getBalanceTimeSeries,
   getBlockedContributionsCount,
+  getBudgetVersion,
   getContributionsAndContributorsCount,
   getCurrentCollectiveBalances,
   getCurrentCollectiveTransactionStats,
@@ -250,6 +252,41 @@ describe('server/lib/budget', () => {
           expect(sum['value']).to.eq(50e2);
         });
       });
+    });
+  });
+
+  // oficonsortium/opencollective-security#172, #465
+  describe('budget version', () => {
+    it('reads the version from data, never from settings', async () => {
+      expect(getBudgetVersion(null)).to.eq('v2');
+      expect(getBudgetVersion(await fakeCollective())).to.eq('v2');
+      expect(getBudgetVersion(await fakeCollective({ data: { budgetVersion: 'v3' } }))).to.eq('v3');
+
+      const legacy = await fakeCollective();
+      await sequelize.query(`UPDATE "Collectives" SET "settings" = '{"budget": {"version": "v3"}}' WHERE id = :id`, {
+        replacements: { id: legacy.id },
+      });
+      await legacy.reload();
+      expect(getBudgetVersion(legacy)).to.eq('v2');
+    });
+
+    it('a version left in settings cannot hide a credit with no host from the balance', async () => {
+      const host = await fakeHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, approvedAt: new Date() });
+      // A credit received while the account had no host
+      await fakeTransaction(
+        { type: 'CREDIT', CollectiveId: collective.id, HostCollectiveId: null, amount: 100e2, currency: 'USD' },
+        { createDoubleEntry: true },
+      );
+
+      expect((await getBalanceAmount(collective)).value).to.eq(100e2);
+      expect((await getBalanceAmount(collective, { version: 'v3' })).value).to.eq(0);
+
+      await sequelize.query(`UPDATE "Collectives" SET "settings" = '{"budget": {"version": "v3"}}' WHERE id = :id`, {
+        replacements: { id: collective.id },
+      });
+      await collective.reload();
+      expect((await getBalanceAmount(collective)).value).to.eq(100e2);
     });
   });
 

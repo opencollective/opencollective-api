@@ -5,7 +5,12 @@ import { assert } from 'sinon';
 import ActivityTypes from '../../../server/constants/activities';
 import ExpenseStatuses from '../../../server/constants/expense-status';
 import OrderStatuses from '../../../server/constants/order-status';
-import { deleteCollective, isCollectiveDeletable, parseImageServiceUrl } from '../../../server/lib/collectivelib';
+import {
+  deleteCollective,
+  filterCollectiveSettings,
+  isCollectiveDeletable,
+  parseImageServiceUrl,
+} from '../../../server/lib/collectivelib';
 import models from '../../../server/models';
 import {
   fakeActiveHost,
@@ -45,6 +50,51 @@ import {
 } from '../../test-helpers/fake-data';
 
 describe('server/lib/collectivelib', () => {
+  // oficonsortium/opencollective-security#457
+  describe('filterCollectiveSettings', () => {
+    it('returns null for empty settings', () => {
+      expect(filterCollectiveSettings(null)).to.be.null;
+    });
+
+    it('keeps known keys and drops everything else', () => {
+      const result = filterCollectiveSettings({
+        tos: 'https://example.com/tos',
+        collectivePage: { showGoals: true },
+        isPlatformRevenueDirectlyCollected: false,
+        newPlatformTipsLedger: true,
+        budget: { version: 'v3' },
+        anything: 'else',
+      });
+      expect(result).to.deep.eq({ tos: 'https://example.com/tos', collectivePage: { showGoals: true } });
+    });
+
+    it('keeps platform-managed keys from the previous settings, whatever is written', () => {
+      const previous = { whitelabelDomain: 'https://example.org', payouts: { enableManualPayPalPayments: true } };
+      expect(filterCollectiveSettings({ whitelabelDomain: 'https://attacker.example', tos: 'x' }, previous)).to.deep.eq(
+        { tos: 'x', ...previous },
+      );
+      // Cannot be removed either
+      expect(filterCollectiveSettings({}, previous)).to.deep.eq(previous);
+      // Cannot be added
+      expect(filterCollectiveSettings({ oauthBeta: true }, {})).to.deep.eq({});
+      expect(filterCollectiveSettings({ oauthBeta: true })).to.deep.eq({});
+    });
+
+    it('reduces tax settings to their known sub-keys', () => {
+      expect(
+        filterCollectiveSettings({
+          VAT: { number: 'FRXX999999999', type: 'OWN', extra: 1 },
+          GST: { number: '123', type: 'OWN' },
+          EIN: { number: '12-3456789', type: 'OWN', extra: 1 },
+        }),
+      ).to.deep.eq({
+        VAT: { number: 'FRXX999999999', type: 'OWN' },
+        GST: { number: '123' },
+        EIN: { number: '12-3456789', type: 'OWN' },
+      });
+    });
+  });
+
   describe('isCollectiveDeletable', () => {
     it('returns true for a collective that can be deleted', async () => {
       const collective = await fakeCollective();

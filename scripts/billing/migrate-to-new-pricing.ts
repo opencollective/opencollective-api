@@ -498,12 +498,17 @@ export async function main(
           transaction,
         });
 
-        // Update host to remove plan and set automaticBillingMigration
+        // Update host to remove plan and set automaticBillingMigration. Host settlement reads the date from
+        // `data` (admins cannot write it); the copy in `settings` only drives the dashboard banner.
         const newPlanAllowsHostFees = action.resolvedPlan.features?.[PlatformFeature.CHARGE_HOSTING_FEES] ?? false;
         await action.host.update(
           {
             ...(!newPlanAllowsHostFees ? { hostFeePercent: 0 } : {}),
             plan: null,
+            data: {
+              ...action.host.data,
+              automaticBillingMigration: startDate,
+            },
             settings: {
               ...action.host.settings,
               automaticBillingMigration: startDate,

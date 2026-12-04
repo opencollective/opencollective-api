@@ -1,0 +1,253 @@
+'use strict';
+
+import { QueryInterface } from 'sequelize';
+
+/**
+ * Moves internal flags from `Collectives.settings`, which account admins can write, to `Collectives.data`, which they
+ * cannot (oficonsortium/opencollective-security#172, #457, #465):
+ *
+ * - `settings.budget.version` -> `data.budgetVersion`
+ * - `settings.isPlatformRevenueDirectlyCollected` -> `data.isPlatformRevenueDirectlyCollected`
+ * - `settings.newPlatformTipsLedger` -> `data.newPlatformTipsLedger`
+ * - `settings.automaticBillingMigration` -> `data.automaticBillingMigration` (the settings copy stays, for the
+ *   dashboard banner)
+ *
+ * The values are copied, not moved: the old values stay in `settings` so that code still running from the previous
+ * release reads the same thing while the deploy rolls out. Nothing reads them from `settings` after this release, and
+ * `filterCollectiveSettings` drops them on the next write of the account's settings.
+ *
+ * Then rebuilds the balance views, which read the budget version in SQL, to read it from `data`. The only change to
+ * their definition is the budget version expression. The new materialized views are built and indexed under
+ * temporary names, then swapped in within one transaction, so that balance queries keep working during the build.
+ */
+
+const OLD_BUDGET_VERSION = `COALESCE(TRIM('"' FROM (c."settings"->'budget'->'version')::text), 'v2')`;
+const NEW_BUDGET_VERSION = `COALESCE(c."data"->>'budgetVersion', 'v2')`;
+
+const transactionBalancesQuery = (budgetVersion: string) => `
+  WITH "ActiveCollectives" AS (
+    SELECT
+      COUNT(DISTINCT t."hostCurrency"),
+      c."id" as "ActiveCollectiveId", c."HostCollectiveId",
+      ${budgetVersion} as "budgetVersion"
+    FROM "Collectives" c
+    INNER JOIN "Transactions" t ON
+      c."id" = t."CollectiveId"
+      AND t."deletedAt" IS NULL
+      AND t."hostCurrency" IS NOT NULL
+      AND (${budgetVersion} != 'v3' OR t."HostCollectiveId" = c."HostCollectiveId")
+    WHERE c."deletedAt" IS NULL AND c."type" != 'USER' AND c."isActive" IS TRUE AND c."HostCollectiveId" IS NOT NULL
+    AND ${budgetVersion} != 'v1'
+    GROUP BY c."id"
+    HAVING COUNT(DISTINCT t."hostCurrency") = 1
+  )
+  SELECT
+    "id",
+    "CollectiveId",
+    "createdAt",
+    "hostCurrency",
+    RANK() OVER (
+      PARTITION BY "CollectiveId", "hostCurrency"
+      ORDER BY
+      ROUND(EXTRACT(epoch FROM "createdAt") / 10) ASC,
+      "TransactionGroup" ASC,
+      CASE
+        WHEN "kind" IN ('CONTRIBUTION', 'EXPENSE', 'ADDED_FUNDS', 'BALANCE_TRANSFER', 'PREPAID_PAYMENT_METHOD') THEN 1
+        WHEN "kind" IN ('PLATFORM_TIP') THEN 2
+        WHEN "kind" IN ('PLATFORM_TIP_DEBT') THEN 3
+        WHEN "kind" IN ('PAYMENT_PROCESSOR_FEE') THEN 4
+        WHEN "kind" IN ('PAYMENT_PROCESSOR_COVER') THEN 5
+        WHEN "kind" IN ('HOST_FEE') THEN 6
+        WHEN "kind" IN ('HOST_FEE_SHARE') THEN 7
+        WHEN "kind" IN ('HOST_FEE_SHARE_DEBT') THEN 8
+          ELSE 9
+        END
+      ASC,
+      CASE
+        WHEN "type" = 'DEBIT' THEN 1
+          ELSE 2
+        END
+      ASC
+    ) as "rank",
+    SUM(
+      COALESCE("amountInHostCurrency", 0)
+      + COALESCE("platformFeeInHostCurrency", 0)
+      + COALESCE("hostFeeInHostCurrency", 0)
+      + COALESCE("paymentProcessorFeeInHostCurrency", 0)
+      + COALESCE("taxAmount" * "hostCurrencyFxRate", 0)
+    ) OVER (
+      PARTITION BY "CollectiveId", "hostCurrency"
+      ORDER BY
+      ROUND(EXTRACT(epoch FROM "createdAt") / 10) ASC,
+      "TransactionGroup" ASC,
+      CASE
+        WHEN "kind" IN ('CONTRIBUTION', 'EXPENSE', 'ADDED_FUNDS', 'BALANCE_TRANSFER', 'PREPAID_PAYMENT_METHOD') THEN 1
+        WHEN "kind" IN ('PLATFORM_TIP') THEN 2
+        WHEN "kind" IN ('PLATFORM_TIP_DEBT') THEN 3
+        WHEN "kind" IN ('PAYMENT_PROCESSOR_FEE') THEN 4
+        WHEN "kind" IN ('PAYMENT_PROCESSOR_COVER') THEN 5
+        WHEN "kind" IN ('HOST_FEE') THEN 6
+        WHEN "kind" IN ('HOST_FEE_SHARE') THEN 7
+        WHEN "kind" IN ('HOST_FEE_SHARE_DEBT') THEN 8
+          ELSE 9
+        END
+      ASC,
+      CASE
+        WHEN "type" = 'DEBIT' THEN 1
+          ELSE 2
+        END
+      ASC
+    ) as "balance"
+    FROM "Transactions", "ActiveCollectives"
+    WHERE "Transactions"."CollectiveId" = "ActiveCollectives"."ActiveCollectiveId"
+    AND ("ActiveCollectives"."budgetVersion" != 'v3' OR "Transactions"."HostCollectiveId" = "ActiveCollectives"."HostCollectiveId")
+    AND "deletedAt" IS NULL
+`;
+
+const collectiveBalanceCheckpointQuery = (budgetVersion: string, transactionBalancesView: string) => `
+  WITH "LatestTransactionBalances" AS (
+    SELECT "CollectiveId", MAX("rank") AS "rank", MAX("createdAt") as "lastCreatedAt"
+    FROM "${transactionBalancesView}"
+    GROUP BY "CollectiveId"
+  )
+  SELECT tb."id", tb."CollectiveId", tb."balance", tb."hostCurrency",
+  ltb."lastCreatedAt" as "createdAt",
+  ${budgetVersion} as "budgetVersion",
+  c."HostCollectiveId"
+  FROM "${transactionBalancesView}" tb
+  INNER JOIN "LatestTransactionBalances" ltb
+  ON tb."rank" = ltb."rank" AND tb."CollectiveId" = ltb."CollectiveId"
+  INNER JOIN "Collectives" c ON c."id" = ltb."CollectiveId"
+`;
+
+// Unchanged from 20240423141338-v3-balance-compatible-materialized-view-2: recreated because it depends on
+// "CollectiveBalanceCheckpoint".
+const CURRENT_COLLECTIVE_BALANCE_QUERY = `
+  SELECT
+    cbc."CollectiveId",
+    cbc."balance" + coalesce(t."netAmountInHostCurrency", 0) "netAmountInHostCurrency",
+    coalesce(disputed."netAmountInHostCurrency", 0) "disputedNetAmountInHostCurrency",
+    cbc."hostCurrency"
+  FROM "CollectiveBalanceCheckpoint" cbc
+  LEFT JOIN LATERAL (
+    SELECT
+      SUM(t."amountInHostCurrency") +
+        SUM(coalesce(t."platformFeeInHostCurrency", 0)) +
+        SUM(coalesce(t."hostFeeInHostCurrency", 0)) +
+        SUM(coalesce(t."paymentProcessorFeeInHostCurrency", 0)) +
+        SUM(coalesce(t."taxAmount" * t."hostCurrencyFxRate", 0)) "netAmountInHostCurrency"
+    FROM "Transactions" t
+    WHERE t."CollectiveId" = cbc."CollectiveId"
+      AND t."createdAt" > cbc."createdAt"
+      AND t."deletedAt" is null
+      AND (cbc."budgetVersion" != 'v3' OR t."HostCollectiveId" = cbc."HostCollectiveId")
+    GROUP by t."CollectiveId"
+  ) as t ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT
+      SUM(t."amountInHostCurrency") +
+        SUM(coalesce(t."platformFeeInHostCurrency", 0)) +
+        SUM(coalesce(t."hostFeeInHostCurrency", 0)) +
+        SUM(coalesce(t."paymentProcessorFeeInHostCurrency", 0)) +
+        SUM(coalesce(t."taxAmount" * t."hostCurrencyFxRate", 0)) "netAmountInHostCurrency"
+    FROM "Transactions" t
+    where t."CollectiveId" = cbc."CollectiveId"
+      AND t."deletedAt" is null
+      AND t."isDisputed"
+      AND t."RefundTransactionId" is null
+    GROUP BY t."CollectiveId"
+  ) as disputed ON TRUE
+`;
+
+const rebuildBalanceViews = async (queryInterface: QueryInterface, budgetVersion: string): Promise<void> => {
+  const { sequelize } = queryInterface;
+
+  // 1. Build the new materialized views and their indexes next to the live ones. Plain `CREATE INDEX` is fine: nothing
+  // reads or writes these views until they are swapped in.
+  await sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CollectiveBalanceCheckpoint_new"`);
+  await sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "TransactionBalances_new"`);
+  await sequelize.query(
+    `CREATE MATERIALIZED VIEW "TransactionBalances_new" AS (${transactionBalancesQuery(budgetVersion)})`,
+  );
+  await sequelize.query(`CREATE UNIQUE INDEX "transaction_balances__id_new" ON "TransactionBalances_new"(id)`);
+  await sequelize.query(
+    `CREATE INDEX "transaction_balances__collective_id_rank_new" ON "TransactionBalances_new"("CollectiveId", "rank" DESC)`,
+  );
+  await sequelize.query(
+    `CREATE MATERIALIZED VIEW "CollectiveBalanceCheckpoint_new" AS (${collectiveBalanceCheckpointQuery(budgetVersion, 'TransactionBalances_new')})`,
+  );
+  await sequelize.query(
+    `CREATE UNIQUE INDEX "collective_balance_checkpoint__collective_id_new" ON "CollectiveBalanceCheckpoint_new"("CollectiveId")`,
+  );
+
+  // 2. Swap. Renaming a materialized view keeps its stored definition pointing at the same relations, so
+  // "CollectiveBalanceCheckpoint" keeps reading from the renamed "TransactionBalances".
+  await sequelize.transaction(async transaction => {
+    const query = (sql: string) => sequelize.query(sql, { transaction });
+    await query(`DROP VIEW IF EXISTS "CurrentCollectiveBalance"`);
+    await query(`DROP MATERIALIZED VIEW "CollectiveBalanceCheckpoint"`);
+    await query(`DROP MATERIALIZED VIEW "TransactionBalances"`);
+    await query(`ALTER MATERIALIZED VIEW "TransactionBalances_new" RENAME TO "TransactionBalances"`);
+    await query(`ALTER MATERIALIZED VIEW "CollectiveBalanceCheckpoint_new" RENAME TO "CollectiveBalanceCheckpoint"`);
+    await query(`ALTER INDEX "transaction_balances__id_new" RENAME TO "transaction_balances__id"`);
+    await query(
+      `ALTER INDEX "transaction_balances__collective_id_rank_new" RENAME TO "transaction_balances__collective_id_rank"`,
+    );
+    await query(
+      `ALTER INDEX "collective_balance_checkpoint__collective_id_new" RENAME TO "collective_balance_checkpoint__collective_id"`,
+    );
+    await query(`CREATE VIEW "CurrentCollectiveBalance" AS (${CURRENT_COLLECTIVE_BALANCE_QUERY})`);
+  });
+};
+
+module.exports = {
+  async up(queryInterface: QueryInterface) {
+    // `jsonb_strip_nulls` leaves out the keys that are not set (or set to null) in `settings`.
+    await queryInterface.sequelize.query(`
+      UPDATE "Collectives"
+      SET "data" = COALESCE("data", '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
+        'budgetVersion', "settings"->'budget'->'version',
+        'isPlatformRevenueDirectlyCollected', "settings"->'isPlatformRevenueDirectlyCollected',
+        'newPlatformTipsLedger', "settings"->'newPlatformTipsLedger',
+        'automaticBillingMigration', "settings"->'automaticBillingMigration'
+      ))
+      WHERE "settings"->'budget' ? 'version'
+      OR "settings" ? 'isPlatformRevenueDirectlyCollected'
+      OR "settings" ? 'newPlatformTipsLedger'
+      OR "settings" ? 'automaticBillingMigration'
+    `);
+
+    await rebuildBalanceViews(queryInterface, NEW_BUDGET_VERSION);
+  },
+
+  async down(queryInterface: QueryInterface) {
+    // Writes the values back to `settings` (they may have been dropped there since), then removes them from `data`.
+    await queryInterface.sequelize.query(`
+      UPDATE "Collectives"
+      SET
+        "settings" = (
+          COALESCE("settings", '{}'::jsonb)
+          || jsonb_strip_nulls(jsonb_build_object(
+            'isPlatformRevenueDirectlyCollected', "data"->'isPlatformRevenueDirectlyCollected',
+            'newPlatformTipsLedger', "data"->'newPlatformTipsLedger',
+            'automaticBillingMigration', "data"->'automaticBillingMigration'
+          ))
+          || CASE
+            WHEN "data" ? 'budgetVersion'
+            THEN jsonb_build_object(
+              'budget',
+              COALESCE("settings"->'budget', '{}'::jsonb) || jsonb_build_object('version', "data"->'budgetVersion')
+            )
+            ELSE '{}'::jsonb
+          END
+        ),
+        "data" = "data" - 'budgetVersion' - 'isPlatformRevenueDirectlyCollected' - 'newPlatformTipsLedger' - 'automaticBillingMigration'
+      WHERE "data" ? 'budgetVersion'
+      OR "data" ? 'isPlatformRevenueDirectlyCollected'
+      OR "data" ? 'newPlatformTipsLedger'
+      OR "data" ? 'automaticBillingMigration'
+    `);
+
+    await rebuildBalanceViews(queryInterface, OLD_BUDGET_VERSION);
+  },
+};

@@ -87,6 +87,32 @@ describe('stripe/payment-intent', () => {
         );
       });
 
+      // oficonsortium/opencollective-security#457
+      describe('isPlatformRevenueDirectlyCollected', () => {
+        const getUpdateParams = () => stubOf(stripe.paymentIntents.update).firstCall.args[1];
+        const setHostFlag = async (column: 'settings' | 'data', value: boolean) => {
+          // Raw SQL: the settings setter would drop the key, as it does for every user write
+          await models.Collective.sequelize.query(
+            `UPDATE "Collectives" SET "${column}" = COALESCE("${column}", '{}') || jsonb_build_object('isPlatformRevenueDirectlyCollected', :value::boolean) WHERE id = :id`,
+            { replacements: { id: order.collective.HostCollectiveId, value } },
+          );
+        };
+
+        beforeEach(() => order.update({ platformTipAmount: 100 }));
+
+        it('ignores the flag in the host settings', async () => {
+          await setHostFlag('settings', false);
+          await paymentIntent.processOrder(order);
+          expect(getUpdateParams()).to.have.property('application_fee_amount', 100);
+        });
+
+        it('reads the flag from the host data', async () => {
+          await setHostFlag('data', false);
+          await paymentIntent.processOrder(order);
+          expect(getUpdateParams()).to.not.have.property('application_fee_amount');
+        });
+      });
+
       it('set order status to NEW and update data.stripePaymentIntent', async () => {
         await paymentIntent.processOrder(order);
 
