@@ -98,7 +98,7 @@ import { getPolicy, POLICIES_EDITABLE_BY_HOST_ONLY } from '../lib/policies';
 import queries from '../lib/queries';
 import { buildSanitizerOptions, optsSanitizeHtmlForSimplified, sanitizeHTML, stripHTML } from '../lib/sanitize-html';
 import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
-import sequelize, { DataTypes, Op, Sequelize, Transaction as SequelizeTransaction } from '../lib/sequelize';
+import sequelize, { DataTypes, Op, QueryTypes, Sequelize, Transaction as SequelizeTransaction } from '../lib/sequelize';
 import Temporal from '../lib/sequelize-temporal';
 import { collectiveSpamCheck, notifyTeamAboutSuspiciousCollective, SpamAnalysisReport } from '../lib/spam';
 import { sanitizeTags, validateTags } from '../lib/tags';
@@ -2971,6 +2971,18 @@ class Collective extends ModelWithPublicId<
         messageSource,
         includeChildren: false, // children are handled recursively
       });
+
+      // Contributions already paused (e.g. by a freeze) must not be resumed by this host later, nor by a pending
+      // reactivation once the collective is approved elsewhere: only their contributors can resume them now.
+      await sequelize.query(
+        `UPDATE "Orders"
+        SET "data" = "data" - 'pausedByFreezeOfHostId' - 'needsAsyncReactivation'
+        WHERE "CollectiveId" = :collectiveId
+        AND "status" = 'PAUSED'
+        AND "deletedAt" IS NULL
+        AND ("data" ? 'pausedByFreezeOfHostId' OR "data" ? 'needsAsyncReactivation')`,
+        { type: QueryTypes.UPDATE, replacements: { collectiveId: this.id } },
+      );
 
       // Delete all virtual cards
       const virtualCards = await VirtualCard.findAll({ where: { CollectiveId: this.id } });
