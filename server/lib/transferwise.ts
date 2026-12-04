@@ -301,6 +301,7 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
     requestPath,
     connectedAccount,
     retries = 0,
+    isUserInput = false,
     ...options
   }: {
     data?: Record<string, unknown>;
@@ -310,6 +311,8 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
     requestPath?: string;
     connectedAccount?: ConnectedAccount;
     retries?: number;
+    /** The request data comes from the user: validation errors (422) are returned to them and not reported to Sentry */
+    isUserInput?: boolean;
   },
   defaultErrorMessage?: string,
 ): Promise<T['data']> => {
@@ -346,7 +349,7 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
       return requestDataAndThrowParsedError(
         fn,
         url,
-        { data, requestPath, connectedAccount, retries, ...cloneDeep(options) },
+        { data, requestPath, connectedAccount, retries, isUserInput, ...cloneDeep(options) },
         defaultErrorMessage,
       );
     } else if (
@@ -362,14 +365,19 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
       return requestDataAndThrowParsedError(
         fn,
         url,
-        { data, requestPath, connectedAccount, retries: retries + 1, ...cloneDeep(options) },
+        { data, requestPath, connectedAccount, retries: retries + 1, isUserInput, ...cloneDeep(options) },
         defaultErrorMessage,
       );
     } else {
       debug(JSON.stringify(error.response?.data, null, 2) || error);
       const parsedError = parseError(error, defaultErrorMessage);
-      logger.error(parsedError.toString());
-      reportErrorToSentry(error, { feature: FEATURE.TRANSFERWISE, requestPath });
+      if (isUserInput && error?.response?.status === 422) {
+        // Wise rejected the data entered by the user (e.g. invalid account number), the message is shown to them
+        logger.warn(parsedError.toString());
+      } else {
+        logger.error(parsedError.toString());
+        reportErrorToSentry(error, { feature: FEATURE.TRANSFERWISE, requestPath });
+      }
       throw parsedError;
     }
   } finally {
@@ -447,6 +455,7 @@ export const createRecipientAccount = async (
     {
       data,
       connectedAccount,
+      isUserInput: true,
     },
     "There was an error while creating Wise's recipient",
   );
