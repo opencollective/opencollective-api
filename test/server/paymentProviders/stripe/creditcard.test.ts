@@ -8,8 +8,10 @@ import Stripe from 'stripe';
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../../server/constants/platform';
+import { BadRequest } from '../../../../server/graphql/errors';
 import cache from '../../../../server/lib/cache';
 import * as SentryLib from '../../../../server/lib/sentry';
+import { ErrorType, mapErrorToType } from '../../../../server/lib/sentry/metrics';
 import stripe from '../../../../server/lib/stripe';
 import type { Transaction } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
@@ -132,6 +134,30 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await expect(creditcard.processOrder(order)).to.be.rejectedWith(message);
         assert.notCalled(sentryStub);
+      });
+
+      it('throws card errors as typed errors that keep the Stripe codes for the payment metrics', async () => {
+        const message = 'Your card has insufficient funds. Use a different payment method to complete this purchase.';
+        stubOf(stripe.paymentIntents.confirm).rejects(
+          new Stripe.errors.StripeCardError({
+            type: 'card_error',
+            message,
+            code: 'card_declined',
+            decline_code: 'insufficient_funds',
+          }),
+        );
+
+        const error = await creditcard.processOrder(order).catch(e => e);
+        // The GraphQL Sentry plugin skips errors that have an `extensions.code`
+        expect(error).to.be.instanceOf(BadRequest);
+        expect(error.message).to.eq(message);
+        expect(error.extensions.code).to.eq('BadRequest');
+        expect(error).to.include({
+          type: 'StripeCardError',
+          code: 'card_declined',
+          decline_code: 'insufficient_funds',
+        });
+        expect(mapErrorToType(error)).to.eq(ErrorType.INSUFFICIENT_FUNDS);
       });
 
       it('reports unknown non-card Stripe errors to Sentry', async () => {
