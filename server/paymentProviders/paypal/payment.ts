@@ -3,6 +3,7 @@ import { get, isUndefined, omit, pickBy, truncate } from 'lodash';
 import FEATURE from '../../constants/feature';
 import { RefundKind } from '../../constants/refund-kind';
 import * as constants from '../../constants/transactions';
+import { BadRequest } from '../../graphql/errors';
 import { floatAmountToCents, getFxRate, roundCentsAmount } from '../../lib/currency';
 import {
   createRefundTransaction,
@@ -333,11 +334,14 @@ export const refundPaypalCapture = async (
       refundKind,
     );
   } catch (error) {
-    reportErrorToSentry(error as Error, {
-      feature: FEATURE.PAYPAL_DONATIONS,
-      user: user,
-      extra: { transactionId: transaction.id, captureId, reason },
-    });
+    // User-facing errors (e.g. refund time limit exceeded) are expected, no need to report them
+    if (!(error instanceof BadRequest)) {
+      reportErrorToSentry(error as Error, {
+        feature: FEATURE.PAYPAL_DONATIONS,
+        user: user,
+        extra: { transactionId: transaction.id, captureId, reason },
+      });
+    }
 
     const newData = omit(transaction.data, ['isRefundedFromOurSystem']);
     await transaction.update({ data: newData });
