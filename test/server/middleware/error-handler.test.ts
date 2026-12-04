@@ -58,9 +58,21 @@ describe('server/middleware/error-handler', () => {
 
     it('still reports other unknown errors', () => {
       const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
-      const { status } = callErrorHandler(makeBodyParserError('Unexpected token', 'entity.parse.failed'));
-      expect(status).to.eq(400);
+      const { status } = callErrorHandler(new Error('Something broke'));
+      expect(status).to.eq(500);
       expect(reportErrorToSentryStub).to.have.been.calledOnce;
+    });
+
+    it('does not report malformed JSON bodies, and returns a 400', () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const req = { method: 'POST', originalUrl: '/graphql/v2' };
+      const parseError = makeBodyParserError(
+        `Unexpected token '@', "@/tmp/file.json" is not valid JSON`,
+        'entity.parse.failed',
+      );
+      const { status } = callErrorHandler(parseError, req);
+      expect(status).to.eq(400);
+      expect(reportErrorToSentryStub).to.not.have.been.called;
     });
   });
 });
