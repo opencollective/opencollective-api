@@ -187,34 +187,34 @@ export async function processOrderWithSubscription(
   }
 
   logger.info(
-    `order: ${order.id}, subscription: ${order.Subscription.id}, ` +
-      `attempt: #${order.Subscription.chargeRetryCount}, ` +
-      `due: ${order.Subscription.nextChargeDate}`,
+    `order: ${order.id}, subscription: ${order.Subscription!.id}, ` +
+      `attempt: #${order.Subscription!.chargeRetryCount}, ` +
+      `due: ${order.Subscription!.nextChargeDate}`,
   );
 
   const csvEntry: ProcessedOrderCsvEntry = {
     orderId: order.id,
-    subscriptionId: order.Subscription.id,
+    subscriptionId: order.Subscription!.id,
     amount: order.totalAmount,
-    from: order.fromCollective.slug,
-    to: order.collective.slug,
+    from: order.fromCollective!.slug,
+    to: order.collective!.slug,
     status: null,
     error: null,
-    retriesBefore: order.Subscription.chargeRetryCount,
+    retriesBefore: order.Subscription!.chargeRetryCount,
     retriesAfter: null,
-    chargeDateBefore: dateFormat(order.Subscription.nextChargeDate),
+    chargeDateBefore: dateFormat(order.Subscription!.nextChargeDate),
     chargeDateAfter: null,
-    nextPeriodStartBefore: dateFormat(order.Subscription.nextPeriodStart),
+    nextPeriodStartBefore: dateFormat(order.Subscription!.nextPeriodStart),
     nextPeriodStartAfter: null,
   };
 
   let orderProcessedStatus = 'unattempted';
   let collectiveIsArchived = false;
   let creditCardNeedsConfirmation = false;
-  let transaction: Awaited<ReturnType<typeof processOrder>>;
+  let transaction: Awaited<ReturnType<typeof processOrder>> | undefined;
 
   if (!options.dryRun) {
-    if (order.collective.deactivatedAt) {
+    if (order.collective!.deactivatedAt) {
       // This means the collective has been archived and the subscription should be cancelled.
       orderProcessedStatus = 'failure';
       csvEntry.error = 'The collective has been archived';
@@ -235,7 +235,7 @@ export async function processOrderWithSubscription(
             recordPaymentOutcome({
               provider,
               flow: MetricFlow.CONTRIBUTION,
-              method: order.paymentMethod.type,
+              method: order.paymentMethod!.type,
               outcome: MetricEvent.FAILED,
               errorType: mapErrorToType(error),
             });
@@ -253,15 +253,15 @@ export async function processOrderWithSubscription(
         } as Order['data'];
       }
 
-      order.Subscription.chargeRetryCount = getChargeRetryCount(orderProcessedStatus, order);
+      order.Subscription!.chargeRetryCount = getChargeRetryCount(orderProcessedStatus, order);
       order.Subscription = Object.assign(
-        order.Subscription,
+        order.Subscription!,
         getNextChargeAndPeriodStartDates(orderProcessedStatus, order),
       );
 
       if (orderProcessedStatus === 'success') {
-        if (order.Subscription.chargeNumber !== null) {
-          order.Subscription.chargeNumber += 1;
+        if (order.Subscription!.chargeNumber !== null) {
+          order.Subscription!.chargeNumber += 1;
         }
 
         order.status = status.ACTIVE;
@@ -272,7 +272,7 @@ export async function processOrderWithSubscription(
           recordPaymentOutcome({
             provider,
             flow: MetricFlow.CONTRIBUTION,
-            method: order.paymentMethod.type,
+            method: order.paymentMethod!.type,
             outcome: MetricEvent.SUCCEEDED,
           });
         }
@@ -295,16 +295,16 @@ export async function processOrderWithSubscription(
   }
 
   csvEntry.status = orderProcessedStatus;
-  csvEntry.retriesAfter = order.Subscription.chargeRetryCount;
-  csvEntry.chargeDateAfter = dateFormat(order.Subscription.nextChargeDate);
-  csvEntry.nextPeriodStartAfter = dateFormat(order.Subscription.nextPeriodStart);
+  csvEntry.retriesAfter = order.Subscription!.chargeRetryCount;
+  csvEntry.chargeDateAfter = dateFormat(order.Subscription!.nextChargeDate);
+  csvEntry.nextPeriodStartAfter = dateFormat(order.Subscription!.nextPeriodStart);
 
   if (!options.dryRun) {
     try {
       if (collectiveIsArchived) {
         await createOrderCanceledArchivedCollectiveActivity(order);
       } else if (creditCardNeedsConfirmation) {
-        if (order.Subscription.chargeRetryCount >= MAX_RETRIES) {
+        if (order.Subscription!.chargeRetryCount >= MAX_RETRIES) {
           await cancelSubscriptionAndNotifyUser(order);
         } else {
           order.data = order.data || {};
@@ -319,7 +319,7 @@ export async function processOrderWithSubscription(
     } catch (error) {
       reportErrorToSentry(error as Error, { severity: 'fatal', feature: FEATURE.RECURRING_CONTRIBUTIONS });
     } finally {
-      await order.Subscription.save();
+      await order.Subscription!.save();
       // Lock the order row so that a bulk cancellation or pause cannot commit between the check and the save
       await sequelize.transaction(async transaction => {
         await keepConcurrentStatusChange(order, transaction);
@@ -375,8 +375,8 @@ function dateFormat(date: Date | string | null): string {
  *      failure and allow them to update the payment method.
  */
 export async function handleRetryStatus(order: Order, transaction?: Awaited<ReturnType<typeof processOrder>>) {
-  const errorMessage: string | undefined = get(order, 'data.error.message');
-  switch (order.Subscription.chargeRetryCount) {
+  const errorMessage = get(order, 'data.error.message') as string | undefined;
+  switch (order.Subscription!.chargeRetryCount) {
     case 0:
       return recordOrderProcessed(order, transaction);
     case 1:
@@ -409,26 +409,26 @@ export async function handleRetryStatus(order: Order, transaction?: Awaited<Retu
  *   3. processing: No change
  */
 export function getNextChargeAndPeriodStartDates(status: string, order: Order): ChargeAndPeriodStartDates {
-  const initial = order.Subscription.nextPeriodStart || order.Subscription.createdAt;
+  const initial = order.Subscription!.nextPeriodStart || order.Subscription!.createdAt;
   let nextChargeDate = moment(initial);
   const response: ChargeAndPeriodStartDates = {};
 
   if (status === 'processing') {
     return {
       nextPeriodStart: initial,
-      nextChargeDate: order.Subscription.nextChargeDate,
+      nextChargeDate: order.Subscription!.nextChargeDate,
     };
   }
 
   if (status === 'new' || status === 'success') {
-    if (order.Subscription.interval === intervals.MONTH) {
+    if (order.Subscription!.interval === intervals.MONTH) {
       nextChargeDate.add(1, 'months');
-    } else if (order.Subscription.interval === intervals.YEAR) {
+    } else if (order.Subscription!.interval === intervals.YEAR) {
       nextChargeDate.add(1, 'years');
     }
 
     // Set the next charge date to 2 months time if the subscription was made after 15th of the month.
-    if (status === 'new' && order.Subscription.interval === intervals.MONTH && nextChargeDate.date() > 15) {
+    if (status === 'new' && order.Subscription!.interval === intervals.MONTH && nextChargeDate.date() > 15) {
       nextChargeDate.add(1, 'months');
     }
 
@@ -438,7 +438,7 @@ export function getNextChargeAndPeriodStartDates(status: string, order: Order): 
 
     response.nextPeriodStart = nextChargeDate.toDate();
   } else if (status === 'failure') {
-    if (order.Subscription.chargeRetryCount > 2) {
+    if (order.Subscription!.chargeRetryCount > 2) {
       // How do I remove time part from JavaScript date?
       // https://stackoverflow.com/questions/34722862/how-do-i-remove-time-part-from-javascript-date/34722927
       nextChargeDate = moment(new Date(new Date().toDateString())).add(5, 'days');
@@ -455,7 +455,7 @@ export function getNextChargeAndPeriodStartDates(status: string, order: Order): 
 
 /** Update counter that records retry attempts.
  *
- * When status is 'failure', `order.Subscription.chargeRetryCount` is
+ * When status is 'failure', `order.Subscription!.chargeRetryCount` is
  * incremented by one. The counter is reset to zero if the status is
  * 'success'.
  */
@@ -463,8 +463,8 @@ export function getChargeRetryCount(status: string, order: Order): number {
   return status === 'success' || status === 'updated'
     ? 0
     : status === 'processing'
-      ? order.Subscription.chargeRetryCount
-      : order.Subscription.chargeRetryCount + 1;
+      ? order.Subscription!.chargeRetryCount
+      : order.Subscription!.chargeRetryCount + 1;
 }
 
 /** Cancel subscription
@@ -473,12 +473,12 @@ export function getChargeRetryCount(status: string, order: Order): number {
  * `deactivatedAt` will be updated with the current time.
  *
  * Notice that this function doesn't save the changes to the database
- * so a call to `order.Subscription.save()` is required after this
+ * so a call to `order.Subscription!.save()` is required after this
  * function.
  */
 function cancelSubscription(order: Order): void {
-  order.Subscription.isActive = false;
-  order.Subscription.deactivatedAt = new Date();
+  order.Subscription!.isActive = false;
+  order.Subscription!.deactivatedAt = new Date();
   order.status = status.CANCELLED;
 }
 
@@ -503,7 +503,7 @@ function cancelSubscription(order: Order): void {
  */
 export function groupProcessedOrders(orders: ProcessedOrderCsvEntry[]) {
   return orders.reduce((map, value) => {
-    const key = value.status === 'success' ? 'charged' : value.retriesAfter >= MAX_RETRIES ? 'canceled' : 'past_due';
+    const key = value.status === 'success' ? 'charged' : value.retriesAfter! >= MAX_RETRIES ? 'canceled' : 'past_due';
     const group = map.get(key);
     if (group) {
       group.total += value.amount;
@@ -530,12 +530,12 @@ async function createOrderCanceledArchivedCollectiveActivity(order: Order) {
     type: activities.ORDER_CANCELED_ARCHIVED_COLLECTIVE,
     CollectiveId: order.CollectiveId,
     FromCollectiveId: order.FromCollectiveId,
-    HostCollectiveId: order.collective.approvedAt ? order.collective.HostCollectiveId : null,
+    HostCollectiveId: order.collective!.approvedAt ? order.collective!.HostCollectiveId : null,
     OrderId: order.id,
     data: {
       order: order.info,
-      collective: order.collective.info,
-      fromCollective: order.fromCollective.minimal,
+      collective: order.collective!.info,
+      fromCollective: order.fromCollective!.minimal,
     },
   });
 }
@@ -548,14 +548,14 @@ async function createPaymentFailedActivity(order: Order, lastAttempt: boolean) {
     type: activities.PAYMENT_FAILED,
     CollectiveId: order.CollectiveId,
     FromCollectiveId: order.FromCollectiveId,
-    HostCollectiveId: order.collective.approvedAt ? order.collective.HostCollectiveId : null,
+    HostCollectiveId: order.collective!.approvedAt ? order.collective!.HostCollectiveId : null,
     OrderId: order.id,
     data: {
       lastAttempt,
       order: order.info,
-      collective: order.collective.info,
-      fromCollective: order.fromCollective.minimal,
-      subscriptionsLink: getEditRecurringContributionsUrl(order.fromCollective),
+      collective: order.collective!.info,
+      fromCollective: order.fromCollective!.minimal,
+      subscriptionsLink: getEditRecurringContributionsUrl(order.fromCollective!),
       errorMessage: errorMessage,
       isSystem: true,
       reason: errorMessage,
@@ -573,22 +573,22 @@ export async function recordOrderProcessed(
   const attachments = [];
   const { collective, paymentMethod } = order;
 
-  const user = await order.getUserForActivity();
-  const host = await order.collective.getHostCollective();
-  const parentCollective = await collective.getParentCollective();
+  const user = (await order.getUserForActivity())!;
+  const host = await order.collective!.getHostCollective();
+  const parentCollective = await collective!.getParentCollective();
 
   const data: ProcessedOrderActivityData = {
     order: order.info,
     transaction: transaction ? transaction.info : { createdAt: new Date() },
     user: user.info,
     firstPayment: isFirstPayment,
-    collective: order.collective.info,
+    collective: order.collective!.info,
     host: host ? host.info : {},
-    fromCollective: order.fromCollective.minimal,
+    fromCollective: order.fromCollective!.minimal,
     config: { host: config.host },
     interval: order.Subscription?.interval || order.interval,
-    subscriptionsLink: getEditRecurringContributionsUrl(order.fromCollective),
-    customMessage: collective.settings?.customEmailMessage || parentCollective?.settings?.customEmailMessage,
+    subscriptionsLink: getEditRecurringContributionsUrl(order.fromCollective!),
+    customMessage: collective!.settings?.customEmailMessage || parentCollective?.settings?.customEmailMessage,
   };
 
   // hit PDF service and get PDF (unless payment method type is gift card)
@@ -597,7 +597,7 @@ export async function recordOrderProcessed(
     if (transactionPdf) {
       const createdAtString = toIsoDateStr(transaction.createdAt ? new Date(transaction.createdAt) : new Date());
       attachments.push({
-        filename: `transaction_${collective.slug}_${createdAtString}_${transaction.uuid}.pdf`,
+        filename: `transaction_${collective!.slug}_${createdAtString}_${transaction.uuid}.pdf`,
         content: transactionPdf,
       });
       data.transactionPdf = true;
@@ -625,7 +625,7 @@ export async function recordOrderProcessed(
     await notify.collective(activity, {
       collectiveId: data.fromCollective.id,
       role: [roles.ACCOUNTANT, roles.ADMIN],
-      from: emailLib.generateFromEmailHeader(order.collective.name),
+      from: emailLib.generateFromEmailHeader(order.collective!.name),
       attachments,
     });
   }
@@ -636,13 +636,13 @@ async function createPaymentCreditCardConfirmationActivity(order: Order) {
     type: activities.PAYMENT_CREDITCARD_CONFIRMATION,
     CollectiveId: order.CollectiveId,
     FromCollectiveId: order.FromCollectiveId,
-    HostCollectiveId: order.collective.approvedAt ? order.collective.HostCollectiveId : null,
+    HostCollectiveId: order.collective!.approvedAt ? order.collective!.HostCollectiveId : null,
     OrderId: order.id,
     data: {
       order: order.info,
-      collective: order.collective.info,
-      fromCollective: order.fromCollective.minimal,
-      confirmOrderLink: `${config.host.website}/${order.fromCollective.slug}/contributions/${order.id}/confirm`,
+      collective: order.collective!.info,
+      fromCollective: order.fromCollective!.minimal,
+      confirmOrderLink: `${config.host.website}/${order.fromCollective!.slug}/contributions/${order.id}/confirm`,
       paymentMethod: order.paymentMethod?.info,
       paymentProcessorUrl: await getOrderPaymentProcessingUrl(order),
     },

@@ -365,6 +365,29 @@ describe('server/lib/subscriptions', () => {
       });
     });
 
+    describe('when the Stripe payment method is not a card and has no data', () => {
+      it('refuses it as not valid for the order host', async () => {
+        const order = await fakeOrder({ interval: INTERVALS.MONTH }, { withSubscription: true });
+        await fakeConnectedAccount({
+          service: 'stripe',
+          username: 'host_stripe_account',
+          CollectiveId: order.collective!.host!.id,
+        });
+        const user = order.createdByUser!;
+        const newPaymentMethod = await fakePaymentMethod({
+          CollectiveId: user.CollectiveId,
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT,
+          data: null,
+        });
+        expect(newPaymentMethod.data).to.not.exist;
+
+        await expect(updatePaymentMethodForSubscription(user, order, newPaymentMethod)).to.be.rejectedWith(
+          'This payment method is not valid for the order host',
+        );
+      });
+    });
+
     describe('when changing to a payment method managed externally', () => {
       it('refuses a PayPal subscription payment method and leaves the subscription untouched', async () => {
         const cancelPaypalSubscriptionStub = sandbox.stub(PaypalSubscriptionAPI, 'cancelPaypalSubscription').resolves();
