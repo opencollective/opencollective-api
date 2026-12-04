@@ -185,8 +185,10 @@ export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) 
       console.error(
         `Error while resetting the DB for connection ${JSON.stringify(config.database)}. Error: ${JSON.stringify(e)}\nRetrying...`,
       );
-      isRetry = true; // Fall back on the full reset, e.g. if the DB user can't set session_replication_role
-      await sleep(1000 * t);
+      // Retry the incremental reset once (e.g. after a deadlock with a query left running by the previous test),
+      // then fall back on the full reset (e.g. if the DB user can't set session_replication_role)
+      isRetry = t >= 2;
+      await sleep(100 * t);
       t++;
     }
   }
