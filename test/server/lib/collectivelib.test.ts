@@ -96,24 +96,13 @@ describe('server/lib/collectivelib', () => {
       expect(filterCollectiveSettings(null, previous)).to.deep.eq(previous);
     });
 
-    it('keeps the legacy copies of the internal flags read-only for one release', () => {
+    it('drops the old copies of the internal flags, which now live in data', () => {
       const previous = {
         budget: { version: 'v3' },
         isPlatformRevenueDirectlyCollected: false,
         newPlatformTipsLedger: true,
       };
-      expect(
-        filterCollectiveSettings(
-          {
-            tos: 'x',
-            budget: { version: 'v2' },
-            isPlatformRevenueDirectlyCollected: true,
-            newPlatformTipsLedger: false,
-          },
-          previous,
-        ),
-      ).to.deep.eq({ tos: 'x', ...previous });
-      expect(filterCollectiveSettings({}, previous)).to.deep.eq(previous);
+      expect(filterCollectiveSettings({ ...previous, tos: 'x' }, previous)).to.deep.eq({ tos: 'x' });
     });
 
     it('reduces tax settings to their known sub-keys', () => {

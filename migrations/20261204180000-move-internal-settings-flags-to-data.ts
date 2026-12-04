@@ -14,7 +14,7 @@ import { QueryInterface, QueryTypes } from 'sequelize';
  *   `settings.automaticBillingMigration`, which admins could write until now, since host settlement trusts the `data`
  *   value. The settings copy stays, for the dashboard banner.
  *
- * The values are copied, not moved: they stay in `settings`, read-only (`LEGACY_INTERNAL_SETTINGS_KEYS`), so that
+ * The values are copied, not moved: they stay in `settings`, read-only for one release (removed by 20261204190000), so that
  * the previous release reads the same thing while the deploy rolls out, or after a rollback of the code.
  *
  * Then rebuilds the balance views, which read the budget version in SQL, to read it from `data`. The only change to
