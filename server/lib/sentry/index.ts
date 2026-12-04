@@ -69,8 +69,17 @@ export const dbUserToSentryUser = (user: User | null | undefined): Sentry.User |
 const SENSITIVE_VARIABLE_KEY_REGEX =
   /pass(word|phrase)|token|secret|api_?key|authorization|cookie|signature|card_?number|tax_?id|two_?factor|recovery_?code|private_?(key|data)|account_?number|routing_?number|date_?of_?birth|^(cvc|cvv|ssn|tin|giin|otp|code|iban|swift|bic)$/i;
 
-// Keys whose whole value is sensitive (e.g. tax forms, manual payment providers' bank details)
-const SENSITIVE_VARIABLE_KEYS = ['formData', 'accountDetails'];
+// Personal data (e.g. a guest contributor's `guestInfo`, an invited member), matched against every key at any depth
+const PERSONAL_DATA_VARIABLE_KEY_REGEX = /e-?mail|phone|legal_?name|^(address\d?|postal_?code|zip(_?code)?)$/i;
+
+// Keys whose whole value is sensitive (e.g. tax forms, manual payment providers' bank details, postal addresses)
+const SENSITIVE_VARIABLE_KEYS = ['formData', 'accountDetails', 'location'];
+
+// Keys whose `name` is a person's name (`GuestInfoInput`, `IndividualCreateInput`)
+const PERSONAL_NAME_PARENT_KEYS: ReadonlyArray<string | undefined> = ['guestInfo', 'individual', 'memberInfo', 'user'];
+
+// Email addresses can also be typed in free text fields (e.g. `searchTerm`)
+const EMAIL_IN_TEXT_REGEX = /[^\s@"<>()[\],;:]+@[^\s@"<>()[\],;:]+\.[^\s@"<>()[\],;:]+/g;
 
 // Keys whose `data` is sensitive (e.g. a payout method's `data` holds bank account details)
 const SENSITIVE_VARIABLE_PARENT_KEYS: ReadonlyArray<string | undefined> = [
@@ -138,15 +147,23 @@ export const redactGraphQLVariables = (value: unknown, parentKey?: string, depth
   } else if (value && typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value).map(([key, subValue]) => {
-        if (SENSITIVE_VARIABLE_KEY_REGEX.test(key) || SENSITIVE_VARIABLE_KEYS.includes(key)) {
+        if (
+          SENSITIVE_VARIABLE_KEY_REGEX.test(key) ||
+          PERSONAL_DATA_VARIABLE_KEY_REGEX.test(key) ||
+          SENSITIVE_VARIABLE_KEYS.includes(key)
+        ) {
           return [key, '[REDACTED]'];
         } else if (key === 'data' && SENSITIVE_VARIABLE_PARENT_KEYS.includes(parentKey)) {
+          return [key, '[REDACTED]'];
+        } else if (key === 'name' && PERSONAL_NAME_PARENT_KEYS.includes(parentKey)) {
           return [key, '[REDACTED]'];
         } else {
           return [key, redactGraphQLVariables(subValue, key, depth + 1)];
         }
       }),
     );
+  } else if (typeof value === 'string') {
+    return value.replace(EMAIL_IN_TEXT_REGEX, '[REDACTED EMAIL]');
   } else {
     return value;
   }

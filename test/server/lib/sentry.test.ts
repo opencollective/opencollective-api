@@ -66,7 +66,7 @@ describe('server/lib/sentry', () => {
       const variablesCall = setExtraSpy.getCalls().find(call => call.args[0] === 'variables');
       expect(variablesCall).to.exist;
       expect(JSON.parse(variablesCall.args[1])).to.deep.equal({
-        account: { slug: 'test', legalName: 'Test Inc', password: '[REDACTED]' },
+        account: { slug: 'test', legalName: '[REDACTED]', password: '[REDACTED]' },
         payoutMethod: { type: 'BANK_ACCOUNT', data: '[REDACTED]' },
         twoFactorAuthenticatorCode: '[REDACTED]',
       });
@@ -108,6 +108,41 @@ describe('server/lib/sentry', () => {
         currency: { code: '[REDACTED]' },
         items: [{ apiKey: '[REDACTED]', description: 'Test' }],
         input: { nested: { newPassword: '[REDACTED]', personalToken: '[REDACTED]', taxIdNumber: '[REDACTED]' } },
+      });
+    });
+
+    it('redacts personal data: emails, names of individuals, addresses and phone numbers', () => {
+      const result = SentryLib.formatGraphQLVariablesForSentry({
+        order: {
+          quantity: 1,
+          guestInfo: {
+            email: 'guest@example.com',
+            name: 'Guest Name',
+            legalName: 'Guest Legal Name',
+            location: { country: 'FR', address: '1 Main St' },
+          },
+          toAccount: { slug: 'test', name: 'Test collective' },
+        },
+        memberInfo: { name: 'Invited', email: 'invited@example.com' },
+        newEmail: 'new@example.com',
+        phoneNumber: '+33 6 00 00 00 00',
+        searchTerm: 'payments from someone@example.com',
+      });
+      expect(JSON.parse(result)).to.deep.equal({
+        order: {
+          quantity: 1,
+          guestInfo: {
+            email: '[REDACTED]',
+            name: '[REDACTED]',
+            legalName: '[REDACTED]',
+            location: '[REDACTED]',
+          },
+          toAccount: { slug: 'test', name: 'Test collective' },
+        },
+        memberInfo: { name: '[REDACTED]', email: '[REDACTED]' },
+        newEmail: '[REDACTED]',
+        phoneNumber: '[REDACTED]',
+        searchTerm: 'payments from [REDACTED EMAIL]',
       });
     });
 
