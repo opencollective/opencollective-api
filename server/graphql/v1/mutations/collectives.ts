@@ -554,6 +554,11 @@ export async function unarchiveCollective(_, args, req) {
 
   if (collective.type === CollectiveType.EVENT || collective.type === CollectiveType.PROJECT) {
     const parentCollective = await req.loaders.Collective.byId.load(collective.ParentCollectiveId);
+    // Unarchiving gives the child its parent's host back. Anything credited while it was archived (and had no host)
+    // would then count as money held by that host.
+    if (parentCollective.HostCollectiveId) {
+      await collective.assertZeroBalanceBeforeGainingHost();
+    }
     const updatedCollective = await collective.update({
       deactivatedAt: null,
       isActive: parentCollective.isActive,

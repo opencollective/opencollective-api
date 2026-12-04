@@ -610,7 +610,15 @@ describe('server/models/Collective', () => {
     before(async () => {
       sendEmailSpy.resetHistory();
       expect(collective.HostCollectiveId).to.be.null;
-      await collective.addHost(hostUser.collective, hostUser);
+      // `collective` already holds ledger entries stamped with this host, so `addHost` would refuse it (an account
+      // must have a zero balance to gain a host): attach it the way `addHost` does for a host admin.
+      await models.Member.create({
+        CollectiveId: collective.id,
+        MemberCollectiveId: hostUser.CollectiveId,
+        role: roles.HOST,
+        CreatedByUserId: hostUser.id,
+      });
+      await collective.update({ HostCollectiveId: hostUser.CollectiveId, isActive: true, approvedAt: new Date() });
       expect(collective.HostCollectiveId).to.equal(hostUser.CollectiveId);
       newHost = await models.Collective.create({
         name: 'BrusselsTogether',
@@ -652,6 +660,25 @@ describe('server/models/Collective', () => {
       } catch (e) {
         expect((e as Error).message).to.contain('This collective already has a host');
       }
+    });
+
+    it('fails to add a host to an account or child holding a balance', async () => {
+      const host = await fakeActiveHost();
+      const parent = await fakeCollective({ HostCollectiveId: null, isActive: false });
+      const project = await fakeProject({ name: 'Garden', ParentCollectiveId: parent.id, HostCollectiveId: null });
+      const credit = await fakeTransaction({
+        CollectiveId: project.id,
+        HostCollectiveId: null,
+        type: 'CREDIT',
+        amount: 500,
+      });
+      await expect(parent.addHost(host, user1)).to.be.eventually.rejectedWith(
+        'Unable to add a host: project "Garden" still has a balance of $5.00',
+      );
+      await Promise.all([parent.reload(), project.reload()]);
+      expect(parent.HostCollectiveId).to.be.null;
+      expect(project.HostCollectiveId).to.be.null;
+      await credit.destroy(); // `getTopBackers` is based on previous tests' data
     });
 
     it('fails to change host if there is a pending balance', async () => {

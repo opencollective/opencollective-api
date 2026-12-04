@@ -415,6 +415,11 @@ const approveApplication = async (host: Collective, collective: Collective, req:
       `Your host policy requires at least ${minAdminsPolicy.numberOfAdmins} admins for this account.`,
     );
   }
+
+  // Approval makes the account and all its children (archived ones included) part of the host's ledger. Anything
+  // credited to them since they applied, or while they had no host, would count as money held by the host.
+  await collective.assertZeroBalanceBeforeGainingHost({ includeChildren: true });
+
   // Run updates in a transaction to make sure we don't end up approving half accounts if something goes wrong
   await sequelize.transaction(async transaction => {
     const newAccountData = {

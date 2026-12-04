@@ -279,6 +279,32 @@ export async function getBalanceAmount(
   };
 }
 
+/**
+ * Balance to check before an account gains a host (applying, approval, unarchiving a child, cascading a host to
+ * children). It sums every ledger row of the account read from `Transactions` directly, whatever the account's
+ * `settings.budget.version` (which its admins can edit) and whatever the `HostCollectiveId` stamped on each row.
+ * A row written while the account had no host (`HostCollectiveId` null) would otherwise count toward its balance
+ * at the new host under the default budget version, although that host never received the money.
+ */
+export async function getBalanceAmountForHostChange(
+  collective: Collective,
+  { transaction }: { transaction?: SequelizeTransaction } = {},
+): Promise<CurrencyAmount> {
+  const results = await sumCollectivesTransactions([collective.id], {
+    column: 'netAmountInHostCurrency',
+    excludeRefunds: false,
+    transaction,
+  });
+
+  const result = results[collective.id];
+  if (!result) {
+    return { value: 0, currency: collective.currency };
+  }
+
+  const fxRate = await getFxRate(result.currency, collective.currency);
+  return { value: roundCentsAmount(result.value * fxRate, collective.currency), currency: collective.currency };
+}
+
 export async function getBalances(
   collectiveIds: number[] | readonly number[],
   {

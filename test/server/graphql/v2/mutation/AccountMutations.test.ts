@@ -3092,5 +3092,56 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(project.HostCollectiveId).to.equal(host.id);
       expect(project.approvedAt).to.be.a('date');
     });
+
+    it('refuses to unarchive a project that was credited while archived', async () => {
+      const admin = await fakeUser();
+      const host = await fakeActiveHost();
+      const parent = await fakeCollective({ admin, HostCollectiveId: host.id, isActive: true, approvedAt: new Date() });
+      const project = await fakeProject({
+        ParentCollectiveId: parent.id,
+        HostCollectiveId: null,
+        isActive: false,
+        approvedAt: null,
+        deactivatedAt: new Date(),
+      });
+      await project.update({ HostCollectiveId: null }); // As `archiveAccount` leaves it
+      // Archived projects have no host: a payment received now is recorded without one
+      await fakeTransaction({
+        type: 'CREDIT',
+        CollectiveId: project.id,
+        HostCollectiveId: null,
+        amount: 100000,
+        amountInHostCurrency: 100000,
+        netAmountInCollectiveCurrency: 100000,
+      });
+
+      const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('Unable to add a host: this account still has a balance of $1,000.00');
+
+      await project.reload();
+      expect(project.deactivatedAt).to.not.be.null;
+      expect(project.isActive).to.be.false;
+      expect(project.HostCollectiveId).to.be.null;
+    });
+
+    it('unarchives a project with a balance when its parent has no host', async () => {
+      const admin = await fakeUser();
+      const parent = await fakeCollective({ admin, HostCollectiveId: null, isActive: false, approvedAt: null });
+      const project = await fakeProject({
+        ParentCollectiveId: parent.id,
+        HostCollectiveId: null,
+        isActive: false,
+        approvedAt: null,
+        deactivatedAt: new Date(),
+      });
+      await fakeTransaction({ type: 'CREDIT', CollectiveId: project.id, HostCollectiveId: null, amount: 1000 });
+
+      const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+      expect(result.errors).to.not.exist;
+      await project.reload();
+      expect(project.deactivatedAt).to.be.null;
+      expect(project.HostCollectiveId).to.be.null;
+    });
   });
 });

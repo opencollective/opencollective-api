@@ -64,6 +64,7 @@ import roles, { MemberRoleLabels } from '../constants/roles';
 import type { VirtualCardLimitIntervals } from '../constants/virtual-cards';
 import {
   getBalanceAmount,
+  getBalanceAmountForHostChange,
   getBalanceTimeSeries,
   getContributionsAndContributorsCount,
   getTotalAmountPaidExpenses,
@@ -2685,6 +2686,9 @@ class Collective extends ModelWithPublicId<
       throw new Error('This host is not open to applications');
     }
 
+    // The account and every child that the cascade below gives this host must start there with a zero balance
+    await this.assertZeroBalanceBeforeGainingHost({ includeChildren: true });
+
     const member = {
       role: roles.HOST,
       CreatedByUserId: creatorUser ? creatorUser.id : hostCollective.CreatedByUserId,
@@ -2885,6 +2889,32 @@ class Collective extends ModelWithPublicId<
   };
 
   /**
+   * Throws if the account (and, with `includeChildren`, any of its events and projects, archived ones included)
+   * has a positive balance. Call it before an account gains a host: the balance is summed over every ledger row,
+   * whatever the account's budget version setting or the host stamped on the rows, so that money credited while
+   * the account had no host (or under another host) cannot become spendable at the new host.
+   */
+  assertZeroBalanceBeforeGainingHost = async function (
+    this: Collective,
+    { includeChildren = false, transaction }: { includeChildren?: boolean; transaction?: SequelizeTransaction } = {},
+  ): Promise<void> {
+    const accounts: Collective[] = [this];
+    if (includeChildren) {
+      accounts.push(...(await this.getChildren({ transaction })));
+    }
+
+    for (const account of accounts) {
+      const balance = await getBalanceAmountForHostChange(account, { transaction });
+      if (balance.value > 0) {
+        const label = account.id === this.id ? 'this account' : `${account.type.toLowerCase()} "${account.name}"`;
+        throw new Error(
+          `Unable to add a host: ${label} still has a balance of ${formatCurrency(balance.value, balance.currency)}`,
+        );
+      }
+    }
+  };
+
+  /**
    * Change or remove host of the collective (only if balance === 0)
    * Note: when changing host, we also set the collective.isActive to false
    *       unless the remoteUser is an admin of the host
@@ -2929,6 +2959,12 @@ class Collective extends ModelWithPublicId<
       } else {
         throw new Error(`Unable to change host: you still have a balance of ${formatCurrency(balance, this.currency)}`);
       }
+    }
+
+    // `addHost` below runs the same check, but only after the previous host has been removed: run it first so a
+    // refused move does not leave the account without a host and with its contributions paused.
+    if (newHostCollectiveId) {
+      await this.assertZeroBalanceBeforeGainingHost({ includeChildren: true });
     }
 
     const blockingExpensesCount = await Expense.count({

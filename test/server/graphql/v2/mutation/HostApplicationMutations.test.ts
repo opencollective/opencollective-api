@@ -520,6 +520,82 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         await waitForCondition(() => sendEmailSpy.callCount === 1);
       });
 
+      describe('refuses to approve an account holding a balance', () => {
+        // A CREDIT written while the account had no host, e.g. a manual expense paid to it from another host
+        const creditWithoutHost = (CollectiveId: number) =>
+          fakeTransaction({
+            type: 'CREDIT',
+            kind: TransactionKind.EXPENSE,
+            CollectiveId,
+            HostCollectiveId: null,
+            amount: 100000,
+            amountInHostCurrency: 100000,
+            netAmountInCollectiveCurrency: 100000,
+          });
+
+        const setupPendingApplication = async ({ settings = {} } = {}) => {
+          const collective = await fakeCollective({
+            HostCollectiveId: host.id,
+            isActive: false,
+            approvedAt: null,
+            settings,
+          });
+          const application = await fakeHostApplication({
+            CollectiveId: collective.id,
+            HostCollectiveId: host.id,
+            status: HostApplicationStatus.PENDING,
+          });
+          return { collective, application };
+        };
+
+        const approve = collective =>
+          graphqlQueryV2(
+            PROCESS_HOST_APPLICATION_MUTATION,
+            { host: { slug: host.slug }, account: { slug: collective.slug }, action: 'APPROVE' },
+            hostAdmin,
+          );
+
+        it('when the account itself was credited while pending, whatever its budget version', async () => {
+          const { collective, application } = await setupPendingApplication({
+            settings: { budget: { version: 'v3' } },
+          });
+          await creditWithoutHost(collective.id);
+          expect(await collective.getBalance()).to.eq(0); // v3 hides the null-host row
+
+          const result = await approve(collective);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq('Unable to add a host: this account still has a balance of $1,000.00');
+
+          await Promise.all([collective.reload(), application.reload()]);
+          expect(collective.approvedAt).to.be.null;
+          expect(collective.isActive).to.be.false;
+          expect(application.status).to.eq(HostApplicationStatus.PENDING);
+        });
+
+        it('when an archived child holds a balance', async () => {
+          const { collective, application } = await setupPendingApplication();
+          const archivedProject = await fakeProject({
+            ParentCollectiveId: collective.id,
+            HostCollectiveId: null,
+            isActive: false,
+            approvedAt: null,
+            deactivatedAt: new Date(),
+          });
+          await creditWithoutHost(archivedProject.id);
+
+          const result = await approve(collective);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq(
+            `Unable to add a host: project "${archivedProject.name}" still has a balance of $1,000.00`,
+          );
+
+          await Promise.all([collective.reload(), archivedProject.reload(), application.reload()]);
+          expect(collective.approvedAt).to.be.null;
+          expect(archivedProject.approvedAt).to.be.null;
+          expect(application.status).to.eq(HostApplicationStatus.PENDING);
+        });
+      });
+
       it('sends a special template for OSC', async () => {
         const collectiveAdmin = await fakeUser();
         const collective = await fakeCollective({
@@ -1107,6 +1183,73 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         where: { CollectiveId: collective.id, HostCollectiveId: newHost.id },
       });
       expect(newApplication).to.not.exist;
+    });
+
+    it('cannot apply with a balance hidden by the budget version setting', async () => {
+      const adminUser = await fakeUser();
+      const newHost = await fakeActiveHost({ settings: { apply: true } });
+      const collective = await fakeCollective({
+        HostCollectiveId: null,
+        admin: adminUser,
+        isActive: false,
+        approvedAt: null,
+        settings: { budget: { version: 'v3' } },
+      });
+      await fakeTransaction({
+        type: 'CREDIT',
+        kind: TransactionKind.EXPENSE,
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        amount: 100000,
+        amountInHostCurrency: 100000,
+        netAmountInCollectiveCurrency: 100000,
+      });
+      expect(await collective.getBalance()).to.eq(0);
+
+      const result = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: newHost.slug }, collective: { slug: collective.slug } },
+        adminUser,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('Unable to add a host: this account still has a balance of $1,000.00');
+      await collective.reload();
+      expect(collective.HostCollectiveId).to.be.null;
+      const application = await models.HostApplication.findOne({
+        where: { CollectiveId: collective.id, HostCollectiveId: newHost.id },
+      });
+      expect(application).to.not.exist;
+    });
+
+    it('cannot apply while a child holds a balance', async () => {
+      const adminUser = await fakeUser();
+      const newHost = await fakeActiveHost({ settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, isActive: false });
+      const event = await fakeEvent({ ParentCollectiveId: collective.id, HostCollectiveId: null, isActive: false });
+      await fakeTransaction({
+        type: 'CREDIT',
+        kind: TransactionKind.EXPENSE,
+        CollectiveId: event.id,
+        HostCollectiveId: null,
+        amount: 5000,
+        amountInHostCurrency: 5000,
+        netAmountInCollectiveCurrency: 5000,
+      });
+
+      const result = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: newHost.slug }, collective: { slug: collective.slug } },
+        adminUser,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq(
+        `Unable to add a host: event "${event.name}" still has a balance of $50.00`,
+      );
+      await Promise.all([collective.reload(), event.reload()]);
+      expect(collective.HostCollectiveId).to.be.null;
+      expect(event.HostCollectiveId).to.be.null;
     });
 
     it('expires the pending application when the collective withdraws it', async () => {
