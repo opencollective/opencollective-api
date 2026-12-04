@@ -1,9 +1,12 @@
 import { expect } from 'chai';
+import config from 'config';
 import moment from 'moment';
 import sinon from 'sinon';
 
+import { CollectiveType } from '../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../server/constants/currencies';
 import { US_TAX_FORM_THRESHOLD_POST_2026, US_TAX_FORM_THRESHOLD_PRE_2026 } from '../../../server/constants/tax-form';
+import { getS3URL } from '../../../server/lib/awsS3';
 import emailLib from '../../../server/lib/email';
 import {
   disableActivityDispatchTracking,
@@ -17,6 +20,7 @@ import {
   fakeCollective,
   fakeExpense,
   fakeLegalDocument,
+  fakeOpenCollectiveS3URL,
   fakePayoutMethod,
   fakeUser,
 } from '../../test-helpers/fake-data';
@@ -132,6 +136,275 @@ describe('server/models/LegalDocument', () => {
           documentLink: 'not a valid link',
         }),
       ).to.be.rejectedWith('The document link is invalid');
+    });
+  });
+
+  describe('canDownload', () => {
+    const taxFormUrl = (key: string) => fakeOpenCollectiveS3URL({ bucket: config.taxForms.aws.s3.bucket, key });
+
+    it('only accepts S3 links from the tax forms bucket that belong to the document owner', async () => {
+      const owner = await fakeCollective();
+      const other = await fakeCollective();
+      const year = new Date().getFullYear();
+      const build = (documentLink: string, attrs = {}) =>
+        LegalDocument.build({ CollectiveId: owner.id, year, documentLink, ...attrs });
+
+      // Valid
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year}/Name-${owner.id}.pdf`)).canDownload()).to.be.true;
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year - 1}/A-b/c-${owner.id}_${'f'.repeat(64)}.pdf`)).canDownload())
+        .to.be.true;
+
+      // Invalid
+      expect(await build(null).canDownload()).to.be.false;
+      expect(await build('https://drive.google.com/whatever').canDownload()).to.be.false;
+      expect(await build(fakeOpenCollectiveS3URL({ key: `US_TAX_FORM/${year}/X-${owner.id}.pdf` })).canDownload()).to.be
+        .false;
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year}/Name-${other.id}.pdf`)).canDownload()).to.be.false;
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year}/X-${owner.id}-${other.id}.pdf`)).canDownload()).to.be.false;
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year}/X-${owner.id}_zz-${other.id}.pdf`)).canDownload()).to.be.false;
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year}/X-1${owner.id}.pdf`)).canDownload()).to.be.false;
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year}/X-${owner.id}1.pdf`)).canDownload()).to.be.false;
+      expect(await build(taxFormUrl(`US_TAX_FORM/${year}/X-${owner.id}.pdf.exe`)).canDownload()).to.be.false;
+    });
+
+    it('accepts files from accounts that were merged into the document owner', async () => {
+      const year = new Date().getFullYear();
+      const owner = await fakeCollective();
+      const mergedDirectly = await fakeCollective();
+      const mergedTransitively = await fakeCollective();
+      const deletedNotMerged = await fakeCollective();
+      const mergedElsewhere = await fakeCollective();
+      await mergedDirectly.update({ data: { mergedIntoCollectiveId: owner.id } });
+      await mergedDirectly.destroy();
+      await mergedTransitively.update({ data: { mergedIntoCollectiveId: mergedDirectly.id } });
+      await mergedTransitively.destroy();
+      await deletedNotMerged.destroy();
+      await mergedElsewhere.update({ data: { mergedIntoCollectiveId: deletedNotMerged.id } });
+      await mergedElsewhere.destroy();
+      const notDeleted = await fakeCollective({ data: { mergedIntoCollectiveId: owner.id } });
+
+      const build = (keyCollectiveId: number) =>
+        LegalDocument.build({
+          CollectiveId: owner.id,
+          year,
+          documentLink: taxFormUrl(`US_TAX_FORM/${year}/Name-${keyCollectiveId}.pdf`),
+        });
+
+      expect(await build(mergedDirectly.id).canDownload()).to.be.true;
+      expect(await build(mergedTransitively.id).canDownload()).to.be.true;
+      expect(await build(deletedNotMerged.id).canDownload()).to.be.false;
+      expect(await build(mergedElsewhere.id).canDownload()).to.be.false;
+      expect(await build(notDeleted.id).canDownload()).to.be.false; // Must be marked as deleted by the merge
+    });
+
+    it('refuses links whose path would be read back as a different key, even on old documents', async () => {
+      const owner = await fakeCollective();
+      for (const documentLink of [
+        taxFormUrl('US_TAX_FORM/2024/x/../../US_TAX_FORM/2023/Victim.pdf'),
+        taxFormUrl('US_TAX_FORM/2024/x?/../Victim.pdf'),
+        taxFormUrl('US_TAX_FORM/2024/x#/Victim.pdf'),
+        taxFormUrl('US_TAX_FORM/2024/x%2F..%2FVictim.pdf'),
+        taxFormUrl(`US_TAX_FORM/2025/x?/Name-${owner.id}.pdf`),
+      ]) {
+        const doc = LegalDocument.build({
+          CollectiveId: owner.id,
+          year: 2024,
+          documentLink,
+          createdAt: new Date('2024-06-01'),
+        });
+        expect(await doc.canDownload(), documentLink).to.be.false;
+      }
+    });
+
+    it('stops following merge chains after too many hops, and on cycles', async () => {
+      const year = new Date().getFullYear();
+      const owner = await fakeCollective();
+
+      // Chain of 11 merged accounts: account[0] -> account[1] -> ... -> account[10] -> owner
+      const chain = [];
+      for (let i = 0; i < 11; i++) {
+        chain.push(await fakeCollective());
+      }
+      for (let i = 0; i < chain.length; i++) {
+        const mergedIntoCollectiveId = i === chain.length - 1 ? owner.id : chain[i + 1].id;
+        await chain[i].update({ data: { mergedIntoCollectiveId } });
+        await chain[i].destroy();
+      }
+
+      // Cycle: a -> b -> a
+      const a = await fakeCollective();
+      const b = await fakeCollective();
+      await a.update({ data: { mergedIntoCollectiveId: b.id } });
+      await b.update({ data: { mergedIntoCollectiveId: a.id } });
+      await a.destroy();
+      await b.destroy();
+
+      const build = (keyCollectiveId: number) =>
+        LegalDocument.build({
+          CollectiveId: owner.id,
+          year,
+          documentLink: taxFormUrl(`US_TAX_FORM/${year}/Name-${keyCollectiveId}.pdf`),
+        });
+
+      expect(await build(chain[1].id).canDownload()).to.be.true; // 10 hops
+      expect(await build(chain[0].id).canDownload()).to.be.false; // 11 hops
+      expect(await build(a.id).canDownload()).to.be.false;
+    });
+
+    describe('with virtual-hosted S3 URLs (production)', () => {
+      let sandbox: sinon.SinonSandbox;
+
+      beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        sandbox.stub(config.aws.s3, 'endpoint').value(undefined);
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      it('binds the key to the document owner', async () => {
+        const owner = await fakeCollective();
+        const other = await fakeCollective();
+        const year = new Date().getFullYear();
+        const bucket = config.taxForms.aws.s3.bucket;
+        const build = (documentLink: string, createdAt = new Date()) =>
+          LegalDocument.build({ CollectiveId: owner.id, year, documentLink, createdAt });
+
+        const ownLink = getS3URL(bucket, `US_TAX_FORM/${year}/Jane Doe-${owner.id}.pdf`);
+        expect(ownLink).to.match(new RegExp(`^https://${bucket}\\.s3\\.[^/]+\\.amazonaws\\.com/`));
+        expect(await build(ownLink).canDownload()).to.be.true;
+        expect(await build(getS3URL(bucket, `US_TAX_FORM/${year}/A\\B-${owner.id}.pdf`)).canDownload()).to.be.true;
+        expect(await build(getS3URL(bucket, `US_TAX_FORM/${year}/Name-${other.id}.pdf`)).canDownload()).to.be.false;
+        expect(await build(getS3URL('another-bucket', `US_TAX_FORM/${year}/Name-${owner.id}.pdf`)).canDownload()).to.be
+          .false;
+        expect(
+          await build(
+            getS3URL(bucket, 'US_TAX_FORM/2024/x/../../US_TAX_FORM/2023/Victim.pdf'),
+            new Date('2024-06-01'),
+          ).canDownload(),
+        ).to.be.false;
+        expect(await build(getS3URL(bucket, 'US_TAX_FORM/2024/Jane Doe.pdf'), new Date('2024-06-01')).canDownload()).to
+          .be.true;
+      });
+
+      it('refuses to set links to the tax forms bucket manually', () => {
+        const bucket = config.taxForms.aws.s3.bucket;
+        expect(() =>
+          LegalDocument.assertManualDocumentLinkIsAllowed(getS3URL(bucket, 'US_TAX_FORM/2024/X-1.pdf')),
+        ).to.throw('Links to tax forms stored on the platform cannot be set manually');
+        expect(() =>
+          LegalDocument.assertManualDocumentLinkIsAllowed(getS3URL('another-bucket', 'US_TAX_FORM/2024/X-1.pdf')),
+        ).to.not.throw();
+        expect(() =>
+          LegalDocument.assertManualDocumentLinkIsAllowed('https://drive.google.com/whatever'),
+        ).to.not.throw();
+      });
+    });
+
+    it('memoizes the merge chain lookups', async () => {
+      const owner = await fakeCollective();
+      const merged = await fakeCollective();
+      await merged.update({ data: { mergedIntoCollectiveId: owner.id } });
+      await merged.destroy();
+      const year = new Date().getFullYear();
+      const doc = LegalDocument.build({
+        CollectiveId: owner.id,
+        year,
+        documentLink: taxFormUrl(`US_TAX_FORM/${year}/Name-${merged.id}.pdf`),
+      });
+
+      const findByPkSpy = sinon.spy(models.Collective, 'findByPk');
+      try {
+        expect(await doc.canDownload()).to.be.true;
+        expect(await doc.isOwnerOrMergedIntoOwner(merged.id)).to.be.true; // e.g. the controller's metadata check
+        expect(await doc.canDownload()).to.be.true;
+        expect(findByPkSpy.callCount).to.eq(1);
+      } finally {
+        findByPkSpy.restore();
+      }
+    });
+
+    it('accepts keys without an account ID only on documents created before 2025-01-10', async () => {
+      const owner = await fakeCollective();
+      const keysWithoutAccountId = [
+        'US_TAX_FORM_2022_Name.pdf', // Pre-2023 format
+        'US_TAX_FORM_2022_A/B.pdf', // Pre-2023 format, with a `/` in the account name
+        'US_TAX_FORM/2023/Jane%20Doe.pdf', // HelloWorks (2023 to Aug 2024)
+        `US_TAX_FORM/2024/Jane%20Doe_${'ab12'.repeat(16)}.pdf`, // Internal system, before 2025-01-09
+        'US_TAX_FORM/2024/Team-2024.pdf', // Name ending with digits, not an account ID
+      ];
+
+      for (const key of keysWithoutAccountId) {
+        const build = (createdAt: Date) =>
+          LegalDocument.build({ CollectiveId: owner.id, year: 2024, documentLink: taxFormUrl(key), createdAt });
+        expect(await build(new Date('2024-06-01')).canDownload(), key).to.be.true;
+        expect(await build(new Date('2025-01-09')).canDownload(), key).to.be.true;
+        expect(await build(new Date()).canDownload(), key).to.be.false;
+      }
+
+      // Must still be a tax form from the tax forms bucket
+      const oldDocument = (documentLink: string) =>
+        LegalDocument.build({ CollectiveId: owner.id, year: 2024, documentLink, createdAt: new Date('2024-06-01') });
+      expect(await oldDocument(taxFormUrl('other/file.pdf')).canDownload()).to.be.false;
+      expect(await oldDocument(fakeOpenCollectiveS3URL({ key: 'US_TAX_FORM/2024/Name.pdf' })).canDownload()).to.be
+        .false;
+    });
+  });
+
+  describe('manuallyMarkTaxFormAsReceived', () => {
+    it('rejects links to the tax forms bucket, even for the payee own tax forms', async () => {
+      const user = await fakeUser();
+      const payee = await fakeCollective({ type: CollectiveType.VENDOR });
+      const victim = await fakeCollective();
+      const year = new Date().getFullYear();
+      for (const key of [
+        `US_TAX_FORM/${year}/Name-${victim.id}.pdf`,
+        `US_TAX_FORM/${year}/Name-${payee.id}.pdf`,
+        `US_TAX_FORM/2024/Name-${payee.id}.pdf`, // Could match an ID-less key whose name ends with the payee ID
+        'US_TAX_FORM/2024/Jane%20Doe.pdf',
+      ]) {
+        const link = fakeOpenCollectiveS3URL({ bucket: config.taxForms.aws.s3.bucket, key });
+        await expect(LegalDocument.manuallyMarkTaxFormAsReceived(payee, user, link), key).to.be.rejectedWith(
+          'Links to tax forms stored on the platform cannot be set manually',
+        );
+      }
+
+      expect(await LegalDocument.count({ where: { CollectiveId: payee.id } })).to.eq(0);
+    });
+
+    it('does not allow changing the link of an old document to the tax forms bucket', async () => {
+      const user = await fakeUser();
+      const payee = await fakeCollective({ type: CollectiveType.VENDOR });
+      const oldDocument = await fakeLegalDocument({
+        CollectiveId: payee.id,
+        year: 2024,
+        requestStatus: LEGAL_DOCUMENT_REQUEST_STATUS.REQUESTED,
+        createdAt: new Date('2024-06-01'),
+      });
+      const link = fakeOpenCollectiveS3URL({
+        bucket: config.taxForms.aws.s3.bucket,
+        key: 'US_TAX_FORM/2024/Victim.pdf',
+      });
+
+      await expect(LegalDocument.manuallyMarkTaxFormAsReceived(payee, user, link)).to.be.rejectedWith(
+        'Links to tax forms stored on the platform cannot be set manually',
+      );
+      await oldDocument.reload();
+      expect(oldDocument.documentLink).to.be.null;
+      expect(oldDocument.requestStatus).to.eq(LEGAL_DOCUMENT_REQUEST_STATUS.REQUESTED);
+    });
+
+    it('accepts external links', async () => {
+      const user = await fakeUser();
+      const payee = await fakeCollective({ type: CollectiveType.VENDOR });
+      const year = new Date().getFullYear();
+
+      await LegalDocument.manuallyMarkTaxFormAsReceived(payee, user, 'https://drive.google.com/whatever');
+      const externalDoc = await LegalDocument.findOne({ where: { CollectiveId: payee.id, year } });
+      expect(externalDoc.documentLink).to.eq('https://drive.google.com/whatever');
+      expect(externalDoc.requestStatus).to.eq(LEGAL_DOCUMENT_REQUEST_STATUS.RECEIVED);
+      expect(await externalDoc.canDownload()).to.be.false;
     });
   });
 
