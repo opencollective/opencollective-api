@@ -25,7 +25,7 @@ import { expenseKycStatus } from '../../../lib/kyc/expenses/kyc-expenses-check';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
-import models, { Activity, UploadedFile } from '../../../models';
+import { Activity, UploadedFile } from '../../../models';
 import { CommentType } from '../../../models/Comment';
 import ExpenseModel, { ExpenseTaxDefinition } from '../../../models/Expense';
 import LegalDocument, { LEGAL_DOCUMENT_TYPE, LegalDocumentAttributes } from '../../../models/LegalDocument';
@@ -33,7 +33,8 @@ import transferwise from '../../../paymentProviders/transferwise';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as ExpenseLib from '../../common/expenses';
 import { checkScope, isRemoteUserRoot } from '../../common/scope-check';
-import { Unauthorized } from '../../errors';
+import { CostTier } from '../../cost/extensions';
+import { BadRequest, Unauthorized } from '../../errors';
 import { CommentCollection } from '../collection/CommentCollection';
 import { GraphQLLegalDocumentCollection } from '../collection/LegalDocumentCollection';
 import { GraphQLCurrency } from '../enum';
@@ -342,6 +343,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       comments: {
         type: CommentCollection,
         description: 'Returns the list of comments for this expense, or `null` if user is not allowed to see them',
+        extensions: { cost: { weight: CostTier.Default } }, // Batched by the pageByExpense loader
         args: {
           ...CollectionArgs,
           orderBy: {
@@ -349,7 +351,13 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
             defaultValue: { field: 'createdAt', direction: 'ASC' },
           },
         },
-        async resolve(expense, { limit, offset, orderBy }, req) {
+        async resolve(expense, { limit, offset, orderBy: orderByArg }, req) {
+          const orderBy = orderByArg ?? { field: 'createdAt', direction: 'ASC' }; // An explicit `null` skips the default
+          if (orderBy.field !== 'createdAt') {
+            throw new BadRequest('Comments can only be ordered by CREATED_AT');
+          } else if (offset < 0 || limit < 0) {
+            throw new BadRequest('Offset and limit must be positive');
+          }
           if (!(await ExpenseLib.canComment(req, expense))) {
             return null;
           }
@@ -364,12 +372,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
             limit,
             totalCount: async () => req.loaders.Comment.countByExpenseAndType.load({ ExpenseId: expense.id, type }),
             nodes: async () =>
-              models.Comment.findAll({
-                where: { ExpenseId: expense.id, type },
-                order: [[orderBy.field, orderBy.direction]],
-                offset,
-                limit,
-              }),
+              req.loaders.Comment.pageByExpense.load({ orderBy, ExpenseId: expense.id, type, limit, offset }),
           };
         },
       },
