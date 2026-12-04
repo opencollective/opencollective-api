@@ -37,7 +37,7 @@ const DOWNLOAD_RETRY_DELAY_MS = 60 * 60 * 1000;
 let nextDownloadAttemptAt = 0;
 
 /** The MDS server could not be reached or refused the request (e.g. `429 Too Many Requests`): transient, not a bug */
-export class FidoMetadataDownloadError extends Error {
+class FidoMetadataDownloadError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options);
     this.name = 'FidoMetadataDownloadError';
