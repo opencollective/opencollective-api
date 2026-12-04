@@ -1,6 +1,6 @@
 'use strict';
 
-import { QueryInterface } from 'sequelize';
+import { QueryInterface, QueryTypes } from 'sequelize';
 
 /**
  * Follow-up to 20261204180000-move-internal-settings-flags-to-data: removes the old copies of the internal flags from
@@ -14,10 +14,45 @@ import { QueryInterface } from 'sequelize';
  * `settings.automaticBillingMigration` stays: the dashboard banner reads it.
  *
  * Must be deployed after 20261204180000 is live: the code that ran before it reads these flags from `settings`.
+ *
+ * These `settings` copies are the last record of the values copied by 20261204180000. If an account has one of them in
+ * `settings` but not in `data` (a write from the previous release, made with a copy of `data` loaded before the
+ * migration, or a settings write made through the previous release), this migration stops before removing anything,
+ * so that platform staff can set the right value in `data` first.
  */
+
+const dataHas = (key: string) => `COALESCE(jsonb_typeof("data") = 'object' AND "data" ? '${key}', FALSE)`;
 
 module.exports = {
   async up(queryInterface: QueryInterface) {
+    const missingInData = await queryInterface.sequelize.query<{ id: number; keys: string[] }>(
+      `
+        SELECT id, ARRAY_REMOVE(ARRAY[
+          CASE WHEN NULLIF("settings"->'budget'->'version', '""'::jsonb) <> 'null'::jsonb AND NOT ${dataHas('budgetVersion')}
+            THEN 'budget.version' END,
+          CASE WHEN "settings"->'isPlatformRevenueDirectlyCollected' <> 'null'::jsonb AND NOT ${dataHas('isPlatformRevenueDirectlyCollected')}
+            THEN 'isPlatformRevenueDirectlyCollected' END,
+          CASE WHEN "settings"->'newPlatformTipsLedger' <> 'null'::jsonb AND NOT ${dataHas('newPlatformTipsLedger')}
+            THEN 'newPlatformTipsLedger' END
+        ], NULL) AS keys
+        FROM "Collectives"
+        WHERE jsonb_typeof("settings") = 'object'
+        AND (
+          (NULLIF("settings"->'budget'->'version', '""'::jsonb) <> 'null'::jsonb AND NOT ${dataHas('budgetVersion')})
+          OR ("settings"->'isPlatformRevenueDirectlyCollected' <> 'null'::jsonb AND NOT ${dataHas('isPlatformRevenueDirectlyCollected')})
+          OR ("settings"->'newPlatformTipsLedger' <> 'null'::jsonb AND NOT ${dataHas('newPlatformTipsLedger')})
+        )
+        ORDER BY id
+      `,
+      { type: QueryTypes.SELECT },
+    );
+    if (missingInData.length > 0) {
+      const list = missingInData.map(({ id, keys }) => `#${id} (${keys.join(', ')})`).join('; ');
+      throw new Error(
+        `Internal flags found in settings but not in data, set them in data (or remove them from settings) first: ${list}`,
+      );
+    }
+
     await queryInterface.sequelize.query(`
       UPDATE "Collectives"
       SET "settings" = CASE
