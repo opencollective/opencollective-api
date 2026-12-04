@@ -278,6 +278,11 @@ export const TransactionsCollectionResolver = async (
     throw new Error('Cannot fetch more than 10,000 transactions at the same time, please adjust the limit');
   }
 
+  // Platform-wide queries scan the whole Transactions table: only root users can run them
+  if (isEmpty(args.account) && !args.host && !args.fromAccount && !isRemoteUserRoot(req)) {
+    throw new BadRequest('You must specify at least one account (`account`, `host` or `fromAccount`)');
+  }
+
   // Load accounts
   const fetchAccountParams = { loaders: req.loaders, throwIfMissing: true };
   const [fromAccount, host] = await Promise.all(
