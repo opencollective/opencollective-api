@@ -110,8 +110,12 @@ describe('server/graphql/v1/paymentMethods', () => {
 describe('server/graphql/v1/paymentMethods privacy', () => {
   let owner: User, stranger: User, destA, destB, paymentMethod: PaymentMethod, orderA, orderB;
 
-  beforeEach(async () => {
+  // Each test gets its own accounts and payment methods, so they can share one clean database
+  before(async () => {
     await utils.resetTestDB();
+  });
+
+  beforeEach(async () => {
     owner = await fakeUser();
     stranger = await fakeUser();
     destA = await fakeCollective();
