@@ -193,6 +193,9 @@ export const PLATFORM_MANAGED_SETTINGS_KEYS = [
   'autoAssignExpenseCategoryPredictions',
   'contributionFlow',
   'disableCustomPayoutMethod',
+  // TODO: move to `data` like the other internal flags; `checkHostActive` (checks/model/hosts.ts) reads it from `settings`
+  // and will need to change when it does.
+  'forceHostAccountInactive',
   'ignoreExpenseMissingReceiptAlerts',
   'oauthBeta',
   'payouts',

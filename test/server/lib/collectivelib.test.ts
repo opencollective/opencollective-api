@@ -83,6 +83,19 @@ describe('server/lib/collectivelib', () => {
       expect(filterCollectiveSettings({ oauthBeta: true })).to.deep.eq({});
     });
 
+    it('keeps forceHostAccountInactive from the previous settings, whatever is written', () => {
+      const previous = { forceHostAccountInactive: true };
+      // Saving new settings without the key keeps it
+      expect(filterCollectiveSettings({ tos: 'x' }, previous)).to.deep.eq({ tos: 'x', forceHostAccountInactive: true });
+      // A user-supplied value cannot change it...
+      expect(filterCollectiveSettings({ forceHostAccountInactive: false }, previous)).to.deep.eq(previous);
+      // ...or add it
+      expect(filterCollectiveSettings({ forceHostAccountInactive: true }, {})).to.deep.eq({});
+      expect(filterCollectiveSettings({ forceHostAccountInactive: true })).to.deep.eq({});
+      // Clearing the settings keeps it
+      expect(filterCollectiveSettings(null, previous)).to.deep.eq(previous);
+    });
+
     it('drops the old copies of the internal flags, which now live in data', () => {
       const previous = {
         budget: { version: 'v3' },
