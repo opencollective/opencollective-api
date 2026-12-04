@@ -325,6 +325,25 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(result.errors[0].message).to.match(/Variable "\$key" has invalid value.*anInvalidKey!/);
     });
 
+    // oficonsortium/opencollective-security#172, #457, #465
+    for (const key of [
+      'budget.version',
+      'isPlatformRevenueDirectlyCollected',
+      'newPlatformTipsLedger',
+      'whitelabelDomain',
+    ]) {
+      it(`refuses internal key ${key}`, async () => {
+        const result = await graphqlQueryV2(
+          editSettingsMutation,
+          { account: { legacyId: collective.id }, key, value: 'v3' },
+          adminUser,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.match(/Not a valid setting key/);
+      });
+    }
+
     it('can set nested values', async () => {
       const result = await graphqlQueryV2(
         editSettingsMutation,

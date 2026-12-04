@@ -98,7 +98,7 @@ async function checkUniqueTransactionGroup() {
   }
 }
 
-async function checkPaidTransactionsWithHostCollectiveId() {
+export async function checkPaidTransactionsWithHostCollectiveId() {
   const results = await sequelize.query<{ id: number }>(
     `
     SELECT t.id
@@ -114,7 +114,7 @@ async function checkPaidTransactionsWithHostCollectiveId() {
     AND t."createdAt" > '2025-01-01'
     -- eldritch-cafe: card payments made as an Organization, offset by added funds. Reviewed 2026-11-05.
     AND NOT (t."CollectiveId" = 757165 AND t.id <= 13261741)
-    AND COALESCE(TRIM(BOTH '"'::text FROM (((c."settings" -> 'budget'::text) -> 'version'::text))::text), 'v2'::text) = 'v2'
+    AND COALESCE(NULLIF(c."data"->>'budgetVersion', ''), 'v2') = 'v2'
     `,
     { type: QueryTypes.SELECT, raw: true },
   );

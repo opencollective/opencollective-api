@@ -478,7 +478,7 @@ describe('server/models/Transaction', () => {
 
     describe('NEW_PLATFORM_TIPS_LEDGER feature', () => {
       beforeEach(async () => {
-        await host.update({ settings: { ...host.settings, newPlatformTipsLedger: true } });
+        await host.update({ data: { ...host.data, newPlatformTipsLedger: true } });
       });
 
       it('PayPal path: routes PLATFORM_TIP to platform-tips account and writes no PLATFORM_TIP_DEBT', async () => {

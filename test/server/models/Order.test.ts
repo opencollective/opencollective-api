@@ -188,9 +188,7 @@ describe('server/models/Order', () => {
     });
 
     it('does not register the contributor as a backer of the platform when the host uses the new platform tips ledger', async () => {
-      // `newPlatformTipsLedger` is an internal settings flag that is not part of the `Settings` type
-      const settings = { newPlatformTipsLedger: true } as Parameters<typeof fakeActiveHost>[0]['settings'];
-      const host = await fakeActiveHost({ settings });
+      const host = await fakeActiveHost({ data: { newPlatformTipsLedger: true } });
       const collective = await fakeCollective({ HostCollectiveId: host.id });
       const order = await fakeOrder({ CollectiveId: collective.id, platformTipAmount: 500 });
 

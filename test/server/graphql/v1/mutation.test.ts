@@ -8,7 +8,7 @@ import { createSandbox, SinonSandbox } from 'sinon';
 import { CollectiveType } from '../../../../server/constants/collectives';
 import roles from '../../../../server/constants/roles';
 import { createOrder } from '../../../../server/graphql/v1/mutations/orders';
-import models, { Collective, User } from '../../../../server/models';
+import models, { Collective, sequelize, User } from '../../../../server/models';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
 import { fakeActiveHost, fakeCollective, fakeProject, fakeUser } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
@@ -356,6 +356,80 @@ describe('server/graphql/v1/mutation', () => {
         expect(result.data.editCollective.tags).to.deep.eq(['new']);
         expect(result.data.editCollective.settings.tos).to.eq('https://example.com/tos');
         expect(result.data.editCollective.settings.payoutsTwoFactorAuth.rollingLimit).to.eq(10_000_00);
+      });
+
+      // oficonsortium/opencollective-security#457
+      it('drops internal flags and unknown keys, and keeps the internal flags in data unchanged', async () => {
+        const admin = await fakeUser();
+        const testHost = await fakeActiveHost({ admin, data: { isPlatformRevenueDirectlyCollected: true } });
+
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          {
+            collective: {
+              id: testHost.id,
+              settings: {
+                ...testHost.settings,
+                tos: 'https://example.com/tos',
+                isPlatformRevenueDirectlyCollected: false,
+                newPlatformTipsLedger: true,
+                budget: { version: 'v3' },
+                notARealSetting: 42,
+              },
+            },
+          },
+          admin,
+        );
+
+        expect(result.errors).to.not.exist;
+        await testHost.reload();
+        expect(testHost.settings.tos).to.eq('https://example.com/tos');
+        for (const key of [
+          'isPlatformRevenueDirectlyCollected',
+          'newPlatformTipsLedger',
+          'budget',
+          'notARealSetting',
+        ]) {
+          expect(testHost.settings).to.not.have.property(key);
+        }
+        expect(testHost.data.isPlatformRevenueDirectlyCollected).to.be.true;
+        expect(testHost.data).to.not.have.property('newPlatformTipsLedger');
+        expect(testHost.data).to.not.have.property('budgetVersion');
+        expect(testHost.hasNewPlatformTipsLedger()).to.be.false;
+      });
+
+      it('cannot change or remove platform-managed settings', async () => {
+        const admin = await fakeUser();
+        const testHost = await fakeActiveHost({ admin });
+        // Platform-managed keys are set by the platform in the database
+        await sequelize.query(
+          `UPDATE "Collectives" SET "settings" = COALESCE("settings", '{}') || '{"whitelabelDomain": "https://example.org"}' WHERE id = :id`,
+          { replacements: { id: testHost.id } },
+        );
+
+        const changeResult = await utils.graphqlQuery(
+          editCollectiveMutation,
+          {
+            collective: {
+              id: testHost.id,
+              settings: { whitelabelDomain: 'https://attacker.example', tos: 'https://example.com/tos' },
+            },
+          },
+          admin,
+        );
+        expect(changeResult.errors, JSON.stringify(changeResult.errors)).to.not.exist;
+        await testHost.reload();
+        expect((testHost.settings as Record<string, unknown>).whitelabelDomain).to.eq('https://example.org');
+        expect(testHost.settings.tos).to.eq('https://example.com/tos');
+
+        const clearResult = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: testHost.id, settings: null } },
+          admin,
+        );
+        expect(clearResult.errors, JSON.stringify(clearResult.errors)).to.not.exist;
+        await testHost.reload();
+        expect(testHost.settings).to.deep.eq({ whitelabelDomain: 'https://example.org' });
       });
     });
   });

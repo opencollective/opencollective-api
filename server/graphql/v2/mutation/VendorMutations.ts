@@ -239,11 +239,14 @@ const vendorMutations = {
 
       if (vendorInfo?.taxType) {
         assert(vendorInfo.taxId, new BadRequest('taxId is required when taxType is provided'));
-        // Store Tax id in settings, to be consistent with other types of collectives
-        vendorData.settings[vendorInfo.taxType] = {
-          number: vendorInfo.taxId,
-          type: 'OWN',
-        };
+        // Store Tax id in settings, to be consistent with other types of collectives. Only for the tax types that
+        // settings know about (as in `createVendor`): `taxType` is free text, and must not name a settings key.
+        if (['EIN', 'VAT', 'GST'].includes(vendorInfo.taxType)) {
+          vendorData.settings[vendorInfo.taxType] = {
+            number: vendorInfo.taxId,
+            type: 'OWN',
+          };
+        }
       } else if (vendorInfo?.taxType === null) {
         vendorData.data.vendorInfo = { ...vendorData.data.vendorInfo, taxId: null, taxType: null };
         vendorData.settings = omit(vendorData.settings, ['VAT', 'GST', 'EIN']);
