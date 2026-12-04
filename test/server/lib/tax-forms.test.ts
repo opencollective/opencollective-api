@@ -784,14 +784,23 @@ describe('server/lib/tax-forms', () => {
           expect(accounts.has(payee.id)).to.be.true;
         });
 
-        it('counts expenses of collectives hosted by the host when the expense was paid by another host', async () => {
+        it('does not count expenses paid by another host, even if the collective is hosted by the host now', async () => {
           const payee = await createPayee();
           // The expense was paid by `otherHost`, but the collective is hosted by `hostCollective` now
           const collective = await fakeCollective({ HostCollectiveId: hostCollective.id });
           await createExpense(payee, collective, { HostCollectiveId: otherHost.id });
 
-          const accounts = await getAccounts();
-          expect(accounts.has(payee.id)).to.be.true;
+          expect((await getAccounts()).has(payee.id)).to.be.false;
+          expect((await getAccounts({ CollectiveId: payee.id })).has(payee.id)).to.be.false;
+        });
+
+        it('does not count unpaid expenses of collectives that the host has not approved yet', async () => {
+          const payee = await createPayee();
+          const collective = await fakeCollective({ HostCollectiveId: hostCollective.id, approvedAt: null });
+          await createExpense(payee, collective, { HostCollectiveId: null });
+
+          expect((await getAccounts()).has(payee.id)).to.be.false;
+          expect((await getAccounts({ CollectiveId: payee.id })).has(payee.id)).to.be.false;
         });
 
         it('counts expenses without an expense host when the collective is hosted by the host', async () => {
@@ -828,10 +837,10 @@ describe('server/lib/tax-forms', () => {
           const secondHostCollective = await fakeCollective({ HostCollectiveId: secondHost.id });
           await createExpense(payeeForSecondHost, secondHostCollective, { HostCollectiveId: secondHost.id });
 
-          // Collective hosted by the first host, paid by another host
+          // Collective hosted by the first host, not paid yet
           const payeePaidByFirstHost = await createPayee();
           const firstHostCollective = await fakeCollective({ HostCollectiveId: hostCollective.id });
-          await createExpense(payeePaidByFirstHost, firstHostCollective, { HostCollectiveId: otherHost.id });
+          await createExpense(payeePaidByFirstHost, firstHostCollective, { HostCollectiveId: null });
 
           // Hosted and paid by `otherHost`, which is not part of the requested hosts
           const payeeOutside = await createPayee();
@@ -849,7 +858,7 @@ describe('server/lib/tax-forms', () => {
           const otherPayee = await createPayee();
           const collective = await fakeCollective({ HostCollectiveId: hostCollective.id });
           await createExpense(payee, collective, { HostCollectiveId: hostCollective.id });
-          await createExpense(otherPayee, collective, { HostCollectiveId: otherHost.id });
+          await createExpense(otherPayee, collective, { HostCollectiveId: null });
 
           // Both payees are over the threshold for the host, only the requested one is returned
           const hostWideAccounts = await getAccounts();
@@ -877,7 +886,7 @@ describe('server/lib/tax-forms', () => {
         it('keeps ignoring accounts that already submitted a tax form', async () => {
           const payee = await createPayee();
           const collective = await fakeCollective({ HostCollectiveId: hostCollective.id });
-          await createExpense(payee, collective, { HostCollectiveId: otherHost.id });
+          await createExpense(payee, collective, { HostCollectiveId: null });
           await fakeLegalDocument({ CollectiveId: payee.id, requestStatus: 'RECEIVED', year: YEAR });
 
           const accountsIgnoringReceived = await getAccounts({ ignoreReceived: true });

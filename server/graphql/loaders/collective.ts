@@ -28,6 +28,16 @@ type PrivateInfoMembershipOptions = {
   adminOfCollectiveIds?: number[];
 };
 
+/**
+ * Sequelize condition on `Collectives` for accounts hosted by one of `hostIds` that approved them.
+ * Same rule as `getApprovedHost` in `server/lib/host-permissions.ts`: child accounts get `approvedAt`
+ * on creation when their parent is active.
+ */
+const approvedByHosts = (hostIds: number[]) => ({
+  HostCollectiveId: hostIds,
+  [Op.or]: [{ approvedAt: { [Op.ne]: null } }, { id: { [Op.col]: 'collective.HostCollectiveId' } }],
+});
+
 /** Fetch memberships that grant access to private info, excluding unapproved host links. */
 async function getAdministratedMemberRowsForPrivateInfo(
   req: Pick<express.Request, 'remoteUser'>,
@@ -70,13 +80,14 @@ async function getAdministratedMemberRowsForPrivateInfo(
       association: 'collective',
       required: true,
       attributes: [],
+      // Host links only count once the host approved the collective (see `server/lib/host-permissions.ts`)
       where: hostAdminsOnly
-        ? { HostCollectiveId: adminOfCollectiveIds }
+        ? approvedByHosts(adminOfCollectiveIds)
         : {
             [Op.or]: [
               { id: adminOfCollectiveIds },
               { ParentCollectiveId: adminOfCollectiveIds },
-              { HostCollectiveId: adminOfCollectiveIds },
+              approvedByHosts(adminOfCollectiveIds),
             ],
           },
     },
@@ -110,7 +121,7 @@ async function getProcessingOrderCounterpartyIds(
         association: 'collective',
         attributes: [],
         required: true,
-        where: { HostCollectiveId: adminOfCollectiveIds },
+        where: approvedByHosts(adminOfCollectiveIds),
       },
       {
         association: 'createdByUser',

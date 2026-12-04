@@ -20,6 +20,7 @@ import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
 import models from '../../../models';
 import { CommentType } from '../../../models/Comment';
+import { getCommentTypesFilter } from '../../common/comment';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as OrdersLib from '../../common/orders';
 import { enforceScope } from '../../common/scope-check';
@@ -229,9 +230,7 @@ export const GraphQLOrder = new GraphQLObjectType({
       fromAccount: {
         type: GraphQLAccount,
         async resolve(order, _, req) {
-          const collective = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
-          const hostCollectiveId = collective?.HostCollectiveId;
-          if (req.remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId)) {
+          if (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })) {
             allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, order.FromCollectiveId);
             allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_LOCATION, order.FromCollectiveId);
           }
@@ -317,10 +316,7 @@ export const GraphQLOrder = new GraphQLObjectType({
          * @param {import("../../../models/Order").default} order
          */
         async resolve(order, _, req) {
-          const collective = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
-
-          const hostCollectiveId = collective?.HostCollectiveId;
-          if (!req.remoteUser || !req.remoteUser.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId)) {
+          if (!(await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true }))) {
             return null;
           }
 
@@ -448,13 +444,12 @@ export const GraphQLOrder = new GraphQLObjectType({
         type: GraphQLAccountingCategory,
         description:
           'The balance/clearing accounting category the funds were received through (only visible to host admins and accountants)',
-        async resolve(order, _, { loaders, remoteUser }) {
+        async resolve(order, _, req) {
           if (!order.BalanceAccountingCategoryId) {
             return null;
           }
-          const collective = order.collective || (await loaders.Collective.byId.load(order.CollectiveId));
-          if (remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], collective?.HostCollectiveId)) {
-            return loaders.AccountingCategory.byId.load(order.BalanceAccountingCategoryId);
+          if (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })) {
+            return req.loaders.AccountingCategory.byId.load(order.BalanceAccountingCategoryId);
           }
           return null;
         },
@@ -520,9 +515,7 @@ export const GraphQLOrder = new GraphQLObjectType({
             return null;
           }
 
-          const collective = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
-          const hostCollectiveId = collective?.HostCollectiveId;
-          if (req.remoteUser && req.remoteUser.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId)) {
+          if (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })) {
             return order.data?.memo;
           } else {
             return null;
@@ -539,23 +532,22 @@ export const GraphQLOrder = new GraphQLObjectType({
 
           const user = await req.loaders.User.byId.load(order.CreatedByUserId);
           if (user && user.CollectiveId) {
-            const [userCollective, fromCollective, toCollective] = await req.loaders.Collective.byId.loadMany([
+            const [userCollective, fromCollective] = await req.loaders.Collective.byId.loadMany([
               user.CollectiveId,
               order.FromCollectiveId,
-              order.CollectiveId,
             ]);
-            const hostCollectiveId = toCollective instanceof Error ? null : toCollective?.HostCollectiveId;
             const hasContextPermission =
               !(fromCollective instanceof Error) &&
               fromCollective?.data?.UserId === order.CreatedByUserId &&
               getContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, fromCollective.id);
-            const isHostAdminOrAccountant = req.remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], hostCollectiveId);
             if (
               userCollective &&
               !(userCollective instanceof Error) &&
               fromCollective &&
               !(fromCollective instanceof Error) &&
-              (canSeeIncognitoProfile(req, fromCollective) || hasContextPermission || isHostAdminOrAccountant)
+              (canSeeIncognitoProfile(req, fromCollective) ||
+                hasContextPermission ||
+                (await OrdersLib.isOrderApprovedHostAdmin(req, order, { includeAccountants: true })))
             ) {
               return userCollective;
             }
@@ -618,10 +610,10 @@ export const GraphQLOrder = new GraphQLObjectType({
             return null;
           }
 
-          const type = [CommentType.PRIVATE_NOTE];
-
+          // Private notes written under a previous host are filtered out
+          const typeFilter = await getCommentTypesFilter(req, order, [CommentType.PRIVATE_NOTE]);
           const { rows: nodes, count: totalCount } = await models.Comment.findAndCountAll({
-            where: { OrderId: order.id, type },
+            where: { OrderId: order.id, ...typeFilter.where },
             order: [[orderBy.field, orderBy.direction]],
             offset,
             limit,
@@ -640,8 +632,9 @@ export const GraphQLOrder = new GraphQLObjectType({
         description:
           '[Host admins only] If the order was associated with a transactions import row, this field will reference it',
         async resolve(order, _, req) {
-          if (await OrdersLib.canSeeOrderTransactionImportRow(req, order)) {
-            return req.loaders.TransactionsImportRow.byOrderId.load(order.id);
+          const row = await req.loaders.TransactionsImportRow.byOrderId.load(order.id);
+          if (await OrdersLib.canSeeOrderTransactionImportRow(req, order, row)) {
+            return row;
           }
         },
       },

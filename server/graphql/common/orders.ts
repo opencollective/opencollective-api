@@ -9,6 +9,7 @@ import roles from '../../constants/roles';
 import { getBalanceAccountingCategoryIdForImportRow } from '../../lib/accounting/categorization/balance-accounts';
 import { purgeCacheForCollective } from '../../lib/cache';
 import { roundCentsAmount } from '../../lib/currency';
+import { isApprovedHostAdmin } from '../../lib/host-permissions';
 import { calcFee, executeOrder } from '../../lib/payments';
 import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../lib/sanitize-html';
@@ -351,7 +352,20 @@ export const isOrderHostAdmin = async (req: express.Request, order: Order): Prom
   return req.remoteUser.isAdmin(toAccount.HostCollectiveId);
 };
 
-const isOrderHostAdminOrAccountant = async (req: express.Request, order: Order): Promise<boolean> => {
+/**
+ * Whether the remote user can read the host-only data of this order (private notes, memo, contributor
+ * private info, private activities...). Unlike `isOrderHostAdmin`, which follows the collective's current
+ * host for management actions, this follows the host that processed the contribution, and ignores
+ * hosts that haven't approved the collective. See `server/lib/host-permissions.ts`.
+ */
+export const isOrderApprovedHostAdmin = async (
+  req: express.Request,
+  order: Order,
+  {
+    includeAccountants = false,
+    dataCreatedAt = order.createdAt,
+  }: { includeAccountants?: boolean; dataCreatedAt?: Date } = {},
+): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -361,8 +375,17 @@ const isOrderHostAdminOrAccountant = async (req: express.Request, order: Order):
     return false;
   }
 
-  return req.remoteUser.hasRole([roles.ADMIN, roles.ACCOUNTANT], toAccount.HostCollectiveId);
+  const dataHostId = await req.loaders.Order.hostIdFromTransactions.load(order.id);
+  return isApprovedHostAdmin(req.remoteUser, toAccount, {
+    includeAccountants,
+    dataHostId,
+    dataCreatedAt,
+    loaders: req.loaders,
+  });
 };
+
+const isOrderHostAdminOrAccountant = (req: express.Request, order: Order): Promise<boolean> =>
+  isOrderApprovedHostAdmin(req, order, { includeAccountants: true });
 
 export const canMarkAsPaid = async (req: express.Request, order: Order): Promise<boolean> => {
   const allowedStatuses = [status.PENDING, status.EXPIRED];
@@ -380,7 +403,7 @@ export const canEdit = async (req: express.Request, order: Order): Promise<boole
 };
 
 export const canComment = async (req: express.Request, order: Order): Promise<boolean> => {
-  return validateOrderScope(req) && isOrderHostAdmin(req, order);
+  return validateOrderScope(req) && isOrderApprovedHostAdmin(req, order);
 };
 
 export const canSeeOrderPrivateActivities = async (req: express.Request, order: Order): Promise<boolean> => {
@@ -399,12 +422,30 @@ export const validateOrderScope = (req: express.Request, options: { throw?: bool
   return true;
 };
 
-export const canSeeOrderTransactionImportRow = async (req: express.Request, order: Order): Promise<boolean> => {
-  if (!validateOrderScope(req)) {
+/**
+ * Import rows belong to the account that owns the import (the host that reconciled the order), not
+ * to the order's current host: once linked, the row gives access to the whole import.
+ */
+export const canSeeOrderTransactionImportRow = async (
+  req: express.Request,
+  order: Order,
+  row: TransactionsImportRow | null | undefined,
+): Promise<boolean> => {
+  if (!row || !validateOrderScope(req)) {
     return false;
-  } else {
-    return isOrderHostAdminOrAccountant(req, order);
   }
+
+  const transactionsImport = await req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
+  if (!transactionsImport) {
+    return false;
+  }
+
+  const toAccount = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
+  return isApprovedHostAdmin(req.remoteUser, toAccount, {
+    includeAccountants: true,
+    dataHostId: transactionsImport.CollectiveId,
+    loaders: req.loaders,
+  });
 };
 
 export const canSetOrderTags = async (req: express.Request, order: Order): Promise<boolean> => {

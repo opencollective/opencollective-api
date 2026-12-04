@@ -30,6 +30,7 @@ import { CommentType } from '../../../models/Comment';
 import ExpenseModel, { ExpenseTaxDefinition } from '../../../models/Expense';
 import LegalDocument, { LEGAL_DOCUMENT_TYPE, LegalDocumentAttributes } from '../../../models/LegalDocument';
 import transferwise from '../../../paymentProviders/transferwise';
+import { getCommentTypesFilter } from '../../common/comment';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as ExpenseLib from '../../common/expenses';
 import { checkScope, isRemoteUserRoot } from '../../common/scope-check';
@@ -359,13 +360,18 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
             type.push(CommentType.PRIVATE_NOTE);
           }
 
+          // Private notes written under a previous host are filtered out
+          const typeFilter = await getCommentTypesFilter(req, expense, type);
           return {
             offset,
             limit,
-            totalCount: async () => req.loaders.Comment.countByExpenseAndType.load({ ExpenseId: expense.id, type }),
+            totalCount: async () =>
+              typeFilter.isDateFiltered
+                ? models.Comment.count({ where: { ExpenseId: expense.id, ...typeFilter.where } })
+                : req.loaders.Comment.countByExpenseAndType.load({ ExpenseId: expense.id, type }),
             nodes: async () =>
               models.Comment.findAll({
-                where: { ExpenseId: expense.id, type },
+                where: { ExpenseId: expense.id, ...typeFilter.where },
                 order: [[orderBy.field, orderBy.direction]],
                 offset,
                 limit,
@@ -861,8 +867,9 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
         description:
           '[Host admins only] If the expense associated with a transactions import row, this field will reference it',
         async resolve(expense, _, req: Express.Request) {
-          if (await ExpenseLib.canSeeExpenseTransactionImportRow(req, expense)) {
-            return req.loaders.TransactionsImportRow.byExpenseId.load(expense.id);
+          const row = await req.loaders.TransactionsImportRow.byExpenseId.load(expense.id);
+          if (await ExpenseLib.canSeeExpenseTransactionImportRow(req, expense, row)) {
+            return row;
           }
         },
       },

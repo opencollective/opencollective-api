@@ -858,7 +858,10 @@ const accountMutations = {
         isNull(value) ? isUndefined(previousPolicies[key]) : isEqual(value, previousPolicies[key]);
       const newPoliciesKeys = Object.keys(omitBy(args.policies, shouldIgnorePolicy)) as POLICIES[];
       const policiesToEdit = union(newPoliciesKeys, removedPoliciesKeys);
-      const forbiddenPolicies = policiesToEdit.filter(policy => !canEditPolicy(req.remoteUser, account, policy));
+      const canEditPolicies = await Promise.all(
+        policiesToEdit.map(policy => canEditPolicy(req.remoteUser, account, policy)),
+      );
+      const forbiddenPolicies = policiesToEdit.filter((_, idx) => !canEditPolicies[idx]);
       if (forbiddenPolicies.length > 0) {
         throw new Forbidden(`You are not allowed to edit the following policies: ${forbiddenPolicies.join(', ')}`);
       }

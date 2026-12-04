@@ -14,6 +14,7 @@ import {
   fakeKYCVerification,
   fakeMember,
   fakeOrganization,
+  fakeTransactionsImport,
   fakeTransactionsImportRow,
   fakeUser,
 } from '../../../../test-helpers/fake-data';
@@ -326,7 +327,8 @@ describe('server/graphql/v2/object/Expense', () => {
       });
       const collective = await fakeCollective({ HostCollectiveId: host.id });
       const expense = await fakeExpense({ CollectiveId: collective.id, status: 'PENDING' });
-      await fakeTransactionsImportRow({ ExpenseId: expense.id });
+      const transactionsImport = await fakeTransactionsImport({ CollectiveId: host.id });
+      await fakeTransactionsImportRow({ ExpenseId: expense.id, TransactionsImportId: transactionsImport.id });
 
       const result = await graphqlQueryV2(transactionImportRowQuery, { id: expense.id }, hostAccountant);
       result.errors && console.error(result.errors);

@@ -116,7 +116,8 @@ describe('server/graphql/loaders/collective', () => {
           const member = await fakeUser();
           await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: member.CollectiveId, role });
 
-          const expected = role === MemberRoles.HOST ? approved : role !== MemberRoles.CONNECTED_COLLECTIVE;
+          // Access goes through the host, which only counts once it approved the collective
+          const expected = approved && role !== MemberRoles.CONNECTED_COLLECTIVE;
           expect(await CollectiveLoaders.canSeePrivateProfileInfo({ remoteUser }).load(member.CollectiveId)).to.eq(
             expected,
           );

@@ -1,18 +1,20 @@
+import type express from 'express';
 import { lowerCase, pick } from 'lodash';
 
 import ActivityTypes from '../../constants/activities';
 import ExpenseStatuses from '../../constants/expense-status';
 import MemberRoles from '../../constants/roles';
 import { mustBeLoggedInTo } from '../../lib/auth';
+import { getApprovedHost, isApprovedHostAdmin } from '../../lib/host-permissions';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
-import models, { HostApplication, sequelize, User } from '../../models';
+import models, { HostApplication, Op, sequelize, User } from '../../models';
 import Comment, { CommentMainRole, CommentType } from '../../models/Comment';
 import Conversation from '../../models/Conversation';
 import Expense from '../../models/Expense';
 import Order from '../../models/Order';
 import Update from '../../models/Update';
-import { canComment as canCommentOrder } from '../common/orders';
+import { canComment as canCommentOrder, isOrderApprovedHostAdmin } from '../common/orders';
 import { NotFound, Unauthorized, ValidationFailed } from '../errors';
 import type { Loaders } from '../loaders';
 
@@ -138,10 +140,99 @@ const getCommentPermissionsError = async (req, commentedEntity, commentType) => 
 };
 /* eslint-enable custom-errors/no-unthrown-errors */
 
+/**
+ * Private notes on expenses and orders are written by the host that manages them at the time. When the
+ * account moves to another host, the notes stay with the previous host: the host recorded on the entity
+ * (paying host of an expense, host on a contribution's transactions) when there is one, otherwise the
+ * account's current approved host, for the notes written since it approved the account.
+ *
+ * Returns the date before which private notes are not visible to the current host (`null` if all of
+ * them are). Callers must check the remote user's permission to use private notes on the entity first.
+ */
+export const getPrivateNotesVisibleSince = async (
+  req: express.Request,
+  entity: Expense | Order,
+): Promise<Date | null> => {
+  if (entity instanceof Expense) {
+    if (entity.status === ExpenseStatuses.PAID && entity.HostCollectiveId) {
+      return null;
+    }
+  } else if (await req.loaders.Order.hostIdFromTransactions.load(entity.id)) {
+    return null;
+  }
+
+  const collective = entity.collective || (await req.loaders.Collective.byId.load(entity.CollectiveId));
+  const approvedHost = await getApprovedHost(collective, { loaders: req.loaders });
+  return approvedHost?.approvedAt ?? null;
+};
+
+/**
+ * Sequelize filter for the comment types visible on an expense or order, where private notes written
+ * under a previous host are left out. `isDateFiltered` tells whether such notes may have been filtered.
+ */
+export const getCommentTypesFilter = async (
+  req: express.Request,
+  entity: Expense | Order,
+  types: CommentType[],
+): Promise<{ where: Record<string | symbol, unknown>; isDateFiltered: boolean }> => {
+  const visibleSince = types.includes(CommentType.PRIVATE_NOTE) ? await getPrivateNotesVisibleSince(req, entity) : null;
+  if (!visibleSince) {
+    return { where: { type: types }, isDateFiltered: false };
+  }
+
+  const otherTypes = types.filter(type => type !== CommentType.PRIVATE_NOTE);
+  return {
+    isDateFiltered: true,
+    where: {
+      [Op.or]: [
+        ...(otherTypes.length ? [{ type: otherTypes }] : []),
+        { type: CommentType.PRIVATE_NOTE, createdAt: { [Op.gte]: visibleSince } },
+      ],
+    },
+  };
+};
+
+/**
+ * Whether the remote user is an admin of the host that owns this private note.
+ * See `getPrivateNotesVisibleSince` and `server/lib/host-permissions.ts`.
+ */
+const isPrivateNoteHostAdmin = async (req: express.Request, comment: Comment): Promise<boolean> => {
+  if (!req.remoteUser) {
+    return false;
+  } else if (comment.HostApplicationId) {
+    const hostApplication = await req.loaders.HostApplication.byId.load(comment.HostApplicationId);
+    return Boolean(hostApplication && req.remoteUser.isAdmin(hostApplication.HostCollectiveId));
+  } else if (comment.ExpenseId) {
+    const expense = await req.loaders.Expense.byId.load(comment.ExpenseId);
+    const collective = expense && (await req.loaders.Collective.byId.load(expense.CollectiveId));
+    if (!collective) {
+      return false;
+    }
+
+    return isApprovedHostAdmin(req.remoteUser, collective, {
+      dataHostId: expense.status === ExpenseStatuses.PAID ? expense.HostCollectiveId : null,
+      dataCreatedAt: comment.createdAt,
+      loaders: req.loaders,
+    });
+  } else if (comment.OrderId) {
+    const order = await req.loaders.Order.byId.load(comment.OrderId);
+    return Boolean(order && (await isOrderApprovedHostAdmin(req, order, { dataCreatedAt: comment.createdAt })));
+  } else {
+    // Private notes on a new entity type must get their permissions checked here
+    return false;
+  }
+};
+
 export async function canSeeComment(req, comment: Comment): Promise<boolean> {
   const [entity] = await loadCommentedEntity(comment, req.loaders);
   const error = await getCommentPermissionsError(req, entity, comment.type);
-  return !error;
+  if (error) {
+    return false;
+  } else if (comment.type === CommentType.PRIVATE_NOTE) {
+    return isPrivateNoteHostAdmin(req, comment);
+  } else {
+    return true;
+  }
 }
 
 const loadCommentWithAccounts = (id: number) => {
@@ -189,31 +280,13 @@ async function assertCanEditOrDeleteComment(req, comment: Comment, action: 'edit
   if (comment.type === CommentType.PRIVATE_NOTE) {
     if (!req.remoteUser) {
       throw new Unauthorized('You need to be logged in to edit or delete this comment');
-    } else if (comment.HostApplicationId) {
-      const hostApplication = await req.loaders.HostApplication.byId.load(comment.HostApplicationId);
-      if (!hostApplication || !req.remoteUser.isAdmin(hostApplication.HostCollectiveId)) {
-        throw new Unauthorized('You need to be a host admin to edit or delete this comment');
-      }
-      return;
-    } else if (comment.ExpenseId) {
-      const expense = await req.loaders.Expense.byId.load(comment.ExpenseId);
-      const collective = expense && (await req.loaders.Collective.byId.load(expense.CollectiveId));
-      const hostCollectiveId = expense?.HostCollectiveId || collective?.HostCollectiveId;
-      if (!hostCollectiveId || !req.remoteUser.isAdmin(hostCollectiveId)) {
-        throw new Unauthorized('You need to be a host admin to edit or delete this comment');
-      }
-      return;
-    } else if (comment.OrderId) {
-      const order = await req.loaders.Order.byId.load(comment.OrderId);
-      const collective = order && (await req.loaders.Collective.byId.load(order.CollectiveId));
-      if (!collective?.HostCollectiveId || !req.remoteUser.isAdmin(collective.HostCollectiveId)) {
-        throw new Unauthorized('You need to be a host admin to edit or delete this comment');
-      }
-      return;
-    } else {
+    } else if (!comment.HostApplicationId && !comment.ExpenseId && !comment.OrderId) {
       // Throwing here means we've added privates notes on a new entity type without checking permissions
       throw new Unauthorized('You are not authorized to edit or delete this private note');
+    } else if (!(await isPrivateNoteHostAdmin(req, comment))) {
+      throw new Unauthorized('You need to be a host admin to edit or delete this comment');
     }
+    return;
   }
 
   // General case

@@ -11,6 +11,7 @@ import { PayoutMethodTypes } from '../models/PayoutMethod';
 
 import { memoize } from './cache';
 import { getFxRates } from './currency';
+import { sqlApprovedHostId } from './host-permissions';
 import sequelize from './sequelize';
 import { amountsRequireTaxForm } from './tax-forms';
 import { ifStr } from './utils';
@@ -850,7 +851,7 @@ const getTaxFormsRequiredForExpenses = async (expenseIds: readonly number[]): Pr
       ON c.id = analyzed_expenses."CollectiveId"
     INNER JOIN "Collectives" host
       ON host.id = all_expenses."HostCollectiveId" -- Prefer joining on Expense's host, as the collective may have changed host since
-      OR host.id = c."HostCollectiveId"
+      OR host.id = ${sqlApprovedHostId('c')} -- A host the collective only applied to doesn't count
     INNER JOIN "RequiredLegalDocuments" d
       ON d."HostCollectiveId" = host."id"
       AND d."documentType" = 'US_TAX_FORM'
@@ -928,8 +929,10 @@ const getTaxFormsRequiredForAccounts = async ({
 
   // When the query is host-scoped, select the expenses through two indexable arms instead of
   // joining `host` with a cross-relation OR (which prevented Postgres from using the Expenses
-  // host index). An expense matches a host either because that host paid it, or because the
-  // collective is hosted by it now (the collective may have changed host since the payment).
+  // host index). An expense matches a host either because that host paid it, or because it has no
+  // paying host yet and its collective is hosted (and approved) by it now. An expense paid by another
+  // host belongs to that host only: these results grant access to tax forms (see
+  // `server/lib/host-permissions.ts`).
   // Both arms repeat the `deletedAt`/`status` filters already present below so that the
   // partial `expenses__host_paid_at` and `expenses__collective_id` indexes stay usable, and
   // the second arm excludes rows already selected by the first one, so an expense is counted
@@ -961,8 +964,8 @@ const getTaxFormsRequiredForAccounts = async ({
       AND e."deletedAt" IS NULL
       AND e."status" NOT IN (:ignoredExpenseStatuses)
       UNION ALL
-      -- Arm 2: the expense's collective is hosted by one of the hosts, but the expense was paid
-      -- by another host. The lateral join keeps this driven by the host's collectives so that
+      -- Arm 2: the expense has no paying host, and its collective is hosted by one of the hosts,
+      -- which approved it. The lateral join keeps this driven by the host's collectives so that
       -- Expenses is reached through its CollectiveId index: without the lateral dependency,
       -- Postgres flattens the join and scans the whole Expenses table (verified with EXPLAIN).
       SELECT
@@ -991,12 +994,13 @@ const getTaxFormsRequiredForAccounts = async ({
           e."HostCollectiveId"
         FROM "Expenses" e
         WHERE e."CollectiveId" = c.id
+        AND e."HostCollectiveId" IS NULL
         AND e."deletedAt" IS NULL
         AND e."status" NOT IN (:ignoredExpenseStatuses)
         OFFSET 0 -- Prevents Postgres from flattening this lateral join into a sequential scan of "Expenses"
       ) e ON true
       WHERE c."HostCollectiveId" IN (:HostCollectiveId)
-      AND c."HostCollectiveId" IS DISTINCT FROM e."HostCollectiveId"
+      AND ${sqlApprovedHostId('c')} IS NOT NULL
     ) all_expenses
       ON all_expenses."FromCollectiveId" = account.id
     INNER JOIN "Collectives" host
@@ -1008,8 +1012,8 @@ const getTaxFormsRequiredForAccounts = async ({
     INNER JOIN "Collectives" c
       ON all_expenses."CollectiveId" = c.id
     INNER JOIN "Collectives" host
-      ON host.id = all_expenses."HostCollectiveId" -- Prefer joining on Expense's host, as the collective may have changed host since
-      OR host.id = c."HostCollectiveId"
+      ON host.id = all_expenses."HostCollectiveId" -- The host that paid the expense
+      OR (all_expenses."HostCollectiveId" IS NULL AND host.id = ${sqlApprovedHostId('c')}) -- Or the approved host of an unpaid expense
     `;
 
   const results = await sequelize.query<TaxFormResult>(
