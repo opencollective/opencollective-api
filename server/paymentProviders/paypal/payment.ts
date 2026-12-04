@@ -169,6 +169,7 @@ export async function findTransactionByPaypalId(
 }
 
 const PAYPAL_HOST_MERCHANT_ID_LOOKUP_FAILED = 'paypal-host-merchant-id-lookup-failed';
+const PAYPAL_ATTRIBUTES_SCOPE = 'https://uri.paypal.com/services/paypalattributes';
 
 /**
  * `payer_id` is only returned by `userinfo` when the host's PayPal app grants the `paypalattributes` scope
@@ -179,7 +180,7 @@ const hasPaypalAttributesScope = async (hostCollective): Promise<boolean | null>
   try {
     const paypal = await getHostPaypalAccount(hostCollective);
     const scopes = paypal ? await retrieveGrantedScopes(paypal.clientId, paypal.token) : [];
-    return scopes.includes('https://uri.paypal.com/services/paypalattributes');
+    return scopes.some(scope => scope === PAYPAL_ATTRIBUTES_SCOPE);
   } catch {
     return null;
   }
