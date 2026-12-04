@@ -5,7 +5,6 @@ import http from 'http';
 import { AddressInfo } from 'net';
 import os from 'os';
 
-import * as Sentry from '@sentry/node';
 import config from 'config';
 import express from 'express';
 
@@ -32,8 +31,6 @@ async function startExpressServer(workerId) {
    * Routes.
    */
   await routes(expressApp);
-
-  Sentry.setupExpressErrorHandler(expressApp);
 
   /**
    * Start server

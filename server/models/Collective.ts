@@ -62,6 +62,7 @@ import PlatformConstants from '../constants/platform';
 import POLICIES, { DEFAULT_POLICIES, Policies, UseVendorPolicyValue } from '../constants/policies';
 import roles, { MemberRoleLabels } from '../constants/roles';
 import type { VirtualCardLimitIntervals } from '../constants/virtual-cards';
+import { NotFound } from '../graphql/errors';
 import {
   getBalanceAmount,
   getBalanceTimeSeries,
@@ -516,7 +517,7 @@ class Collective extends ModelWithPublicId<
       ...options,
     }).then(collective => {
       if (!collective && throwIfMissing) {
-        throw new Error(`No collective found with slug ${slug}`);
+        throw new NotFound(`No collective found with slug ${slug}`);
       }
       return collective;
     });
