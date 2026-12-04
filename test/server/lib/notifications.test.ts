@@ -242,6 +242,27 @@ describe('server/lib/notification', () => {
       expect(sendEmailSpy.callCount).to.equal(1);
       expect(sendEmailSpy.firstCall.args[1]).to.equal(adminUser.email);
     });
+
+    it('checks the subscriptions of all admins at once, not the legacy data.user check per email', async () => {
+      const collective = await fakeCollective();
+      const submitter = await fakeUser();
+      const admins = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      await Promise.all(
+        admins.map(admin =>
+          fakeMember({ CollectiveId: collective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN }),
+        ),
+      );
+      const activity = {
+        type: activities.COLLECTIVE_EXPENSE_CREATED,
+        CollectiveId: collective.id,
+        data: { user: submitter.collective.minimal, collective: collective.minimal },
+      };
+
+      await notifyAdminsOfCollective(collective.id, activity);
+      expect(sendEmailSpy.callCount).to.equal(3);
+      expect(sendEmailSpy.getCalls().map(call => call.args[1])).to.have.members(admins.map(admin => admin.email));
+      sendEmailSpy.getCalls().forEach(call => expect(call.args[3].skipNotificationActiveCheck).to.be.true);
+    });
   });
 
   describe('notifyAdminsAndAccountantsOfCollective', () => {

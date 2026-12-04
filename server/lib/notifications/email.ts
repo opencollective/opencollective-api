@@ -101,6 +101,8 @@ export const notify = {
     return emailLib.send(options?.template || activity.type, options?.to || user.email, emailData, {
       ...options,
       isTransactional,
+      // Subscriptions were checked above (or by `notify.users`) for the actual recipient
+      skipNotificationActiveCheck: true,
     });
   },
 
