@@ -1044,6 +1044,46 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.orders.totalCount).to.eq(0);
     });
+
+    describe('platform-wide search', () => {
+      const expectLoginRequired = result => {
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.eq('Unauthorized');
+        expect(result.errors[0].message).to.eq(
+          'You must be logged in to search contributions across all accounts. Pass `account` or `host` to search the contributions of specific accounts.',
+        );
+      };
+
+      it('requires unauthenticated users to pass an account scope', async () => {
+        expectLoginRequired(await graphqlQueryV2(ordersQuery, { searchTerm: 'Alice Anderson' }));
+        expectLoginRequired(await graphqlQueryV2(ordersQuery, { searchTerm: 'Alice Anderson', createdBy: [] }));
+      });
+
+      it('allows logged-in users to search across all accounts', async () => {
+        const result = await graphqlQueryV2(ordersQuery, { searchTerm: 'Alice Anderson' }, await fakeUser());
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.orders.nodes.map(node => node.legacyId)).to.include(order1.id);
+      });
+
+      it('allows unauthenticated users to search the contributions of an account or a contributor', async () => {
+        const scopes = [{ account: { legacyId: collective.id } }, { createdBy: [{ legacyId: user1.CollectiveId }] }];
+        for (const scope of scopes) {
+          const result = await graphqlQueryV2(ordersQuery, { ...scope, searchTerm: 'Alice Anderson' });
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.orders.totalCount).to.eq(1);
+          expect(result.data.orders.nodes[0].legacyId).to.eq(order1.id);
+        }
+      });
+
+      it('still allows unauthenticated users to list contributions across all accounts without a search term', async () => {
+        const result = await graphqlQueryV2(ordersQuery, {});
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.orders.nodes.map(node => node.legacyId)).to.include.members([order1.id, order2.id]);
+      });
+    });
   });
 
   describe('searchTerm argument (live collective joins)', () => {

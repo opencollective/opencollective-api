@@ -397,6 +397,21 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     throw new Error('Search term must be at least 3 characters long');
   }
 
+  // A search with no account scope tests every public contribution: only logged-in users can run it
+  const hasAccountScope = [
+    args.account,
+    args.host,
+    args.paymentMethod,
+    args.manualPaymentProvider,
+    args.createdBy,
+    args.tier,
+  ].some(scope => !isEmpty(scope));
+  if (args.searchTerm?.trim() && !hasAccountScope && !req.remoteUser) {
+    throw new Unauthorized(
+      'You must be logged in to search contributions across all accounts. Pass `account` or `host` to search the contributions of specific accounts.',
+    );
+  }
+
   if (!isNil(args.maxTotalCount) && args.maxTotalCount < 1) {
     throw new ValidationFailed('maxTotalCount must be at least 1');
   }

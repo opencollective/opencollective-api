@@ -763,6 +763,17 @@ describe('server/models/Collective', () => {
       expect(keptOther).to.not.be.null;
     });
 
+    it('refuses to activate Money Management for an organization hosted by another account', async () => {
+      const host = await fakeActiveHost();
+      const organization = await fakeOrganization({ HostCollectiveId: host.id, hasMoneyManagement: false });
+      await expect(organization.activateMoneyManagement({ silent: true })).to.be.rejectedWith(
+        'Money Management cannot be activated for an account that is hosted by another account.',
+      );
+      await organization.reload();
+      expect(organization.hasMoneyManagement).to.be.false;
+      expect(organization.HostCollectiveId).to.equal(host.id);
+    });
+
     it('deletes Stripe and Transferwise connected accounts when a self-hosted collective changes host', async () => {
       const selfHostedCollective = await fakeActiveHost({
         name: 'Self Hosted',

@@ -1080,6 +1080,8 @@ class Collective extends ModelWithPublicId<
   ): Promise<Collective> {
     if (this.type !== ORGANIZATION) {
       throw new Error('This account type cannot activate "Money Management".');
+    } else if (this.HostCollectiveId && this.HostCollectiveId !== this.id) {
+      throw new Error('Money Management cannot be activated for an account that is hosted by another account.');
     }
 
     const hasNewPricing = parseToBoolean(config.features?.newPricing);
