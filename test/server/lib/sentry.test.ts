@@ -66,7 +66,7 @@ describe('server/lib/sentry', () => {
       const variablesCall = setExtraSpy.getCalls().find(call => call.args[0] === 'variables');
       expect(variablesCall).to.exist;
       expect(JSON.parse(variablesCall.args[1])).to.deep.equal({
-        account: { slug: 'test', legalName: 'Test Inc', password: '[REDACTED]' },
+        account: { slug: 'test', legalName: '[REDACTED]', password: '[REDACTED]' },
         payoutMethod: { type: 'BANK_ACCOUNT', data: '[REDACTED]' },
         twoFactorAuthenticatorCode: '[REDACTED]',
       });
@@ -109,6 +109,53 @@ describe('server/lib/sentry', () => {
         items: [{ apiKey: '[REDACTED]', description: 'Test' }],
         input: { nested: { newPassword: '[REDACTED]', personalToken: '[REDACTED]', taxIdNumber: '[REDACTED]' } },
       });
+    });
+
+    it('redacts personal data: emails, names of individuals, addresses and phone numbers', () => {
+      const result = SentryLib.formatGraphQLVariablesForSentry({
+        order: {
+          quantity: 1,
+          guestInfo: {
+            email: 'guest@example.com',
+            name: 'Guest Name',
+            legalName: 'Guest Legal Name',
+            location: { country: 'FR', address: '1 Main St' },
+          },
+          toAccount: { slug: 'test', name: 'Test collective' },
+        },
+        memberInfo: { name: 'Invited', email: 'invited@example.com' },
+        newEmail: 'new@example.com',
+        phoneNumber: '+33 6 00 00 00 00',
+        searchTerm: 'payments from someone@example.com',
+      });
+      expect(JSON.parse(result)).to.deep.equal({
+        order: {
+          quantity: 1,
+          guestInfo: {
+            email: '[REDACTED]',
+            name: '[REDACTED]',
+            legalName: '[REDACTED]',
+            location: '[REDACTED]',
+          },
+          toAccount: { slug: 'test', name: 'Test collective' },
+        },
+        memberInfo: { name: '[REDACTED]', email: '[REDACTED]' },
+        newEmail: '[REDACTED]',
+        phoneNumber: '[REDACTED]',
+        searchTerm: 'payments from [REDACTED EMAIL]',
+      });
+    });
+
+    it('redacts emails in long strings in linear time', () => {
+      const longText = 'a'.repeat(200_000);
+      const start = Date.now();
+      const result = SentryLib.redactGraphQLVariables({ searchTerm: `test@example.com ${longText}` }) as {
+        searchTerm: string;
+      };
+      // With an unbounded local part, the email regex takes several seconds on such a string
+      expect(Date.now() - start).to.be.below(1000);
+      expect(result.searchTerm).to.match(/^\[REDACTED EMAIL\] a+… \[TRUNCATED\]$/);
+      expect(result.searchTerm.length).to.be.below(10_100);
     });
 
     it('redacts variables declared with a sensitive input type, whatever their name', () => {
