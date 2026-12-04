@@ -76,65 +76,74 @@ const SNAPSHOT_COLUMNS = [
   'description',
 ];
 
+/** Mocks Fixer: EUR->USD is served by a fixed rate, every other request fails so the currency lib uses its mock rates. */
+const mockFixer = () => {
+  nock('https://data.fixer.io', { encodedQueryParams: true })
+    .get('/latest')
+    .times(19)
+    .query({
+      access_key: config.fixer.accessKey, // eslint-disable-line camelcase
+      base: 'EUR',
+      symbols: 'USD',
+    })
+    .reply(200, { base: 'EUR', date: '2017-10-05', rates: { USD: 1.1742 } });
+
+  // Other Fixer requests must fail so the currency lib falls back to its mock rate. Since nock 15,
+  // unmatched requests get a 501 response instead of an error, so we need to make them fail explicitly.
+  nock('https://data.fixer.io').persist().get(/.*/).query(true).replyWithError('Unmocked Fixer request');
+};
+
+/** Stubs Stripe, Sentry metrics and the ledger config, and spies on emails. */
+const stubPaymentServices = () => {
+  const sandbox = createSandbox();
+  sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+  const metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
+  sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
+  sandbox.stub(stripe.customers, 'retrieve').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
+  sandbox.stub(stripe.tokens, 'retrieve').callsFake(async id => ({ id }));
+  sandbox.stub(stripe.tokens, 'create').callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' }));
+
+  const paymentMethodId = randStr('pm_');
+  sandbox
+    .stub(stripe.paymentMethods, 'create')
+    .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
+  sandbox
+    .stub(stripe.paymentMethods, 'attach')
+    .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
+  sandbox.stub(stripe.paymentIntents, 'create').callsFake(() =>
+    Promise.resolve({
+      id: 'pi_1F82vtBYycQg1OMfS2Rctiau',
+      status: 'requires_confirmation',
+    }),
+  );
+  sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
+    Promise.resolve({
+      charges: { data: [{ id: 'ch_1AzPXHD8MNtzsDcgXpUhv4pm' }] },
+      status: 'succeeded',
+    }),
+  );
+  sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(stripeMocks.balance));
+  sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
+  const emailSendSpy = sandbox.spy(emailLib, 'send');
+  return { sandbox, metricsCountStub, emailSendSpy };
+};
+
 describe('server/lib/payments', () => {
   let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy, metricsCountStub;
 
-  before(() => {
-    nock('https://data.fixer.io', { encodedQueryParams: true })
-      .get('/latest')
-      .times(19)
-      .query({
-        access_key: config.fixer.accessKey, // eslint-disable-line camelcase
-        base: 'EUR',
-        symbols: 'USD',
-      })
-      .reply(200, { base: 'EUR', date: '2017-10-05', rates: { USD: 1.1742 } });
-
-    // Other Fixer requests must fail so the currency lib falls back to its mock rate. Since nock 15,
-    // unmatched requests get a 501 response instead of an error, so we need to make them fail explicitly.
-    nock('https://data.fixer.io').persist().get(/.*/).query(true).replyWithError('Unmocked Fixer request');
-  });
+  before(mockFixer);
 
   after(() => {
     nock.cleanAll();
   });
 
   beforeEach(async () => {
-    await utils.resetTestDB({ groupedTruncate: false });
+    await utils.resetTestDB();
     await utils.seedDefaultVendors();
   });
 
   beforeEach(() => {
-    sandbox = createSandbox();
-    sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
-    metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
-    sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.customers, 'retrieve').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.tokens, 'retrieve').callsFake(async id => ({ id }));
-    sandbox.stub(stripe.tokens, 'create').callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' }));
-
-    const paymentMethodId = randStr('pm_');
-    sandbox
-      .stub(stripe.paymentMethods, 'create')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
-    sandbox
-      .stub(stripe.paymentMethods, 'attach')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
-    sandbox.stub(stripe.paymentIntents, 'create').callsFake(() =>
-      Promise.resolve({
-        id: 'pi_1F82vtBYycQg1OMfS2Rctiau',
-        status: 'requires_confirmation',
-      }),
-    );
-    sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
-      Promise.resolve({
-        charges: { data: [{ id: 'ch_1AzPXHD8MNtzsDcgXpUhv4pm' }] },
-        status: 'succeeded',
-      }),
-    );
-    sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(stripeMocks.balance));
-    sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
-    emailSendSpy = sandbox.spy(emailLib, 'send');
+    ({ sandbox, metricsCountStub, emailSendSpy } = stubPaymentServices());
   });
 
   afterEach(() => sandbox.restore());
@@ -1288,6 +1297,29 @@ describe('server/lib/payments', () => {
       });
     });
   }); /* createRefundTransaction */
+});
+
+// These tests create their own fixtures and don't need a fresh database or the shared fixtures above,
+// so the database is reset only once for the whole block.
+describe('server/lib/payments', () => {
+  let sandbox: SinonSandbox, emailSendSpy;
+
+  before(mockFixer);
+
+  after(() => {
+    nock.cleanAll();
+  });
+
+  before(async () => {
+    await utils.resetTestDB();
+    await utils.seedDefaultVendors();
+  });
+
+  beforeEach(() => {
+    ({ sandbox, emailSendSpy } = stubPaymentServices());
+  });
+
+  afterEach(() => sandbox.restore());
 
   describe('sendOrderPendingEmail', () => {
     let order;
