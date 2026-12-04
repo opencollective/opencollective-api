@@ -34,6 +34,7 @@ import {
 import { FEATURE } from './allowed-features';
 import logger from './logger';
 import { lockUntilResolved } from './mutex';
+import { safeJsonStringify } from './safe-json-stringify';
 import { reportErrorToSentry } from './sentry';
 import { sleep } from './utils';
 import {
@@ -175,6 +176,20 @@ type WiseErrorData = {
   error_description?: string;
 };
 
+/**
+ * Wise does not always use `balance.insufficient-funds`: funding a batch group returns
+ * `ApiError(code=insufficient.funds, ...)` inside the message of a generic 422 error.
+ */
+const isInsufficientFundsError = (error: AxiosError<WiseErrorData>): boolean => {
+  if (error.response?.status !== 422) {
+    return false;
+  }
+  const data = error.response.data;
+  return (
+    data?.errorCode === 'balance.insufficient-funds' || /\binsufficient[.-]funds\b/.test(safeJsonStringify(data) || '')
+  );
+};
+
 const parseError = (
   error: AxiosError<WiseErrorData>,
   defaultMessage?: string,
@@ -197,6 +212,7 @@ const parseError = (
   if (error.response?.status === 422) {
     message =
       errorMessages[error.response.data?.errorCode] ||
+      (isInsufficientFundsError(error) && errorMessages['balance.insufficient-funds']) ||
       error.response.data.errorMessage ||
       `Validation error: ${message}`;
     code = `transferwise.error.validation`;
@@ -877,8 +893,13 @@ export const fundBatchGroup = async (
         return { headers, status };
       } else {
         const error = parseError(e, 'There was an error while funding the batch group');
-        logger.error(error);
-        reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+        if (isInsufficientFundsError(e)) {
+          // The host needs to top up their Wise balance, the message is shown to them
+          logger.warn(error.toString());
+        } else {
+          logger.error(error);
+          reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+        }
         throw error;
       }
     });

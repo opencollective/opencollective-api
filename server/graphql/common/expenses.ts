@@ -2265,8 +2265,10 @@ export const getPayoutMethodFromExpenseData = async (
         throw new Error('This payout method does not exist.');
       }
       // Special case: Payout Method from the Host for "Expense Accross Hosts"
-      // No need for extra checks
+      // Only applies once the host has approved the payee: a pending host application sets `HostCollectiveId`
+      // but must not grant access to the host's payout methods.
       if (
+        fromCollective.hasActiveHost() &&
         pm.CollectiveId === fromCollective.HostCollectiveId &&
         [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL].includes(pm.type)
       ) {
@@ -3990,8 +3992,8 @@ export async function editExpense(
       // When dealing with expenses marked as INCOMPLETE, only return to PENDING if the expense change requires Collective review
       // Payout method changes are left out on purpose: hosts mark expenses INCOMPLETE mostly to ask the payee to fix
       // their payout details. `getPayoutMethodFromExpenseData` only accepts the payee's own payout methods or a bank
-      // account or PayPal owned by the payee's own fiscal host (`fromCollective.HostCollectiveId`, for expenses across
-      // hosts). Either way the money goes to the payee or to the host that holds the payee's funds, so the expense can go
+      // account or PayPal owned by the payee's own approved fiscal host (`fromCollective.HostCollectiveId`, for expenses
+      // across hosts). Either way the money goes to the payee or to the host that holds the payee's funds, so the expense can go
       // back to APPROVED without a new review.
       status = changesRequireStatusUpdate(expense, expenseDataForStatusUpdate, hasItemChanges) ? 'PENDING' : 'APPROVED';
     } else if (shouldUpdateStatus) {

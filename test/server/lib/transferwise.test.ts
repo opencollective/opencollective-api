@@ -286,6 +286,51 @@ describe('server/lib/transferwise', () => {
     });
   });
 
+  describe('fundBatchGroup', () => {
+    let reportErrorToSentryStub;
+
+    beforeEach(() => {
+      nock.cleanAll();
+      reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+    });
+
+    afterEach(() => {
+      nock.cleanAll();
+      reportErrorToSentryStub.restore();
+    });
+
+    it('returns a clear message and does not report when the Wise balance has insufficient funds', async () => {
+      // OC-API-8AH
+      nock('https://api.wise-sandbox.com')
+        .post('/v3/profiles/123/batch-payments/batch-1/payments')
+        .reply(422, {
+          errors: [
+            {
+              code: 'error.batch.withdrawal',
+              message:
+                'Error while executing batch withdrawal: 422 on [createBatchWithdrawal]. Response body: ApiError(code=insufficient.funds, message=null, parameter=null, arguments={}, errors=null)',
+            },
+          ],
+        });
+
+      const error = await transferwise.fundBatchGroup('token', 123, 'batch-1').catch(e => e);
+      expect(error.message).to.equal(
+        'Wise: You do not have enough funds in your Wise balance to complete this transfer.',
+      );
+      expect(error.extensions.code).to.equal('transferwise.error.validation');
+      assert.notCalled(reportErrorToSentryStub);
+    });
+
+    it('reports other errors', async () => {
+      nock('https://api.wise-sandbox.com')
+        .post('/v3/profiles/123/batch-payments/batch-1/payments')
+        .reply(500, { errors: [{ code: 'error', message: 'Internal error' }] });
+
+      await expect(transferwise.fundBatchGroup('token', 123, 'batch-1')).to.be.rejected;
+      assert.calledOnce(reportErrorToSentryStub);
+    });
+  });
+
   describe('Int64 identifiers', () => {
     const sandbox = createSandbox();
     const MAX_INT64 = '9223372036854775807';
