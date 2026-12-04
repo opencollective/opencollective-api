@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { keyBy } from 'lodash';
 import moment from 'moment';
 
+import logger from '../logger';
 import { reportErrorToSentry } from '../sentry';
 
 import sourceCachedMetadata from './cached-metadata.json';
@@ -30,6 +31,18 @@ type MetadataStatement = {
 const mutex = new Mutex();
 let cachedMetadata: Metadata = sourceCachedMetadata;
 let nextUpdate = cachedMetadata.nextUpdate;
+
+/** After a failed download, wait this long before trying again (the cached metadata keeps being used meanwhile) */
+const DOWNLOAD_RETRY_DELAY_MS = 60 * 60 * 1000;
+let nextDownloadAttemptAt = 0;
+
+/** The MDS server could not be reached or refused the request (e.g. `429 Too Many Requests`): transient, not a bug */
+export class FidoMetadataDownloadError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'FidoMetadataDownloadError';
+  }
+}
 let cachedEntriesByAaguid: Record<string, MetadataEntry> = cachedMetadata.entries.reduce(
   (acc, current) => {
     if (!current.aaguid) {
@@ -56,9 +69,14 @@ let cachedEntriesByAaguid: Record<string, MetadataEntry> = cachedMetadata.entrie
 export async function downloadFidoMetadata(): Promise<Metadata> {
   const fidoAlianceMetadataUrl = 'https://mds3.fidoalliance.org';
 
-  const response = await fetch(fidoAlianceMetadataUrl, { signal: AbortSignal.timeout(15_000) });
+  let response: Response;
+  try {
+    response = await fetch(fidoAlianceMetadataUrl, { signal: AbortSignal.timeout(15_000) });
+  } catch (e) {
+    throw new FidoMetadataDownloadError(`Failed to download FIDO metadata: ${(e as Error).message}`, { cause: e });
+  }
   if (!response.ok) {
-    throw new Error(`Failed to download FIDO metadata: ${response.statusText}`);
+    throw new FidoMetadataDownloadError(`Failed to download FIDO metadata: ${response.status} ${response.statusText}`);
   }
 
   const text = await response.text();
@@ -76,10 +94,12 @@ export async function downloadFidoMetadata(): Promise<Metadata> {
 export async function updateCachedFidoMetadata() {
   try {
     return await mutex.runExclusive(async () => {
-      if (moment().format('YYYY-MM-DD') <= nextUpdate) {
+      if (moment().format('YYYY-MM-DD') <= nextUpdate || Date.now() < nextDownloadAttemptAt) {
         return cachedMetadata;
       }
 
+      // Set before downloading so that a failure does not trigger a new download on every call
+      nextDownloadAttemptAt = Date.now() + DOWNLOAD_RETRY_DELAY_MS;
       const newMetadata = await downloadFidoMetadata();
       nextUpdate = newMetadata.nextUpdate;
       cachedEntriesByAaguid = keyBy(
@@ -90,7 +110,12 @@ export async function updateCachedFidoMetadata() {
       cachedMetadata = newMetadata;
     });
   } catch (e) {
-    reportErrorToSentry(e as Error);
+    if (e instanceof FidoMetadataDownloadError) {
+      // The cached metadata stays in use and the download is retried later: nothing actionable (OC-API-6GN)
+      logger.warn(e.message);
+    } else {
+      reportErrorToSentry(e as Error);
+    }
   }
 }
 
