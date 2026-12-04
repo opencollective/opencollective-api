@@ -203,7 +203,7 @@ export const PLATFORM_MANAGED_SETTINGS_KEYS = [
 ];
 
 /**
- * Internal flags that moved to `data` (migration 20261204120000). They are no longer read from `settings`, but they are
+ * Internal flags that moved to `data` (migration 20261204180000). They are no longer read from `settings`, but they are
  * kept there, read-only like `PLATFORM_MANAGED_SETTINGS_KEYS`, for one release: if the code is rolled back without
  * running the down migration, the previous release still finds them in `settings`.
  * TODO: remove from this list, and from the stored settings, in the next release.
