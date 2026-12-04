@@ -91,20 +91,27 @@ const main = (inputPaths: string[], options: Options): number => {
   return options.fail && (overMax.length > 0 || report.errors.length > 0) ? 1 : 0;
 };
 
-const program = new Command()
-  .description('Prints the cost of GraphQL operations against the V2 schema')
-  .argument('<paths...>', 'GraphQL files or directories')
-  .option('--variables <file>', 'JSON of representative variables, by operation name')
-  .option('--baseline <file>', 'JSON report of a previous run, to list cost changes')
-  .option('--json <file>', 'Write the report as JSON')
-  .option('--markdown <file>', 'Write the report as Markdown instead of printing it')
-  .option('--heading <heading>', 'Heading of the Markdown report')
-  .option('--fail', 'Exit with code 1 when an operation is over the maximum, or the input has problems')
-  .parse(process.argv);
+/** Runs the command with `argv` (the arguments after the script path) and returns its exit code */
+export const runGraphQLCostCommand = (argv: string[]): number => {
+  const program = new Command()
+    .description('Prints the cost of GraphQL operations against the V2 schema')
+    .argument('<paths...>', 'GraphQL files or directories')
+    .option('--variables <file>', 'JSON of representative variables, by operation name')
+    .option('--baseline <file>', 'JSON report of a previous run, to list cost changes')
+    .option('--json <file>', 'Write the report as JSON')
+    .option('--markdown <file>', 'Write the report as Markdown instead of printing it')
+    .option('--heading <heading>', 'Heading of the Markdown report')
+    .option('--fail', 'Exit with code 1 when an operation is over the maximum, or the input has problems')
+    .parse(argv, { from: 'user' });
 
-try {
-  process.exit(main(program.args, program.opts<Options>()));
-} catch (error) {
-  console.error(error);
-  process.exit(2);
+  try {
+    return main(program.args, program.opts<Options>());
+  } catch (error) {
+    console.error(error);
+    return 2;
+  }
+};
+
+if (!module.parent) {
+  process.exit(runGraphQLCostCommand(process.argv.slice(2)));
 }
