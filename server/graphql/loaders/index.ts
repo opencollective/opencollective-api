@@ -10,9 +10,11 @@ import { SupportedCurrency } from '../../constants/currencies';
 import { TransactionTypes } from '../../constants/transactions';
 import {
   getBalances,
+  getPaidExpensesAmountsByType,
   getSumCollectivesAmountReceived,
   getSumCollectivesAmountSpent,
   getYearlyBudgets,
+  PaidExpensesAmountRow,
   sumCollectivesTransactions,
 } from '../../lib/budget';
 import { getFxRate, roundCentsAmount } from '../../lib/currency';
@@ -58,7 +60,11 @@ import collectiveLoaders from './collective';
 import commentsLoader from './comments';
 import contributorsLoaders from './contributors';
 import conversationLoaders from './conversation';
-import { generateConvertToCurrencyLoader, generateFxRateLoader } from './currency-exchange-rate';
+import {
+  generateCachedFxRateLoader,
+  generateConvertToCurrencyLoader,
+  generateFxRateLoader,
+} from './currency-exchange-rate';
 import * as expenseLoaders from './expenses';
 import { generateFeatureProbesLoader } from './feature-probes';
 import { generateFiscalHostNoteByHostAndAccountLoader } from './fiscal-host-note';
@@ -127,6 +133,7 @@ export const generateLoaders = req => {
     CurrencyExchangeRate: {
       convert: generateConvertToCurrencyLoader(),
       fxRate: generateFxRateLoader(),
+      cachedFxRate: generateCachedFxRateLoader(),
     },
     Comment: {
       ...context.loaders.Comment,
@@ -544,6 +551,22 @@ export const generateLoaders = req => {
             );
           }
           return cachedLoaders[key] as DataLoader<number, AmountTimeSeriesSummary>;
+        },
+      },
+
+      // Collective - Paid expenses (as payee), per expense type and currency
+      paidExpensesAmountsByType: {
+        buildLoader({ startDate = null, endDate = null }: { startDate?: Date | null; endDate?: Date | null } = {}) {
+          const toKey = (date: Date | null) => (date ? new Date(date).getTime() : null);
+          const key = `paidExpensesAmountsByType-${toKey(startDate)}-${toKey(endDate)}`;
+          if (!cachedLoaders[key]) {
+            cachedLoaders[key] = new DataLoader<number, PaidExpensesAmountRow[]>(async ids => {
+              const rows = await getPaidExpensesAmountsByType(ids, { startDate, endDate });
+              const rowsByCollectiveId = groupBy(rows, 'FromCollectiveId');
+              return ids.map(id => rowsByCollectiveId[id] || []);
+            });
+          }
+          return cachedLoaders[key] as DataLoader<number, PaidExpensesAmountRow[]>;
         },
       },
 
