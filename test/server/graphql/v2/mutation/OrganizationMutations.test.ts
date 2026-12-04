@@ -117,6 +117,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       expect(createdOrg.settings).to.not.have.property('isPlatformRevenueDirectlyCollected');
       expect(createdOrg.settings).to.not.have.property('newPlatformTipsLedger');
       expect(createdOrg.settings).to.not.have.property('budget');
+      expect(createdOrg.data?.budgetVersion).to.be.undefined;
       expect(createdOrg.data?.isPlatformRevenueDirectlyCollected).to.be.undefined;
       expect(createdOrg.hasNewPlatformTipsLedger()).to.be.false;
     });

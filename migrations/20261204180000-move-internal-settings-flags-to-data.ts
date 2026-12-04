@@ -292,9 +292,14 @@ module.exports = {
           ${asObject('settings')}
           || jsonb_strip_nulls(jsonb_build_object(
             'isPlatformRevenueDirectlyCollected', "data"->'isPlatformRevenueDirectlyCollected',
-            'newPlatformTipsLedger', "data"->'newPlatformTipsLedger',
-            'automaticBillingMigration', "data"->'automaticBillingMigration'
+            'newPlatformTipsLedger', "data"->'newPlatformTipsLedger'
           ))
+          -- The settings copy of automaticBillingMigration was never removed (the banner reads it): only fill it in.
+          || CASE
+            WHEN COALESCE(jsonb_typeof("settings"->'automaticBillingMigration'), 'null') = 'null'
+            THEN jsonb_strip_nulls(jsonb_build_object('automaticBillingMigration', "data"->'automaticBillingMigration'))
+            ELSE '{}'::jsonb
+          END
           || CASE
             WHEN "data" ? 'budgetVersion'
             THEN jsonb_build_object(
