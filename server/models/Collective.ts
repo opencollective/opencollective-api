@@ -1393,6 +1393,7 @@ class Collective extends ModelWithPublicId<
           paymentProviderAction: 'PAUSE',
           transaction,
           createActivity: false, // We try to keep the freeze/unfreeze behavior as invisible as possible for most people
+          pausedByFreezeOfHostId: host!.id,
         });
       }
 
@@ -1421,6 +1422,7 @@ class Collective extends ModelWithPublicId<
     messageForCollectiveAdmins: string,
     messageForContributors: string,
     user: User | null = null,
+    { resumeContributions = true }: { resumeContributions?: boolean } = {},
   ) {
     if (!this.isFrozen()) {
       throw new Error('This account is already unfrozen');
@@ -1431,13 +1433,15 @@ class Collective extends ModelWithPublicId<
       // Unblock all features for this collective and its children
       await this.enableFeature(FEATURE.ALL, { transaction });
 
-      // Unpause all recurring contributions
-      await Order.resumePausedSubscriptions(this.id, {
-        messageForContributors,
-        messageSource: 'HOST',
-        transaction,
-        createActivity: false, // We try to keep the freeze/unfreeze behavior as invisible as possible for most people
-      });
+      // Unpause the recurring contributions paused by this host's freeze
+      if (resumeContributions) {
+        await Order.resumePausedSubscriptions(this.id, host!.id, {
+          messageForContributors,
+          messageSource: 'HOST',
+          transaction,
+          createActivity: false, // We try to keep the freeze/unfreeze behavior as invisible as possible for most people
+        });
+      }
 
       // Create the notification
       await Activity.create(
@@ -3017,10 +3021,11 @@ class Collective extends ModelWithPublicId<
       },
     );
 
-    // If frozen, unfreeze
+    // If frozen, unfreeze. Contributions paused by the freeze stay paused: only their contributors can resume them
+    // under the new host.
     if (this.isFrozen()) {
       const message = 'Leaving current Fiscal Host';
-      await this.unfreeze(message, message, remoteUser);
+      await this.unfreeze(message, message, remoteUser, { resumeContributions: false });
     }
 
     // When leaving a host that has not approved the collective yet, close the pending application

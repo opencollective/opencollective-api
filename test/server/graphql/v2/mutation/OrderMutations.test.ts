@@ -3880,13 +3880,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             totalAmount: 1000,
             subscription: { paypalSubscriptionId, isActive: false, isManagedExternally: true },
             PaymentMethodId: paypalPaymentMethod.id,
-            data: { pausedBy: 'HOST' },
+            data: { pausedBy: 'HOST', pausedByFreezeOfHostId: paypalHost.id },
           },
           { withTier: true, withSubscription: true, withTransactions: true },
         );
 
         // Host resumes the paused contributions: the reactivation is scheduled for the batch cron
-        await models.Order.resumePausedSubscriptions(paypalCollective.id, { messageSource: 'HOST' });
+        await models.Order.resumePausedSubscriptions(paypalCollective.id, paypalHost.id, { messageSource: 'HOST' });
         await pausedOrder.reload();
         expect(pausedOrder.data.needsAsyncReactivation).to.be.true;
 
