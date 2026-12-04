@@ -343,6 +343,38 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       expect(result.data.expense.legacyId).to.eq(expense.id);
     });
 
+    it('supports public ids, internal ids and encoded ids with the deprecated `id` argument', async () => {
+      const publicId = `${EntityShortIdPrefix.Expense}_${expense.id}_deprecated`;
+      await expense.update({ publicId });
+
+      const deprecatedIdQuery = gql`
+        query ExpenseByDeprecatedId($id: String!) {
+          expense(id: $id) {
+            id
+            legacyId
+          }
+        }
+      `;
+
+      const resultByPublicId = await graphqlQueryV2(deprecatedIdQuery, { id: publicId });
+      expectNoErrorsFromResult(resultByPublicId);
+      expect(resultByPublicId.data.expense.legacyId).to.eq(expense.id);
+
+      const resultByInternalId = await graphqlQueryV2(deprecatedIdQuery, { id: String(expense.id) });
+      expectNoErrorsFromResult(resultByInternalId);
+      expect(resultByInternalId.data.expense.legacyId).to.eq(expense.id);
+
+      const resultByEncodedId = await graphqlQueryV2(deprecatedIdQuery, { id: resultByPublicId.data.expense.id });
+      expectNoErrorsFromResult(resultByEncodedId);
+      expect(resultByEncodedId.data.expense.legacyId).to.eq(expense.id);
+
+      const resultUnknownPublicId = await graphqlQueryV2(deprecatedIdQuery, {
+        id: `${EntityShortIdPrefix.Expense}_doesNotExist`,
+      });
+      expectNoErrorsFromResult(resultUnknownPublicId);
+      expect(resultUnknownPublicId.data.expense).to.be.null;
+    });
+
     it('cannot see private details if not allowed', async () => {
       const queryParams = { id: draftExpense.id };
       const resultUnauthenticated = await graphqlQueryV2(expenseQuery, queryParams);
