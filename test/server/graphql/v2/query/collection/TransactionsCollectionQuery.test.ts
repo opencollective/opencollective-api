@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
+import { uniq } from 'lodash';
 import sinon from 'sinon';
 import type Stripe from 'stripe';
 
@@ -11,7 +12,7 @@ import { TransactionKind } from '../../../../../../server/constants/transaction-
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
 import cache from '../../../../../../server/lib/cache';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
-import { Collective, ManualPaymentProvider, Transaction, User } from '../../../../../../server/models';
+import { Collective, ManualPaymentProvider, sequelize, Transaction, User } from '../../../../../../server/models';
 import type { Transfer } from '../../../../../../server/types/transferwise';
 import {
   fakeAccountingCategory,
@@ -455,6 +456,29 @@ describe('server/graphql/v2/collection/TransactionCollection', () => {
       it('returns all available payment method types', async () => {
         const result = await graphqlQueryV2(transactionsCollectionQuery, { slug: collective.slug });
         expect(result.data.transactions.paymentMethodTypes).eqInAnyOrder(['CREDITCARD', 'SUBSCRIPTION', null]);
+      });
+
+      it('ignores the payment method types that are not supported anymore', async () => {
+        // e.g. `alipay` (removed in opencollective/opencollective-api#12700), see Sentry OC-API-7MX
+        const legacyCollective = await fakeCollective();
+        const alipayPm = await fakePaymentMethod({ service: PAYMENT_METHOD_SERVICE.STRIPE });
+        await sequelize.query(`UPDATE "PaymentMethods" SET "type" = 'alipay' WHERE "id" = :id`, {
+          replacements: { id: alipayPm.id },
+        });
+        const creditCardPm = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.CREDITCARD,
+        });
+        await fakeTransaction({ CollectiveId: legacyCollective.id, PaymentMethodId: alipayPm.id, amount: 1000 });
+        await fakeTransaction({ CollectiveId: legacyCollective.id, PaymentMethodId: creditCardPm.id, amount: 2000 });
+
+        const result = await graphqlQueryV2(transactionsCollectionQuery, { slug: legacyCollective.slug });
+        expect(result.errors).to.not.exist;
+        expect(result.data.transactions.paymentMethodTypes).to.eqInAnyOrder(['CREDITCARD']);
+        expect(uniq(result.data.transactions.nodes.map(t => t.paymentMethod?.type))).to.eqInAnyOrder([
+          null,
+          'CREDITCARD',
+        ]);
       });
     });
   });

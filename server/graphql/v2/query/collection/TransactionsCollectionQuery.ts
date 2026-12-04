@@ -33,7 +33,7 @@ import {
 } from '../../collection/TransactionCollection';
 import { GraphQLExpenseType } from '../../enum/ExpenseType';
 import { GraphQLPaymentMethodService } from '../../enum/PaymentMethodService';
-import { GraphQLPaymentMethodType } from '../../enum/PaymentMethodType';
+import { getSupportedPaymentMethodType, GraphQLPaymentMethodType } from '../../enum/PaymentMethodType';
 import { GraphQLTransactionKind } from '../../enum/TransactionKind';
 import { GraphQLTransactionType } from '../../enum/TransactionType';
 import {
@@ -936,7 +936,12 @@ const fetchTransactionsPaymentMethodTypes = async (whereKinds): Promise<AnyPayme
       include: [{ model: PaymentMethod, required: false, attributes: [] }],
       group: ['PaymentMethod.type'],
       raw: true,
-    }).then(results => results.map(result => (result.type as AnyPaymentMethodType) || null)),
+    }).then(results =>
+      // Skip the types that the enum cannot represent anymore (e.g. `alipay`): they would fail the whole query
+      results
+        .filter(result => !result.type || getSupportedPaymentMethodType(result.type as string))
+        .map(result => (result.type as AnyPaymentMethodType) || null),
+    ),
   );
 };
 
