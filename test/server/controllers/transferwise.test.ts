@@ -4,10 +4,12 @@ import { createSandbox } from 'sinon';
 
 import { expenseStatus } from '../../../server/constants';
 import * as transferwiseController from '../../../server/controllers/transferwise';
+import { TransferwiseError } from '../../../server/graphql/errors';
 import { idEncode, IDENTIFIER_TYPES } from '../../../server/graphql/v2/identifiers';
 import cache, { sessionCache } from '../../../server/lib/cache';
 import emailLib from '../../../server/lib/email';
 import { crypto } from '../../../server/lib/encryption';
+import * as SentryLib from '../../../server/lib/sentry';
 import { TwoFactorAuthenticationHeader, TwoFactorMethod } from '../../../server/lib/two-factor-authentication/lib';
 import models, { User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
@@ -203,6 +205,23 @@ describe('server/controllers/transferwise', () => {
     expect(res.status.firstCall.firstArg).to.equal(403);
     expect(res.send.firstCall.firstArg).to.include('transferwise.ott');
     expect(payExpensesBatchGroup.called).to.be.false;
+  });
+
+  it('returns Wise validation errors (e.g. insufficient funds) to the host without reporting them', async () => {
+    const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+    payExpensesBatchGroup.rejects(
+      // eslint-disable-next-line custom-errors/no-unthrown-errors
+      new TransferwiseError(
+        'You do not have enough funds in your Wise balance to complete this transfer.',
+        'transferwise.error.validation',
+      ),
+    );
+
+    await transferwiseController.payBatch(req, res);
+
+    expect(res.status.firstCall.firstArg).to.equal(422);
+    expect(res.send.firstCall.firstArg).to.include('You do not have enough funds in your Wise balance');
+    expect(reportErrorToSentryStub.called).to.be.false;
   });
 
   it('should proxy OTT headers from TransferWise', async () => {

@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import nock from 'nock';
 import { assert, createSandbox } from 'sinon';
 
+import * as SentryLib from '../../../server/lib/sentry';
 import * as transferwise from '../../../server/lib/transferwise';
 import { wiseInt64 } from '../../../server/lib/wise-id';
 import { ConnectedAccount } from '../../../server/models';
@@ -242,6 +243,51 @@ describe('server/lib/transferwise', () => {
       // The stale token should be disabled by destroying the connected account.
       // BUG: never happens - the account keeps failing on every request (OC-API-13D).
       expect(destroySpy.called).to.be.true;
+    });
+  });
+
+  describe('fundBatchGroup', () => {
+    let reportErrorToSentryStub;
+
+    beforeEach(() => {
+      nock.cleanAll();
+      reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+    });
+
+    afterEach(() => {
+      nock.cleanAll();
+      reportErrorToSentryStub.restore();
+    });
+
+    it('returns a clear message and does not report when the Wise balance has insufficient funds', async () => {
+      // OC-API-8AH
+      nock('https://api.wise-sandbox.com')
+        .post('/v3/profiles/123/batch-payments/batch-1/payments')
+        .reply(422, {
+          errors: [
+            {
+              code: 'error.batch.withdrawal',
+              message:
+                'Error while executing batch withdrawal: 422 on [createBatchWithdrawal]. Response body: ApiError(code=insufficient.funds, message=null, parameter=null, arguments={}, errors=null)',
+            },
+          ],
+        });
+
+      const error = await transferwise.fundBatchGroup('token', 123, 'batch-1').catch(e => e);
+      expect(error.message).to.equal(
+        'Wise: You do not have enough funds in your Wise balance to complete this transfer.',
+      );
+      expect(error.extensions.code).to.equal('transferwise.error.validation');
+      assert.notCalled(reportErrorToSentryStub);
+    });
+
+    it('reports other errors', async () => {
+      nock('https://api.wise-sandbox.com')
+        .post('/v3/profiles/123/batch-payments/batch-1/payments')
+        .reply(500, { errors: [{ code: 'error', message: 'Internal error' }] });
+
+      await expect(transferwise.fundBatchGroup('token', 123, 'batch-1')).to.be.rejected;
+      assert.calledOnce(reportErrorToSentryStub);
     });
   });
 
