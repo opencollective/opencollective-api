@@ -849,8 +849,8 @@ const getTaxFormsRequiredForExpenses = async (expenseIds: readonly number[]): Pr
     INNER JOIN "Collectives" c
       ON c.id = analyzed_expenses."CollectiveId"
     INNER JOIN "Collectives" host
-      ON host.id = all_expenses."HostCollectiveId" -- Prefer joining on Expense's host, as the collective may have changed host since
-      OR (host.id = c."HostCollectiveId" AND c."approvedAt" IS NOT NULL)
+      ON host.id = all_expenses."HostCollectiveId" -- The host that paid the expense
+      OR (all_expenses."HostCollectiveId" IS NULL AND host.id = c."HostCollectiveId" AND c."approvedAt" IS NOT NULL) -- Or the approved host of an unpaid expense
     INNER JOIN "RequiredLegalDocuments" d
       ON d."HostCollectiveId" = host."id"
       AND d."documentType" = 'US_TAX_FORM'

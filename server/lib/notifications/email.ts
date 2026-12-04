@@ -416,7 +416,14 @@ export const notifyByEmail = async (activity: Activity) => {
     case ActivityTypes.EXPENSE_COMMENT_CREATED: {
       const notifyHostAdminsOnly = activity.data.comment.type === CommentType.PRIVATE_NOTE;
       const { collective } = await populateCommentActivity(activity);
-      const HostCollectiveId = await collective.getHostCollectiveId();
+      // Private notes on paid expenses go to the host that paid them, which may not be the collective's current host
+      const paidExpense =
+        notifyHostAdminsOnly &&
+        (await models.Expense.findOne({
+          where: { id: activity.ExpenseId, status: ExpenseStatus.PAID },
+          attributes: ['HostCollectiveId'],
+        }));
+      const HostCollectiveId = paidExpense?.HostCollectiveId || (await collective.getHostCollectiveId());
       const payeeCollectiveId = activity.data.expense?.FromCollectiveId;
       const payee = payeeCollectiveId ? await models.Collective.findByPk(payeeCollectiveId) : null;
       if (HostCollectiveId) {

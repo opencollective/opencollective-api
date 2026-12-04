@@ -15,6 +15,7 @@ import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import LegalDocumentsController from '../../../../server/controllers/legal-documents';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../server/lib/email';
+import SQLQueries from '../../../../server/lib/queries';
 import models, { Collective, User } from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import {
@@ -26,6 +27,7 @@ import {
   fakeMember,
   fakeOrder,
   fakePayoutMethod,
+  fakeProject,
   fakeRequiredLegalDocument,
   fakeTransaction,
   fakeTransactionsImport,
@@ -345,7 +347,7 @@ describe('server/graphql/v2/host-only-data-approved-host', () => {
       expect(JSON.stringify(notes)).to.not.contain(NOTE_EXPENSE);
       expect(JSON.stringify(notes)).to.not.contain(NOTE_ORDER);
       expect(notes.expense.comments.totalCount).to.eq(0);
-      expect(notes.order.comments.totalCount).to.eq(0);
+      expect(notes.order.comments).to.be.null; // The order was created under the previous host
 
       for (const id of [expenseNoteId, orderNoteId]) {
         const edit = await graphqlQueryV2(
@@ -386,6 +388,54 @@ describe('server/graphql/v2/host-only-data-approved-host', () => {
       const notes = await asUser(NOTES_QUERY, { expenseId: expense.id, orderId: order.id }, hostAdminA);
       expect(JSON.stringify(notes.expense)).to.contain(NOTE_EXPENSE);
       expect(JSON.stringify(notes.order)).to.contain(NOTE_ORDER);
+    });
+
+    describe('on accounts without their own approval date', () => {
+      const EXPENSE_NOTES_QUERY = gql`
+        query ExpenseNotes($id: Int!) {
+          expense(expense: { legacyId: $id }) {
+            id
+            comments {
+              totalCount
+              nodes {
+                id
+                html
+              }
+            }
+          }
+        }
+      `;
+
+      const createAndReadNote = async (account: Collective, hostAdmin: User) => {
+        const expense = await fakeExpense({ status: 'PENDING', CollectiveId: account.id });
+        const created = await asUser(
+          CREATE_COMMENT,
+          { comment: { html: '<p>HOST NOTE</p>', type: 'PRIVATE_NOTE', expense: { legacyId: expense.id } } },
+          hostAdmin,
+        );
+        await asUser(EDIT_COMMENT, { comment: { id: created.createComment.id, html: '<p>EDITED</p>' } }, hostAdmin);
+        return (await asUser(EXPENSE_NOTES_QUERY, { id: expense.id }, hostAdmin)).expense.comments;
+      };
+
+      it('works for a project of an approved collective', async () => {
+        const hostAdmin = await fakeUser();
+        const host = await fakeActiveHost({ admin: hostAdmin });
+        const parent = await fakeCollective({ HostCollectiveId: host.id });
+        const project = await fakeProject({ ParentCollectiveId: parent.id, HostCollectiveId: host.id });
+        await project.update({ approvedAt: null });
+        const comments = await createAndReadNote(project, hostAdmin);
+        expect(comments.totalCount).to.eq(1);
+        expect(comments.nodes[0].html).to.contain('EDITED');
+      });
+
+      it('works for the host account itself', async () => {
+        const hostAdmin = await fakeUser();
+        const host = await fakeActiveHost({ admin: hostAdmin });
+        await host.update({ approvedAt: null });
+        const comments = await createAndReadNote(host, hostAdmin);
+        expect(comments.totalCount).to.eq(1);
+        expect(comments.nodes[0].html).to.contain('EDITED');
+      });
     });
   });
 
@@ -468,6 +518,46 @@ describe('server/graphql/v2/host-only-data-approved-host', () => {
       await LegalDocumentsController.download(req, res as unknown as Response);
       expect(res.status.firstCall.args[0]).to.eq(403);
       expect(res.send.firstCall.args[0]).to.deep.eq({ message: 'Unauthorized' });
+    });
+  });
+
+  describe('tax forms required for expenses (oficonsortium/opencollective-security#469)', () => {
+    it('does not count expenses paid by a previous host, consistently with the access check', async () => {
+      const hostG = await fakeActiveHost();
+      await fakeRequiredLegalDocument({ HostCollectiveId: hostG.id });
+      const hostF = await fakeActiveHost();
+      await fakeRequiredLegalDocument({ HostCollectiveId: hostF.id });
+      const collective = await fakeCollective({ HostCollectiveId: hostG.id });
+      const payee = await fakeCollective({ type: CollectiveType.ORGANIZATION, countryISO: 'US' });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: payee.id, type: PayoutMethodTypes.OTHER });
+      const expenseData = { FromCollectiveId: payee.id, PayoutMethodId: payoutMethod.id, currency: 'USD' } as const;
+      await fakeExpense({
+        ...expenseData,
+        CollectiveId: collective.id,
+        HostCollectiveId: hostG.id,
+        status: 'PAID',
+        paidAt: new Date(),
+        amount: 1400e2,
+      });
+
+      // The collective moves to F (approved), and the payee submits a new expense under the threshold
+      await collective.update({ HostCollectiveId: hostF.id, approvedAt: new Date() });
+      const pending = await fakeExpense({
+        ...expenseData,
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        status: 'PENDING',
+        amount: 700e2, // Under the threshold on its own, over it with the previous host's expense
+      });
+
+      const requiredForExpenses = await SQLQueries.getTaxFormsRequiredForExpenses([pending.id]);
+      const requiredForAccount = await SQLQueries.getTaxFormsRequiredForAccounts({
+        HostCollectiveId: hostF.id,
+        CollectiveId: payee.id,
+        year: new Date().getFullYear(),
+      });
+      expect(requiredForExpenses.has(pending.id)).to.be.false;
+      expect(requiredForAccount.has(payee.id)).to.be.false;
     });
   });
 
@@ -578,6 +668,42 @@ describe('server/graphql/v2/host-only-data-approved-host', () => {
       expect(result.order.memo).to.be.null;
       expect(result.order.fromAccount.legalName).to.be.null;
       expect(result.order.fromAccount.email).to.be.null;
+    });
+
+    it('does not reveal past incognito backers through their membership after a move to a self-run host', async () => {
+      const ACCOUNT_QUERY = gql`
+        query Account($slug: String!) {
+          account(slug: $slug) {
+            id
+            legalName
+            ... on Individual {
+              email
+            }
+          }
+        }
+      `;
+
+      const { hostAdmin, collectiveAdmin, collective } = await setup();
+      const contributor = await fakeUser({}, { legalName: 'Incognito Legal Name' });
+      const incognito = await fakeIncognitoProfile(contributor);
+      await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: incognito.id, role: roles.BACKER });
+      const slug = contributor.collective.slug;
+      expect((await asUser(ACCOUNT_QUERY, { slug }, hostAdmin)).account.legalName).to.eq('Incognito Legal Name');
+
+      const ownHost = await fakeActiveHost({ admin: collectiveAdmin, currency: 'USD' });
+      await moveToHost(collective, ownHost, collectiveAdmin);
+      expect(collective.approvedAt).to.exist; // Auto-approved, as the collective admin runs the host
+
+      const result = await asUser(ACCOUNT_QUERY, { slug }, collectiveAdmin);
+      expect(result.account.legalName).to.be.null;
+      expect(result.account.email).to.be.null;
+
+      // New contributions under the new host are visible to it
+      const newContributor = await fakeUser({}, { legalName: 'New Legal Name' });
+      const newIncognito = await fakeIncognitoProfile(newContributor);
+      await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: newIncognito.id, role: roles.BACKER });
+      const newResult = await asUser(ACCOUNT_QUERY, { slug: newContributor.collective.slug }, collectiveAdmin);
+      expect(newResult.account.legalName).to.eq('New Legal Name');
     });
   });
 });

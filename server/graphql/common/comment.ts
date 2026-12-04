@@ -16,7 +16,11 @@ import { canComment as canCommentOrder, getOrderHostCollectiveId } from '../comm
 import { NotFound, Unauthorized, ValidationFailed } from '../errors';
 import type { Loaders } from '../loaders';
 
-import { canComment as canCommentExpense, canUsePrivateNotes as canUseExpensePrivateNotes } from './expenses';
+import {
+  canComment as canCommentExpense,
+  canUsePrivateNotes as canUseExpensePrivateNotes,
+  isHostAdmin as isExpenseHostAdmin,
+} from './expenses';
 import { canCommentHostApplication, canMakePrivateNoteOnHostApplication } from './host-applications';
 import { checkRemoteUserCanUseComment } from './scope-check';
 import { canSeeUpdate } from './update';
@@ -139,9 +143,9 @@ const getCommentPermissionsError = async (req, commentedEntity, commentType) => 
 /* eslint-enable custom-errors/no-unthrown-errors */
 
 /**
- * Whether the remote user is an admin of the host that wrote this private note. On expenses and orders, that's the
- * host that paid/processed them, otherwise the collective's current host for the notes written since it approved
- * the collective: older notes belong to a previous host.
+ * Whether the remote user is an admin of the host that wrote this private note: the host that paid/processed the
+ * expense or order, otherwise the collective's current (approved) host for the notes written since it approved the
+ * collective. Older notes belong to a previous host.
  */
 async function isPrivateNoteHostAdmin(req, comment: Comment): Promise<boolean> {
   if (!req.remoteUser) {
@@ -149,28 +153,28 @@ async function isPrivateNoteHostAdmin(req, comment: Comment): Promise<boolean> {
   } else if (comment.HostApplicationId) {
     const hostApplication = await req.loaders.HostApplication.byId.load(comment.HostApplicationId);
     return Boolean(hostApplication && req.remoteUser.isAdmin(hostApplication.HostCollectiveId));
-  }
-
-  let collective, hostCollectiveId;
-  if (comment.ExpenseId) {
+  } else if (comment.ExpenseId) {
     const expense = await req.loaders.Expense.byId.load(comment.ExpenseId);
-    collective = expense && (await req.loaders.Collective.byId.load(expense.CollectiveId));
-    hostCollectiveId =
-      expense?.status === ExpenseStatuses.PAID && expense.HostCollectiveId
-        ? expense.HostCollectiveId
-        : collective?.approvedAt && collective.HostCollectiveId;
+    if (!expense || !(await isExpenseHostAdmin(req, expense))) {
+      return false;
+    } else if (expense.status === ExpenseStatuses.PAID && expense.HostCollectiveId) {
+      return true; // The paying host
+    }
+
+    const collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
+    return !(collective?.approvedAt && comment.createdAt < collective.approvedAt);
   } else if (comment.OrderId) {
     const order = await req.loaders.Order.byId.load(comment.OrderId);
-    collective = order && (await req.loaders.Collective.byId.load(order.CollectiveId));
-    hostCollectiveId = order && (await getOrderHostCollectiveId(req, order));
-  }
+    const hostCollectiveId = order && (await getOrderHostCollectiveId(req, order));
+    if (!hostCollectiveId || !req.remoteUser.isAdmin(hostCollectiveId)) {
+      return false;
+    }
 
-  if (!hostCollectiveId) {
-    return false;
-  } else if (hostCollectiveId === collective?.HostCollectiveId && comment.createdAt < collective.approvedAt) {
-    return false;
+    const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
+    const isCurrentHost = hostCollectiveId === collective?.HostCollectiveId;
+    return !(isCurrentHost && collective.approvedAt && comment.createdAt < collective.approvedAt);
   } else {
-    return req.remoteUser.isAdmin(hostCollectiveId);
+    return false;
   }
 }
 

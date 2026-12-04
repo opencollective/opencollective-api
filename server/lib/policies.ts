@@ -22,7 +22,8 @@ export const canEditPolicy = (user: User, collective: Collective, policy: POLICI
     return false;
   } else if (POLICIES_EDITABLE_BY_HOST_ONLY.includes(policy)) {
     // Not a host the collective only applied to
-    return Boolean(collective.approvedAt) && user.isAdmin(collective.HostCollectiveId);
+    const isApproved = Boolean(collective.approvedAt) || collective.id === collective.HostCollectiveId;
+    return isApproved && user.isAdmin(collective.HostCollectiveId);
   } else {
     return user.isAdminOfCollective(collective);
   }

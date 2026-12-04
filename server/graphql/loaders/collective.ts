@@ -9,6 +9,7 @@ import ExpenseStatuses from '../../constants/expense-status';
 import OrderStatuses from '../../constants/order-status';
 import { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { getExpenseHost } from '../../lib/expenses';
+import { ifStr } from '../../lib/utils';
 import models, { Collective, Expense, Op, sequelize } from '../../models';
 import { isRemoteUserRoot } from '../common/scope-check';
 
@@ -65,6 +66,25 @@ async function getAdministratedMemberRowsForPrivateInfo(
         // Pending applications create HOST memberships before approval.
         { role: roles.HOST, '$collective.approvedAt$': { [Op.ne]: null } },
       ],
+      // Through the host: contributions made before it approved the collective were made under a previous host.
+      // When collective admins have access too, it doesn't apply to the admins of the collective (or its parent).
+      ...(adminOfCollectiveIds.length
+        ? {
+            [Op.and]: [
+              sequelize.literal(`NOT COALESCE(
+                "Member"."role" IN ('${roles.BACKER}', '${roles.ATTENDEE}', '${roles.CONTRIBUTOR}')
+                AND "Member"."createdAt" < "collective"."approvedAt"
+                AND "collective"."HostCollectiveId" IN (${adminOfCollectiveIds.map(Number).join(',')})
+                ${ifStr(
+                  !hostAdminsOnly,
+                  `AND "collective"."id" NOT IN (${adminOfCollectiveIds.map(Number).join(',')})
+                  AND COALESCE("collective"."ParentCollectiveId" NOT IN (${adminOfCollectiveIds.map(Number).join(',')}), TRUE)`,
+                )},
+                FALSE
+              )`),
+            ],
+          }
+        : {}),
     },
     include: {
       association: 'collective',

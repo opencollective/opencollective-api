@@ -6,8 +6,6 @@ import { CollectiveType } from '../../constants/collectives';
 import { SupportedCurrency } from '../../constants/currencies';
 import status from '../../constants/order-status';
 import roles from '../../constants/roles';
-import { TransactionKind } from '../../constants/transaction-kind';
-import { TransactionTypes } from '../../constants/transactions';
 import { getBalanceAccountingCategoryIdForImportRow } from '../../lib/accounting/categorization/balance-accounts';
 import { purgeCacheForCollective } from '../../lib/cache';
 import { roundCentsAmount } from '../../lib/currency';
@@ -355,24 +353,28 @@ export const isOrderHostAdmin = async (req: express.Request, order: Order): Prom
 
 /**
  * The host whose admins can see the host-only data of this order: the host that processed the contribution
- * (recorded on its transactions, it doesn't change when the collective moves), or the collective's current host
- * once it approved the collective.
+ * (recorded on its transactions, it doesn't change when the collective moves), or for orders without one, the
+ * collective's current host if it approved the collective before the order was created.
+ * Returns `null` for unauthenticated requests, as there is nothing to check then.
  */
 export const getOrderHostCollectiveId = async (req: express.Request, order: Order): Promise<number | null> => {
-  const transactions = await req.loaders.Transaction.byOrderId.load(order.id);
-  const contribution = transactions.findLast(
-    t =>
-      t.type === TransactionTypes.CREDIT &&
-      t.CollectiveId === order.CollectiveId &&
-      [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS].includes(t.kind) &&
-      t.HostCollectiveId,
-  );
-  if (contribution) {
-    return contribution.HostCollectiveId;
+  if (!req.remoteUser) {
+    return null;
+  }
+
+  const processingHostId = await req.loaders.Order.hostCollectiveId.load(order.id);
+  if (processingHostId) {
+    return processingHostId;
   }
 
   const toAccount = order.collective || (await req.loaders.Collective.byId.load(order.CollectiveId));
-  return toAccount?.approvedAt ? toAccount.HostCollectiveId : null;
+  if (!toAccount?.HostCollectiveId || !(await req.loaders.Collective.isApproved.load(toAccount.id))) {
+    return null;
+  } else if (toAccount.approvedAt && order.createdAt < toAccount.approvedAt) {
+    return null; // Created under a previous host
+  } else {
+    return toAccount.HostCollectiveId;
+  }
 };
 
 const isOrderHostAdminOrAccountant = async (req: express.Request, order: Order): Promise<boolean> => {

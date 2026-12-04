@@ -306,7 +306,7 @@ const isAdminOfCollectiveWithPermissivePayoutMethodPermissions = async (
   }
 
   // The policy is set by the collective's (approved) host and doesn't apply to expenses paid by a previous host
-  if (!expense.collective.approvedAt) {
+  if (!(await req.loaders.Collective.isApproved.load(expense.collective.id))) {
     return false;
   } else if (expense.HostCollectiveId && expense.HostCollectiveId !== expense.collective.HostCollectiveId) {
     return false;
