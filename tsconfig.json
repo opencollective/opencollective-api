@@ -12,6 +12,8 @@
     "allowJs": true,
     // Don't emit; allow Babel to transform files.
     "noEmit": true,
+    // Scripts run by Node's native TypeScript support import each other with their `.ts` extension.
+    "allowImportingTsExtensions": true,
     "incremental": true,
     "tsBuildInfoFile": "tsconfig.tsbuildinfo",
     // Enable strictest settings like strictNullChecks & noImplicitAny.
