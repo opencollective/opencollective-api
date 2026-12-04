@@ -80,6 +80,26 @@ describe('server/lib/collectivelib', () => {
       expect(filterCollectiveSettings({ oauthBeta: true })).to.deep.eq({});
     });
 
+    it('keeps the legacy copies of the internal flags read-only for one release', () => {
+      const previous = {
+        budget: { version: 'v3' },
+        isPlatformRevenueDirectlyCollected: false,
+        newPlatformTipsLedger: true,
+      };
+      expect(
+        filterCollectiveSettings(
+          {
+            tos: 'x',
+            budget: { version: 'v2' },
+            isPlatformRevenueDirectlyCollected: true,
+            newPlatformTipsLedger: false,
+          },
+          previous,
+        ),
+      ).to.deep.eq({ tos: 'x', ...previous });
+      expect(filterCollectiveSettings({}, previous)).to.deep.eq(previous);
+    });
+
     it('reduces tax settings to their known sub-keys', () => {
       expect(
         filterCollectiveSettings({

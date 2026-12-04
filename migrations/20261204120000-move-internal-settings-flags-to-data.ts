@@ -1,6 +1,6 @@
 'use strict';
 
-import { QueryInterface } from 'sequelize';
+import { QueryInterface, QueryTypes } from 'sequelize';
 
 /**
  * Moves internal flags from `Collectives.settings`, which account admins can write, to `Collectives.data`, which they
@@ -9,12 +9,13 @@ import { QueryInterface } from 'sequelize';
  * - `settings.budget.version` -> `data.budgetVersion`
  * - `settings.isPlatformRevenueDirectlyCollected` -> `data.isPlatformRevenueDirectlyCollected`
  * - `settings.newPlatformTipsLedger` -> `data.newPlatformTipsLedger`
- * - `settings.automaticBillingMigration` -> `data.automaticBillingMigration` (the settings copy stays, for the
- *   dashboard banner)
+ * - `settings.automaticBillingMigration` -> `data.automaticBillingMigration`, only for the hosts that the pricing
+ *   migration script actually migrated (a `platform.subscription.updated` activity with `isAutomaticMigration`).
+ *   Admins could write this key until now, and host settlement trusts the `data` copy. The settings copy stays, for
+ *   the dashboard banner.
  *
- * The values are copied, not moved: the old values stay in `settings` so that code still running from the previous
- * release reads the same thing while the deploy rolls out. Nothing reads them from `settings` after this release, and
- * `filterCollectiveSettings` drops them on the next write of the account's settings.
+ * The values are copied, not moved: they stay in `settings`, read-only (`LEGACY_INTERNAL_SETTINGS_KEYS`), so that
+ * the previous release reads the same thing while the deploy rolls out, or after a rollback of the code.
  *
  * Then rebuilds the balance views, which read the budget version in SQL, to read it from `data`. The only change to
  * their definition is the budget version expression. The new materialized views are built and indexed under
@@ -159,8 +160,28 @@ const CURRENT_COLLECTIVE_BALANCE_QUERY = `
   ) as disputed ON TRUE
 `;
 
+const BALANCE_VIEWS = ['TransactionBalances', 'CollectiveBalanceCheckpoint', 'CurrentCollectiveBalance'];
+
+/** `data` / `settings` as an object: some rows hold a JSON `null`, which `||` would turn into an array. */
+const asObject = (column: string) =>
+  `(CASE WHEN jsonb_typeof("${column}") = 'object' THEN "${column}" ELSE '{}'::jsonb END)`;
+
 const rebuildBalanceViews = async (queryInterface: QueryInterface, budgetVersion: string): Promise<void> => {
   const { sequelize } = queryInterface;
+
+  // Privileges granted on the views (e.g. to a read-only role) are dropped with them: re-grant them after the swap.
+  // (`information_schema` does not list materialized views: read the ACLs from `pg_class`.)
+  const grants = await sequelize.query<{ table_name: string; grantee: string; privilege_type: string }>(
+    `
+      SELECT c.relname AS table_name, CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(acl.grantee)) END AS grantee, acl.privilege_type
+      FROM pg_class c
+      INNER JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+      CROSS JOIN LATERAL aclexplode(c.relacl) acl
+      WHERE c.relname IN (:views)
+      AND acl.grantee <> c.relowner
+    `,
+    { replacements: { views: BALANCE_VIEWS }, type: QueryTypes.SELECT },
+  );
 
   // 1. Build the new materialized views and their indexes next to the live ones. Plain `CREATE INDEX` is fine: nothing
   // reads or writes these views until they are swapped in.
@@ -182,34 +203,62 @@ const rebuildBalanceViews = async (queryInterface: QueryInterface, budgetVersion
 
   // 2. Swap. Renaming a materialized view keeps its stored definition pointing at the same relations, so
   // "CollectiveBalanceCheckpoint" keeps reading from the renamed "TransactionBalances".
-  await sequelize.transaction(async transaction => {
-    const query = (sql: string) => sequelize.query(sql, { transaction });
-    await query(`DROP VIEW IF EXISTS "CurrentCollectiveBalance"`);
-    await query(`DROP MATERIALIZED VIEW "CollectiveBalanceCheckpoint"`);
-    await query(`DROP MATERIALIZED VIEW "TransactionBalances"`);
-    await query(`ALTER MATERIALIZED VIEW "TransactionBalances_new" RENAME TO "TransactionBalances"`);
-    await query(`ALTER MATERIALIZED VIEW "CollectiveBalanceCheckpoint_new" RENAME TO "CollectiveBalanceCheckpoint"`);
-    await query(`ALTER INDEX "transaction_balances__id_new" RENAME TO "transaction_balances__id"`);
-    await query(
-      `ALTER INDEX "transaction_balances__collective_id_rank_new" RENAME TO "transaction_balances__collective_id_rank"`,
-    );
-    await query(
-      `ALTER INDEX "collective_balance_checkpoint__collective_id_new" RENAME TO "collective_balance_checkpoint__collective_id"`,
-    );
-    await query(`CREATE VIEW "CurrentCollectiveBalance" AS (${CURRENT_COLLECTIVE_BALANCE_QUERY})`);
-  });
+  // Dropping the views waits for the queries that read them (e.g. the daily `REFRESH ... CONCURRENTLY`), and every
+  // balance query would then queue behind it: give up after a short wait and retry instead.
+  const swap = () =>
+    sequelize.transaction(async transaction => {
+      const query = (sql: string) => sequelize.query(sql, { transaction });
+      await query(`SET LOCAL lock_timeout = '10s'`);
+      await query(`DROP VIEW IF EXISTS "CurrentCollectiveBalance"`);
+      await query(`DROP MATERIALIZED VIEW "CollectiveBalanceCheckpoint"`);
+      await query(`DROP MATERIALIZED VIEW "TransactionBalances"`);
+      await query(`ALTER MATERIALIZED VIEW "TransactionBalances_new" RENAME TO "TransactionBalances"`);
+      await query(`ALTER MATERIALIZED VIEW "CollectiveBalanceCheckpoint_new" RENAME TO "CollectiveBalanceCheckpoint"`);
+      await query(`ALTER INDEX "transaction_balances__id_new" RENAME TO "transaction_balances__id"`);
+      await query(
+        `ALTER INDEX "transaction_balances__collective_id_rank_new" RENAME TO "transaction_balances__collective_id_rank"`,
+      );
+      await query(
+        `ALTER INDEX "collective_balance_checkpoint__collective_id_new" RENAME TO "collective_balance_checkpoint__collective_id"`,
+      );
+      await query(`CREATE VIEW "CurrentCollectiveBalance" AS (${CURRENT_COLLECTIVE_BALANCE_QUERY})`);
+      for (const { table_name: table, grantee, privilege_type: privilege } of grants) {
+        await query(`GRANT ${privilege} ON "${table}" TO ${grantee}`);
+      }
+    });
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await swap();
+      return;
+    } catch (error) {
+      const isLockTimeout = (error as { original?: { code?: string } })?.original?.code === '55P03';
+      if (!isLockTimeout || attempt >= 10) {
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 30_000));
+    }
+  }
 };
 
 module.exports = {
   async up(queryInterface: QueryInterface) {
     // `jsonb_strip_nulls` leaves out the keys that are not set (or set to null) in `settings`.
     await queryInterface.sequelize.query(`
-      UPDATE "Collectives"
-      SET "data" = COALESCE("data", '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object(
+      UPDATE "Collectives" c
+      SET "data" = ${asObject('data')} || jsonb_strip_nulls(jsonb_build_object(
         'budgetVersion', "settings"->'budget'->'version',
         'isPlatformRevenueDirectlyCollected', "settings"->'isPlatformRevenueDirectlyCollected',
         'newPlatformTipsLedger', "settings"->'newPlatformTipsLedger',
-        'automaticBillingMigration', "settings"->'automaticBillingMigration'
+        'automaticBillingMigration', CASE
+          WHEN EXISTS (
+            SELECT 1 FROM "Activities" a
+            WHERE a."CollectiveId" = c.id
+            AND a."type" = 'platform.subscription.updated'
+            AND (a."data"->>'isAutomaticMigration')::boolean IS TRUE
+          )
+          THEN "settings"->'automaticBillingMigration'
+        END
       ))
       WHERE "settings"->'budget' ? 'version'
       OR "settings" ? 'isPlatformRevenueDirectlyCollected'
@@ -226,7 +275,7 @@ module.exports = {
       UPDATE "Collectives"
       SET
         "settings" = (
-          COALESCE("settings", '{}'::jsonb)
+          ${asObject('settings')}
           || jsonb_strip_nulls(jsonb_build_object(
             'isPlatformRevenueDirectlyCollected', "data"->'isPlatformRevenueDirectlyCollected',
             'newPlatformTipsLedger', "data"->'newPlatformTipsLedger',
@@ -236,7 +285,8 @@ module.exports = {
             WHEN "data" ? 'budgetVersion'
             THEN jsonb_build_object(
               'budget',
-              COALESCE("settings"->'budget', '{}'::jsonb) || jsonb_build_object('version', "data"->'budgetVersion')
+              (CASE WHEN jsonb_typeof("settings"->'budget') = 'object' THEN "settings"->'budget' ELSE '{}'::jsonb END)
+              || jsonb_build_object('version', "data"->'budgetVersion')
             )
             ELSE '{}'::jsonb
           END

@@ -466,6 +466,20 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(vendor.data.vendorInfo).to.deep.include({ taxType: 'VAT', taxId: 'BE0411905847' });
     });
 
+    it('keeps a free-text tax type in vendorInfo only, never as a settings key', async () => {
+      const vendor = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: host.id, settings: {} });
+      const result = await graphqlQueryV2(
+        editVendorMutation,
+        { vendor: { legacyId: vendor.id, vendorInfo: { taxType: 'budget', taxId: '123' } } },
+        hostAdminUser,
+      );
+      expect(result.errors).to.not.exist;
+
+      await vendor.reload();
+      expect(vendor.settings).to.not.have.property('budget');
+      expect(vendor.data.vendorInfo).to.deep.include({ taxType: 'budget', taxId: '123' });
+    });
+
     it('invalidates existing Payout Method and updates existing Expenses', async () => {
       const vendor = await fakeCollective({
         type: CollectiveType.VENDOR,
