@@ -3,7 +3,7 @@
 import { QueryInterface } from 'sequelize';
 
 /**
- * Follow-up to 20261204120000-move-internal-settings-flags-to-data: removes the old copies of the internal flags from
+ * Follow-up to 20261204180000-move-internal-settings-flags-to-data: removes the old copies of the internal flags from
  * `Collectives.settings`. Nothing reads them there since that release, where they were only kept so that a rollback of
  * the code would still find them. Their values live in `data` (`budgetVersion`, `isPlatformRevenueDirectlyCollected`,
  * `newPlatformTipsLedger`).
@@ -13,7 +13,7 @@ import { QueryInterface } from 'sequelize';
  *
  * `settings.automaticBillingMigration` stays: the dashboard banner reads it.
  *
- * Must be deployed after 20261204120000 is live: the code that ran before it reads these flags from `settings`.
+ * Must be deployed after 20261204180000 is live: the code that ran before it reads these flags from `settings`.
  */
 
 module.exports = {
@@ -35,7 +35,7 @@ module.exports = {
   },
 
   async down(queryInterface: QueryInterface) {
-    // Restores the copies from `data`, as 20261204120000 left them.
+    // Restores the copies from `data`, as 20261204180000 left them.
     await queryInterface.sequelize.query(`
       UPDATE "Collectives"
       SET "settings" = (CASE WHEN jsonb_typeof("settings") = 'object' THEN "settings" ELSE '{}'::jsonb END)
