@@ -12,7 +12,7 @@ import { TransactionKind } from '../../constants/transaction-kind';
 import { TransactionTypes } from '../../constants/transactions';
 import { roundCentsAmount } from '../../lib/currency';
 import logger from '../../lib/logger';
-import { lockUntilResolved } from '../../lib/mutex';
+import { lockUntilResolved, MutexLockError } from '../../lib/mutex';
 import { createRefundTransaction } from '../../lib/payments';
 import { reportErrorToSentry } from '../../lib/sentry';
 import { ErrorType, MetricEvent, MetricFlow, MetricProvider, recordPaymentOutcome } from '../../lib/sentry/metrics';
@@ -401,6 +401,14 @@ async function webhook(req: Request & { rawBody: string }): Promise<void> {
         break;
     }
   } catch (error) {
+    if (error instanceof MutexLockError) {
+      // Another delivery for the same expense is being processed (Wise sends several state changes at once, and
+      // a lock can outlive a restarted dyno until it expires). The caller answers with a retryable status and
+      // Wise delivers the event again later, so there is nothing to report (OC-API-7DZ).
+      logger.warn(`Wise: ${error.message}, the event will be retried by Wise`);
+      throw error;
+    }
+
     logger.error('Wise: Error processing event', error);
     reportErrorToSentry(error as Error, { extra: { event }, feature: FEATURE.TRANSFERWISE });
     throw error;
