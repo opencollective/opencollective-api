@@ -558,8 +558,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             description: 'Filter by ExpenseType',
           },
         },
-        async resolve(collective, args) {
+        async resolve(collective, args, req) {
           return collective.getTotalPaidExpensesAmount({
+            loaders: req.loaders,
             startDate: args.dateFrom,
             endDate: args.dateTo,
             currency: args.currency,
