@@ -191,13 +191,15 @@ jobs:
         env:
           USE_DOCKER: true
 
-      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster
+      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster.
+      # A short deadlock_timeout keeps a test reset that collides with leftover async work from stalling for 1s
       - name: Tune Postgres for tests
         run: >-
           docker exec ${{ job.services.postgres.id }} psql -U postgres
           -c "ALTER SYSTEM SET fsync = off"
           -c "ALTER SYSTEM SET synchronous_commit = off"
           -c "ALTER SYSTEM SET full_page_writes = off"
+          -c "ALTER SYSTEM SET deadlock_timeout = 100"
           -c "SELECT pg_reload_conf()"
 
       - name: Test
@@ -268,13 +270,15 @@ jobs:
         env:
           USE_DOCKER: true
 
-      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster
+      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster.
+      # A short deadlock_timeout keeps a test reset that collides with leftover async work from stalling for 1s
       - name: Tune Postgres for tests
         run: >-
           docker exec ${{ job.services.postgres.id }} psql -U postgres
           -c "ALTER SYSTEM SET fsync = off"
           -c "ALTER SYSTEM SET synchronous_commit = off"
           -c "ALTER SYSTEM SET full_page_writes = off"
+          -c "ALTER SYSTEM SET deadlock_timeout = 100"
           -c "SELECT pg_reload_conf()"
 
       - name: Test
