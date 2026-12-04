@@ -10,7 +10,7 @@ import { canUseSlug } from '../../../lib/collectivelib';
 import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { sequelize } from '../../../models';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
-import { BadRequest, NotFound, Unauthorized } from '../../errors';
+import { BadRequest, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import { GraphQLEventCreateInput } from '../input/EventCreateInput';
@@ -53,7 +53,7 @@ async function createEvent(_, args, req: Request) {
   };
 
   if (!canUseSlug(eventData.slug, req.remoteUser)) {
-    throw new Error(`The slug '${eventData.slug}' is not allowed.`);
+    throw new ValidationFailed(`The slug '${eventData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
   }
   const checkSlug = await models.Collective.findOne({ where: { slug: eventData.slug } });
   if (checkSlug) {

@@ -68,6 +68,27 @@ describe('server/graphql/v2/object/AccountStats', () => {
     });
   });
 
+  describe('balance', () => {
+    it('rejects withBlockedFunds together with dateTo with a typed error', async () => {
+      const query = gql`
+        query Account($slug: String!) {
+          account(slug: $slug) {
+            id
+            stats {
+              balance(withBlockedFunds: true, dateTo: "2026-01-01T00:00:00Z") {
+                valueInCents
+              }
+            }
+          }
+        }
+      `;
+      const result = await graphqlQueryV2(query, { slug: collective.slug });
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.equal('withBlockedFunds cannot be used together with dateTo');
+      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
+    });
+  });
+
   describe('contributionsAmount', () => {
     it('should return contributionsAmount for recurring vs. one-time donations', async () => {
       const result = await graphqlQueryV2(accountQuery, { slug: collective.slug, includeChildren: false });

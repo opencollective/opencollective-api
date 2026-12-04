@@ -99,6 +99,17 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       expect(result.errors[0].message).to.equal('You need to be logged in to create a collective');
     });
 
+    it('rejects a slug that is not allowed with a typed error', async () => {
+      const result = await utils.graphqlQueryV2(
+        createCollectiveMutation,
+        { collective: { ...newCollectiveData, slug: 'opencollective.com/' } },
+        user,
+      );
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.equal("The slug 'opencollective.com/' is not allowed.");
+      expect(result.errors[0].extensions.code).to.equal('SLUG_NOT_ALLOWED');
+    });
+
     it('succeeds if all parameters are right', async () => {
       const user = await models.User.createUserWithCollective(utils.data('user2'));
       const result = await utils.graphqlQueryV2(createCollectiveMutation, { collective: newCollectiveData }, user);
