@@ -153,6 +153,21 @@ describe('server/lib/notification', () => {
           assert.calledWith(warnStub, sinonMatch(`Skipping webhook #${notification.id}`));
         });
 
+        it('still reports transient DNS failures to Sentry', async () => {
+          const { activity } = await setupWebhook();
+          const timeout = Object.assign(new Error('queryA ETIMEOUT'), { code: 'ETIMEOUT' });
+          sandbox.stub(dns.promises, 'resolve4').rejects(timeout);
+          sandbox.stub(dns.promises, 'resolve6').rejects(Object.assign(new Error('ENODATA'), { code: 'ENODATA' }));
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+
+          await notifyLib(activity);
+
+          assert.notCalled(axiosPostStub);
+          assert.calledOnceWithMatch(reportStub, 'Blocked webhook delivery to disallowed URL', {
+            extra: { reason: 'Webhook URL hostname could not be resolved: queryA ETIMEOUT' },
+          });
+        });
+
         it('reports to Sentry without personal data when the hostname resolves to a disallowed address', async () => {
           const { notification, activity } = await setupWebhook();
           sandbox.stub(dns.promises, 'resolve4').resolves(['10.0.0.1']);
