@@ -10,7 +10,7 @@ import emailLib from '../../../server/lib/email';
 import notifyLib from '../../../server/lib/notifications';
 import { notify, notifyByEmail } from '../../../server/lib/notifications/email';
 import slackLib from '../../../server/lib/slack';
-import { Activity, User } from '../../../server/models';
+import { Activity, Collective, User } from '../../../server/models';
 import { CommentType } from '../../../server/models/Comment';
 import {
   fakeActiveHost,
@@ -241,6 +241,27 @@ describe('server/lib/notification', () => {
       await notifyAdminsOfCollective(collective.id, activity);
       expect(sendEmailSpy.callCount).to.equal(1);
       expect(sendEmailSpy.firstCall.args[1]).to.equal(adminUser.email);
+    });
+
+    it('loads the admins profiles with the users instead of one by one', async () => {
+      const collective = await fakeCollective();
+      const admins = await Promise.all([1, 2, 3].map(i => fakeUser({}, { name: `Admin ${i}` })));
+      await Promise.all(
+        admins.map(admin =>
+          fakeMember({ CollectiveId: collective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN }),
+        ),
+      );
+
+      const findCollectiveSpy = sandbox.spy(Collective, 'findByPk');
+      const activity = { type: activities.ACTIVITY_ALL, CollectiveId: collective.id, data: {} };
+      await notifyAdminsOfCollective(collective.id, activity);
+
+      // The notified collective, loaded once by `notify.collective` and once by `getUnsubscribers`: none per admin
+      expect(findCollectiveSpy.callCount).to.equal(2);
+      expect(findCollectiveSpy.getCalls().every(call => call.args[0] === collective.id)).to.be.true;
+      expect(sendEmailSpy.callCount).to.equal(3);
+      const recipients = sendEmailSpy.getCalls().map(call => [call.args[1], call.args[2].recipientName]);
+      expect(recipients).to.have.deep.members(admins.map((admin, idx) => [admin.email, `Admin ${idx + 1}`]));
     });
   });
 

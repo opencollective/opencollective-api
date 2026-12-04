@@ -186,6 +186,9 @@ export const notify = {
       : await collective.getMembersUsers({
           CollectiveId: collective.ParentCollectiveId ? [collective.ParentCollectiveId, collective.id] : collective.id,
           role,
+          // Load the users' profiles in the same query: `notify.user` needs them for the recipient name, and would
+          // otherwise fetch them one by one
+          collectiveAttributes: null,
         });
 
     return notify.users(users, activity, { ...options, collective });
