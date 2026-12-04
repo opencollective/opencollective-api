@@ -421,6 +421,15 @@ describe('server/graphql/v1/mutation', () => {
         await testHost.reload();
         expect((testHost.settings as Record<string, unknown>).whitelabelDomain).to.eq('https://example.org');
         expect(testHost.settings.tos).to.eq('https://example.com/tos');
+
+        const clearResult = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: testHost.id, settings: null } },
+          admin,
+        );
+        expect(clearResult.errors, JSON.stringify(clearResult.errors)).to.not.exist;
+        await testHost.reload();
+        expect(testHost.settings).to.deep.eq({ whitelabelDomain: 'https://example.org' });
       });
     });
   });

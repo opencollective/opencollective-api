@@ -35,7 +35,8 @@ export const getBudgetVersion = (collective: Pick<Collective, 'data'> | null | u
   collective?.data?.budgetVersion || DEFAULT_BUDGET_VERSION;
 
 /** SQL expression for the budget version of the `Collectives` row aliased as `alias`. Keep in sync with `getBudgetVersion`. */
-const sqlBudgetVersion = (alias: string) => `COALESCE(${alias}."data"->>'budgetVersion', '${DEFAULT_BUDGET_VERSION}')`;
+const sqlBudgetVersion = (alias: string) =>
+  `COALESCE(NULLIF(${alias}."data"->>'budgetVersion', ''), '${DEFAULT_BUDGET_VERSION}')`;
 
 type CurrencyAmount = {
   value: number;

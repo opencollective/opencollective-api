@@ -295,7 +295,7 @@ export const generateLoaders = req => {
               `SELECT ccb.*
          FROM "CurrentCollectiveBalance" ccb
          INNER JOIN "Collectives" c ON ccb."CollectiveId" = c."id"
-         AND COALESCE(c."data"->>'budgetVersion', 'v2') = 'v2'
+         AND COALESCE(NULLIF(c."data"->>'budgetVersion', ''), 'v2') = 'v2'
          WHERE ccb."CollectiveId" IN (:collectiveIds)`,
               {
                 replacements: { collectiveIds },

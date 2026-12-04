@@ -171,9 +171,14 @@ const rebuildBalanceViews = async (queryInterface: QueryInterface, budgetVersion
 
   // Privileges granted on the views (e.g. to a read-only role) are dropped with them: re-grant them after the swap.
   // (`information_schema` does not list materialized views: read the ACLs from `pg_class`.)
-  const grants = await sequelize.query<{ table_name: string; grantee: string; privilege_type: string }>(
+  const grants = await sequelize.query<{
+    table_name: string;
+    grantee: string;
+    privilege_type: string;
+    is_grantable: boolean;
+  }>(
     `
-      SELECT c.relname AS table_name, CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(acl.grantee)) END AS grantee, acl.privilege_type
+      SELECT c.relname AS table_name, CASE WHEN acl.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(acl.grantee)) END AS grantee, acl.privilege_type, acl.is_grantable
       FROM pg_class c
       INNER JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
       CROSS JOIN LATERAL aclexplode(c.relacl) acl
@@ -222,8 +227,8 @@ const rebuildBalanceViews = async (queryInterface: QueryInterface, budgetVersion
         `ALTER INDEX "collective_balance_checkpoint__collective_id_new" RENAME TO "collective_balance_checkpoint__collective_id"`,
       );
       await query(`CREATE VIEW "CurrentCollectiveBalance" AS (${CURRENT_COLLECTIVE_BALANCE_QUERY})`);
-      for (const { table_name: table, grantee, privilege_type: privilege } of grants) {
-        await query(`GRANT ${privilege} ON "${table}" TO ${grantee}`);
+      for (const { table_name: table, grantee, privilege_type: privilege, is_grantable: isGrantable } of grants) {
+        await query(`GRANT ${privilege} ON "${table}" TO ${grantee}${isGrantable ? ' WITH GRANT OPTION' : ''}`);
       }
     });
 
@@ -247,7 +252,7 @@ module.exports = {
     await queryInterface.sequelize.query(`
       UPDATE "Collectives" c
       SET "data" = ${asObject('data')} || jsonb_strip_nulls(jsonb_build_object(
-        'budgetVersion', "settings"->'budget'->'version',
+        'budgetVersion', NULLIF("settings"->'budget'->'version', '""'::jsonb),
         'isPlatformRevenueDirectlyCollected', "settings"->'isPlatformRevenueDirectlyCollected',
         'newPlatformTipsLedger', "settings"->'newPlatformTipsLedger',
         'automaticBillingMigration', CASE
@@ -270,7 +275,7 @@ module.exports = {
   },
 
   async down(queryInterface: QueryInterface) {
-    // Writes the values back to `settings` (they may have been dropped there since), then removes them from `data`.
+    // Writes the values back to `settings` (they may have been dropped there since). They are removed from `data` below.
     await queryInterface.sequelize.query(`
       UPDATE "Collectives"
       SET
@@ -290,14 +295,21 @@ module.exports = {
             )
             ELSE '{}'::jsonb
           END
-        ),
-        "data" = "data" - 'budgetVersion' - 'isPlatformRevenueDirectlyCollected' - 'newPlatformTipsLedger' - 'automaticBillingMigration'
+        )
       WHERE "data" ? 'budgetVersion'
       OR "data" ? 'isPlatformRevenueDirectlyCollected'
       OR "data" ? 'newPlatformTipsLedger'
       OR "data" ? 'automaticBillingMigration'
     `);
 
+    // Only once the views read `settings` again: if the swap fails, the installed views still find the values in `data`
     await rebuildBalanceViews(queryInterface, OLD_BUDGET_VERSION);
+
+    await queryInterface.sequelize.query(`
+      UPDATE "Collectives"
+      SET "data" = "data" - 'budgetVersion' - 'isPlatformRevenueDirectlyCollected' - 'newPlatformTipsLedger' - 'automaticBillingMigration'
+      WHERE jsonb_typeof("data") = 'object'
+      AND ("data" ? 'budgetVersion' OR "data" ? 'isPlatformRevenueDirectlyCollected' OR "data" ? 'newPlatformTipsLedger' OR "data" ? 'automaticBillingMigration')
+    `);
   },
 };

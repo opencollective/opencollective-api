@@ -75,6 +75,9 @@ describe('server/lib/collectivelib', () => {
       );
       // Cannot be removed either
       expect(filterCollectiveSettings({}, previous)).to.deep.eq(previous);
+      // Not even by clearing the settings
+      expect(filterCollectiveSettings(null, previous)).to.deep.eq(previous);
+      expect(filterCollectiveSettings(null, { tos: 'x' })).to.be.null;
       // Cannot be added
       expect(filterCollectiveSettings({ oauthBeta: true }, {})).to.deep.eq({});
       expect(filterCollectiveSettings({ oauthBeta: true })).to.deep.eq({});
