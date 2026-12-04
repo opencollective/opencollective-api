@@ -252,7 +252,12 @@ const ActivitiesCollectionQuery = {
       }
     }
 
-    const fiscalHostNoteTypes = [ActivityTypes.FISCAL_HOST_NOTE_SET, ActivityTypes.FISCAL_HOST_NOTE_REMOVED];
+    const fiscalHostNoteTypes = [
+      ActivityTypes.FISCAL_HOST_NOTE_SET,
+      ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+      ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+      ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+    ];
     where[Op.and] = where[Op.and] || [];
     if (adminHostIds.size > 0) {
       where[Op.and]!.push({

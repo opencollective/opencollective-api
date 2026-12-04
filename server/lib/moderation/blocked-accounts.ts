@@ -1,0 +1,180 @@
+import { compact, uniq } from 'lodash';
+import type { Transaction } from 'sequelize';
+
+import ActivityTypes from '../../constants/activities';
+import { CollectiveType } from '../../constants/collectives';
+import roles from '../../constants/roles';
+import { Forbidden, ValidationFailed } from '../../graphql/errors';
+import { Activity, Collective, Member, Op, sequelize, User } from '../../models';
+import FiscalHostBlockedAccount from '../../models/FiscalHostBlockedAccount';
+
+/** Deliberately generic: it must not tell the user that they are blocked */
+const REFUSAL_MESSAGE = 'This fiscal host cannot accept this transaction';
+
+type BlockSubject = {
+  /** The user taking the action, or who created the record */
+  user?: User | null;
+  /** The paying or payee accounts */
+  accounts?: Array<Collective | null | undefined>;
+};
+
+const getMainProfileIds = async (incognitoIds: number[]): Promise<number[]> => {
+  if (!incognitoIds.length) {
+    return [];
+  }
+  const members = await Member.findAll({
+    where: { CollectiveId: incognitoIds, role: roles.ADMIN },
+    include: [{ association: 'memberCollective', required: true, where: { isIncognito: false } }],
+  });
+  return members.map(m => m.MemberCollectiveId);
+};
+
+export const findHostBlocks = async (
+  hostId: number | null | undefined,
+  { user, accounts }: BlockSubject,
+): Promise<FiscalHostBlockedAccount[]> => {
+  if (!hostId) {
+    return [];
+  }
+
+  const list = compact(accounts);
+  const ids = uniq(
+    compact([
+      user?.CollectiveId,
+      ...list.flatMap(account => [account.id, account.ParentCollectiveId]),
+      ...(await getMainProfileIds(list.filter(a => a.isIncognito).map(a => a.id))),
+    ]),
+  );
+
+  return ids.length ? FiscalHostBlockedAccount.findAll({ where: { HostCollectiveId: hostId, CollectiveId: ids } }) : [];
+};
+
+export const isBlockedByHost = async (hostId: number | null | undefined, subject: BlockSubject): Promise<boolean> =>
+  (await findHostBlocks(hostId, subject)).length > 0;
+
+export const assertNotBlockedByHost = async (hostId: number | null | undefined, subject: BlockSubject) => {
+  if (await isBlockedByHost(hostId, subject)) {
+    throw new Forbidden(REFUSAL_MESSAGE);
+  }
+};
+
+const assertCanBlock = async (host: Collective, accountIds: number[]) => {
+  const hostAdminsCount = await Member.count({
+    where: { CollectiveId: host.id, role: roles.ADMIN, MemberCollectiveId: { [Op.in]: accountIds } },
+  });
+  if (accountIds.includes(host.id) || hostAdminsCount) {
+    throw new ValidationFailed('This block would include the fiscal host or one of its admins');
+  }
+};
+
+/**
+ * The picked account, followed by the related accounts that can be blocked with it, one step away. Events and
+ * projects are not listed: they are covered through their parent when checking.
+ */
+export const getBlockableAccounts = async (host: Collective, account: Collective): Promise<Collective[]> => {
+  if (![CollectiveType.USER, CollectiveType.ORGANIZATION].includes(account.type)) {
+    throw new ValidationFailed('Only individuals and organizations can be blocked');
+  } else if (account.isIncognito) {
+    // TODO: blocking the main profile behind it would reveal the link to the host
+    throw new ValidationFailed('Blocking incognito profiles is not supported yet');
+  }
+
+  let related: Collective[];
+  if (account.type === CollectiveType.USER) {
+    const memberships = await Member.findAll({
+      where: { MemberCollectiveId: account.id, role: roles.ADMIN },
+      include: [{ association: 'collective', required: true, where: { type: CollectiveType.ORGANIZATION } }],
+    });
+    related = memberships.map(m => m.collective);
+  } else {
+    const memberships = await Member.findAll({
+      where: { CollectiveId: account.id, role: roles.ADMIN },
+      include: [{ association: 'memberCollective', required: true, where: { isIncognito: false } }],
+    });
+    related = memberships.map(m => m.memberCollective);
+  }
+
+  await assertCanBlock(host, [account.id]);
+
+  return [account, ...related];
+};
+
+/** The activities must not say which account the host picked: it could link a person to an account */
+const logActivities = async (
+  type: ActivityTypes,
+  host: Collective,
+  accountIds: number[],
+  user: User,
+  { reason, transaction }: { reason?: string; transaction: Transaction },
+) => {
+  for (const accountId of accountIds) {
+    await Activity.create(
+      {
+        type,
+        CollectiveId: host.id,
+        FromCollectiveId: accountId,
+        HostCollectiveId: host.id,
+        UserId: user.id,
+        data: { notify: false, ...(reason && { reason }) },
+      },
+      { transaction },
+    );
+  }
+};
+
+export const blockAccount = async (
+  host: Collective,
+  account: Collective,
+  reason: string,
+  remoteUser: User,
+  { relatedAccountIds = [] }: { relatedAccountIds?: number[] } = {},
+): Promise<Collective[]> => {
+  const [picked, ...related] = await getBlockableAccounts(host, account);
+  if (relatedAccountIds.some(id => !related.some(r => r.id === id))) {
+    throw new ValidationFailed('Only accounts related to the blocked one can be blocked with it');
+  }
+  const targets = [picked, ...related.filter(r => relatedAccountIds.includes(r.id))];
+  await assertCanBlock(
+    host,
+    targets.map(t => t.id),
+  );
+
+  await sequelize.transaction(async transaction => {
+    const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
+    if (await FiscalHostBlockedAccount.count({ where, transaction })) {
+      throw new ValidationFailed('This account is already blocked');
+    }
+
+    await FiscalHostBlockedAccount.bulkCreate(
+      targets.map(target => ({ ...where, CollectiveId: target.id, CreatedByUserId: remoteUser.id, reason })),
+      { transaction, validate: true },
+    );
+
+    await logActivities(
+      ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+      host,
+      targets.map(t => t.id),
+      remoteUser,
+      {
+        reason,
+        transaction,
+      },
+    );
+  });
+
+  return targets;
+};
+
+export const unblockAccount = async (host: Collective, account: Collective, remoteUser: User): Promise<void> => {
+  await sequelize.transaction(async transaction => {
+    const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
+    const blocks = await FiscalHostBlockedAccount.findAll({ where, transaction, lock: true });
+    if (!blocks.length) {
+      throw new ValidationFailed('This account is not blocked');
+    }
+    await FiscalHostBlockedAccount.destroy({ where, transaction });
+
+    const accountIds = blocks.map(block => block.CollectiveId);
+    await logActivities(ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED, host, accountIds, remoteUser, { transaction });
+  });
+};

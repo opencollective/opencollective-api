@@ -311,7 +311,12 @@ describe('server/lib/timeline', () => {
     const branches = where[Op.or];
     const noteBranch = branches.find(branch => branch.type?.[Op.in]?.includes(ActivityTypes.FISCAL_HOST_NOTE_SET));
     expect(noteBranch).to.exist;
-    expect(noteBranch.type[Op.in]).to.eql([ActivityTypes.FISCAL_HOST_NOTE_SET, ActivityTypes.FISCAL_HOST_NOTE_REMOVED]);
+    expect(noteBranch.type[Op.in]).to.eql([
+      ActivityTypes.FISCAL_HOST_NOTE_SET,
+      ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+      ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+      ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+    ]);
     expect(noteBranch.HostCollectiveId).to.equal(collective.id);
     expect(noteBranch.CollectiveId).to.be.undefined;
     expect(noteBranch.FromCollectiveId).to.be.undefined;

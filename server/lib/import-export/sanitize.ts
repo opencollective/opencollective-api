@@ -91,6 +91,7 @@ const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
   MigrationLog: () => null,
   OAuthAuthorizationCode: () => null,
   PersonalToken: () => null,
+  FiscalHostBlockedAccount: () => null, // Host-private data should never be exported
   SuspendedAsset: () => null, // Private platform data
   TransactionSettlement: () => null, // Doesn't make sense to export since it's moving out of the platform
   UserToken: () => null,

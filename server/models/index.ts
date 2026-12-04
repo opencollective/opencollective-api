@@ -17,6 +17,7 @@ import Expense from './Expense';
 import ExpenseAttachedFile from './ExpenseAttachedFile';
 import ExpenseItem from './ExpenseItem';
 import ExportRequest from './ExportRequest';
+import FiscalHostBlockedAccount from './FiscalHostBlockedAccount';
 import FiscalHostNote from './FiscalHostNote';
 import HostApplication from './HostApplication';
 import { KYCVerification } from './KYCVerification';
@@ -73,6 +74,7 @@ const models = {
   ExpenseItem,
   ExportRequest,
   FiscalHostNote,
+  FiscalHostBlockedAccount,
   HostApplication,
   LegalDocument,
   Location,
@@ -426,6 +428,7 @@ export {
   EmojiReaction,
   ExportRequest as ExportRequests,
   Expense,
+  FiscalHostBlockedAccount,
   FiscalHostNote,
   ExpenseAttachedFile,
   ExpenseItem,

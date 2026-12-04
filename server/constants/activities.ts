@@ -187,6 +187,10 @@ enum ActivityTypes {
   FISCAL_HOST_NOTE_SET = 'fiscal.host.note.set',
   FISCAL_HOST_NOTE_REMOVED = 'fiscal.host.note.removed',
 
+  // Fiscal host blocked accounts
+  FISCAL_HOST_ACCOUNT_BLOCKED = 'fiscal.host.account.blocked',
+  FISCAL_HOST_ACCOUNT_UNBLOCKED = 'fiscal.host.account.unblocked',
+
   // Agreements
   AGREEMENT_CREATED = 'agreement.created',
   AGREEMENT_EDITED = 'agreement.edited',
@@ -290,6 +294,8 @@ export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
     ActivityTypes.COLLECTIVE_DELETED,
     ActivityTypes.FISCAL_HOST_NOTE_SET,
     ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+    ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+    ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
   ],
   [ActivityClasses.EXPENSES]: [
     ActivityTypes.COLLECTIVE_EXPENSE_APPROVED,

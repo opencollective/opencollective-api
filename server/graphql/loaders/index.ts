@@ -69,6 +69,7 @@ import * as expenseLoaders from './expenses';
 import { generateFeatureProbesLoader } from './feature-probes';
 import { generateFiscalHostNoteByHostAndAccountLoader } from './fiscal-host-note';
 import { buildLoaderForAssociation, sortResults, sortResultsArray, sortResultsSimple } from './helpers';
+import { generateHostBlocksLoader } from './host-blocks';
 import locationLoaders from './location';
 import {
   generateAdminMemberCollectiveIdsOfCollectiveLoader,
@@ -197,6 +198,9 @@ export const generateLoaders = req => {
     FiscalHostNote: {
       ...context.loaders.FiscalHostNote,
       byHostAndAccount: generateFiscalHostNoteByHostAndAccountLoader(),
+    },
+    HostBlock: {
+      byHostAndAccount: generateHostBlocksLoader(),
     },
     PayoutMethod: {
       ...context.loaders.PayoutMethod,

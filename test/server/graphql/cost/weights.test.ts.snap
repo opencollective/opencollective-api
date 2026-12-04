@@ -4,6 +4,7 @@ exports[`server/graphql/cost weights matches the snapshot of every weighted fiel
 "Account.communityStats: Query
 Account.expensesTags: Aggregate
 Account.paymentReceipts: Aggregate
+Account.hostBlocks: Query
 Account.transactionReports: Report
 Account.transactions: Query to Aggregate (arguments)
 AccountPermissions.delete: Query

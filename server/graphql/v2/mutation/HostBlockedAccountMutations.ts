@@ -1,0 +1,96 @@
+import type express from 'express';
+import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+
+import { blockAccount, getBlockableAccounts, unblockAccount } from '../../../lib/moderation/blocked-accounts';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
+import twoFactorAuthLib from '../../../lib/two-factor-authentication';
+import type { Collective } from '../../../models';
+import { checkRemoteUserCanUseHost } from '../../common/scope-check';
+import { Unauthorized, ValidationFailed } from '../../errors';
+import {
+  AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
+import { GraphQLAccount } from '../interface/Account';
+
+type Args = {
+  host: AccountReferenceInput;
+  account: AccountReferenceInput;
+  reason?: string;
+  dryRun?: boolean;
+  relatedAccounts?: AccountReferenceInput[];
+};
+
+const loadHostAndAccount = async (args: Args, req: express.Request) => {
+  const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
+  const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+  if (!req.remoteUser.isAdminOfCollective(host)) {
+    throw new Unauthorized('Only host admins can block accounts');
+  } else if (!(await host.isHost())) {
+    throw new ValidationFailed('Only fiscal hosts can block accounts');
+  }
+  await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
+  return { host, account };
+};
+
+const hostAndAccountArgs = {
+  host: { type: new GraphQLNonNull(GraphQLAccountReferenceInput) },
+  account: { type: new GraphQLNonNull(GraphQLAccountReferenceInput) },
+};
+
+const hostBlockedAccountMutations = {
+  blockAccountForHost: {
+    type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLAccount))),
+    description:
+      'Block an account for a fiscal host, with the related accounts listed. Returns the blocked accounts the user can see, or those that can be blocked on a dry run. Scope: "host".',
+    extensions: { cost: { listSize: 50 } },
+    args: {
+      ...hostAndAccountArgs,
+      reason: { type: new GraphQLNonNull(GraphQLString) },
+      dryRun: { type: GraphQLBoolean, defaultValue: false, description: 'Only return the accounts to be blocked' },
+      relatedAccounts: {
+        type: new GraphQLList(new GraphQLNonNull(GraphQLAccountReferenceInput)),
+        description:
+          'Related accounts to block as well, among those returned by a dry run. Only `account` is blocked by default.',
+      },
+    },
+    async resolve(_: void, args: Args, req: express.Request): Promise<Collective[]> {
+      checkRemoteUserCanUseHost(req);
+      const { host, account } = await loadHostAndAccount(args, req);
+      const reason = args.reason.trim();
+      if (!reason && !args.dryRun) {
+        throw new ValidationFailed('A reason is required');
+      }
+
+      let targets: Collective[];
+      if (args.dryRun) {
+        targets = await getBlockableAccounts(host, account);
+      } else {
+        const related = await Promise.all(
+          (args.relatedAccounts ?? []).map(reference =>
+            fetchAccountWithReference(reference, { loaders: req.loaders, throwIfMissing: true }),
+          ),
+        );
+        targets = await blockAccount(host, account, reason, req.remoteUser, {
+          relatedAccountIds: related.map(a => a.id),
+        });
+      }
+      const visible = await Promise.all(targets.map(target => canSeePrivateAccount(req, target)));
+      return targets.filter((_, index) => visible[index]);
+    },
+  },
+  unblockAccountForHost: {
+    type: new GraphQLNonNull(GraphQLBoolean),
+    description: 'Lift a block set with `blockAccountForHost`. Scope: "host".',
+    args: hostAndAccountArgs,
+    async resolve(_: void, args: Args, req: express.Request): Promise<boolean> {
+      checkRemoteUserCanUseHost(req);
+      const { host, account } = await loadHostAndAccount(args, req);
+      await unblockAccount(host, account, req.remoteUser);
+      return true;
+    },
+  },
+};
+
+export default hostBlockedAccountMutations;

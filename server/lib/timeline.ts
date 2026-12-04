@@ -99,7 +99,12 @@ const makeTimelineQuery = async (collective: Collective, classes: ActivityClasse
   } else if (collective.hasHosting) {
     const fiscalHostNoteCondition = {
       type: {
-        [Op.in]: [ActivityTypes.FISCAL_HOST_NOTE_SET, ActivityTypes.FISCAL_HOST_NOTE_REMOVED],
+        [Op.in]: [
+          ActivityTypes.FISCAL_HOST_NOTE_SET,
+          ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+          ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+          ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+        ],
       },
       HostCollectiveId: collective.id,
     };
