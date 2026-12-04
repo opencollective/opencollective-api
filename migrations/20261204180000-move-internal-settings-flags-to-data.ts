@@ -264,7 +264,7 @@ module.exports = {
           WHERE a."CollectiveId" = c.id
           AND a."type" = 'platform.subscription.updated'
           AND (a."data"->>'isAutomaticMigration')::boolean IS TRUE
-          AND a."data" ? 'startDate'
+          AND jsonb_typeof(a."data"->'startDate') = 'string' AND a."data"->>'startDate' <> ''
           ORDER BY a."createdAt" DESC
           LIMIT 1
         )
@@ -276,7 +276,7 @@ module.exports = {
         SELECT a."CollectiveId" FROM "Activities" a
         WHERE a."type" = 'platform.subscription.updated'
         AND (a."data"->>'isAutomaticMigration')::boolean IS TRUE
-        AND a."data" ? 'startDate'
+        AND jsonb_typeof(a."data"->'startDate') = 'string' AND a."data"->>'startDate' <> ''
       )
     `);
 
