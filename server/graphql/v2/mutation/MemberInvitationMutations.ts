@@ -12,7 +12,7 @@ import { stripHTML } from '../../../lib/sanitize-html';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models from '../../../models';
 import { MEMBER_INVITATION_SUPPORTED_ROLES } from '../../../models/MemberInvitation';
-import { checkCanEditTeam, processInviteMembersInput } from '../../common/members';
+import { checkCanEditTeam, checkMemberDescriptionLength, processInviteMembersInput } from '../../common/members';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
 import { BadRequest, Forbidden, NotFound, Unauthorized } from '../../errors';
 import { GraphQLMemberRole } from '../enum';
@@ -96,6 +96,8 @@ const memberInvitationMutations = {
       } else if (memberAccount.type !== CollectiveType.USER) {
         throw new Forbidden('You can only invite users.');
       }
+
+      checkMemberDescriptionLength(args.description);
 
       await checkCanEditTeam(account, req);
 
@@ -201,6 +203,8 @@ const memberInvitationMutations = {
       if (!INVITABLE_ROLES.includes(args.role)) {
         throw new Forbidden('You can only edit accountants, admins, members, or community managers.');
       }
+
+      checkMemberDescriptionLength(args.description);
 
       await checkCanEditTeam(account, req);
 

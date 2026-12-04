@@ -275,6 +275,27 @@ describe('MemberInvitationMutations', () => {
       }
     });
 
+    it('rejects descriptions longer than 255 characters', async () => {
+      const randomUserToInvite = await fakeUser();
+      const result = await utils.graphqlQueryV2(
+        inviteMemberMutation,
+        {
+          memberAccount: { id: idEncode(randomUserToInvite.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          role: roles.MEMBER,
+          description: 'x'.repeat(256),
+        },
+        collectiveAdminUser,
+      );
+
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.equal('Description must be 255 characters or less.');
+      const invitation = await models.MemberInvitation.findOne({
+        where: { MemberCollectiveId: randomUserToInvite.collective.id, CollectiveId: collective.id },
+      });
+      expect(invitation).to.not.exist;
+    });
+
     it('can only add with a user account', async () => {
       const randomCollective = await fakeCollective({ admin: collectiveAdminUser });
       const result = await utils.graphqlQueryV2(

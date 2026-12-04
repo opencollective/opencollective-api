@@ -206,7 +206,15 @@ Member.init(
       },
     },
 
-    description: DataTypes.STRING,
+    description: {
+      type: DataTypes.STRING,
+      validate: {
+        len: {
+          args: [0, 255],
+          msg: 'Description must be 255 characters or less',
+        },
+      },
+    },
 
     publicMessage: {
       type: DataTypes.STRING,
