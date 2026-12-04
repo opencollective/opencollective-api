@@ -365,8 +365,12 @@ describe('server/lib/recurring-contributions', () => {
     describe('payment outcome metrics', () => {
       let metricsCountStub;
 
-      beforeEach(async () => {
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
         await utils.resetTestDB();
+      });
+
+      beforeEach(async () => {
         sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
         metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
       });
@@ -433,7 +437,8 @@ describe('server/lib/recurring-contributions', () => {
     });
 
     describe('Update dates after processing an order @database', () => {
-      beforeEach(async () => {
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
         await utils.resetTestDB();
       });
 
