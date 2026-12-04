@@ -69,17 +69,23 @@ let cachedEntriesByAaguid: Record<string, MetadataEntry> = cachedMetadata.entrie
 export async function downloadFidoMetadata(): Promise<Metadata> {
   const fidoAlianceMetadataUrl = 'https://mds3.fidoalliance.org';
 
-  let response: Response;
+  let text: string;
   try {
-    response = await fetch(fidoAlianceMetadataUrl, { signal: AbortSignal.timeout(15_000) });
+    // The timeout signal also covers reading the body, so `response.text()` must stay inside this try
+    const response = await fetch(fidoAlianceMetadataUrl, { signal: AbortSignal.timeout(15_000) });
+    if (!response.ok) {
+      throw new FidoMetadataDownloadError(
+        `Failed to download FIDO metadata: ${response.status} ${response.statusText}`,
+      );
+    }
+    text = await response.text();
   } catch (e) {
+    if (e instanceof FidoMetadataDownloadError) {
+      throw e;
+    }
     throw new FidoMetadataDownloadError(`Failed to download FIDO metadata: ${(e as Error).message}`, { cause: e });
   }
-  if (!response.ok) {
-    throw new FidoMetadataDownloadError(`Failed to download FIDO metadata: ${response.status} ${response.statusText}`);
-  }
 
-  const text = await response.text();
   // Throws below if the metadata is not a valid JWT, as before
   const decodedMetadataJwt = jwt.decode(text, { complete: true })!;
   const certs = (

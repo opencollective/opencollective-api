@@ -56,6 +56,21 @@ describe('server/lib/two-factor-authentication/fido-metadata', () => {
       expect(reportErrorToSentry).to.not.have.been.called;
     });
 
+    it('warns instead of reporting when reading the body fails, like a timeout mid-download', async () => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new Error('The operation was aborted due to timeout'));
+        },
+      });
+      sandbox.stub(global, 'fetch').callsFake(async () => new Response(body, { status: 200 }));
+      const reportErrorToSentry = sandbox.stub(sentryLib, 'reportErrorToSentry');
+      const warn = sandbox.stub(logger, 'warn');
+
+      await updateCachedFidoMetadata();
+      expect(warn).to.have.been.calledWithMatch('Failed to download FIDO metadata: The operation was aborted');
+      expect(reportErrorToSentry).to.not.have.been.called;
+    });
+
     it('still reports unexpected errors, like an invalid metadata payload', async () => {
       sandbox.stub(global, 'fetch').callsFake(async () => new Response('not a JWT', { status: 200 }));
       const reportErrorToSentry = sandbox.stub(sentryLib, 'reportErrorToSentry');
