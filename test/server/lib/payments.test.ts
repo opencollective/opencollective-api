@@ -27,7 +27,7 @@ import {
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
 import type { Order, PaymentMethod, User } from '../../../server/models';
-import models from '../../../server/models';
+import models, { sequelize } from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
 import * as paypalAPI from '../../../server/paymentProviders/paypal/api';
@@ -94,8 +94,7 @@ const mockFixer = () => {
 };
 
 /** Stubs Stripe, Sentry metrics and the ledger config, and spies on emails. */
-const stubPaymentServices = () => {
-  const sandbox = createSandbox();
+const stubPaymentServices = sandbox => {
   sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
   const metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
   sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
@@ -125,7 +124,21 @@ const stubPaymentServices = () => {
   sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(stripeMocks.balance));
   sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
   const emailSendSpy = sandbox.spy(emailLib, 'send');
-  return { sandbox, metricsCountStub, emailSendSpy };
+  return { metricsCountStub, emailSendSpy };
+};
+
+/**
+ * `executeOrder` records the order confirmation (activity, emails) in the background, after the test is done.
+ * Waiting for the connection pool to go idle before truncating avoids deadlocks between the TRUNCATE and
+ * these late inserts (each deadlock costs ~2s in `resetTestDB` retries).
+ */
+const waitForBackgroundQueries = async () => {
+  const pool = sequelize.connectionManager['pool'];
+  let idleChecks = 0;
+  for (let i = 0; i < 100 && idleChecks < 3; i++) {
+    await utils.sleep(5);
+    idleChecks = pool.using === 0 && pool.waiting === 0 ? idleChecks + 1 : 0;
+  }
 };
 
 describe('server/lib/payments', () => {
@@ -138,12 +151,14 @@ describe('server/lib/payments', () => {
   });
 
   beforeEach(async () => {
+    await waitForBackgroundQueries();
     await utils.resetTestDB();
     await utils.seedDefaultVendors();
   });
 
   beforeEach(() => {
-    ({ sandbox, metricsCountStub, emailSendSpy } = stubPaymentServices());
+    sandbox = createSandbox();
+    ({ metricsCountStub, emailSendSpy } = stubPaymentServices(sandbox));
   });
 
   afterEach(() => sandbox.restore());
@@ -1316,7 +1331,8 @@ describe('server/lib/payments', () => {
   });
 
   beforeEach(() => {
-    ({ sandbox, emailSendSpy } = stubPaymentServices());
+    sandbox = createSandbox();
+    ({ emailSendSpy } = stubPaymentServices(sandbox));
   });
 
   afterEach(() => sandbox.restore());
