@@ -46,9 +46,21 @@ const publishToWebhook = async (notification: Notification, activity: Activity):
       return response.status >= 200 && response.status < 300;
     } catch (error) {
       if (error instanceof WebhookUrlNotAllowedError) {
-        reportMessageToSentry(`Blocked webhook delivery to disallowed URL`, {
-          extra: { notification, activity },
-        });
+        if (error.isUnresolvableHostname) {
+          // The webhook's domain no longer exists (e.g. it expired): a configuration issue on the user's side
+          logger.warn(`Skipping webhook #${notification.id}: ${error.message}`);
+        } else {
+          // Only send identifiers: the activity holds personal data and the webhook URL often embeds a secret
+          reportMessageToSentry(`Blocked webhook delivery to disallowed URL`, {
+            extra: {
+              notificationId: notification.id,
+              CollectiveId: notification.CollectiveId,
+              activityId: activity.id,
+              activityType: activity.type,
+              reason: error.message,
+            },
+          });
+        }
       }
       // Silently fail, we ignore the fact that the webhook is not reachable
       return false;

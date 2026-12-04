@@ -1,14 +1,18 @@
+import dns from 'dns';
+
 import axios from 'axios';
 import { expect } from 'chai';
 import { before } from 'mocha';
-import { assert, createSandbox, SinonSandbox } from 'sinon';
+import { assert, createSandbox, match as sinonMatch, SinonSandbox } from 'sinon';
 
 import { activities } from '../../../server/constants';
 import channels from '../../../server/constants/channels';
 import roles from '../../../server/constants/roles';
 import emailLib from '../../../server/lib/email';
+import logger from '../../../server/lib/logger';
 import notifyLib from '../../../server/lib/notifications';
 import { notify, notifyByEmail } from '../../../server/lib/notifications/email';
+import * as SentryLib from '../../../server/lib/sentry';
 import slackLib from '../../../server/lib/slack';
 import { Activity, User } from '../../../server/models';
 import { CommentType } from '../../../server/models/Comment';
@@ -119,6 +123,56 @@ describe('server/lib/notification', () => {
         await notifyLib(activity);
         assert.notCalled(axiosPostStub);
         assert.calledWith(slackPostActivityOnPublicChannelStub, activity, notification.webhookUrl);
+      });
+
+      describe('with a webhook URL that is not allowed', () => {
+        const setupWebhook = async () => {
+          const collective = await fakeCollective();
+          const notification = await fakeNotification({
+            channel: channels.WEBHOOK,
+            type: activities.COLLECTIVE_APPLY,
+            CollectiveId: collective.host.id,
+            webhookUrl: 'https://example.com/hooks/secret-path',
+          });
+          const activity = await generateCollectiveActivity(collective, activities.COLLECTIVE_APPLY);
+          return { notification, activity };
+        };
+
+        it('only logs a warning when the hostname does not resolve', async () => {
+          const { notification, activity } = await setupWebhook();
+          const notFound = Object.assign(new Error('queryA ENOTFOUND'), { code: 'ENOTFOUND' });
+          sandbox.stub(dns.promises, 'resolve4').rejects(notFound);
+          sandbox.stub(dns.promises, 'resolve6').rejects(notFound);
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+          const warnStub = sandbox.stub(logger, 'warn');
+
+          await notifyLib(activity);
+
+          assert.notCalled(axiosPostStub);
+          assert.notCalled(reportStub);
+          assert.calledWith(warnStub, sinonMatch(`Skipping webhook #${notification.id}`));
+        });
+
+        it('reports to Sentry without personal data when the hostname resolves to a disallowed address', async () => {
+          const { notification, activity } = await setupWebhook();
+          sandbox.stub(dns.promises, 'resolve4').resolves(['10.0.0.1']);
+          sandbox.stub(dns.promises, 'resolve6').rejects(Object.assign(new Error('ENODATA'), { code: 'ENODATA' }));
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+
+          await notifyLib(activity);
+
+          assert.notCalled(axiosPostStub);
+          assert.calledOnce(reportStub);
+          const [message, params] = reportStub.firstCall.args;
+          expect(message).to.eq('Blocked webhook delivery to disallowed URL');
+          expect(params.extra).to.deep.eq({
+            notificationId: notification.id,
+            CollectiveId: notification.CollectiveId,
+            activityId: activity.id,
+            activityType: activity.type,
+            reason: 'Webhook URL resolves to a disallowed address',
+          });
+        });
       });
     });
   });

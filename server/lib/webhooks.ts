@@ -33,9 +33,13 @@ const DISALLOWED_IP_RANGES = new Set([
 ]);
 
 export class WebhookUrlNotAllowedError extends Error {
-  constructor(message: string) {
+  /** True when the hostname doesn't resolve (e.g. an expired domain), as opposed to resolving to a blocked address */
+  readonly isUnresolvableHostname: boolean;
+
+  constructor(message: string, { isUnresolvableHostname = false } = {}) {
     super(message);
     this.name = 'WebhookUrlNotAllowedError';
+    this.isUnresolvableHostname = isUnresolvableHostname;
   }
 }
 
@@ -109,6 +113,7 @@ const resolveWebhookHostnameAddresses = async (hostname: string): Promise<string
     const error = rejectedResult?.reason;
     throw new WebhookUrlNotAllowedError(
       `Webhook URL hostname could not be resolved: ${error?.message || 'unknown error'}`,
+      { isUnresolvableHostname: true },
     );
   }
 
