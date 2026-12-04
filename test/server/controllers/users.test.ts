@@ -6,11 +6,20 @@ import httpMocks from 'node-mocks-http';
 import sinon from 'sinon';
 
 import ActivityTypes from '../../../server/constants/activities';
-import { exists, resendEmailVerificationOTP, signin, signup, verifyEmail } from '../../../server/controllers/users';
+import {
+  exchangeLoginToken,
+  exists,
+  refreshToken,
+  resendEmailVerificationOTP,
+  signin,
+  signup,
+  verifyEmail,
+} from '../../../server/controllers/users';
 import { generateLoaders } from '../../../server/graphql/loaders';
 import { OTP_RATE_LIMIT_MAX_ATTEMPTS, OTP_SESSION_MAX_AGE } from '../../../server/lib/auth';
 import cache, { sessionCache } from '../../../server/lib/cache';
 import emailLib from '../../../server/lib/email';
+import errors from '../../../server/lib/errors';
 import logger from '../../../server/lib/logger';
 import * as sentryLib from '../../../server/lib/sentry';
 import models from '../../../server/models';
@@ -132,6 +141,37 @@ describe('server/controllers/users', () => {
       expect(sendSpy.callCount).to.eql(1);
       expect(response._getData()).to.eql({ error: { message: 'Rate limit exceeded' } });
       expect(findOneSpy.called).to.be.false;
+    });
+  });
+
+  describe('token scope errors', () => {
+    // Must be errors from `lib/errors` so that the Express error handler answers with a 4xx and does not report them
+    // to Sentry (OC-API-7KR)
+    it('rejects a non-login token on exchangeLoginToken with a known 400 error', async () => {
+      const user = await fakeUser();
+      const request = httpMocks.createRequest({ method: 'POST', url: '/users/exchange-login-token', ip: randIPV4() });
+      request.remoteUser = user;
+      request.jwtPayload = { scope: 'session' } as typeof request.jwtPayload;
+      const next = sandbox.spy();
+      await exchangeLoginToken(request, httpMocks.createResponse(), next);
+      expect(next.calledOnce).to.be.true;
+      const error = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(errors.BadRequest);
+      expect(error.code).to.eq(400);
+      expect(error.message).to.eq('Cannot use this token on this route (scope: session, expected: login)');
+    });
+
+    it('rejects an OAuth access token on refreshToken with a known 400 error', async () => {
+      const user = await fakeUser();
+      const request = httpMocks.createRequest({ method: 'POST', url: '/users/refresh-token', ip: randIPV4() });
+      request.remoteUser = user;
+      request.jwtPayload = { scope: 'session', access_token: 'token' } as typeof request.jwtPayload; // eslint-disable-line camelcase
+      const next = sandbox.spy();
+      await refreshToken(request, httpMocks.createResponse(), next);
+      expect(next.calledOnce).to.be.true;
+      const error = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(errors.BadRequest);
+      expect(error.code).to.eq(400);
     });
   });
 
