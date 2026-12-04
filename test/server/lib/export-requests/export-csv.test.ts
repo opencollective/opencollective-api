@@ -20,12 +20,8 @@ import { resetTestDB, waitForCondition } from '../../../utils';
 describe('server/lib/export-requests/export-csv', () => {
   let sandbox: sinon.SinonSandbox;
 
-  before(async () => {
-    // Tests only look at the records they create, a single reset is enough
+  beforeEach(async () => {
     await resetTestDB();
-  });
-
-  beforeEach(() => {
     sandbox = sinon.createSandbox();
   });
 
