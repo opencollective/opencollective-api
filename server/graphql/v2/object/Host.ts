@@ -28,6 +28,7 @@ import {
 } from '../../../lib/metrics/sources';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
 import SQLQueries from '../../../lib/queries';
+import { reportMessageToSentry } from '../../../lib/sentry';
 import sequelize from '../../../lib/sequelize';
 import { buildSearchConditions } from '../../../lib/sql-search';
 import { getHostReportNodesFromQueryResult } from '../../../lib/transaction-reports';
@@ -180,7 +181,18 @@ const getTaxFormCandidateAccountIds = async (
     raw: true,
   });
 
-  return legalDocuments.length <= maxCandidates ? legalDocuments.map(document => document.CollectiveId) : null;
+  if (legalDocuments.length > maxCandidates) {
+    // Only reachable without an `accounts` filter: candidates come from every host's legal documents, so this
+    // happens once the platform-wide number of accounts with a matching document passes `maxCandidateAccounts`.
+    reportMessageToSentry('hostedLegalDocuments: too many tax form candidates, using the host-wide query', {
+      severity: 'warning',
+      feature: FEATURE.TAX_FORMS,
+      extra: { hostId: host.id, maxCandidates },
+    });
+    return null;
+  }
+
+  return legalDocuments.map(document => document.CollectiveId);
 };
 
 export const GraphQLHost = new GraphQLObjectType({

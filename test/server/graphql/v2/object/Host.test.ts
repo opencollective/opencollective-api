@@ -9,6 +9,7 @@ import { PlatformSubscriptionTiers, PlatformSubscriptionTierTypes } from '../../
 import MemberRoles from '../../../../../server/constants/roles';
 import { TAX_FORM_CANDIDATES_THRESHOLDS } from '../../../../../server/graphql/v2/object/Host';
 import SQLQueries from '../../../../../server/lib/queries';
+import * as SentryLib from '../../../../../server/lib/sentry';
 import models, { PlatformSubscription } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { BillingMonth } from '../../../../../server/models/PlatformSubscription';
@@ -449,11 +450,17 @@ describe('server/graphql/v2/object/Host', () => {
       it('falls back to the host-wide query when there are too many candidates', async () => {
         sandbox.stub(TAX_FORM_CANDIDATES_THRESHOLDS, 'largeHostExpensesCount').value(0);
         sandbox.stub(TAX_FORM_CANDIDATES_THRESHOLDS, 'maxCandidateAccounts').value(1);
+        const reportMessage = sandbox.stub(SentryLib, 'reportMessageToSentry');
         const spy = sandbox.spy(SQLQueries, 'getTaxFormsRequiredForAccounts');
         const result = await graphqlQueryV2(filteredTaxFormsQuery, { slug: host.slug }, hostAdmin);
         expect(result.errors).to.be.undefined;
         expect(result.data.host.hostedLegalDocuments.totalCount).to.eql(5);
         expect(spy).to.have.been.calledOnceWith({ HostCollectiveId: host.id, CollectiveId: undefined, allTime: true });
+        expect(reportMessage).to.have.been.calledOnce;
+        expect(reportMessage.firstCall.args[1]).to.deep.include({
+          severity: 'warning',
+          extra: { hostId: host.id, maxCandidates: 1 },
+        });
       });
     });
   });
