@@ -213,7 +213,7 @@ export function filterCollectiveSettings(
 ): Record<string, unknown> {
   if (!settings) {
     // Clearing the settings must not clear the keys that users cannot change
-    const preserved = pick(previousSettings ?? {}, PRESERVED_SETTINGS_KEYS);
+    const preserved = pick(previousSettings ?? {}, PLATFORM_MANAGED_SETTINGS_KEYS);
     return Object.keys(preserved).length ? preserved : null;
   }
 
