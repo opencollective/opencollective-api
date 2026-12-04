@@ -4,7 +4,13 @@ import { times } from 'lodash';
 
 import ActivityTypes from '../../../../../../server/constants/activities';
 import { User } from '../../../../../../server/models';
-import { fakeActivity, fakeCollective, fakeHost, fakeUser } from '../../../../../test-helpers/fake-data';
+import {
+  fakeActivity,
+  fakeCollective,
+  fakeHost,
+  fakeOrganization,
+  fakeUser,
+} from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
 const activitiesCollectionQuery = gql`
@@ -236,6 +242,29 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
       expect(result.data.activities.nodes[0].individual).to.exist;
       expect(result.data.activities.nodes[0].individual.name).to.eq('Public profile');
     });
+  });
+
+  it('returns a null individual when the user is linked to a non-USER profile', async () => {
+    const otherAdmin = await fakeUser();
+    const otherCollective = await fakeCollective({ admin: otherAdmin });
+    const legacyUser = await fakeUser();
+    const organization = await fakeOrganization();
+    await legacyUser.update({ CollectiveId: organization.id });
+    await fakeActivity({
+      type: ActivityTypes.COLLECTIVE_EXPENSE_CREATED,
+      CollectiveId: otherCollective.id,
+      UserId: legacyUser.id,
+    });
+
+    const result = await graphqlQueryV2(
+      activitiesCollectionQuery,
+      { account: [{ legacyId: otherCollective.id }], type: 'COLLECTIVE_EXPENSE_CREATED' },
+      otherAdmin,
+    );
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    expect(result.data.activities.totalCount).to.eq(1);
+    expect(result.data.activities.nodes[0].individual).to.be.null;
   });
 
   describe('querying by individual + host', () => {
