@@ -207,8 +207,12 @@ if (checkIfSentryConfigured()) {
 const enhanceScopeWithAxiosError = (scope: Sentry.Scope, err: AxiosError, params: CaptureErrorParams) => {
   scope.setTag('lib_axios', 'true');
   if (err.request) {
-    scope.setExtra('axios_request', JSON.stringify(pick(err.request, ['method', 'url', 'path']), null, 2));
-    scope.setTransactionName(`Axios query: ${err.request.method} ${err.request.path}`);
+    // When provided, `requestPath` replaces the actual path, which may hold IDs or secrets (e.g. webhook tokens)
+    const request = params.requestPath
+      ? { method: err.request.method, path: params.requestPath }
+      : pick(err.request, ['method', 'url', 'path']);
+    scope.setExtra('axios_request', JSON.stringify(request, null, 2));
+    scope.setTransactionName(`Axios query: ${request.method} ${request.path}`);
     const fingerPrint = ['axios', err.request.method, params.requestPath || err.request.path];
     if (err.response) {
       fingerPrint.push(String(err.response.status));
