@@ -95,7 +95,7 @@ export async function handlePermalink(req: express.Request, res: express.Respons
   }
 
   // `?commentId=cmt_xxx` targets a comment on the entity page, so that the frontend can scroll to it and highlight it
-  const commentId = req.query.commentId;
+  const commentId = req.query?.commentId;
   if (isEntityPublicId(commentId, EntityShortIdPrefix.Comment)) {
     return handler(req, withUrlHash(res, `comment-${commentId}`));
   }
