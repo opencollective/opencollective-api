@@ -40,8 +40,8 @@ import {
   handleVirtualCard,
   handleVirtualCardRequest,
 } from './entity-handlers/handlers';
-import { type Handler } from './entity-handlers/utils';
-import { EntityShortIdPrefix, getEntityShortIdPrefix } from './entity-map';
+import { type Handler, withUrlHash } from './entity-handlers/utils';
+import { EntityShortIdPrefix, getEntityShortIdPrefix, isEntityPublicId } from './entity-map';
 
 const handlerMap: Record<EntityShortIdPrefix, Handler> = {
   [EntityShortIdPrefix.AccountingCategory]: handleAccountingCategory,
@@ -92,6 +92,12 @@ export async function handlePermalink(req: express.Request, res: express.Respons
   const handler = handlerMap[prefix];
   if (!handler) {
     return handleNotFound(req, res);
+  }
+
+  // `?commentId=cmt_xxx` targets a comment on the entity page, so that the frontend can scroll to it and highlight it
+  const commentId = req.query.commentId;
+  if (isEntityPublicId(commentId, EntityShortIdPrefix.Comment)) {
+    return handler(req, withUrlHash(res, `comment-${commentId}`));
   }
 
   return handler(req, res);

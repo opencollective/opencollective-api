@@ -237,6 +237,38 @@ describe('server/lib/permalink/handler', () => {
     });
   });
 
+  describe('Targeted comment query param', () => {
+    it('targets the comment on the update page', async () => {
+      const update = await fakeUpdate({ publishedAt: new Date() });
+      const url = await invokePermalink(update.publicId, null, { commentId: 'cmt_abc123' });
+      expect(url).to.equal(`/${update.collective.slug}/updates/${update.slug}#comment-cmt_abc123`);
+    });
+
+    it('routes admins to the public update page, where comments are displayed', async () => {
+      const { remoteUser, collective } = await createCollectiveAdmin();
+      const update = await fakeUpdate({ CollectiveId: collective.id, publishedAt: new Date() });
+      const url = await invokePermalink(update.publicId, remoteUser, { commentId: 'cmt_abc123' });
+      expect(url).to.equal(`/${collective.slug}/updates/${update.slug}#comment-cmt_abc123`);
+    });
+
+    it('targets the comment on the expense page, preserving the draft key', async () => {
+      const expense = await fakeExpense();
+      const url = await invokePermalink(expense.publicId, null, { key: 'draft-key', commentId: 'cmt_abc123' });
+      expect(url).to.equal(`/${expense.collective.slug}/expenses/${expense.id}?key=draft-key#comment-cmt_abc123`);
+    });
+
+    it('ignores values that are not comment ids', async () => {
+      const update = await fakeUpdate({ publishedAt: new Date() });
+      const url = await invokePermalink(update.publicId, null, { commentId: 'upd_abc123' });
+      expect(url).to.equal(`/${update.collective.slug}/updates/${update.slug}`);
+    });
+
+    it('does not target the comment on error pages', async () => {
+      const url = await invokePermalink('upd_doesnotexist', null, { commentId: 'cmt_abc123' });
+      expect(url).to.equal('/not-found');
+    });
+  });
+
   runCases('Order', [
     {
       title: 'routes collective admins to the outgoing contributions drawer',
@@ -337,10 +369,11 @@ describe('server/lib/permalink/handler', () => {
         });
         return { publicId: comment.publicId, remoteUser: null, expense, comment };
       },
-      expectedUrl: ({ expense, comment }) => `/${comment.collective.slug}/expenses/${expense.id}`,
+      expectedUrl: ({ expense, comment }) =>
+        `/${comment.collective.slug}/expenses/${expense.id}#comment-${comment.publicId}`,
     },
     {
-      title: 'routes admins to the update view',
+      title: 'routes admins to the public update page, where comments are displayed',
       setup: async () => {
         const { remoteUser, collective } = await createCollectiveAdmin();
         const update = await fakeUpdate({
@@ -356,7 +389,8 @@ describe('server/lib/permalink/handler', () => {
         });
         return { publicId: comment.publicId, remoteUser, collective, update, comment };
       },
-      expectedUrl: ({ collective, update }) => `/dashboard/${collective.slug}/updates/${update.publicId}`,
+      expectedUrl: ({ collective, update, comment }) =>
+        `/${collective.slug}/updates/${update.slug}#comment-${comment.publicId}`,
     },
     {
       title: 'routes admins to the conversation view',
@@ -374,8 +408,8 @@ describe('server/lib/permalink/handler', () => {
         });
         return { publicId: comment.publicId, remoteUser, collective, conversation, comment };
       },
-      expectedUrl: ({ collective, conversation }) =>
-        `/${collective.slug}/conversations/${conversation.slug}-${conversation.publicId}`,
+      expectedUrl: ({ collective, conversation, comment }) =>
+        `/${collective.slug}/conversations/${conversation.slug}-${conversation.publicId}#comment-${comment.publicId}`,
     },
     {
       title: 'routes admins to the host application view',
@@ -389,10 +423,10 @@ describe('server/lib/permalink/handler', () => {
           FromCollectiveId: collective.id,
           CreatedByUserId: remoteUser.id,
         });
-        return { publicId: comment.publicId, remoteUser, host, collective, application };
+        return { publicId: comment.publicId, remoteUser, host, collective, application, comment };
       },
-      expectedUrl: ({ host, application }) =>
-        `/dashboard/${host.slug}/host-applications?hostApplicationId=${application.publicId}`,
+      expectedUrl: ({ host, application, comment }) =>
+        `/dashboard/${host.slug}/host-applications?hostApplicationId=${application.publicId}#comment-${comment.publicId}`,
     },
     {
       title: 'routes collective admins to the host application view',
@@ -405,10 +439,10 @@ describe('server/lib/permalink/handler', () => {
           FromCollectiveId: collective.id,
           CreatedByUserId: remoteUser.id,
         });
-        return { publicId: comment.publicId, remoteUser, collective, application };
+        return { publicId: comment.publicId, remoteUser, collective, application, comment };
       },
-      expectedUrl: ({ collective, application }) =>
-        `/dashboard/${collective.slug}/host?hostApplicationId=${application.publicId}`,
+      expectedUrl: ({ collective, application, comment }) =>
+        `/dashboard/${collective.slug}/host?hostApplicationId=${application.publicId}#comment-${comment.publicId}`,
     },
   ]);
 
@@ -1075,6 +1109,20 @@ describe('server/lib/permalink/handler', () => {
     it('blocks anonymous visitors for permalinks to resources on a private collective (update)', async () => {
       const url = await invokePermalink(ctx.privateUpdate.publicId, null);
       expect(url).to.equal(signinNext(ctx.privateUpdate.publicId));
+    });
+
+    it('preserves the targeted comment when sending anonymous visitors to sign in', async () => {
+      const url = await invokePermalink(ctx.privateUpdate.publicId, null, { commentId: 'cmt_abc123' });
+      expect(url).to.equal(
+        `/signin?next=${encodeURIComponent(`/permalink/${ctx.privateUpdate.publicId}?commentId=cmt_abc123`)}`,
+      );
+    });
+
+    it('preserves the targeted comment when sending anonymous visitors to sign in (expense)', async () => {
+      const url = await invokePermalink(ctx.privateExpense.publicId, null, { commentId: 'cmt_abc123' });
+      expect(url).to.equal(
+        `/signin?next=${encodeURIComponent(`/permalink/${ctx.privateExpense.publicId}?commentId=cmt_abc123`)}`,
+      );
     });
 
     it('blocks unrelated users for permalinks to resources on a private collective (update)', async () => {

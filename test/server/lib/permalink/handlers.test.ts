@@ -7,7 +7,15 @@ import {
   handleTransaction,
 } from '../../../../server/lib/permalink/entity-handlers/handlers';
 import { Collective, type User } from '../../../../server/models';
-import { fakeComment, fakeExpense, fakeOrder, fakeTransaction, fakeUser } from '../../../test-helpers/fake-data';
+import {
+  fakeCollective,
+  fakeComment,
+  fakeExpense,
+  fakeOrder,
+  fakeTransaction,
+  fakeUpdate,
+  fakeUser,
+} from '../../../test-helpers/fake-data';
 import { makeRequest, resetTestDB } from '../../../utils';
 
 describe('server/lib/permalink/entity-handlers', () => {
@@ -39,6 +47,54 @@ describe('server/lib/permalink/entity-handlers', () => {
       await call(handleComment, comment.publicId);
 
       expect(redirect.calledOnceWithExactly(302, '/not-found')).to.be.true;
+    });
+
+    it('redirects to the update page, targeting the comment', async () => {
+      const update = await fakeUpdate({ publishedAt: new Date() });
+      const collective = await update.getCollective();
+      const comment = await fakeComment({ UpdateId: update.id, CollectiveId: collective.id });
+
+      await call(handleComment, comment.publicId);
+
+      expect(
+        redirect.calledOnceWithExactly(302, `/${collective.slug}/updates/${update.slug}#comment-${comment.publicId}`),
+      ).to.be.true;
+    });
+
+    it('redirects to the update page without targeting the comment if the comment was deleted', async () => {
+      const update = await fakeUpdate({ publishedAt: new Date() });
+      const collective = await update.getCollective();
+      const comment = await fakeComment({ UpdateId: update.id, CollectiveId: collective.id });
+      await comment.destroy();
+
+      await call(handleComment, comment.publicId);
+
+      expect(redirect.calledOnceWithExactly(302, `/${collective.slug}/updates/${update.slug}`)).to.be.true;
+    });
+
+    it('still resolves the comment when its author was deleted', async () => {
+      const update = await fakeUpdate({ publishedAt: new Date() });
+      const collective = await update.getCollective();
+      const comment = await fakeComment({ UpdateId: update.id, CollectiveId: collective.id });
+      await Collective.destroy({ where: { id: comment.FromCollectiveId } });
+
+      await call(handleComment, comment.publicId);
+
+      expect(
+        redirect.calledOnceWithExactly(302, `/${collective.slug}/updates/${update.slug}#comment-${comment.publicId}`),
+      ).to.be.true;
+    });
+
+    it('does not add the comment hash when redirecting to sign in', async () => {
+      const collective = await fakeCollective({ isPrivate: true });
+      const update = await fakeUpdate({ CollectiveId: collective.id, publishedAt: new Date() });
+      const comment = await fakeComment({ UpdateId: update.id, CollectiveId: collective.id });
+
+      await call(handleComment, comment.publicId);
+
+      expect(redirect.calledOnce).to.be.true;
+      expect(redirect.firstCall.args[1]).to.match(/^\/signin\?next=/);
+      expect(redirect.firstCall.args[1]).to.not.include('#');
     });
   });
 

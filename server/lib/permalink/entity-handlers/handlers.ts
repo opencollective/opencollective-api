@@ -5,8 +5,8 @@ import { CollectiveType } from '../../../constants/collectives';
 import models, { type Collective } from '../../../models';
 import { canSeeAllPrivateAccounts, canSeePrivateAccount } from '../../private-accounts';
 
-import { handleAccessDenied, handleNotFound, handleUnauthorized } from './common';
-import { getCollectivePageRoute, getDashboardRoute, type Handler, redirect } from './utils';
+import { handleAccessDenied, handleNotFound, handleUnauthorized, preserveTargetedComment } from './common';
+import { getCollectivePageRoute, getDashboardRoute, type Handler, redirect, withUrlHash } from './utils';
 
 /**
  * Collective attributes needed by the handlers below: permission checks (`id`, `isPrivate`, `ParentCollectiveId`,
@@ -291,7 +291,8 @@ export const handleUpdate: Handler = async (req, res) => {
     return redirect(res, `${await getCollectivePageRoute(update.collective!)}/updates/${update.slug}`);
   }
 
-  if (req.remoteUser.isAdmin(update.collective!.id)) {
+  // The dashboard update view does not display comments, so targeting a comment requires the public update page
+  if (req.remoteUser.isAdmin(update.collective!.id) && !req.query?.commentId) {
     return redirect(res, getDashboardRoute(update.collective, `updates/${update.publicId}`));
   }
 
@@ -319,11 +320,18 @@ export const handleConversation: Handler = async (req, res) => {
 export const handleComment: Handler = async (req, res) => {
   const comment = await models.Comment.findOne({
     where: { publicId: req.params.id },
-    attributes: ['id', 'ConversationId', 'UpdateId', 'ExpenseId', 'HostApplicationId', 'OrderId'],
-    include: [
-      { model: models.Collective, as: 'collective', attributes: COLLECTIVE_ATTRIBUTES, required: true },
-      { model: models.Collective, as: 'fromCollective', attributes: COLLECTIVE_ATTRIBUTES, required: true },
+    attributes: [
+      'id',
+      'publicId',
+      'ConversationId',
+      'UpdateId',
+      'ExpenseId',
+      'HostApplicationId',
+      'OrderId',
+      'deletedAt',
     ],
+    include: [{ model: models.Collective, as: 'collective', attributes: COLLECTIVE_ATTRIBUTES, required: true }],
+    paranoid: false, // A deleted comment still redirects to its parent entity, just without targeting the comment
   });
   if (!comment) {
     return handleNotFound(req, res);
@@ -331,27 +339,34 @@ export const handleComment: Handler = async (req, res) => {
     return;
   }
 
+  // Redirect to the parent entity, targeting the comment so that the frontend can scroll to it and highlight it
+  const parentRes = comment.deletedAt ? res : withUrlHash(res, `comment-${comment.publicId}`);
   if (comment.ConversationId) {
     const conversation = await models.Conversation.findByPk(comment.ConversationId, { attributes: ['id', 'publicId'] });
     if (!conversation) {
       return handleNotFound(req, res);
     }
     req.params.id = conversation.publicId;
-    return handleConversation(req, res);
+    return handleConversation(req, parentRes);
   } else if (comment.UpdateId) {
-    const update = await models.Update.findByPk(comment.UpdateId, { attributes: ['id', 'publicId'] });
+    // Always use the public update page, as the dashboard update view does not display comments
+    const update = await models.Update.findByPk(comment.UpdateId, {
+      attributes: ['id', 'slug'],
+      include: { model: models.Collective, as: 'collective', attributes: COLLECTIVE_ATTRIBUTES, required: true },
+    });
     if (!update) {
       return handleNotFound(req, res);
+    } else if (await blockUnlessCanSeePrivateCollective(req, res, update.collective)) {
+      return;
     }
-    req.params.id = update.publicId;
-    return handleUpdate(req, res);
+    return redirect(parentRes, `${await getCollectivePageRoute(update.collective!)}/updates/${update.slug}`);
   } else if (comment.ExpenseId) {
     const expense = await models.Expense.findByPk(comment.ExpenseId, { attributes: ['id', 'publicId'] });
     if (!expense) {
       return handleNotFound(req, res);
     }
     req.params.id = expense.publicId;
-    return handleExpense(req, res);
+    return handleExpense(req, parentRes);
   } else if (comment.HostApplicationId) {
     const hostApplication = await models.HostApplication.findByPk(comment.HostApplicationId, {
       attributes: ['id', 'publicId'],
@@ -360,14 +375,14 @@ export const handleComment: Handler = async (req, res) => {
       return handleNotFound(req, res);
     }
     req.params.id = hostApplication.publicId;
-    return handleHostApplication(req, res);
+    return handleHostApplication(req, parentRes);
   } else if (comment.OrderId) {
     const order = await models.Order.findByPk(comment.OrderId, { attributes: ['id', 'publicId'] });
     if (!order) {
       return handleNotFound(req, res);
     }
     req.params.id = order.publicId;
-    return handleOrder(req, res);
+    return handleOrder(req, parentRes);
   }
 
   return handleNotFound(req, res);
@@ -541,7 +556,10 @@ export const handleExpense: Handler = async (req, res) => {
   } else if (
     await blockUnlessCanSeePrivateCollective(req, res, expense.collective, {
       customUnauthorizedHandler: async (req, res) => {
-        const permalink = preserveExpensePagePermalinkParameters(`/permalink/${req.params.id}`, req.query);
+        const permalink = preserveTargetedComment(
+          preserveExpensePagePermalinkParameters(`/permalink/${req.params.id}`, req.query),
+          req.query,
+        );
         return redirect(res, `/signin?next=${encodeURIComponent(permalink)}`);
       },
     })
