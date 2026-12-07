@@ -67,7 +67,7 @@ describe('server/controllers/files', () => {
   let draftExpenseItemUploadedFile: UploadedFile;
   let draftExpenseAttachedUploadedFile: UploadedFile;
 
-  let sandbox;
+  let sandbox: sinon.SinonSandbox;
 
   before(async () => {
     sandbox = sinon.createSandbox();
@@ -346,6 +346,17 @@ describe('server/controllers/files', () => {
       });
       expect(collectiveAdminResponse._getStatusCode()).to.eql(307);
       expect(collectiveAdminResponse._getRedirectUrl()).to.eql(thumbnailUrl);
+    });
+
+    it('only lets the uploader access a file attached to a deleted expense', async () => {
+      const deletedExpense = await fakeExpense({ CollectiveId: collective.id, items: [] });
+      const file = await fakeUploadedFile({ kind: 'EXPENSE_ATTACHED_FILE', CreatedByUserId: submitter.id });
+      await fakeExpenseAttachedFile({ ExpenseId: deletedExpense.id, url: file.getDataValue('url') });
+      await deletedExpense.destroy();
+      sandbox.stub(awsS3, 'getSignedGetURL').resolves('https://signed.url');
+
+      expect((await makeRequest(file.id, submitter))._getStatusCode()).to.eql(307);
+      expect((await makeRequest(file.id, collectiveAdmin))._getStatusCode()).to.eql(403);
     });
 
     describe('draft expenses', () => {

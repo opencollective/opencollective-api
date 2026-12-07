@@ -356,7 +356,7 @@ describe('server/graphql/loaders/feature-probes', () => {
 
     it('are not read from the request cache by the callers that do not ask for it, such as mutations', async () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
-      const req = { remoteUser: null, loaders: generateLoaders({}) };
+      const req = { remoteUser: undefined, loaders: generateLoaders({}) };
       const resolve = getFeatureStatusResolver(FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS);
       expect(await resolve(account, null, req)).to.equal('AVAILABLE');
 

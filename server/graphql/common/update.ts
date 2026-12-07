@@ -1,3 +1,4 @@
+import type express from 'express';
 import { get } from 'lodash';
 
 import MemberRoles from '../../constants/roles';
@@ -5,14 +6,27 @@ import cache, { purgeCacheForCollective } from '../../lib/cache';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
 import models, { Collective } from '../../models';
-import { UPDATE_NOTIFICATION_AUDIENCE } from '../../models/Update';
+import Update, { UPDATE_NOTIFICATION_AUDIENCE } from '../../models/Update';
 import { Forbidden, NotFound, ValidationFailed } from '../errors';
 import { fetchAccountWithReference } from '../v2/input/AccountReferenceInput';
 import { fetchUpdateWithReference } from '../v2/input/UpdateReferenceInput';
 
 import { checkRemoteUserCanUseUpdates, checkScope } from './scope-check';
 
-export async function createUpdate(_, args, req) {
+type CreateUpdateArgs = {
+  update: {
+    account: Parameters<typeof fetchAccountWithReference>[0];
+    title: string;
+    html: string;
+    isPrivate?: boolean;
+    isChangelog?: boolean;
+    tier?: { id?: number };
+    makePublicOn?: Date;
+    notificationAudience?: Update['notificationAudience'];
+  };
+};
+
+export async function createUpdate(_: unknown, args: CreateUpdateArgs, req: express.Request) {
   checkRemoteUserCanUseUpdates(req);
 
   const collective = await fetchAccountWithReference(args.update.account);
@@ -46,7 +60,7 @@ export async function createUpdate(_, args, req) {
 /**
  * Fetches the update. Throws if the update does not exists or if user is not allowed to edit it.
  */
-async function fetchUpdateForEdit(id, req) {
+async function fetchUpdateForEdit(id: string, req: express.Request) {
   if (!id) {
     throw new ValidationFailed(`Update ID is required`);
   }
@@ -56,7 +70,7 @@ async function fetchUpdateForEdit(id, req) {
     throw new NotFound(`Update with id ${id} not found`);
   }
 
-  update.collective = await Collective.findByPk(update.CollectiveId);
+  update.collective = (await Collective.findByPk(update.CollectiveId)) as Collective;
   if (!update.collective) {
     throw new NotFound(`Collective with id ${update.CollectiveId} not found`);
   }
@@ -73,20 +87,28 @@ async function fetchUpdateForEdit(id, req) {
   return update;
 }
 
-export async function editUpdate(_, args, req) {
+export async function editUpdate(
+  _: unknown,
+  args: { update: Parameters<Update['edit']>[1] & { id: string; isChangelog?: boolean } },
+  req: express.Request,
+) {
   checkRemoteUserCanUseUpdates(req);
 
   let update = await fetchUpdateForEdit(args.update.id, req);
-  if (args.update.isChangelog && !update.isChangelog && !update.collective.data?.canHaveChangelogUpdates) {
+  if (args.update.isChangelog && !update.isChangelog && !update.collective!.data?.canHaveChangelogUpdates) {
     throw new Forbidden('This account cannot have changelog updates');
   }
 
   update = await update.edit(req.remoteUser, args.update);
-  purgeCacheForCollective(update.collective.slug);
+  purgeCacheForCollective(update.collective!.slug);
   return update;
 }
 
-export async function publishUpdate(_, args, req) {
+export async function publishUpdate(
+  _: unknown,
+  args: { id: string; notificationAudience?: Parameters<Update['publish']>[1] },
+  req: express.Request,
+) {
   checkRemoteUserCanUseUpdates(req);
 
   let update = await fetchUpdateForEdit(args.id, req);
@@ -94,25 +116,25 @@ export async function publishUpdate(_, args, req) {
   if (update.isChangelog) {
     cache.delete('latest_changelog_publish_date');
   }
-  purgeCacheForCollective(update.collective.slug);
+  purgeCacheForCollective(update.collective!.slug);
   return update;
 }
 
-export async function unpublishUpdate(_, args, req) {
+export async function unpublishUpdate(_: unknown, args: { id: string }, req: express.Request) {
   checkRemoteUserCanUseUpdates(req);
 
   let update = await fetchUpdateForEdit(args.id, req);
   update = await update.unpublish(req.remoteUser);
-  purgeCacheForCollective(update.collective.slug);
+  purgeCacheForCollective(update.collective!.slug);
   return update;
 }
 
-export async function deleteUpdate(_, args, req) {
+export async function deleteUpdate(_: unknown, args: { id: string }, req: express.Request) {
   checkRemoteUserCanUseUpdates(req);
 
   let update = await fetchUpdateForEdit(args.id, req);
   update = await update.delete(req.remoteUser);
-  purgeCacheForCollective(update.collective.slug);
+  purgeCacheForCollective(update.collective!.slug);
   return update;
 }
 
@@ -120,7 +142,7 @@ export async function deleteUpdate(_, args, req) {
  * Personal and OAuth tokens need the `updates` scope to read unpublished or private updates.
  * Session authentication bypasses OAuth scopes and stays role-gated in `canSeeUpdate`.
  */
-export function hasUpdatesScopeForNonPublicUpdate(req, update): boolean {
+export function hasUpdatesScopeForNonPublicUpdate(req: express.Request, update: Update): boolean {
   if (!update || (update.publishedAt && !update.isPrivate)) {
     return true;
   } else if (!req.userToken && !req.personalToken) {
@@ -130,7 +152,10 @@ export function hasUpdatesScopeForNonPublicUpdate(req, update): boolean {
   }
 }
 
-const canSeeUpdateForFinancialContributors = (req, collective): Promise<boolean> => {
+const canSeeUpdateForFinancialContributors = (
+  req: express.Request,
+  collective: Collective,
+): boolean | Promise<boolean> => {
   const allowedNonAdminRoles = [
     MemberRoles.MEMBER,
     MemberRoles.COMMUNITY_MANAGER,
@@ -138,25 +163,25 @@ const canSeeUpdateForFinancialContributors = (req, collective): Promise<boolean>
     MemberRoles.BACKER,
   ];
   return (
-    req.remoteUser.isAdminOfCollectiveOrHost(collective) ||
-    req.remoteUser.hasRole(allowedNonAdminRoles, collective.id) ||
-    req.remoteUser.hasRole(allowedNonAdminRoles, collective.ParentCollectiveId) ||
+    req.remoteUser!.isAdminOfCollectiveOrHost(collective) ||
+    req.remoteUser!.hasRole(allowedNonAdminRoles, collective.id) ||
+    req.remoteUser!.hasRole(allowedNonAdminRoles, collective.ParentCollectiveId!) ||
     req.loaders.Member.remoteUserIsIndirectFinancialContributor.load(collective.id)
   );
 };
 
-const canSeeUpdateForCollectiveAdmins = async (req, collective): Promise<boolean> => {
+const canSeeUpdateForCollectiveAdmins = async (req: express.Request, collective: Collective): Promise<boolean> => {
   if (!collective.hasMoneyManagement) {
-    return req.remoteUser.isAdminOfCollectiveOrHost(collective);
+    return req.remoteUser!.isAdminOfCollectiveOrHost(collective);
   }
 
   return (
-    req.remoteUser.isAdminOfCollectiveOrHost(collective) ||
+    req.remoteUser!.isAdminOfCollectiveOrHost(collective) ||
     (await req.loaders.Member.remoteUserIdAdminOfHostedAccount.load(collective.id))
   );
 };
 
-export async function canSeeUpdate(req, update): Promise<boolean> {
+export async function canSeeUpdate(req: express.Request, update: Update): Promise<boolean> {
   // Load collective
   update.collective = update.collective || (await req.loaders.Collective.byId.load(update.CollectiveId));
   if (!update.collective) {

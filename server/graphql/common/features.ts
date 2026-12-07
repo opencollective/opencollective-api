@@ -17,6 +17,21 @@ import { type FeatureProbe, queryFeatureProbes } from '../loaders/feature-probes
 
 import { hasMultiCurrency } from './expenses';
 
+type FeatureProbesRequest = {
+  loaders?: { Collective?: { featureProbes?: Express.Request['loaders']['Collective']['featureProbes'] } };
+};
+
+/** The parts of the request that `checkReceiveFinancialContributions` reads */
+type ContributionsCheckRequest = {
+  remoteUser?: Express.Request['remoteUser'] | null;
+  loaders: {
+    Collective: {
+      byId: { load: (id: number) => Promise<Collective> };
+      featureProbes?: Express.Request['loaders']['Collective']['featureProbes'];
+    };
+  };
+};
+
 /**
  * Whether the account has the data that the probe looks for.
  *
@@ -24,7 +39,11 @@ import { hasMultiCurrency } from './expenses';
  * request. Without it, the probe runs alone and is never cached: mutations must use this form, as they would
  * otherwise return what was true before their own write.
  */
-const hasData = async (collective, probe: FeatureProbe, req = null): Promise<boolean> => {
+const hasData = async (
+  collective: Collective,
+  probe: FeatureProbe,
+  req: FeatureProbesRequest | null = null,
+): Promise<boolean> => {
   const key = { accountId: collective.id, probe };
   const loader = req?.loaders?.Collective?.featureProbes;
   return loader ? loader.load(key) : queryFeatureProbes([key]).then(([result]) => result);
@@ -41,8 +60,8 @@ const checkIsActive = async (
  * @param batchProbes - Answer the data probes through the request loaders. Only for resolvers: see `hasData`.
  */
 export const checkReceiveFinancialContributions = async (
-  collective,
-  req,
+  collective: Collective,
+  req: ContributionsCheckRequest,
   { ignoreActive = false, batchProbes = false } = {},
 ) => {
   const probesReq = batchProbes ? req : null;
@@ -89,7 +108,7 @@ export const checkReceiveFinancialContributions = async (
   return checkIsActive(hasData(collective, 'HAS_RECEIVED_CONTRIBUTIONS', probesReq));
 };
 
-const checkVirtualCardFeatureStatus = async (account, req) => {
+const checkVirtualCardFeatureStatus = async (account: Collective, req: Express.Request) => {
   if (account.hasMoneyManagement) {
     if (get(account.settings, 'features.virtualCards')) {
       return checkIsActive(hasData(account, 'HAS_HOSTED_VIRTUAL_CARDS', req));
@@ -107,7 +126,7 @@ const checkVirtualCardFeatureStatus = async (account, req) => {
 /**
  * @param req - Pass it from resolvers only, to answer the data probe through the request loaders: see `hasData`.
  */
-export const checkCanUsePaymentMethods = async (collective, req = null) => {
+export const checkCanUsePaymentMethods = async (collective: Collective, req: FeatureProbesRequest | null = null) => {
   // Ignore type if the account already has some payment methods setup. Useful for Organizations that were turned into Funds.
   if (await hasData(collective, 'HAS_USABLE_PAYMENT_METHODS', req)) {
     return FEATURE_STATUS.ACTIVE;
@@ -118,7 +137,7 @@ export const checkCanUsePaymentMethods = async (collective, req = null) => {
   }
 };
 
-export const checkCanRequestVirtualCards = async (req: Express.Request, collective) => {
+export const checkCanRequestVirtualCards = async (req: Express.Request, collective: Collective) => {
   if (!collective.HostCollectiveId || !collective.isActive) {
     return FEATURE_STATUS.UNSUPPORTED;
   }
@@ -132,7 +151,7 @@ export const checkCanRequestVirtualCards = async (req: Express.Request, collecti
   return balance > 0 ? FEATURE_STATUS.AVAILABLE : FEATURE_STATUS.DISABLED;
 };
 
-const checkMultiCurrencyExpense = async (collective, req: Express.Request): Promise<FEATURE_STATUS> => {
+const checkMultiCurrencyExpense = async (collective: Collective, req: Express.Request): Promise<FEATURE_STATUS> => {
   if (!collective.HostCollectiveId || !collective.isActive) {
     return FEATURE_STATUS.UNSUPPORTED;
   }
@@ -145,7 +164,7 @@ const checkMultiCurrencyExpense = async (collective, req: Express.Request): Prom
   return FEATURE_STATUS.AVAILABLE;
 };
 
-const checkCanReceiveGrants = async (collective, req: Express.Request) => {
+const checkCanReceiveGrants = async (collective: Collective, req: Express.Request) => {
   if (collective.deactivatedAt) {
     return FEATURE_STATUS.DISABLED; // Archived accounts cannot receive grants
   }
@@ -158,7 +177,7 @@ const checkCanReceiveGrants = async (collective, req: Express.Request) => {
   }
 };
 
-const checkCanReceiveExpenses = async (collective, req: Express.Request) => {
+const checkCanReceiveExpenses = async (collective: Collective, req: Express.Request) => {
   if (collective.deactivatedAt) {
     return FEATURE_STATUS.DISABLED; // Archived accounts cannot receive expenses
   }
@@ -233,7 +252,7 @@ const getProbesOfFeature = (feature: FEATURE, collective: Collective): FeaturePr
  *
  * The price: when the plan of the host turns out not to include the feature, its probe ran for nothing.
  */
-const primeProbes = (feature: FEATURE, collective: Collective, req): void => {
+const primeProbes = (feature: FEATURE, collective: Collective, req: FeatureProbesRequest | undefined): void => {
   const loader = req?.loaders?.Collective?.featureProbes;
   const access = getFeatureAccessWithoutPricing(collective, feature);
   if (!loader || (access && access.access !== 'AVAILABLE')) {
@@ -251,7 +270,7 @@ const primeProbes = (feature: FEATURE, collective: Collective, req): void => {
  */
 export const getFeatureStatusResolver =
   (feature: FEATURE) =>
-  async (collective: Collective, _, req): Promise<FEATURE_STATUS> => {
+  async (collective: Collective, _: unknown, req: Partial<Express.Request> | undefined): Promise<FEATURE_STATUS> => {
     if (!collective) {
       return FEATURE_STATUS.UNSUPPORTED;
     }
@@ -276,13 +295,13 @@ export const getFeatureStatusResolver =
       case FEATURE.ABOUT:
         return collective.longDescription ? FEATURE_STATUS.ACTIVE : FEATURE_STATUS.AVAILABLE;
       case FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS:
-        return checkReceiveFinancialContributions(collective, req, { batchProbes: true });
+        return checkReceiveFinancialContributions(collective, req as Express.Request, { batchProbes: true });
       case FEATURE.RECEIVE_EXPENSES:
-        return checkCanReceiveExpenses(collective, req);
+        return checkCanReceiveExpenses(collective, req as Express.Request);
       case FEATURE.RECEIVE_GRANTS:
-        return checkCanReceiveGrants(collective, req);
+        return checkCanReceiveGrants(collective, req as Express.Request);
       case FEATURE.MULTI_CURRENCY_EXPENSES:
-        return checkMultiCurrencyExpense(collective, req);
+        return checkMultiCurrencyExpense(collective, req as Express.Request);
       case FEATURE.UPDATES:
         return checkIsActive(hasData(collective, 'HAS_PUBLISHED_UPDATES', req));
       case FEATURE.CONVERSATIONS:
@@ -302,9 +321,9 @@ export const getFeatureStatusResolver =
       case FEATURE.USE_PAYMENT_METHODS:
         return checkCanUsePaymentMethods(collective, req);
       case FEATURE.VIRTUAL_CARDS:
-        return checkVirtualCardFeatureStatus(collective, req);
+        return checkVirtualCardFeatureStatus(collective, req as Express.Request);
       case FEATURE.REQUEST_VIRTUAL_CARDS:
-        return checkCanRequestVirtualCards(req, collective);
+        return checkCanRequestVirtualCards(req as Express.Request, collective);
       case FEATURE.PAYPAL_PAYOUTS:
         return checkIsActive(hasData(collective, 'HAS_PAYPAL_ACCOUNT', req), FEATURE_STATUS.DISABLED);
       case FEATURE.PUBLIC_PROFILE: {

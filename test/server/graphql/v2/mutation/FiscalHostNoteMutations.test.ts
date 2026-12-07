@@ -699,7 +699,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         order: [['id', 'DESC']],
       });
       const nonAdminReq = { remoteUser: await fakeUser() } as unknown as Parameters<typeof sanitizeActivityData>[0];
-      expect(await sanitizeActivityData(nonAdminReq, activity)).to.eql({});
+      expect(await sanitizeActivityData(nonAdminReq, activity!)).to.eql({});
     });
 
     it('is hidden from other hosts', async () => {

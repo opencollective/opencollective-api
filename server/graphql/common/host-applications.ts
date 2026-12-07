@@ -5,8 +5,8 @@ export async function canCommentHostApplication(
   hostApplication: HostApplication,
 ): Promise<boolean> {
   if (
-    req.remoteUser.isAdmin(hostApplication.CollectiveId) ||
-    req.remoteUser.isAdmin(hostApplication.HostCollectiveId)
+    req.remoteUser!.isAdmin(hostApplication.CollectiveId) ||
+    req.remoteUser!.isAdmin(hostApplication.HostCollectiveId)
   ) {
     return true;
   }
@@ -18,7 +18,7 @@ export async function canMakePrivateNoteOnHostApplication(
   req: Express.Request,
   hostApplication: HostApplication,
 ): Promise<boolean> {
-  if (req.remoteUser.isAdmin(hostApplication.HostCollectiveId)) {
+  if (req.remoteUser!.isAdmin(hostApplication.HostCollectiveId)) {
     return true;
   }
 
