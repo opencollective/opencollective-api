@@ -530,7 +530,9 @@ const orderMutations = {
       } else if (order.status === OrderStatuses.PAUSED) {
         if (order.data?.needsAsyncDeactivation || order.data?.needsAsyncPause || order.data?.needsAsyncReactivation) {
           throw new Error('This order is currently being synchronized, please try again later');
-        } else if (!['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(order.collective, req))) {
+        } else if (
+          !['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(order.collective!, req))
+        ) {
           throw new Error(
             'This order cannot be updated because the collective is not able to receive financial contributions',
           );

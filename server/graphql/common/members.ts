@@ -1,13 +1,14 @@
 import type express from 'express';
 import { pick } from 'lodash';
+import type { Transaction } from 'sequelize';
 
 import FEATURE from '../../constants/feature';
 import { isFeatureBlockedForAccount } from '../../lib/allowed-features';
 import { invalidateContributorsCache } from '../../lib/contributors';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
-import models, { Collective } from '../../models';
+import models, { Collective, MemberInvitation, User } from '../../models';
 import { Forbidden, NotFound, Unauthorized } from '../errors';
-import { fetchAccountWithReference } from '../v2/input/AccountReferenceInput';
+import { type AccountReferenceInput, fetchAccountWithReference } from '../v2/input/AccountReferenceInput';
 
 import { checkRemoteUserCanUseAccount } from './scope-check';
 
@@ -26,7 +27,11 @@ export const checkCanEditTeam = async (account: Collective, req: express.Request
 };
 
 /** A mutation to edit the public message of all matching members. */
-export async function editPublicMessage(_, { fromAccount, toAccount, message }, req) {
+export async function editPublicMessage(
+  _: unknown,
+  { fromAccount, toAccount, message }: { fromAccount: Collective; toAccount: Collective; message: string },
+  req: express.Request,
+) {
   checkRemoteUserCanUseAccount(req);
 
   if (!req.remoteUser.isAdminOfCollective(fromAccount)) {
@@ -62,12 +67,18 @@ export async function editPublicMessage(_, { fromAccount, toAccount, message }, 
 
 export async function processInviteMembersInput(
   collective: Collective,
-  inviteMemberInputs: [{ memberAccount?; memberInfo?; role; description?; since? }],
+  inviteMemberInputs: Array<{
+    memberAccount?: AccountReferenceInput;
+    memberInfo?: { email: string; name?: string };
+    role: string;
+    description?: string;
+    since?: Date;
+  }>,
   options: {
-    skipDefaultAdmin?;
-    transaction?;
+    skipDefaultAdmin?: boolean;
+    transaction?: Transaction;
     supportedRoles?: readonly string[];
-    user?;
+    user?: User | null;
     privateNote?: string;
     isPrivate?: boolean;
   } = {},
@@ -76,7 +87,7 @@ export async function processInviteMembersInput(
     throw new Error('You exceeded the maximum number of invitations allowed at Collective creation.');
   }
 
-  const returnValue = [];
+  const returnValue: MemberInvitation[] = [];
   for (const inviteMember of inviteMemberInputs) {
     if (!options.supportedRoles?.includes(inviteMember.role)) {
       throw new Forbidden('You can only invite accountants, admins, or members.');
@@ -111,7 +122,7 @@ export async function processInviteMembersInput(
 
     const memberParams = {
       ...pick(inviteMember, ['role', 'description', 'since']),
-      MemberCollectiveId: memberAccount.id,
+      MemberCollectiveId: memberAccount!.id,
       CreatedByUserId: options.user?.id,
     };
     const invite = await models.MemberInvitation.invite(collective, memberParams, {

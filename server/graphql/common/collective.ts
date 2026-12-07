@@ -16,7 +16,7 @@ import { checkRemoteUserCanUseAccount, isRemoteUserRoot } from './scope-check';
  * Resolver function for host field on Collective type.
  */
 
-async function hostResolver(collective: Collective, _, { loaders }: Request): Promise<Collective | null> {
+async function hostResolver(collective: Collective, _: unknown, { loaders }: Request): Promise<Collective | null> {
   let hostCollective = null;
   if (collective.HostCollectiveId) {
     hostCollective = await loaders.Collective.byId.load(collective.HostCollectiveId);

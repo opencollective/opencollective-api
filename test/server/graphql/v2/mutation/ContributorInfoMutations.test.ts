@@ -158,11 +158,14 @@ describe('server/graphql/v2/mutation/ContributorInfoMutations', () => {
     ]);
 
     // Host admins see what was requested, others do not
-    const hostAdminData = await sanitizeActivityData({ remoteUser: hostAdmin } as unknown as SanitizeRequest, activity);
-    expect(hostAdminData).to.have.property('message');
-    expect(await sanitizeActivityData({ remoteUser: await fakeUser() } as unknown as SanitizeRequest, activity)).to.eql(
-      {},
+    const hostAdminData = await sanitizeActivityData(
+      { remoteUser: hostAdmin } as unknown as SanitizeRequest,
+      activity!,
     );
+    expect(hostAdminData).to.have.property('message');
+    expect(
+      await sanitizeActivityData({ remoteUser: await fakeUser() } as unknown as SanitizeRequest, activity!),
+    ).to.eql({});
 
     const secondResult = await request(user.collective);
     expect(secondResult.errors[0].message).to.equal(

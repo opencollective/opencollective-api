@@ -66,7 +66,7 @@ export const editConversation = async (req: Request, params: EditConversationPar
     throw new NotFound();
   }
 
-  await assertCanSeeAccount(req, conversation.collective);
+  await assertCanSeeAccount(req, conversation.collective!);
   if (!req.remoteUser.isAdmin(conversation.FromCollectiveId) && !req.remoteUser.isAdmin(conversation.CollectiveId)) {
     throw new Unauthorized();
   }

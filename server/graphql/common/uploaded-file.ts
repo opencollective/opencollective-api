@@ -25,7 +25,7 @@ export async function hasProtectedUrlPermission(req: Express.Request, url: strin
     return false;
   }
 
-  let expenseId: number;
+  let expenseId: number | null | undefined;
   if (isEntityPublicId(encodedExpenseId, EntityShortIdPrefix.Expense)) {
     expenseId = await req.loaders.Expense.idByPublicId.load(encodedExpenseId);
     if (!expenseId) {
@@ -44,11 +44,11 @@ export async function hasProtectedUrlPermission(req: Express.Request, url: strin
 export async function hasUploadedFilePermission(
   req: Express.Request,
   uploadedFile: UploadedFile,
-  options?: { expenseId: number; draftKey?: string },
+  options?: { expenseId?: number | null; draftKey?: string | null },
 ): Promise<boolean> {
   const actualUrl = uploadedFile.getDataValue('url');
 
-  let expense = options.expenseId && (await Expense.findByPk(options.expenseId));
+  let expense = options!.expenseId && (await Expense.findByPk(options!.expenseId));
 
   if (expense && expense.status === ExpenseStatus.DRAFT) {
     const itemMatches = ((expense.data?.items as { url?: string }[]) || []).some(
@@ -65,7 +65,7 @@ export async function hasUploadedFilePermission(
       return true;
     }
 
-    if (fileIsInDraft && options.draftKey && expense.data.draftKey === options.draftKey) {
+    if (fileIsInDraft && options!.draftKey && expense.data!.draftKey === options!.draftKey) {
       return true;
     }
   }
@@ -130,5 +130,5 @@ export async function hasUploadedFilePermission(
     include: { association: 'fromCollective' },
   });
 
-  return canSeeExpenseAttachments(req, expense);
+  return canSeeExpenseAttachments(req, expense!);
 }

@@ -23,7 +23,7 @@ import { isHostAdmin } from './expenses';
 import { canCancelOrder, canRemoveContributorFromOrder, sanitizeMessageForContributor } from './orders';
 import { checkRemoteUserCanRoot, checkScope } from './scope-check';
 
-const getPayee = async (req, transaction) => {
+const getPayee = async (req: Express.Request, transaction: Transaction) => {
   if (
     (transaction.type === 'CREDIT' && !transaction.isRefund) ||
     (transaction.type === 'DEBIT' && transaction.isRefund)
@@ -38,8 +38,8 @@ const getPayee = async (req, transaction) => {
   }
 };
 
-const getPayer = async (req, transaction) => {
-  let column;
+const getPayer = async (req: Express.Request, transaction: Transaction) => {
+  let column: 'UsingGiftCardFromCollectiveId' | 'FromCollectiveId' | 'CollectiveId';
   if (transaction.UsingGiftCardFromCollectiveId) {
     // If Transaction was paid with Gift Card, only the card issuer has access to it
     column = 'UsingGiftCardFromCollectiveId';
@@ -64,7 +64,7 @@ const canUseRoot = (req: Express.Request): boolean => {
   }
 };
 
-const isPayerAccountant = async (req, transaction): Promise<boolean> => {
+const isPayerAccountant = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -85,7 +85,10 @@ const isPayerAccountant = async (req, transaction): Promise<boolean> => {
   }
 };
 
-const isPayeeAccountant = async (req, transaction): Promise<boolean> => {
+const isPayeeAccountant = async (
+  req: Express.Request,
+  transaction: Transaction,
+): Promise<boolean | number | undefined> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -93,7 +96,7 @@ const isPayeeAccountant = async (req, transaction): Promise<boolean> => {
   return payee?.HostCollectiveId && req.remoteUser.isAdmin(payee.HostCollectiveId);
 };
 
-const isPayerCollectiveAdmin = async (req, transaction): Promise<boolean> => {
+const isPayerCollectiveAdmin = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -102,7 +105,7 @@ const isPayerCollectiveAdmin = async (req, transaction): Promise<boolean> => {
   return req.remoteUser.isAdminOfCollective(payer);
 };
 
-const isTransactionHostAdmin = async (req, transaction): Promise<boolean> => {
+const isTransactionHostAdmin = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser || !transaction.HostCollectiveId) {
     return false;
   } else {
@@ -110,7 +113,7 @@ const isTransactionHostAdmin = async (req, transaction): Promise<boolean> => {
   }
 };
 
-const isPayeeCollectiveAdmin = async (req, transaction): Promise<boolean> => {
+const isPayeeCollectiveAdmin = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -122,7 +125,11 @@ const isPayeeCollectiveAdmin = async (req, transaction): Promise<boolean> => {
  * Returns true if the transaction meets at least one condition.
  * Always returns false for unauthenticated requests.
  */
-const remoteUserMeetsOneCondition = async (req, transaction, conditions): Promise<boolean> => {
+const remoteUserMeetsOneCondition = async (
+  req: Express.Request,
+  transaction: Transaction,
+  conditions: Array<(req: Express.Request, transaction: Transaction) => Promise<boolean | number | undefined>>,
+): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -137,7 +144,11 @@ const remoteUserMeetsOneCondition = async (req, transaction, conditions): Promis
 };
 
 /** Checks if the user can refund this transaction */
-export const canRefund = async (transaction: Transaction, _: void, req: Express.Request): Promise<boolean> => {
+export const canRefund = async (
+  transaction: Transaction,
+  _: void,
+  req: Express.Request,
+): Promise<boolean | undefined> => {
   if (
     transaction.type !== TransactionTypes.CREDIT ||
     transaction.OrderId === null ||
@@ -211,7 +222,8 @@ export const canDownloadInvoice = async (transaction: Transaction, _: void, req:
   }
   return remoteUserMeetsOneCondition(req, transaction, [
     isPayerCollectiveAdmin,
-    isHostAdmin,
+    // Loads the host of the transaction through the same helper as for expenses
+    isHostAdmin as unknown as (req: Express.Request, transaction: Transaction) => Promise<boolean>,
     isTransactionHostAdmin,
     isPayerAccountant,
     isPayeeAccountant,
@@ -257,27 +269,27 @@ export async function refundTransaction(
   const collective = transaction.type === 'CREDIT' ? transaction.collective : transaction.fromCollective;
 
   // Check 2FA
-  if (collective && req.remoteUser.isAdminOfCollective(collective)) {
+  if (collective && req.remoteUser!.isAdminOfCollective(collective)) {
     await twoFactorAuthLib.enforceForAccount(req, collective);
   } else {
-    if (req.remoteUser.isAdmin(creditTransaction?.HostCollectiveId)) {
+    if (req.remoteUser!.isAdmin(creditTransaction?.HostCollectiveId as number)) {
       await twoFactorAuthLib.enforceForAccount(
         req,
-        await creditTransaction.getHostCollective({ loaders: req.loaders }),
+        await creditTransaction!.getHostCollective({ loaders: req.loaders }),
       );
     }
   }
 
   if (args?.ignoreBalanceCheck) {
     assert(
-      req.remoteUser.isAdmin(creditTransaction?.HostCollectiveId),
+      req.remoteUser!.isAdmin(creditTransaction?.HostCollectiveId as number),
       'Only Fiscal-Host admins can ignore balance check',
     );
   }
   // Check if the hosted collective has enough funds to refund the transaction
   else {
-    const balanceInHostCurrency = await collective.getBalance({ currency: creditTransaction.hostCurrency });
-    const refundableAmountFromCollective = await getRefundableAmountFromCollectiveInHostCurrency(creditTransaction);
+    const balanceInHostCurrency = await collective!.getBalance({ currency: creditTransaction!.hostCurrency });
+    const refundableAmountFromCollective = await getRefundableAmountFromCollectiveInHostCurrency(creditTransaction!);
     if (balanceInHostCurrency < refundableAmountFromCollective) {
       throw new Forbidden('Not enough funds to refund this transaction');
     }
@@ -418,15 +430,15 @@ export async function refundTransactionAsHost(
         type: activities.CONTRIBUTION_REFUNDED,
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
-        HostCollectiveId: order.collective.HostCollectiveId,
+        HostCollectiveId: order.collective!.HostCollectiveId,
         OrderId: order.id,
-        UserId: req.remoteUser.id,
+        UserId: req.remoteUser!.id,
         UserTokenId: req.userToken?.id,
         data: {
-          collective: order.collective.minimal,
+          collective: order.collective!.minimal,
           host: host?.minimal,
-          user: req.remoteUser.minimal,
-          fromCollective: order.fromCollective.minimal,
+          user: req.remoteUser!.minimal,
+          fromCollective: order.fromCollective!.minimal,
           order: order.info,
           refundCount: 1,
           refundedTransactionIds: [refundedTransaction.id],
@@ -444,16 +456,16 @@ export async function refundTransactionAsHost(
           type: activities.SUBSCRIPTION_CANCELED,
           CollectiveId: order.CollectiveId,
           FromCollectiveId: order.FromCollectiveId,
-          HostCollectiveId: order.collective.HostCollectiveId,
+          HostCollectiveId: order.collective!.HostCollectiveId,
           OrderId: order.id,
-          UserId: req.remoteUser.id,
+          UserId: req.remoteUser!.id,
           UserTokenId: req.userToken?.id,
           data: {
             subscription: order.Subscription,
-            collective: order.collective.minimal,
+            collective: order.collective!.minimal,
             host: host?.minimal,
-            user: req.remoteUser.minimal,
-            fromCollective: order.fromCollective.minimal,
+            user: req.remoteUser!.minimal,
+            fromCollective: order.fromCollective!.minimal,
             order: order.info,
             previousStatus,
             messageForContributors: messageForContributor,
@@ -471,15 +483,15 @@ export async function refundTransactionAsHost(
           type: activities.CONTRIBUTOR_REMOVED_BY_HOST,
           CollectiveId: order.CollectiveId,
           FromCollectiveId: order.FromCollectiveId,
-          HostCollectiveId: order.collective.HostCollectiveId,
+          HostCollectiveId: order.collective!.HostCollectiveId,
           OrderId: order.id,
-          UserId: req.remoteUser.id,
+          UserId: req.remoteUser!.id,
           UserTokenId: req.userToken?.id,
           data: {
-            collective: order.collective.minimal,
+            collective: order.collective!.minimal,
             host: host?.minimal,
-            user: req.remoteUser.minimal,
-            fromCollective: order.fromCollective.minimal,
+            user: req.remoteUser!.minimal,
+            fromCollective: order.fromCollective!.minimal,
             order: order.info,
             messageForContributors: messageForContributor,
             messageSource: 'HOST',
@@ -498,8 +510,8 @@ export async function refundTransactionAsHost(
     await order.Subscription.deactivate('Cancelled by host admin', host);
   }
 
-  purgeCacheForCollective(order.fromCollective.slug);
-  purgeCacheForCollective(order.collective.slug);
+  purgeCacheForCollective(order.fromCollective!.slug);
+  purgeCacheForCollective(order.collective!.slug);
 
   return refundedTransaction;
 }
