@@ -295,7 +295,7 @@ describe('server/lib/recurring-contributions', () => {
         order.createdByUser.email,
         {
           lastAttempt: false,
-          subscriptionsLink: `${config.host.website}/dashboard/${order.fromCollective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
+          subscriptionsLink: `${config.host.website}/dashboard/me/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
         },
         {
           from: `"${order.collective.name}" <no-reply@opencollective.com>`,
@@ -317,7 +317,7 @@ describe('server/lib/recurring-contributions', () => {
         order.createdByUser.email,
         {
           lastAttempt: true,
-          subscriptionsLink: `${config.host.website}/dashboard/${order.fromCollective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
+          subscriptionsLink: `${config.host.website}/dashboard/me/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
         },
         {
           from: `"${order.collective.name}" <no-reply@opencollective.com>`,
