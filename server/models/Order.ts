@@ -55,6 +55,17 @@ const { models } = sequelize;
 
 const debug = debugLib('models:Order');
 
+/**
+ * Thrown when an order is already locked by another process (see `Order.prototype.lock`).
+ * Usually transient: callers like webhooks can retry later.
+ */
+export class OrderLockedError extends Error {
+  constructor() {
+    super('This order is already been processed, please try again later');
+    this.name = 'OrderLockedError';
+  }
+}
+
 export type OrderTax = {
   id: TaxType | `${TaxType}`;
   percentage: number;
@@ -248,6 +259,8 @@ class Order extends ModelWithPublicId<
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     stripePaymentIntent?: any;
     previousStripePaymentIntents?: Stripe.PaymentIntent[];
+    /** Set by the stale-NEW Stripe cron once it has reported a stuck recurring contribution, to report it only once */
+    staleNewReportedAt?: Date;
     customData?: Record<string, unknown>;
     needsConfirmation?: boolean;
     paypalStatusChangeNote?: string;
@@ -1140,7 +1153,7 @@ Order.prototype.lock = async function (callback, { retries = 0, retryDelay = 500
   // If the order is already locked, we retry
   if (!success) {
     if (retries <= 0) {
-      throw new Error('This order is already been processed, please try again later');
+      throw new OrderLockedError();
     } else {
       await sleep(retryDelay);
       return this.lock(callback, { retries: retries - 1, retryDelay });

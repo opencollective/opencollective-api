@@ -11,6 +11,7 @@ import orderStatus from '../../../../server/constants/order-status';
 // import app from '../../../../server/index';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
+import { BadRequest } from '../../../../server/graphql/errors';
 import { refundTransaction } from '../../../../server/lib/payments';
 import * as SentryLib from '../../../../server/lib/sentry';
 import models, { Transaction, User } from '../../../../server/models';
@@ -230,17 +231,24 @@ describe('server/paymentProviders/paypal/payment', () => {
           expect(reportMessageStub.firstCall.args[1].extra.hostId).to.eq(host.id);
           expect(reportMessageStub.firstCall.args[1].tags.hostId).to.eq(String(host.id));
           expect(reportMessageStub.firstCall.args[1].fingerprint).to.deep.eq(['paypal-host-merchant-id-lookup-failed']);
+          expect(reportMessageStub.firstCall.args[1].extra.error).to.match(/PayPal request failed \(401\)/);
+          expect(reportMessageStub.firstCall.args[1].extra).to.not.have.property('userInfoFields');
         });
 
         it('lets the payment through and reports to Sentry if userinfo returns no payer_id', async () => {
           mockPaypalOrderDetail({ payee: { merchant_id: 'OTHER-MERCHANT-ID' } });
-          const userInfoNock = mockHostUserInfo({ body: {} as never });
+          const userInfoNock = mockHostUserInfo({ body: { user_id: 'https://www.paypal.com/user/xyz' } as never });
           const transaction = await paypalPayment.processOrder(order);
           expect(userInfoNock.isDone()).to.be.true;
           expect(transaction).to.exist;
           expect(reportMessageStub.calledOnce).to.be.true;
           expect(reportMessageStub.firstCall.args[0]).to.eq('Could not retrieve the PayPal merchant ID of the host');
           expect(reportMessageStub.firstCall.args[1].fingerprint).to.deep.eq(['paypal-host-merchant-id-lookup-failed']);
+          // Diagnostics: which fields PayPal returned, and whether the app grants the scope that exposes `payer_id`
+          const extra = reportMessageStub.firstCall.args[1].extra;
+          expect(extra).to.not.have.property('error');
+          expect(extra.userInfoFields).to.deep.eq(['user_id']);
+          expect(extra.hasPaypalAttributesScope).to.be.false;
         });
 
         it('rejects if the payee is not the host PayPal account', async () => {
@@ -498,6 +506,35 @@ describe('server/paymentProviders/paypal/payment', () => {
 
         await refundedTransaction.reload();
         expect(refundedTransaction.RefundTransactionId).to.exist;
+      });
+
+      it('does not report to Sentry when the capture is too old to be refunded', async () => {
+        const oldCaptureId = 'fake-old-capture-id';
+        nock('https://api.sandbox.paypal.com')
+          .post(`/v2/payments/captures/${oldCaptureId}/refund`)
+          .reply(422, {
+            name: 'UNPROCESSABLE_ENTITY',
+            message:
+              'The requested action could not be performed, semantically incorrect, or failed business validation.',
+            details: [{ issue: 'REFUND_TIME_LIMIT_EXCEEDED', description: 'Refund time limit exceeded.' }],
+          });
+
+        const reportErrorStub = stub(SentryLib, 'reportErrorToSentry');
+        const reportMessageStub = stub(SentryLib, 'reportMessageToSentry');
+        try {
+          await expect(
+            paypalPayment.refundPaypalCapture(transaction, oldCaptureId, user, 'Some reason'),
+          ).to.be.rejectedWith(BadRequest, /too old to refund through PayPal/);
+          expect(reportErrorStub.called).to.be.false;
+          expect(reportMessageStub.called).to.be.false;
+        } finally {
+          reportErrorStub.restore();
+          reportMessageStub.restore();
+        }
+
+        // The refund flag is cleared so that the webhook is not ignored
+        await transaction.reload();
+        expect(transaction.data.isRefundedFromOurSystem).to.not.exist;
       });
 
       it('converts the refunded PayPal fee from the capture currency to the host currency', async () => {

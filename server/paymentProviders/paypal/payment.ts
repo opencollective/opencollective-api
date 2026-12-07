@@ -3,6 +3,7 @@ import { get, isUndefined, omit, pickBy, truncate } from 'lodash';
 import FEATURE from '../../constants/feature';
 import { RefundKind } from '../../constants/refund-kind';
 import * as constants from '../../constants/transactions';
+import { BadRequest } from '../../graphql/errors';
 import { floatAmountToCents, getFxRate, roundCentsAmount } from '../../lib/currency';
 import {
   createRefundTransaction,
@@ -11,7 +12,7 @@ import {
   getPlatformTip,
   isPlatformTipEligible,
 } from '../../lib/payments';
-import { paypalAmountToCents } from '../../lib/paypal';
+import { getHostPaypalAccount, paypalAmountToCents } from '../../lib/paypal';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import { MetricEvent, MetricFlow, MetricProvider, recordPaymentOutcome } from '../../lib/sentry/metrics';
 import { formatCurrency } from '../../lib/utils';
@@ -22,7 +23,7 @@ import User from '../../models/User';
 import { PaypalCapture, PaypalRefund, PaypalSale, PaypalTransaction } from '../../types/paypal';
 import { BasePaymentProviderService, PaymentProviderServiceWithoutRecurring } from '../types';
 
-import { paypalRequest, paypalRequestV2 } from './api';
+import { paypalRequest, paypalRequestV2, retrieveGrantedScopes } from './api';
 
 /** Create transaction in our database to reflect a PayPal charge */
 const recordTransaction = async (
@@ -169,6 +170,22 @@ export async function findTransactionByPaypalId(
 }
 
 const PAYPAL_HOST_MERCHANT_ID_LOOKUP_FAILED = 'paypal-host-merchant-id-lookup-failed';
+const PAYPAL_ATTRIBUTES_SCOPE = 'https://uri.paypal.com/services/paypalattributes';
+
+/**
+ * `payer_id` is only returned by `userinfo` when the host's PayPal app grants the `paypalattributes` scope
+ * ("Log in with PayPal" > "PayPal account ID (payer ID)" in the PayPal developer dashboard). Only used to
+ * diagnose a failed merchant ID lookup, so it never throws.
+ */
+const hasPaypalAttributesScope = async (hostCollective): Promise<boolean | null> => {
+  try {
+    const paypal = await getHostPaypalAccount(hostCollective);
+    const scopes = paypal ? await retrieveGrantedScopes(paypal.clientId, paypal.token) : [];
+    return scopes.some(scope => scope === PAYPAL_ATTRIBUTES_SCOPE);
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Make sure the PayPal order pays the host's own PayPal account (the owner of the API credentials).
@@ -180,9 +197,9 @@ const checkPaypalOrderPayee = async (purchaseUnit, hostCollective): Promise<void
     return; // Defaults to the owner of the API credentials
   }
 
-  let hostMerchantId, error;
+  let hostMerchantId, userInfo, error;
   try {
-    const userInfo = await paypalRequest('identity/oauth2/userinfo?schema=paypalv1.1', null, hostCollective, 'GET', {
+    userInfo = await paypalRequest('identity/oauth2/userinfo?schema=paypalv1.1', null, hostCollective, 'GET', {
       shouldReportErrors: false,
     });
     hostMerchantId = userInfo?.['payer_id'];
@@ -196,7 +213,11 @@ const checkPaypalOrderPayee = async (purchaseUnit, hostCollective): Promise<void
       feature: FEATURE.PAYPAL_DONATIONS,
       fingerprint: [PAYPAL_HOST_MERCHANT_ID_LOOKUP_FAILED],
       tags: { hostId: String(hostCollective.id) },
-      extra: { hostId: hostCollective.id, error },
+      extra: {
+        hostId: hostCollective.id,
+        ...(error ? { error } : { userInfoFields: Object.keys(userInfo || {}) }),
+        hasPaypalAttributesScope: await hasPaypalAttributesScope(hostCollective),
+      },
     });
   } else if (payee.merchant_id !== hostMerchantId) {
     throw new Error("The recipient of this PayPal payment doesn't match the host's PayPal account");
@@ -333,11 +354,14 @@ export const refundPaypalCapture = async (
       refundKind,
     );
   } catch (error) {
-    reportErrorToSentry(error as Error, {
-      feature: FEATURE.PAYPAL_DONATIONS,
-      user: user,
-      extra: { transactionId: transaction.id, captureId, reason },
-    });
+    // User-facing errors (e.g. refund time limit exceeded) are expected, no need to report them
+    if (!(error instanceof BadRequest)) {
+      reportErrorToSentry(error as Error, {
+        feature: FEATURE.PAYPAL_DONATIONS,
+        user: user,
+        extra: { transactionId: transaction.id, captureId, reason },
+      });
+    }
 
     const newData = omit(transaction.data, ['isRefundedFromOurSystem']);
     await transaction.update({ data: newData });

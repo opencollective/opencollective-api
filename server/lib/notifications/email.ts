@@ -101,6 +101,8 @@ export const notify = {
     return emailLib.send(options?.template || activity.type, options?.to || user.email, emailData, {
       ...options,
       isTransactional,
+      // Subscriptions were checked above (or by `notify.users`) for the actual recipient
+      skipNotificationActiveCheck: true,
     });
   },
 
@@ -186,6 +188,9 @@ export const notify = {
       : await collective.getMembersUsers({
           CollectiveId: collective.ParentCollectiveId ? [collective.ParentCollectiveId, collective.id] : collective.id,
           role,
+          // Load the users' profiles in the same query: `notify.user` needs them for the recipient name, and would
+          // otherwise fetch them one by one
+          collectiveAttributes: null,
         });
 
     return notify.users(users, activity, { ...options, collective });

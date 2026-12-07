@@ -31785,9 +31785,9 @@ input OCRParsingOptionsInput {
 
 input VirtualCardInput {
   """
-  The public id identifying the virtual card (ie: vc_xxxxxxxx)
+  The public id identifying the virtual card (ie: vc_xxxxxxxx). Not used by `assignNewVirtualCard`, which creates the card.
   """
-  id: String!
+  id: String
   name: String
   last4: String
   data: JSONObject

@@ -146,6 +146,36 @@ export const parseS3Url = (s3Url: string): { bucket: string; key: string } => {
 };
 
 /**
+ * Whether `parseS3Url` reads back the path exactly as it is written in `s3Url`: no query string or fragment,
+ * no dot segments, no encoded or alternative path separators and no control characters. Links built from
+ * user-controlled values (e.g. account names in keys) could otherwise resolve to a different key.
+ */
+export const isUnambiguousS3Url = (s3Url: string): boolean => {
+  if (typeof s3Url !== 'string' || /[?#\\]/.test(s3Url)) {
+    return false;
+  } else if ([...s3Url].some(char => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) {
+    return false; // Control characters (e.g. tabs and newlines are silently removed by `new URL`)
+  }
+
+  try {
+    parseS3Url(s3Url);
+  } catch {
+    return false;
+  }
+
+  const rawPath = s3Url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
+  const segments = rawPath.split('/');
+  if (/%2f/i.test(rawPath)) {
+    return false;
+  } else if (segments.slice(0, -1).some(segment => /%5c/i.test(segment))) {
+    // `getS3URL` only encodes the last segment, where `%5C` reads back to a literal backslash in the key
+    return false;
+  }
+
+  return segments.every(segment => !/^(?:\.|%2e){1,2}$/i.test(segment));
+};
+
+/**
  * Generate an S3 URL from a bucket and key.
  */
 export const getS3URL = (bucket: string, key: string): string => {
@@ -171,7 +201,12 @@ export const getFileInfoFromS3 = async (s3Url: string): Promise<HeadObjectOutput
   return s3.send(command) as Promise<HeadObjectOutput>;
 };
 
-export const getFileFromS3 = async (s3Url: string): Promise<Buffer> => {
+/**
+ * Same as `getFileFromS3`, but also returns the object's user-defined metadata (keys are lowercased by S3).
+ */
+export const getFileWithMetadataFromS3 = async (
+  s3Url: string,
+): Promise<{ body: Buffer; metadata: Record<string, string> }> => {
   if (!s3) {
     throw new Error('S3 is not set');
   }
@@ -184,7 +219,12 @@ export const getFileFromS3 = async (s3Url: string): Promise<Buffer> => {
     throw new Error('Failed to get file from S3');
   }
 
-  return Buffer.from(body);
+  return { body: Buffer.from(body), metadata: data.Metadata || {} };
+};
+
+export const getFileFromS3 = async (s3Url: string): Promise<Buffer> => {
+  const { body } = await getFileWithMetadataFromS3(s3Url);
+  return body;
 };
 
 /**

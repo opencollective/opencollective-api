@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
+import sinon from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../server/constants/currencies';
@@ -11,8 +12,13 @@ import {
   US_TAX_FORM_THRESHOLD_POST_2026,
   US_TAX_FORM_THRESHOLD_PRE_2026,
 } from '../../../server/constants/tax-form';
+import * as LibS3 from '../../../server/lib/awsS3';
 import SQLQueries from '../../../server/lib/queries';
-import { amountsRequireTaxForm } from '../../../server/lib/tax-forms';
+import {
+  amountsRequireTaxForm,
+  encryptAndUploadTaxFormToS3,
+  getTaxFormS3KeyCollectiveId,
+} from '../../../server/lib/tax-forms';
 import models from '../../../server/models';
 import type { ExpenseType } from '../../../server/models/Expense';
 import {
@@ -894,5 +900,54 @@ describe('server/lib/tax-forms', () => {
         });
       });
     });
+  });
+});
+
+describe('server/lib/tax-forms - S3 keys', () => {
+  let uploadStub: sinon.SinonStub;
+
+  beforeEach(() => {
+    uploadStub = sinon.stub(LibS3, 'uploadToS3').callsFake(async ({ Key }) => ({ url: Key }) as never);
+  });
+
+  afterEach(() => {
+    uploadStub.restore();
+  });
+
+  const getUploadedKey = async (collective: { id: number; name: string }, year: number, valuesHash?: string) => {
+    await encryptAndUploadTaxFormToS3(Buffer.from('pdf'), collective as never, year, valuesHash);
+    return uploadStub.lastCall.args[0].Key as string;
+  };
+
+  it('binds the key to the account ID, including for years before 2023', async () => {
+    expect(await getUploadedKey({ id: 42, name: 'Jane Doe' }, 2025)).to.eq('US_TAX_FORM/2025/Jane Doe-42.pdf');
+    expect(await getUploadedKey({ id: 42, name: 'Jane Doe' }, 2025, 'abc123')).to.eq(
+      'US_TAX_FORM/2025/Jane Doe-42_abc123.pdf',
+    );
+    expect(await getUploadedKey({ id: 42, name: 'Jane Doe' }, 2022)).to.eq('US_TAX_FORM/2022/Jane Doe-42.pdf');
+  });
+
+  it('removes characters from the account name that could change how the link is parsed', async () => {
+    for (const name of ['a/../../US_TAX_FORM/2023/Victim', 'x?y#z', 'x%2F..%2Fy', 'x\\y', 'tab\tnewline\n', '/', '']) {
+      const key = await getUploadedKey({ id: 42, name }, 2025);
+      expect(key, name).to.match(/^US_TAX_FORM\/2025\/[^/?#%\\\t\n]+-42\.pdf$/);
+      expect(getTaxFormS3KeyCollectiveId(key), name).to.eq(42);
+    }
+
+    expect(await getUploadedKey({ id: 42, name: 'Équipe-Ünïcode 2024' }, 2025)).to.eq(
+      'US_TAX_FORM/2025/Équipe-Ünïcode 2024-42.pdf',
+    );
+  });
+
+  it('caps the account name so that the link fits in the documentLink column', async () => {
+    const hash = 'f'.repeat(64);
+    for (const name of ['a'.repeat(300), 'é'.repeat(300), '漢'.repeat(300), `${'a'.repeat(63)}é`, 'Jane Doe']) {
+      const key = await getUploadedKey({ id: 123456789, name }, 2025, hash);
+      const url = `https://opencollective-production-us-tax-forms.s3.us-west-1.amazonaws.com/${encodeURIComponent(key)}`;
+      expect(url.length, name).to.be.at.most(255);
+      expect(getTaxFormS3KeyCollectiveId(key), name).to.eq(123456789);
+    }
+
+    expect(await getUploadedKey({ id: 42, name: 'Jane Doe' }, 2025)).to.eq('US_TAX_FORM/2025/Jane Doe-42.pdf');
   });
 });

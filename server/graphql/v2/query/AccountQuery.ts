@@ -6,7 +6,7 @@ import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/en
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import models from '../../../models';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
-import { NotFound } from '../../errors';
+import { BadRequest, NotFound } from '../../errors';
 import { idDecode } from '../identifiers';
 import { GraphQLAccount } from '../interface/Account';
 
@@ -58,7 +58,7 @@ export const buildAccountQuery = ({ objectType }) => ({
         }
       }
     } else {
-      return new Error('Please provide a slug or an id');
+      throw new BadRequest('Please provide a slug or an id');
     }
 
     if (!collective || (objectType.isTypeOf && !objectType.isTypeOf(collective))) {

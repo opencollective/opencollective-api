@@ -315,7 +315,8 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     'paypalSubscriptionId',
   ]);
 
-  // TODO handle case where a payment arrives on a cancelled subscription
+  // A late payment on the replaced subscription is not matched by the PayPal webhook. The daily PayPal ledger sync
+  // finds its order through `SubscriptionHistories`.
   // TODO refactor payment method to PayPal<>Subscription
   // Prepare the subscription in DB, cancel the existing one if necessary
   try {
@@ -433,13 +434,14 @@ const createSubscription = async (order: Order, paypalSubscriptionId) => {
   });
 };
 
-export const fetchPaypalSubscription = async (hostCollective, subscriptionId): Promise<PayPalSubscription> => {
-  return paypalRequest(
-    `billing/subscriptions/${subscriptionId}`,
-    null,
-    hostCollective,
-    'GET',
-  ) as Promise<PayPalSubscription>;
+export const fetchPaypalSubscription = async (
+  hostCollective,
+  subscriptionId,
+  { shouldReportErrors = true } = {},
+): Promise<PayPalSubscription> => {
+  return paypalRequest(`billing/subscriptions/${subscriptionId}`, null, hostCollective, 'GET', {
+    shouldReportErrors,
+  }) as Promise<PayPalSubscription>;
 };
 
 export const fetchPaypalTransactionsForSubscription = async (

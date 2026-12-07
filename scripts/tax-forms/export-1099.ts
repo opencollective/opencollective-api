@@ -144,6 +144,29 @@ const prepareDocumentPath = (basePath: string) => {
   return path.join(path.dirname(basePath), filename);
 };
 
+/**
+ * Resolves `relativePath` inside `baseDir`, or returns null if it would escape it (e.g. `..` segments or absolute paths
+ * coming from a stored `documentLink`).
+ */
+export const resolvePathInside = (baseDir: string, relativePath: string): string | null => {
+  const resolvedBase = path.resolve(baseDir);
+  const resolved = path.resolve(resolvedBase, relativePath);
+  return resolved.startsWith(`${resolvedBase}${path.sep}`) ? resolved : null;
+};
+
+/**
+ * Applies the same checks as the download endpoint (`LegalDocument.canDownload`): the stored link must point to the
+ * tax forms bucket, be unambiguous and belong to the document owner (or an account merged into it).
+ */
+const canExportDocumentFile = async (documentId: number | null): Promise<boolean> => {
+  if (!documentId) {
+    return false;
+  }
+
+  const legalDocument = await LegalDocument.findByPk(documentId);
+  return Boolean(legalDocument) && (await legalDocument.canDownload());
+};
+
 const parseCommandLine = () => {
   const program = new Command();
   program.showSuggestionAfterError();
@@ -306,14 +329,29 @@ export const generateExport = async (
           continue;
         }
 
-        const filePath = path.join(filesDir, row.File);
+        if (!(await canExportDocumentFile(Number(row[TaxFormCSVColumns.PLATFORM_ID])))) {
+          const warning = `Skipping file for document #${row[TaxFormCSVColumns.PLATFORM_ID]}: its link can't be downloaded (${row.File})`;
+          console.warn(warning);
+          warnings.push(warning);
+          continue;
+        }
+
+        const filePath = resolvePathInside(filesDir, row.File);
+        const outputFile = resolvePathInside(tmpDir, row.File);
+        if (!filePath || !outputFile) {
+          const warning = `Skipping file with a path outside of the export directories: ${row.File}`;
+          console.warn(warning);
+          warnings.push(warning);
+          continue;
+        }
+
         let actualFilePath = filePath;
 
         // If file not found at expected path, try fallback to root folder
         if (!fs.existsSync(filePath)) {
           const filename = path.basename(row.File);
-          const fallbackPath = path.join(filesDir, filename);
-          if (fs.existsSync(fallbackPath)) {
+          const fallbackPath = resolvePathInside(filesDir, filename);
+          if (fallbackPath && fs.existsSync(fallbackPath)) {
             actualFilePath = fallbackPath;
           } else {
             const warning = `File not found: ${filePath} (also tried fallback: ${fallbackPath})`;
@@ -323,7 +361,6 @@ export const generateExport = async (
           }
         }
 
-        const outputFile = path.join(tmpDir, row.File);
         const fileDir = path.dirname(outputFile);
         if (!fs.existsSync(fileDir)) {
           fs.mkdirSync(fileDir, { recursive: true });

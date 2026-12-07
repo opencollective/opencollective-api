@@ -33,6 +33,7 @@ import { assertSettingsChangeAllowed } from '../../../lib/account-settings';
 import { checkFeatureAccess, FEATURE } from '../../../lib/allowed-features';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import * as collectivelib from '../../../lib/collectivelib';
+import { isUniqueConstraintError } from '../../../lib/data';
 import { duplicateAccount } from '../../../lib/duplicate-account';
 import { crypto } from '../../../lib/encryption';
 import { DEFAULT_GUEST_NAME } from '../../../lib/guest-accounts';
@@ -803,7 +804,18 @@ const accountMutations = {
       }
 
       if (!isEmpty(updateParams)) {
-        await account.update(updateParams);
+        try {
+          await account.update(updateParams);
+        } catch (e) {
+          // The slug is unique across all accounts, including deleted ones
+          if (updateParams.slug && isUniqueConstraintError(e, 'slug')) {
+            throw new ValidationFailed(
+              `The slug '${account.slug}' is already taken. Please use another one.`,
+              'SLUG_USED',
+            );
+          }
+          throw e;
+        }
         await models.Activity.create({
           type: activities.COLLECTIVE_EDITED,
           UserId: req.remoteUser.id,

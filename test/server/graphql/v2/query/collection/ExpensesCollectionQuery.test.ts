@@ -193,6 +193,23 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       result = await graphqlQueryV2(expensesQuery, { ...queryParams, status: 'REJECTED' });
       expect(result.data.expenses.totalCount).to.eq(1);
     });
+
+    it('returns a typed error (not reported to Sentry) when READY_TO_PAY is combined with other statuses', async () => {
+      const queryParams = { account: { legacyId: collective.id }, status: ['READY_TO_PAY', 'PENDING'] };
+      const result = await graphqlQueryV2(expensesQuery, queryParams);
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.eq('READY_TO_PAY cannot be combined with other statuses');
+      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    });
+  });
+
+  describe('Invalid input', () => {
+    it('returns a typed error (not reported to Sentry) when the account reference is empty', async () => {
+      const result = await graphqlQueryV2(expensesQuery, { host: {} });
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.eq('Please provide an id or a slug');
+      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    });
   });
 
   describe('Filter by accounts', async () => {
@@ -1832,7 +1849,8 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Search Expenses', () => {
-    let hostAdminUser: User, ownerUser: User, expenseOne: Expense, expenseTwo: Expense;
+    let hostAdminUser: User, ownerUser: User, randomUser: User, expenseOne: Expense, expenseTwo: Expense;
+    let collective, host;
 
     before(async () => {
       await resetTestDB();
@@ -1840,9 +1858,10 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       // Create data
       ownerUser = await fakeUser();
       hostAdminUser = await fakeUser();
+      randomUser = await fakeUser();
       const collectiveAdminUser = await fakeUser();
-      const host = await fakeCollective({ admin: hostAdminUser.collective });
-      const collective = await fakeCollective({ admin: collectiveAdminUser.collective, HostCollectiveId: host.id });
+      host = await fakeCollective({ admin: hostAdminUser.collective });
+      collective = await fakeCollective({ admin: collectiveAdminUser.collective, HostCollectiveId: host.id });
       expenseOne = await fakeExpense({
         FromCollectiveId: ownerUser.collective.id,
         CollectiveId: collective.id,
@@ -1858,26 +1877,26 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     });
 
     it('searches in description', async () => {
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
     });
 
     it('searches in tags', async () => {
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'payout' });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'payout' }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseTwo.id);
     });
 
     it('searches in payee name', async () => {
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: ownerUser.collective.name });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: ownerUser.collective.name }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
     });
 
     it('searches in payee slug', async () => {
       const slug = hostAdminUser.collective.slug;
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: slug });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: slug }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseTwo.id);
     });
@@ -1898,7 +1917,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         data: { transfer: { id: adjacentTransferId } },
       });
 
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: bigTransferId });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: bigTransferId }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(bigExpense.id);
     });
@@ -1912,9 +1931,54 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         data: { transfer: { id: transferId } },
       });
 
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: String(transferId) });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: String(transferId) }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(legacyExpense.id);
+    });
+
+    describe('platform-wide search', () => {
+      const expectLoginRequired = result => {
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.eq('Unauthorized');
+        expect(result.errors[0].message).to.eq(
+          'You must be logged in to search expenses across all accounts. Pass `account` or `host` to search the expenses of specific accounts.',
+        );
+      };
+
+      it('requires unauthenticated users to pass an account scope', async () => {
+        expectLoginRequired(await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' }));
+        expectLoginRequired(await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective', status: ['PAID'] }));
+      });
+
+      it('allows logged-in users to search across all accounts', async () => {
+        const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' }, randomUser);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.totalCount).to.eq(1);
+        expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
+      });
+
+      it('allows unauthenticated users to search the expenses of an account, a payee or a host', async () => {
+        const scopes = [
+          { account: { legacyId: collective.id } },
+          { fromAccount: { legacyId: ownerUser.collective.id } },
+          { host: { legacyId: host.id } },
+        ];
+        for (const scope of scopes) {
+          const result = await graphqlQueryV2(expensesQuery, { ...scope, searchTerm: 'OpenCollective' });
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expenses.totalCount).to.eq(1);
+          expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
+        }
+      });
+
+      it('still allows unauthenticated users to list expenses across all accounts without a search term', async () => {
+        const result = await graphqlQueryV2(expensesQuery, {});
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.totalCount).to.be.gte(2);
+      });
     });
   });
 

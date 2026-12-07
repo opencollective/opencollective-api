@@ -17,6 +17,7 @@ import sharp from 'sharp';
 import { v4 as uuid } from 'uuid';
 
 import { FileKind, SUPPORTED_FILE_KINDS } from '../constants/file-kind';
+import { ValidationFailed } from '../graphql/errors';
 import { idDecode, idEncode, IDENTIFIER_TYPES } from '../graphql/v2/identifiers';
 import { checkS3Configured, streamToS3, uploadToS3 } from '../lib/awsS3';
 import { isOpenCollectiveProtectedS3BucketURL, isOpenCollectiveS3BucketURL } from '../lib/images';
@@ -246,7 +247,7 @@ class UploadedFile extends ModelWithPublicId<
   public static validateFile(
     file: FileUpload,
     supported: readonly SupportedFileType[] = SUPPORTED_FILE_TYPES,
-    ErrorClass: new (msg: string) => Error = Error,
+    ErrorClass: new (msg: string) => Error = ValidationFailed,
   ): void {
     if (!file) {
       throw new ErrorClass('File is required');
