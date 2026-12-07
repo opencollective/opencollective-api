@@ -33,9 +33,8 @@ import * as utils from '../../utils';
 
 type HostFeeResult = { transaction: Partial<Transaction>; hostFeeTransaction: Transaction };
 
-/** `newPlatformTipsLedger` is an internal settings flag that is not part of the `Settings` type. */
-const withNewPlatformTipsLedger = (): Parameters<typeof fakeHost>[0]['settings'] =>
-  ({ newPlatformTipsLedger: true }) as Parameters<typeof fakeHost>[0]['settings'];
+/** `newPlatformTipsLedger` is an internal flag stored in `data`. */
+const withNewPlatformTipsLedger = () => ({ newPlatformTipsLedger: true });
 
 describe('cron/monthly/host-settlement', () => {
   const lastMonth = moment.utc().subtract(1, 'month').startOf('month');
@@ -331,9 +330,8 @@ describe('cron/monthly/host-settlement', () => {
       currency: 'USD',
       plan: 'grow-plan-2021',
       hostFeePercent: 10,
-      data: { plan: { hostFeeSharePercent: 50 } },
       // Migration date falls within the billing period being settled.
-      settings: { automaticBillingMigration: lastMonth.toDate() } as Parameters<typeof fakeHost>[0]['settings'],
+      data: { plan: { hostFeeSharePercent: 50 }, automaticBillingMigration: lastMonth.toDate() },
       admin: migratedHostAdmin,
     });
     await fakeConnectedAccount({ CollectiveId: migratedHost.id, service: 'transferwise' });
@@ -362,7 +360,7 @@ describe('cron/monthly/host-settlement', () => {
     smallMigratedHost = await fakeHost({
       name: 'small-migrated-host',
       currency: 'USD',
-      settings: { automaticBillingMigration: lastMonth.toDate() } as Parameters<typeof fakeHost>[0]['settings'],
+      data: { automaticBillingMigration: lastMonth.toDate() },
     });
     await fakePlatformSubscription({ CollectiveId: smallMigratedHost.id });
     const smallMigratedCollective = await fakeCollective({
@@ -702,7 +700,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: newLedgerHost.id, service: 'transferwise' });
 
@@ -855,7 +853,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: deductionHost.id, service: 'transferwise' });
       // hostFeePercent 0 keeps the settlement to tips only (no Platform Share item)
@@ -870,7 +868,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: negativeNetHost.id, service: 'transferwise' });
       const negativeNetCollective = await fakeCollective({
@@ -1112,7 +1110,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: optedOutHost.id, service: 'transferwise' });
       const collective = await fakeCollective({
@@ -1150,7 +1148,7 @@ describe('cron/monthly/host-settlement', () => {
       expect(platformTipCredit, 'PLATFORM_TIP credit should be held on the vendor').to.exist;
 
       // ...then opt out before the settlement cron runs
-      await optedOutHost.update({ settings: { ...optedOutHost.settings, newPlatformTipsLedger: false } });
+      await optedOutHost.update({ data: { ...optedOutHost.data, newPlatformTipsLedger: false } });
 
       await invoicePlatformFees();
     });
@@ -1214,7 +1212,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: mixedHost.id, service: 'transferwise' });
       const collective = await fakeCollective({ HostCollectiveId: mixedHost.id, currency: 'USD', hostFeePercent: 0 });
@@ -1360,7 +1358,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'EUR',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: eurLedgerHost.id, service: 'transferwise' });
 
@@ -1493,7 +1491,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: belowThresholdHost.id, service: 'transferwise' });
 
@@ -1753,7 +1751,7 @@ describe('cron/monthly/host-settlement', () => {
       host = await fakeHost({
         name: 'small-migrated-host',
         currency: 'USD',
-        settings: { automaticBillingMigration: lastMonth.toDate() } as Parameters<typeof fakeHost>[0]['settings'],
+        data: { automaticBillingMigration: lastMonth.toDate() },
       });
       await fakePlatformSubscription({ CollectiveId: host.id });
       const collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });

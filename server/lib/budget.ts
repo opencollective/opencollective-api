@@ -27,6 +27,17 @@ const FAST_BALANCE = parseToBoolean(config.ledger.fastBalance);
 
 type BudgetVersion = string;
 
+/**
+ * The ledger version used to compute an account's balance. Stored in `data` (not `settings`) so that account
+ * admins cannot switch it to hide part of the ledger (oficonsortium/opencollective-security#172, #465).
+ */
+export const getBudgetVersion = (collective: Pick<Collective, 'data'> | null | undefined): BudgetVersion =>
+  collective?.data?.budgetVersion || DEFAULT_BUDGET_VERSION;
+
+/** SQL expression for the budget version of the `Collectives` row aliased as `alias`. Keep in sync with `getBudgetVersion`. */
+const sqlBudgetVersion = (alias: string) =>
+  `COALESCE(NULLIF(${alias}."data"->>'budgetVersion', ''), '${DEFAULT_BUDGET_VERSION}')`;
+
 type CurrencyAmount = {
   value: number;
   currency: SupportedCurrency;
@@ -302,7 +313,7 @@ export async function getBalanceAmount(
   collective: Collective,
   { loaders, endDate, includeChildren, withBlockedFunds, version, currency, transaction }: GetBalanceAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveAmount;
@@ -384,7 +395,7 @@ export async function getBalances(
 }
 
 /**
- * Same as getBalances but uses each collective's budget version (from settings.budget.version)
+ * Same as getBalances but uses each collective's budget version (from data.budgetVersion)
  * instead of a single default. Required for Ready to Pay and other features where collectives
  * may have different budget versions (v2 vs v3).
  */
@@ -398,13 +409,13 @@ export async function getBalancesWithVersionPerCollective(
 
   const collectives = await models.Collective.findAll({
     where: { id: collectiveIds },
-    attributes: ['id', 'settings'],
+    attributes: ['id', 'data'],
     raw: true,
   });
 
   const idsByVersion = groupBy(collectiveIds, id => {
     const collective = collectives.find(c => c.id === id);
-    return collective?.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+    return getBudgetVersion(collective);
   });
 
   const allBalances: TotalsByCollective = {};
@@ -430,7 +441,7 @@ export async function getTotalAmountReceivedAmount(
     currency,
   }: GetTotalAmountReceivedAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveAmount;
@@ -479,7 +490,7 @@ export async function getTotalAmountSpentAmount(
     currency,
   }: GetTotalAmountSpentAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveAmount;
@@ -687,7 +698,7 @@ export async function getTotalAmountReceivedTimeSeries(
     includeChildren,
   }: GetTotalAmountReceivedTimeSeriesOptions = {},
 ): Promise<TimeSeriesResult> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveTotal;
@@ -749,7 +760,7 @@ export async function getTotalAmountSpentTimeSeries(
     absoluteAmounts = true,
   }: GetTotalAmountSpentTimeSeriesOptions = {},
 ): Promise<TimeSeriesResult> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveTotal;
@@ -806,7 +817,7 @@ export async function getBalanceTimeSeries(
   collective: Collective,
   { startDate, endDate, timeUnit, currency, version, includeChildren }: GetBalanceTimeSeriesOptions = {},
 ): Promise<TimeSeriesResult> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   const balanceTimeSeriesPromise = sumCollectivesTransactions([collective.id], {
@@ -922,7 +933,7 @@ export async function getTotalMoneyManagedAmount(
   host: Collective,
   { endDate, collectiveIds, currency, version = null, loaders = null }: GetTotalMoneyManagedAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || host.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(host);
   currency = currency || host.currency;
 
   if (!collectiveIds) {
@@ -1461,7 +1472,7 @@ export async function getHistoricalCollectiveBalances(
        tb."hostCurrency"
      FROM "TransactionBalances" tb
      INNER JOIN "Collectives" c ON tb."CollectiveId" = c."id"
-       AND COALESCE(c."settings"->'budget'->>'version', 'v2') IN (:supportedBudgetVersions)
+       AND ${sqlBudgetVersion('c')} IN (:supportedBudgetVersions)
      WHERE tb."CollectiveId" IN (:collectiveIds)
        AND tb."createdAt" < :endDate
      ORDER BY tb."CollectiveId", tb."rank" DESC`,
@@ -1500,7 +1511,7 @@ export async function getCurrentCollectiveBalances(
           `SELECT ccb.*
          FROM "CurrentCollectiveBalance" ccb
          INNER JOIN "Collectives" c ON ccb."CollectiveId" = c."id"
-         AND COALESCE(c."settings"->'budget'->>'version', 'v2') = 'v2'
+         AND ${sqlBudgetVersion('c')} = 'v2'
          WHERE ccb."CollectiveId" IN (:collectiveIds)`,
           {
             replacements: { collectiveIds },

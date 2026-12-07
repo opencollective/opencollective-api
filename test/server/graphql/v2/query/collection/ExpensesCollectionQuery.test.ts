@@ -1091,7 +1091,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const v3Collective = await fakeCollective({
         HostCollectiveId: host.id,
         currency: 'USD',
-        settings: { budget: { version: 'v3' } },
+        data: { budgetVersion: 'v3' },
       });
       const fromCollective = await fakeCollective();
       await fakeTransaction(

@@ -428,7 +428,7 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
     }
 
     const platformSubscription = await models.PlatformSubscription.getCurrentSubscription(host.id);
-    const autoPricingMigrationDate = platformSubscription && host.settings?.automaticBillingMigration;
+    const autoPricingMigrationDate = platformSubscription && host.data?.automaticBillingMigration;
     const isLastPlatformShareExpense =
       pendingHostFeeShare &&
       autoPricingMigrationDate &&

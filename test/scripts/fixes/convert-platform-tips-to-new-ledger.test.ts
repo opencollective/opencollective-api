@@ -82,7 +82,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger', () => {
     };
 
     // The host now opts in; we backfill its historical tips onto the new ledger.
-    await eurHost.update({ settings: { newPlatformTipsLedger: true } });
+    await eurHost.update({ data: { ...eurHost.data, newPlatformTipsLedger: true } });
     conversionStats = await convertPlatformTipsToNewLedger({
       hostSlug: eurHost.slug,
       from: FROM,
@@ -220,7 +220,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
     });
     transactionGroup = tipCredit.TransactionGroup;
 
-    await host.update({ settings: { newPlatformTipsLedger: true } });
+    await host.update({ data: { ...host.data, newPlatformTipsLedger: true } });
     conversionStats = await convertPlatformTipsToNewLedger({ hostSlug: host.slug, from: FROM, to: TO, dryRun: false });
     await tipCredit.reload();
     platformTipsAccount = await getHostPlatformTipsAccount(host);
@@ -306,8 +306,8 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (cross-host attribut
     });
     await order.markAsPaid(hostAdmin);
 
-    await receivingHost.update({ settings: { newPlatformTipsLedger: true } });
-    await contributorHost.update({ settings: { newPlatformTipsLedger: true } });
+    await receivingHost.update({ data: { ...receivingHost.data, newPlatformTipsLedger: true } });
+    await contributorHost.update({ data: { ...contributorHost.data, newPlatformTipsLedger: true } });
   });
 
   it("does not let the contributor's host claim the tip", async () => {

@@ -49,8 +49,8 @@ import {
 import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
-/** `newPlatformTipsLedger` is an internal settings flag that is not part of the `Settings` type. */
-const withNewPlatformTipsLedger = <T extends object>(settings: T) => ({ ...settings, newPlatformTipsLedger: true });
+/** `newPlatformTipsLedger` is an internal flag stored in `data`. */
+const withNewPlatformTipsLedger = <T extends object>(data: T) => ({ ...data, newPlatformTipsLedger: true });
 
 /** `paid` is a flag read dynamically from the payment method by the payment providers. */
 const mockPaymentMethod = (paymentMethod: Partial<PaymentMethod> & { paid?: boolean }) =>
@@ -701,7 +701,7 @@ describe('server/lib/payments', () => {
       // Create Open Collective Inc
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({
@@ -752,7 +752,7 @@ describe('server/lib/payments', () => {
       // Create Open Collective Inc
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({
@@ -809,7 +809,7 @@ describe('server/lib/payments', () => {
       // Create Open Collective Inc
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({
@@ -872,7 +872,7 @@ describe('server/lib/payments', () => {
       // host) stays permanently short by the fee, even though the account-level total still nets to zero.
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({

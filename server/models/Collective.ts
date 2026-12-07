@@ -181,17 +181,17 @@ type TaxSettings = {
   };
 };
 
+type BudgetVersion = 'v0' | 'v1' | 'v2' | 'v3';
+
 type Settings = {
   goals?: Array<Goal>;
   collectivePage?: {
     sections?: Array<{ section?: string; isEnabled?: boolean }>;
     showGoals?: boolean;
   };
-  budget?: { version?: 'v0' | 'v1' | 'v2' | 'v3' };
   disablePublicExpenseSubmission?: boolean;
   disablePaypalDonations?: boolean;
   disablePaypalPayouts?: boolean;
-  isPlatformRevenueDirectlyCollected?: boolean;
   // @deprecated Use `data.features` instead
   features?: {
     contactForm?: boolean;
@@ -234,12 +234,13 @@ type Settings = {
   };
   expenseTypes?: Partial<Record<ExpenseType, boolean>>;
   disabledTierTypes?: string[];
-  /** Set when the account was automatically migrated to the new platform subscription pricing. */
+  /**
+   * Set when the account was automatically migrated to the new platform subscription pricing. Only used to
+   * show a banner in the dashboard: billing reads `data.automaticBillingMigration`, which admins cannot write.
+   */
   automaticBillingMigration?: Date | string;
   /** When true, publicly show "Administrative contribution" instead of "Host fee". */
   useAlternativeHostFeeNaming?: boolean;
-  /** See `hasNewPlatformTipsLedger` */
-  [NEW_PLATFORM_TIPS_LEDGER_FLAG]?: boolean;
 } & TaxSettings;
 
 type Data = Partial<{
@@ -276,6 +277,18 @@ type Data = Partial<{
   isBlockedForUnpaidPlatformBilling?: boolean;
   isUSEntity?: boolean;
   taxableCountry?: string;
+  /**
+   * Internal flags below live in `data` (not `settings`) so that account admins cannot change them.
+   * See oficonsortium/opencollective-security#172 and #457.
+   */
+  /** Ledger version used to compute the balance. Defaults to `v2` when not set. */
+  budgetVersion: BudgetVersion;
+  /** Whether Stripe collects platform revenue as an application fee at charge time. Defaults to `true`. */
+  isPlatformRevenueDirectlyCollected: boolean;
+  /** See `hasNewPlatformTipsLedger` */
+  [NEW_PLATFORM_TIPS_LEDGER_FLAG]: boolean;
+  /** Date the host was automatically migrated to the new platform subscription pricing, used by host settlement. */
+  automaticBillingMigration: Date | string;
 }> &
   Record<string, unknown>;
 
@@ -1487,7 +1500,7 @@ class Collective extends ModelWithPublicId<
    * settlement billed directly against the platform-tips account).
    */
   hasNewPlatformTipsLedger = function (this: Collective): boolean {
-    return Boolean(this.settings?.[NEW_PLATFORM_TIPS_LEDGER_FLAG]);
+    return Boolean(this.data?.[NEW_PLATFORM_TIPS_LEDGER_FLAG]);
   };
 
   /**
@@ -4509,7 +4522,7 @@ Collective.init(
       },
       set(value: Settings) {
         sanitizeSettingsValue(value);
-        this.setDataValue('settings', filterCollectiveSettings(value));
+        this.setDataValue('settings', filterCollectiveSettings(value, this.getDataValue('settings')));
       },
       validate: {
         validate(this: Collective, settings: Record<string, unknown>) {
