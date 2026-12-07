@@ -133,13 +133,29 @@ async function findExpenseForStripePaymentIntent(
   return expenseFromMetadata;
 }
 
+/**
+ * Whether the payment intent was created by this deployment: all our intents point `metadata.to` at our website.
+ * The ones that don't come from somewhere else and can never match our database: another deployment sharing
+ * the same Stripe account (e.g. local dev or e2e tests against the test account used by staging), or a third
+ * party app using the Stripe account a host connected to us.
+ */
+const isPaymentIntentFromThisDeployment = (stripePaymentIntent: Stripe.PaymentIntent): boolean => {
+  const to = stripePaymentIntent.metadata?.to;
+  return typeof to === 'string' && to.startsWith(`${config.host.website}/`);
+};
+
 const reportUnmatchedSucceededPaymentIntent = (
   targetType: 'Order' | 'Expense',
   stripePaymentIntent: Stripe.PaymentIntent,
   stripeAccount: string,
 ) => {
-  // A succeeded payment intent means the money moved: never drop it silently, someone needs to look at it.
   const message = `Stripe Webhook: Could not find ${targetType} for succeeded Payment Intent ${stripePaymentIntent.id}`;
+  if (!isPaymentIntentFromThisDeployment(stripePaymentIntent)) {
+    logger.info(`${message} (not created by this deployment, ignoring)`);
+    return;
+  }
+
+  // A succeeded payment intent means the money moved: never drop it silently, someone needs to look at it.
   logger.warn(message);
   reportMessageToSentry(message, {
     extra: {
