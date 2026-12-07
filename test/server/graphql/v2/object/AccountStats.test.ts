@@ -113,6 +113,46 @@ describe('server/graphql/v2/object/AccountStats', () => {
     });
   });
 
+  describe('contributionsAmountTimeSeries', () => {
+    const timeSeriesQuery = gql`
+      query ContributionsTimeSeries($slug: String!, $dateFrom: DateTime, $dateTo: DateTime) {
+        account(slug: $slug) {
+          id
+          stats {
+            contributionsAmountTimeSeries(dateFrom: $dateFrom, dateTo: $dateTo, timeUnit: YEAR) {
+              timeUnit
+              nodes {
+                label
+                amount {
+                  value
+                }
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    it('returns all contributions when no dates are given', async () => {
+      const result = await graphqlQueryV2(timeSeriesQuery, { slug: collective.slug });
+      expect(result.errors).to.not.exist;
+      const timeSeries = result.data.account.stats.contributionsAmountTimeSeries;
+      expect(timeSeries.nodes).to.have.length(2);
+      expect(timeSeries.nodes).to.containSubset([{ label: 'one-time', amount: { value: 1000 } }]);
+      expect(timeSeries.nodes).to.containSubset([{ label: 'recurring', amount: { value: 500 } }]);
+    });
+
+    it('filters on the given dates', async () => {
+      const result = await graphqlQueryV2(timeSeriesQuery, {
+        slug: collective.slug,
+        dateFrom: moment().add(1, 'day').toISOString(),
+        dateTo: moment().add(2, 'day').toISOString(),
+      });
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.stats.contributionsAmountTimeSeries.nodes).to.have.length(0);
+    });
+  });
+
   describe('totalAmountSpentTimeSeries', () => {
     const totalAmountSpentTimeSeriesQuery = gql`
       query Account(
