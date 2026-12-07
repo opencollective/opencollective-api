@@ -8,7 +8,7 @@ import { checkScope } from '../../common/scope-check';
 import { GraphQLOrderCollection } from '../collection/OrderCollection';
 import { getLegacyPaymentMethodType, GraphQLPaymentMethodLegacyType } from '../enum/PaymentMethodLegacyType';
 import { GraphQLPaymentMethodService } from '../enum/PaymentMethodService';
-import { GraphQLPaymentMethodType } from '../enum/PaymentMethodType';
+import { getSupportedPaymentMethodType, GraphQLPaymentMethodType } from '../enum/PaymentMethodType';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 import { GraphQLAccount } from '../interface/Account';
 import { GraphQLAmount } from '../object/Amount';
@@ -75,6 +75,7 @@ export const GraphQLPaymentMethod = new GraphQLObjectType({
       },
       type: {
         type: GraphQLPaymentMethodType,
+        resolve: paymentMethod => getSupportedPaymentMethodType(paymentMethod.type),
       },
       providerType: {
         description: 'Defines the type of the payment method. Meant to be moved to "type" in the future.',

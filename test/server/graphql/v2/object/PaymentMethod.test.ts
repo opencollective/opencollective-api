@@ -5,7 +5,7 @@ import moment from 'moment';
 
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
-import { PaymentMethod, User } from '../../../../../server/models';
+import { PaymentMethod, sequelize, User } from '../../../../../server/models';
 import { fakeOrder, fakePaymentMethod, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -82,6 +82,20 @@ describe('server/graphql/v2/object/PaymentMethod', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.account.paymentMethods).to.have.length(1);
       expect(result.data.account.paymentMethods[0].orders.totalCount).to.equal(1);
+    });
+  });
+
+  describe('type', () => {
+    it('returns null for types that are not supported anymore instead of failing the query', async () => {
+      // e.g. `alipay` (removed in opencollective/opencollective-api#12700), see Sentry OC-API-7MX
+      await sequelize.query(`UPDATE "PaymentMethods" SET "type" = 'alipay' WHERE "id" = :id`, {
+        replacements: { id: paymentMethod.id },
+      });
+
+      const result = await graphqlQueryV2(paymentMethodsQuery, { slug: user.collective.slug }, user);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.paymentMethods).to.have.length(1);
+      expect(result.data.account.paymentMethods[0].type).to.be.null;
     });
   });
 
