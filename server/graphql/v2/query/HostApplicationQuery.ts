@@ -16,7 +16,7 @@ const HostApplicationQuery = {
     },
   },
   async resolve(_, args, req) {
-    const hostApplication = await fetchHostApplicationWithReference(args.hostApplication, { throwIfMissing: true });
+    const hostApplication = (await fetchHostApplicationWithReference(args.hostApplication, { throwIfMissing: true }))!;
     const [account, host] = await Promise.all([
       req.loaders.Collective.byId.load(hostApplication.CollectiveId),
       req.loaders.Collective.byId.load(hostApplication.HostCollectiveId),

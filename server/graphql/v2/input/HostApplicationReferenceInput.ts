@@ -22,7 +22,7 @@ export const GraphQLHostApplicationReferenceInput = new GraphQLInputObjectType({
 
 export const getDatabaseIdFromHostApplicationReference = async (
   input: HostApplcationReferenceInputFields,
-  { loaders = null }: { loaders?: Loaders } = {},
+  { loaders = null }: { loaders?: Loaders | null } = {},
 ): Promise<number | null> => {
   if (isEntityPublicId(input.id, EntityShortIdPrefix.HostApplication)) {
     return (
@@ -46,8 +46,8 @@ export const getDatabaseIdFromHostApplicationReference = async (
  */
 export const fetchHostApplicationWithReference = async (
   input: HostApplcationReferenceInputFields,
-  { loaders = null, throwIfMissing = false }: { loaders?: Loaders; throwIfMissing?: boolean } = {},
-): Promise<HostApplication> => {
+  { loaders = null, throwIfMissing = false }: { loaders?: Loaders | null; throwIfMissing?: boolean } = {},
+): Promise<HostApplication | null> => {
   let hostApplication = null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.HostApplication)) {
     hostApplication = await (loaders

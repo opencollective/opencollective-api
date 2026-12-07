@@ -50,7 +50,7 @@ export const fetchExportRequestWithReference = async (
     return null;
   }
 
-  const legacyId = input.legacyId || idDecode(input.id, IDENTIFIER_TYPES.EXPORT_REQUEST);
+  const legacyId = input.legacyId || idDecode(input.id!, IDENTIFIER_TYPES.EXPORT_REQUEST);
   const exportRequest = await ExportRequest.findByPk(legacyId);
 
   if (exportRequest) {
