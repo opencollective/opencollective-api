@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { QueryTypes } from 'sequelize';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import ExpenseStatuses from '../../../server/constants/expense-status';
@@ -29,7 +29,7 @@ import {
   sumCollectivesTransactions,
 } from '../../../server/lib/budget';
 import * as libcurrency from '../../../server/lib/currency';
-import { sequelize, User } from '../../../server/models';
+import models, { Collective, sequelize, User } from '../../../server/models';
 import {
   fakeCollective,
   fakeExpense,
@@ -337,7 +337,6 @@ describe('server/lib/budget', () => {
     let collective, otherCollective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective();
       otherCollective = await fakeCollective();
     });
@@ -518,7 +517,6 @@ describe('server/lib/budget', () => {
     let collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective();
     });
 
@@ -659,7 +657,6 @@ describe('server/lib/budget', () => {
     let collective;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective({ currency: 'USD' });
     });
 
@@ -774,7 +771,6 @@ describe('server/lib/budget', () => {
     let project;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective({ currency: 'USD' });
       project = await fakeCollective({
         currency: 'USD',
@@ -1229,6 +1225,70 @@ describe('server/lib/budget', () => {
       });
 
       expect(result).to.deep.equal({ value: 50e2, currency: 'USD' });
+    });
+
+    describe('through the loaders path', () => {
+      let sandbox: SinonSandbox;
+
+      beforeEach(() => {
+        sandbox = createSandbox();
+        sandbox.stub(libcurrency, 'getFxRate').callsFake(async (from, to) => (from === to ? 1 : 2));
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      it('returns the same amounts as without loaders, with one query and one fx lookup per currency', async () => {
+        const otherPayee = await fakeCollective({ currency: 'USD' });
+        const createdAt = new Date('2025-06-15');
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'INVOICE', amount: 20e2, currency: 'USD', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'INVOICE', amount: 5e2, currency: 'EUR', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'RECEIPT', amount: 30e2, currency: 'EUR', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'GRANT', amount: 7e2, currency: 'USD', createdAt: new Date('2024-01-01') }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PENDING, type: 'INVOICE', amount: 40e2, currency: 'USD', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: otherPayee.id, status: ExpenseStatuses.PAID, type: 'INVOICE', amount: 11e2, currency: 'USD', createdAt }); // prettier-ignore
+
+        const startDate = new Date('2025-01-01');
+        const calls: [Collective, Parameters<typeof getTotalAmountPaidExpenses>[1]][] = [
+          [collective, { startDate }],
+          [collective, { startDate, expenseType: ['INVOICE'] }],
+          [collective, { startDate, expenseType: 'RECEIPT' }],
+          [collective, { startDate, expenseType: ['GRANT'] }],
+          [collective, {}],
+          [collective, { startDate, currency: 'EUR' }],
+          [otherPayee, { startDate, expenseType: ['INVOICE'] }],
+        ];
+
+        const withoutLoaders = [];
+        for (const [account, options] of calls) {
+          withoutLoaders.push(await getTotalAmountPaidExpenses(account, options));
+        }
+
+        (libcurrency.getFxRate as SinonStub).resetHistory();
+        const findAllSpy = sandbox.spy(models.Expense, 'findAll');
+        const loaders = makeRequest().loaders;
+        const withLoaders = await Promise.all(
+          calls.map(([account, options]) => getTotalAmountPaidExpenses(account, { ...options, loaders })),
+        );
+
+        expect(withLoaders).to.deep.equal(withoutLoaders);
+        expect(withLoaders).to.deep.equal([
+          { value: 20e2 + 35e2 * 2, currency: 'USD' },
+          { value: 20e2 + 5e2 * 2, currency: 'USD' },
+          { value: 30e2 * 2, currency: 'USD' },
+          { value: 0, currency: 'USD' },
+          { value: 27e2 + 35e2 * 2, currency: 'USD' },
+          { value: 35e2 + 20e2 * 2, currency: 'EUR' },
+          { value: 11e2, currency: 'USD' },
+        ]);
+
+        // One query per date range, instead of one per call
+        expect(findAllSpy.callCount).to.equal(2);
+        // Fx rates are looked up once per currency pair
+        const fxRateCalls = (libcurrency.getFxRate as SinonStub).getCalls().map(call => call.args.join('-'));
+        expect(fxRateCalls.sort()).to.deep.equal(['EUR-EUR', 'EUR-USD', 'USD-EUR', 'USD-USD']);
+      });
     });
   });
 

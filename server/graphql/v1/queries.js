@@ -9,7 +9,7 @@ import { assertCanSeeAccount } from '../../lib/private-accounts';
 import { searchCollectivesByEmail, searchCollectivesInDBWithLazyTotal } from '../../lib/sql-search';
 import models from '../../models';
 import { isRemoteUserRoot } from '../common/scope-check';
-import { NotFound, Unauthorized } from '../errors';
+import { BadRequest, NotFound, Unauthorized } from '../errors';
 
 import { CollectiveInterfaceType, CollectiveSearchResultsType, TypeOfCollectiveType } from './CollectiveInterface';
 import { TransactionInterfaceType } from './TransactionInterface';
@@ -143,12 +143,12 @@ const queries = {
       // Load collective
       const { CollectiveId, collectiveSlug } = args;
       if (!CollectiveId && !collectiveSlug) {
-        throw new Error('You must specify a collective ID or a Slug');
+        throw new BadRequest('You must specify a collective ID or a Slug');
       }
       const where = CollectiveId ? { id: CollectiveId } : { slug: collectiveSlug };
       const collective = await models.Collective.findOne({ where });
       if (!collective) {
-        throw new Error('This collective does not exist');
+        throw new NotFound('This collective does not exist');
       }
 
       await assertCanSeeAccount(req, collective);

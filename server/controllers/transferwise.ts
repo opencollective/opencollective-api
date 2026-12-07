@@ -40,6 +40,9 @@ const getErrorStatusCode = (e: unknown): number => {
       return 404;
     case 'RateLimitExceeded':
       return 429;
+    // Wise refused the request for a reason on the host's side (e.g. not enough funds in the Wise balance)
+    case 'transferwise.error.validation':
+      return 422;
     default:
       return 500;
   }

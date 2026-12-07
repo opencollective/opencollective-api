@@ -17,7 +17,7 @@ export async function createUpdate(_, args, req) {
 
   const collective = await fetchAccountWithReference(args.update.account);
   if (!collective) {
-    throw new Error('This collective does not exist');
+    throw new NotFound('This collective does not exist');
   } else if (!req.remoteUser.isAdminOfCollective(collective) && !req.remoteUser.isCommunityManager(collective)) {
     throw new Forbidden("You don't have sufficient permissions to create an update");
   } else if (args.update.isChangelog && !collective.data?.canHaveChangelogUpdates) {

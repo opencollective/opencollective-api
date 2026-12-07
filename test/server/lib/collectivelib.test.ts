@@ -10,6 +10,7 @@ import {
   filterCollectiveSettings,
   isCollectiveDeletable,
   parseImageServiceUrl,
+  validateSettings,
 } from '../../../server/lib/collectivelib';
 import models from '../../../server/models';
 import {
@@ -502,6 +503,39 @@ describe('server/lib/collectivelib', () => {
       } finally {
         models.Member.destroy = originalDestroy;
       }
+    });
+  });
+
+  describe('validateSettings', () => {
+    describe('expenseTypes', () => {
+      it('accepts valid expense types with boolean or null values', () => {
+        expect(validateSettings({ expenseTypes: { INVOICE: true, RECEIPT: false, GRANT: null } })).to.be.false;
+        expect(validateSettings({ expenseTypes: {} })).to.be.false;
+        expect(validateSettings({ expenseTypes: null })).to.be.false;
+      });
+
+      it('rejects unknown expense types', () => {
+        expect(validateSettings({ expenseTypes: { invoices: true } })).to.eq('Invalid expense type: invoices');
+      });
+
+      it('rejects non-boolean values', () => {
+        expect(validateSettings({ expenseTypes: { INVOICE: 'true' } })).to.eq(
+          'Invalid value for expense type INVOICE: must be a boolean',
+        );
+      });
+
+      it('rejects non-object values', () => {
+        expect(validateSettings({ expenseTypes: 'INVOICE' })).to.eq('Invalid type for expense types settings');
+        expect(validateSettings({ expenseTypes: ['INVOICE'] })).to.eq('Invalid type for expense types settings');
+      });
+
+      it('does not validate expense types that did not change', () => {
+        const legacySettings = { expenseTypes: { invoices: true } };
+        expect(validateSettings({ ...legacySettings, lang: 'fr' }, legacySettings)).to.be.false;
+        expect(validateSettings({ expenseTypes: { invoices: true, GRANT: true } }, legacySettings)).to.eq(
+          'Invalid expense type: invoices',
+        );
+      });
     });
   });
 

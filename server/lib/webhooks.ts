@@ -33,9 +33,13 @@ const DISALLOWED_IP_RANGES = new Set([
 ]);
 
 export class WebhookUrlNotAllowedError extends Error {
-  constructor(message: string) {
+  /** True when the hostname doesn't resolve (e.g. an expired domain), as opposed to resolving to a blocked address */
+  readonly isUnresolvableHostname: boolean;
+
+  constructor(message: string, { isUnresolvableHostname = false } = {}) {
     super(message);
     this.name = 'WebhookUrlNotAllowedError';
+    this.isUnresolvableHostname = isUnresolvableHostname;
   }
 }
 
@@ -93,6 +97,9 @@ const parseWebhookHttpUrl = (url: string): URL => {
   return parsed;
 };
 
+/** DNS error codes meaning that the hostname has no address, as opposed to a failure to resolve it */
+const PERMANENT_DNS_ERROR_CODES = new Set<string>([dns.NOTFOUND, dns.NODATA]);
+
 const resolveWebhookHostnameAddresses = async (hostname: string): Promise<string[]> => {
   const [ipv4Result, ipv6Result] = await Promise.allSettled([
     dns.promises.resolve4(hostname),
@@ -104,11 +111,16 @@ const resolveWebhookHostnameAddresses = async (hostname: string): Promise<string
   ];
 
   if (addresses.length === 0) {
-    const rejectedResult = [ipv4Result, ipv6Result].find(result => result.status === 'rejected') as
-      PromiseRejectedResult | undefined;
-    const error = rejectedResult?.reason;
+    const rejectedResults = [ipv4Result, ipv6Result].filter(
+      result => result.status === 'rejected',
+    ) as PromiseRejectedResult[];
+    const error = rejectedResults[0]?.reason;
+    // Only a definitive "no such domain / no records" answer means the hostname is gone. Transient failures
+    // (ETIMEOUT, ESERVFAIL, ECONNREFUSED...) can come from our own resolver, so they stay reported.
+    const isUnresolvableHostname = rejectedResults.every(result => PERMANENT_DNS_ERROR_CODES.has(result.reason?.code));
     throw new WebhookUrlNotAllowedError(
       `Webhook URL hostname could not be resolved: ${error?.message || 'unknown error'}`,
+      { isUnresolvableHostname },
     );
   }
 

@@ -20,6 +20,7 @@ import FEATURE from '../constants/feature';
 import OrderStatuses from '../constants/order-status';
 import PlatformConstants from '../constants/platform';
 import MemberRoles from '../constants/roles';
+import { ValidationFailed } from '../graphql/errors';
 import * as auth from '../lib/auth';
 import emailLib from '../lib/email';
 import logger from '../lib/logger';
@@ -204,9 +205,9 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   setPassword = async function (this: User, password: string) {
     const passwordBuffer = Buffer.from(password);
     if (passwordBuffer.length > 72) {
-      throw new Error('Password is too long, should not be more than 72 bytes.');
+      throw new ValidationFailed('Password is too long, should not be more than 72 bytes.');
     } else if (passwordBuffer.length < 6) {
-      throw new Error('Password must be at least 6 characters long.');
+      throw new ValidationFailed('Password must be at least 6 characters long.');
     }
 
     const passwordHash = await bcrypt.hash(password, /* saltRounds */ 10);

@@ -9,7 +9,7 @@ import { canUseSlug } from '../../../lib/collectivelib';
 import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { sequelize } from '../../../models';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
-import { BadRequest, Forbidden, NotFound, Unauthorized } from '../../errors';
+import { BadRequest, Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import { GraphQLProjectCreateInput } from '../input/ProjectCreateInput';
@@ -74,7 +74,7 @@ async function createProject(_, args, req: Request) {
   }
 
   if (!canUseSlug(projectData.slug, req.remoteUser)) {
-    throw new Error(`The slug '${projectData.slug}' is not allowed.`);
+    throw new ValidationFailed(`The slug '${projectData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
   }
   const checkSlug = await models.Collective.findOne({ where: { slug: projectData.slug } });
   if (checkSlug) {

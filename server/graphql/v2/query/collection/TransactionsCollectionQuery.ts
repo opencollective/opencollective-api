@@ -33,7 +33,7 @@ import {
 } from '../../collection/TransactionCollection';
 import { GraphQLExpenseType } from '../../enum/ExpenseType';
 import { GraphQLPaymentMethodService } from '../../enum/PaymentMethodService';
-import { GraphQLPaymentMethodType } from '../../enum/PaymentMethodType';
+import { getSupportedPaymentMethodType, GraphQLPaymentMethodType } from '../../enum/PaymentMethodType';
 import { GraphQLTransactionKind } from '../../enum/TransactionKind';
 import { GraphQLTransactionType } from '../../enum/TransactionType';
 import {
@@ -275,7 +275,7 @@ export const TransactionsCollectionResolver = async (
     args.offset = 0;
   }
   if (args.limit > TRANSACTIONS_COLLECTION_MAX_LIMIT && !isRemoteUserRoot(req)) {
-    throw new Error('Cannot fetch more than 10,000 transactions at the same time, please adjust the limit');
+    throw new BadRequest('Cannot fetch more than 10,000 transactions at the same time, please adjust the limit');
   }
 
   // An empty account list means no account filter
@@ -936,7 +936,12 @@ const fetchTransactionsPaymentMethodTypes = async (whereKinds): Promise<AnyPayme
       include: [{ model: PaymentMethod, required: false, attributes: [] }],
       group: ['PaymentMethod.type'],
       raw: true,
-    }).then(results => results.map(result => (result.type as AnyPaymentMethodType) || null)),
+    }).then(results =>
+      // Skip the types that the enum cannot represent anymore (e.g. `alipay`): they would fail the whole query
+      results
+        .filter(result => !result.type || getSupportedPaymentMethodType(result.type as string))
+        .map(result => (result.type as AnyPaymentMethodType) || null),
+    ),
   );
 };
 

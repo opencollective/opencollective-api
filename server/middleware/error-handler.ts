@@ -33,6 +33,12 @@ const isKnownError = (error: Error) => {
 const isClientAbortedRequestError = (error: ExpressError) => error.type === 'request.aborted';
 
 /**
+ * `body-parser` fails with a 400 `entity.parse.failed` error when the client sends a body that is not valid JSON
+ * (hand-written `curl` calls, broken API clients...). The client gets a 400 with the parse error, there is nothing to fix on our side.
+ */
+const isMalformedBodyError = (error: ExpressError) => error.type === 'entity.parse.failed';
+
+/**
  * error handler of the api
  */
 export default (err: ExpressError, req: Request, res: Response, next: NextFunction) => {
@@ -75,15 +81,16 @@ export default (err: ExpressError, req: Request, res: Response, next: NextFuncti
     err.code = err.status || code;
   }
 
-  if (isClientAbortedRequestError(err)) {
-    // Not reported to Sentry (OC-API-898 / OC-API-7JV): pure noise that was flooding the issue stream
+  const isExpectedClientError = isClientAbortedRequestError(err) || isMalformedBodyError(err);
+  if (isExpectedClientError) {
+    // Not reported to Sentry (OC-API-898 / OC-API-7JV / OC-API-6T1 / OC-API-89F): pure noise that was flooding the issue stream
     logger.info(`Express Error: ${err.message} (${req.method} ${req.originalUrl})`);
   } else {
     logger.error(`Express Error: ${err.message}`);
   }
 
   // Log unknown errors to Sentry
-  if (!isKnownError(err) && !isClientAbortedRequestError(err)) {
+  if (!isKnownError(err) && !isExpectedClientError) {
     try {
       reportErrorToSentry(err, {
         handler: HandlerType.EXPRESS,

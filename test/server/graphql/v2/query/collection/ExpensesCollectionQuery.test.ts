@@ -193,6 +193,23 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       result = await graphqlQueryV2(expensesQuery, { ...queryParams, status: 'REJECTED' });
       expect(result.data.expenses.totalCount).to.eq(1);
     });
+
+    it('returns a typed error (not reported to Sentry) when READY_TO_PAY is combined with other statuses', async () => {
+      const queryParams = { account: { legacyId: collective.id }, status: ['READY_TO_PAY', 'PENDING'] };
+      const result = await graphqlQueryV2(expensesQuery, queryParams);
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.eq('READY_TO_PAY cannot be combined with other statuses');
+      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    });
+  });
+
+  describe('Invalid input', () => {
+    it('returns a typed error (not reported to Sentry) when the account reference is empty', async () => {
+      const result = await graphqlQueryV2(expensesQuery, { host: {} });
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.eq('Please provide an id or a slug');
+      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    });
   });
 
   describe('Filter by accounts', async () => {
@@ -234,6 +251,13 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.expenses.nodes.length).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenses[0].id);
+    });
+
+    it('with createdByAccount, returns nothing for a profile without a user', async () => {
+      const userlessProfile = await fakeCollective({ type: CollectiveType.USER, HostCollectiveId: null });
+      const result = await graphqlQueryV2(expenseQuery, { createdByAccount: { legacyId: userlessProfile.id } });
+      expect(result.errors).to.not.exist;
+      expect(result.data.expenses.nodes).to.have.length(0);
     });
 
     describe('with account', () => {

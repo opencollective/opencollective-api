@@ -35,6 +35,11 @@ type SendMessageOptions = Pick<
   accountSlug?: string;
   listId?: string;
   customEmailHeaders?: Record<string, string>;
+  /**
+   * Skips the legacy `Notification.isActive` check on `data.user`. Set by `notify.*`, which already checks
+   * the recipients' email subscriptions (in a single query for all recipients).
+   */
+  skipNotificationActiveCheck?: boolean;
 };
 
 type SendMessageData = {
@@ -378,7 +383,8 @@ const generateEmailFromTemplateAndSend = async (
     return;
   }
 
-  const notificationIsActive = await isNotificationActive(template, dataInput);
+  const notificationIsActive =
+    optionsInput.skipNotificationActiveCheck || (await isNotificationActive(template, dataInput));
   if (!notificationIsActive) {
     logger.info(`Email with template '${template}' not sent. Recipient email notification is not active.`);
     return;

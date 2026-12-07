@@ -350,6 +350,15 @@ async function getAccountIdsWithPrivateInfoAccess(
 
 const collectiveLoaders = {
   /**
+   * Returns the (non-deleted) collective for this slug. Keys must be lowercase, as slugs are stored lowercase.
+   */
+  bySlug: (): DataLoader<string, Collective | null> => {
+    return new DataLoader(async (slugs: readonly string[]) => {
+      const collectives = await models.Collective.findAll({ where: { slug: { [Op.in]: slugs } } });
+      return sortResultsSimple(slugs, collectives, result => result.slug).map(result => result ?? null);
+    });
+  },
+  /**
    * Returns the collective (account) for this user ID, including incognito profiles
    */
   byUserId: (): DataLoader<number, Collective> => {

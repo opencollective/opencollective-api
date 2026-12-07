@@ -377,7 +377,7 @@ const getSortSubQuery = (
   }
 
   if (!(sortQueryType in sortSubQueries)) {
-    throw new Error(`Sort field ${sortQueryType} is not supported for this query`);
+    throw new BadRequest(`Sort field ${sortQueryType} is not supported for this query`);
   } else {
     return {
       type: sortQueryType,

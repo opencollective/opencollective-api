@@ -4525,8 +4525,8 @@ Collective.init(
         this.setDataValue('settings', filterCollectiveSettings(value, this.getDataValue('settings')));
       },
       validate: {
-        validate(settings: Record<string, unknown>) {
-          const error = validateSettings(settings);
+        validate(this: Collective, settings: Record<string, unknown>) {
+          const error = validateSettings(settings, this.isNewRecord ? null : this.previous('settings'));
           if (error) {
             throw new Error(error as string);
           }

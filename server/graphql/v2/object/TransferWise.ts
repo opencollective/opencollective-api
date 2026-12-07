@@ -106,13 +106,12 @@ export const GraphQLTransferWise = new GraphQLObjectType({
         },
       },
       type: new GraphQLList(GraphQLJSONObject),
-      async resolve(host, args) {
+      async resolve(host, args, req) {
         if (host) {
-          try {
-            return await transferwise.getAvailableCurrencies(host, args?.ignoreBlockedCurrencies);
-          } catch {
-            return [];
-          }
+          return req.loaders.Collective.transferwiseAvailableCurrencies.load({
+            host,
+            ignoreBlockedCurrencies: args?.ignoreBlockedCurrencies !== false, // Defaults to true
+          });
         } else {
           return null;
         }
