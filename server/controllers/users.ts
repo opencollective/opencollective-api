@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import bcrypt from 'bcrypt';
 import config from 'config';
 import type express from 'express';
@@ -14,7 +16,7 @@ import { generateKey } from '../lib/encryption';
 import errors from '../lib/errors';
 import { confirmGuestAccount } from '../lib/guest-accounts';
 import logger from '../lib/logger';
-import { lockUntilOrThrow } from '../lib/mutex';
+import { lockUntilOrThrow, MutexLockError } from '../lib/mutex';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../lib/rate-limit';
 import { HandlerType, reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import twoFactorAuthLib, { TwoFactorMethod } from '../lib/two-factor-authentication';
@@ -650,8 +652,11 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
   let challengeIsOver = false;
 
   try {
+    // The lock key ends up in Redis and in `MutexLockError` messages (and thus in Sentry): never put the raw
+    // address in it (OC-API-71N).
+    const emailHash = createHash('sha256').update(sanitizedEmail).digest('hex');
     await lockUntilOrThrow(
-      `otp:verifyEmail:${sanitizedEmail}`,
+      `otp:verifyEmail:${emailHash}`,
       async () => {
         const otpSessionKey = `otp_signup_${sanitizedEmail}`;
         const otpSession: SignupRequestSession = await sessionCache.get(otpSessionKey);
@@ -744,8 +749,20 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
       },
     );
   } catch (e) {
+    if (e instanceof MutexLockError) {
+      // Another verification of the same challenge is in flight (e.g. a double submit): expected, and the
+      // challenge is untouched, so let the caller retry rather than reporting it.
+      res.status(409).send({
+        error: {
+          message: 'This code is already being verified, please try again in a moment.',
+          type: 'OTP_VERIFICATION_IN_PROGRESS',
+        },
+      });
+      return;
+    }
+
     reportErrorToSentry(e as Error, {
-      extra: { email: sanitizedEmail },
+      extra: { email: maskEmailForLogs(sanitizedEmail) },
       handler: HandlerType.EXPRESS,
       domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
     });
