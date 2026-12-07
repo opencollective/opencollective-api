@@ -150,7 +150,7 @@ const requestFixerRates = async (
   date: string,
 ): Promise<Record<string, number>> => {
   const searchParams = new URLSearchParams();
-  searchParams.append('access_key', config.fixer.accessKey);
+  searchParams.append('access_key', config.fixer!.accessKey!);
   searchParams.append('base', fromCurrency);
   searchParams.append('symbols', toCurrencies.join(','));
 
@@ -168,7 +168,7 @@ const requestFixerRates = async (
     throw new Error('We are unable to fetch some currencies FX rate at the moment');
   }
 
-  const rates = {};
+  const rates: Record<string, number> = {};
   keys(json.rates).forEach(to => {
     rates[to] = parseFloat(json.rates[to]);
   });
@@ -247,7 +247,7 @@ const getPastRatesFromDb = async (
     }
 
     const rows = await models.UsdExchangeRate.getMany(fromCurrency, toCurrencies, at);
-    const result = {};
+    const result: Record<string, number> = {};
     rows.forEach(row => (result[row.to] = row.rate));
     return toCurrencies.every(to => has(result, to)) ? result : null;
   } catch (error) {
@@ -285,7 +285,8 @@ export async function fetchFxRates(
       const fromDb = await getPastRatesFromDb(fromCurrency, toCurrencies, date);
       if (fromDb) {
         Object.keys(fromDb).forEach(to => {
-          cache.set(`${date}-${fromCurrency}-${to}`, fromDb[to], null); /* no expiration, a past rate does not change */
+          // `null` means no expiration: a past rate does not change
+          cache.set(`${date}-${fromCurrency}-${to}`, fromDb[to as SupportedCurrency], null as unknown as number);
         });
         return fromDb;
       }
