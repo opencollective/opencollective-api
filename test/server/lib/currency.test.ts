@@ -7,6 +7,7 @@ import sinon from 'sinon';
 import { SUPPORTED_CURRENCIES, SupportedCurrency } from '../../../server/constants/currencies';
 import * as CurrencyLib from '../../../server/lib/currency';
 import * as SentryLib from '../../../server/lib/sentry';
+import models from '../../../server/models';
 import { fakeCurrencyExchangeRate } from '../../test-helpers/fake-data';
 import { resetCaches, resetTestDB } from '../../utils';
 
@@ -258,6 +259,16 @@ describe('server/lib/currency', () => {
       const timestamp = await CurrencyLib.fetchFxRates('USD', ['EUR', 'NZD'], '2022-03-02T08:00:00.000Z');
       expect(timestamp).to.deep.eq({ EUR: 0.8, NZD: 1.6 });
       expect(requests).to.have.length(0);
+    });
+
+    it('caches past rates read from the DB', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T10:00:00.000Z' });
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'NZD', rate: 1.6, createdAt: '2022-03-01T10:00:00.000Z' });
+      const getMany = sandbox.spy(models.UsdExchangeRate, 'getMany');
+
+      expect(await CurrencyLib.getFxRate('EUR', 'NZD', '2022-03-01')).to.be.closeTo(2, 1e-9);
+      expect(await CurrencyLib.getFxRate('EUR', 'NZD', '2022-03-01')).to.be.closeTo(2, 1e-9);
+      expect(getMany.callCount).to.eq(1);
     });
 
     it('falls back to the Fixer historical rates when the DB has no rate for the date', async () => {

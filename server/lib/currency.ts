@@ -284,6 +284,9 @@ export async function fetchFxRates(
     if (isPastDate) {
       const fromDb = await getPastRatesFromDb(fromCurrency, toCurrencies, date);
       if (fromDb) {
+        Object.keys(fromDb).forEach(to => {
+          cache.set(`${date}-${fromCurrency}-${to}`, fromDb[to], null); /* no expiration, a past rate does not change */
+        });
         return fromDb;
       }
     }
