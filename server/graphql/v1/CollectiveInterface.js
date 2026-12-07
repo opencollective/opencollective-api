@@ -10,7 +10,7 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
-import { get, has, isNil, isNull, merge, omitBy } from 'lodash';
+import { get, has, isNil } from 'lodash';
 
 import { CollectiveType as CollectiveTypeEnum } from '../../constants/collectives';
 import FEATURE from '../../constants/feature';
@@ -19,6 +19,7 @@ import MemberRoles, { MemberRolesForPrivateAccounts } from '../../constants/role
 import { hasFeature } from '../../lib/allowed-features';
 import { isCollectiveDeletable } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
+import { getSupportedExpenseTypes } from '../../lib/expenses';
 import logger from '../../lib/logger';
 import { canSeeLegalName } from '../../lib/user-permissions';
 import models, { Op } from '../../models';
@@ -1150,28 +1151,8 @@ const CollectiveFields = () => {
     supportedExpenseTypes: {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLString))),
       description: 'The list of expense types supported by this account',
-      async resolve(collective, _, req) {
-        const host = collective.hasMoneyManagement
-          ? collective
-          : collective.HostCollectiveId && (await req.loaders.Collective.byId.load(collective.HostCollectiveId));
-        const parent =
-          collective.ParentCollectiveId && (await req.loaders.Collective.byId.load(collective.ParentCollectiveId));
-
-        // Aggregate all configs, using the order of priority collective > parent > host
-        const getExpenseTypes = account => omitBy(account?.settings?.expenseTypes, isNull);
-        const defaultExpenseTypes = { GRANT: false, INVOICE: true, RECEIPT: true };
-        const aggregatedConfig = merge(defaultExpenseTypes, ...[host, parent, collective].map(getExpenseTypes));
-        const supportedFromConfig = Object.keys(aggregatedConfig).filter(key => aggregatedConfig[key]); // Return only the truthy ones
-        if (supportedFromConfig.includes('GRANT')) {
-          const hasGrantsFeature = await hasFeature(host, FEATURE.FUNDS_GRANTS_MANAGEMENT, {
-            loaders: req.loaders,
-          });
-          if (!hasGrantsFeature) {
-            return supportedFromConfig.filter(type => type !== 'GRANT');
-          }
-        }
-
-        return supportedFromConfig;
+      resolve(collective, _, req) {
+        return getSupportedExpenseTypes(collective, { loaders: req.loaders });
       },
     },
     twitterHandle: {

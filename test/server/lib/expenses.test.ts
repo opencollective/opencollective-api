@@ -27,6 +27,18 @@ describe('server/lib/expenses', () => {
   });
 
   describe('getSupportedExpenseTypes', () => {
+    it('ignores unknown expense types stored in the settings', async () => {
+      // Legacy data saved before `expenseTypes` was validated (see Sentry OC-API-83V)
+      const host = await fakeActiveHost();
+      const hostSettings = { expenseTypes: { invoices: true, GRANT: 'yes' } } as Record<string, unknown>;
+      await host.update({ settings: hostSettings }, { validate: false });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const collectiveSettings = { expenseTypes: { RECEIPT: false, receipts: true } } as Record<string, unknown>;
+      await collective.update({ settings: collectiveSettings }, { validate: false });
+      const result = await getSupportedExpenseTypes(collective);
+      expect(result).to.deep.equal(['INVOICE']);
+    });
+
     it('returns default expense types (INVOICE, RECEIPT) when no settings are configured', async () => {
       const collective = await fakeCollective();
       const result = await getSupportedExpenseTypes(collective);
