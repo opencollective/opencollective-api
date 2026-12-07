@@ -1,6 +1,7 @@
 import type express from 'express';
 
 import logger from '../lib/logger';
+import { MutexLockError } from '../lib/mutex';
 import { handlePlaidWebhookEvent } from '../lib/plaid/webhooks';
 import { reportErrorToSentry } from '../lib/sentry';
 import paymentProviders from '../paymentProviders';
@@ -31,7 +32,12 @@ export async function transferwiseWebhook(
     await transferwiseWebhookHandler(req as express.Request & { rawBody: string });
     res.sendStatus(200);
   } catch (e) {
-    next(e);
+    if (e instanceof MutexLockError) {
+      // Concurrent delivery for the same expense: ask Wise to retry later instead of going through the error handler
+      res.set('Retry-After', '60').sendStatus(503);
+    } else {
+      next(e);
+    }
   }
 }
 

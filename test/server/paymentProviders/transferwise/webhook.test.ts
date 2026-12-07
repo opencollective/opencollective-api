@@ -16,6 +16,7 @@ import { getFxRate } from '../../../../server/lib/currency';
 import emailLib from '../../../../server/lib/email';
 import logger from '../../../../server/lib/logger';
 import * as mutex from '../../../../server/lib/mutex';
+import * as sentryLib from '../../../../server/lib/sentry';
 import * as transferwiseLib from '../../../../server/lib/transferwise';
 import models from '../../../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
@@ -140,6 +141,18 @@ describe('server/paymentProviders/transferwise/webhook', () => {
       assert.calledOnce(verifyEvent);
       const { args } = verifyEvent.getCall(0);
       expect(args[0]).to.have.property('rawBody');
+    });
+
+    it('asks Wise to retry, without reporting, when another delivery for the same expense holds the lock', async () => {
+      sandbox.stub(mutex, 'lockUntilResolved').rejects(new mutex.MutexLockError('Timeout to acquire lock for key'));
+      const reportErrorToSentry = sandbox.stub(sentryLib, 'reportErrorToSentry');
+
+      const res = await api.post('/webhooks/transferwise').send(event).expect(503);
+      expect(res.headers['retry-after']).to.eq('60');
+      expect(reportErrorToSentry).to.not.have.been.called;
+
+      await expense.reload();
+      expect(expense).to.have.property('status', status.PROCESSING);
     });
 
     it('should mark expense as paid and create transactions if transfer was sent', async () => {
