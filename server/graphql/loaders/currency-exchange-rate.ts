@@ -1,7 +1,7 @@
 import DataLoader from 'dataloader';
 
 import { SupportedCurrency } from '../../constants/currencies';
-import { getDateKeyForFxRateMap, loadFxRatesMap, roundCentsAmount } from '../../lib/currency';
+import { getDateKeyForFxRateMap, getFxRate, loadFxRatesMap, roundCentsAmount } from '../../lib/currency';
 
 interface CurrencyFxRateRequest {
   fromCurrency: SupportedCurrency;
@@ -23,6 +23,20 @@ export const generateFxRateLoader = (): DataLoader<CurrencyFxRateRequest, number
         return `${arg.fromCurrency}-${arg.toCurrency}-${getDateKeyForFxRateMap(arg.date)}`;
       },
     },
+  );
+};
+
+/**
+ * Request-scoped memoization of `getFxRate` (latest rate, from the cache or the Fixer API), so that
+ * resolvers converting the same currency pair several times in a request only look it up once.
+ */
+export const generateCachedFxRateLoader = (): DataLoader<
+  Pick<CurrencyFxRateRequest, 'fromCurrency' | 'toCurrency'>,
+  number
+> => {
+  return new DataLoader(
+    async requests => Promise.all(requests.map(request => getFxRate(request.fromCurrency, request.toCurrency))),
+    { cacheKeyFn: arg => `${arg.fromCurrency}-${arg.toCurrency}` },
   );
 };
 

@@ -128,7 +128,8 @@ const addCreditCard = {
         stripeAccount?: string;
       };
       if (stripeError.type === 'StripeCardError') {
-        throw new Error(stripeError.raw?.message || 'An error occurred while processing the card');
+        // Declined cards are an expected outcome on the payer's side (and a common card-testing pattern), not a bug
+        throw new BadRequest(stripeError.raw?.message || 'An error occurred while processing the card');
       } else if (!stripeError.stripeResponse) {
         throw error;
       }

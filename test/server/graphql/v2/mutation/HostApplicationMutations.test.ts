@@ -26,6 +26,7 @@ import {
   fakeHostApplication,
   fakeMember,
   fakeOrder,
+  fakeOrganization,
   fakePaymentMethod,
   fakeProject,
   fakeTier,
@@ -816,6 +817,20 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(resultUnauthorized.errors).to.exist;
       expect(resultUnauthorized.errors[0].message).to.eq('You need to be an Admin of the account');
       expect(resultUnauthorized.errors[0].extensions.code).to.equal('Forbidden');
+    });
+
+    it('returns a validation error when the account is not a collective or a fund', async () => {
+      const host = await fakeHost();
+      const adminUser = await fakeUser();
+      const organization = await fakeOrganization({ admin: adminUser });
+      const result = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: host.slug }, collective: { slug: organization.slug } },
+        adminUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('Account must be a collective or a fund');
+      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
     });
 
     it('applies to host and invite other admins', async () => {

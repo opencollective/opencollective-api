@@ -4,7 +4,7 @@ import { FindOptions, InferAttributes, ProjectionAlias } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import models, { Collective, Op } from '../../../models';
-import { NotFound } from '../../errors';
+import { BadRequest, NotFound } from '../../errors';
 import { idDecode } from '../identifiers';
 
 export const AccountReferenceInputFields = {
@@ -113,14 +113,14 @@ export const fetchAccountWithReference = async (
     // TODO: It makes no sense to check for `input.id` being a number here, we're suppose to only use this function with account references
     collective = await loadCollectiveById(input['legacyId'] || input.id);
   } else if (input.slug) {
-    collective = await models.Collective.findOne({
-      where: { slug: input.slug.toLowerCase() },
-      paranoid,
-      transaction: dbTransaction,
-      lock,
-    });
+    const slug = input.slug.toLowerCase();
+    if (loaders && !dbTransaction && paranoid) {
+      collective = await loaders.Collective.bySlug.load(slug);
+    } else {
+      collective = await models.Collective.findOne({ where: { slug }, paranoid, transaction: dbTransaction, lock });
+    }
   } else {
-    throw new Error('Please provide an id or a slug');
+    throw new BadRequest('Please provide an id or a slug');
   }
   if (!collective && throwIfMissing) {
     throw new NotFound('Account Not Found');
@@ -171,7 +171,7 @@ export const fetchAccountsWithReferences = async (
       } else if (input.slug) {
         conditions.push({ slug: input.slug.toLowerCase() });
       } else {
-        throw new Error('Please provide an id or a slug');
+        throw new BadRequest('Please provide an id or a slug');
       }
     });
 

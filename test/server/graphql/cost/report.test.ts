@@ -1,4 +1,3 @@
-import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -14,8 +13,9 @@ import {
   GraphQLString,
   parse,
 } from 'graphql';
-import { omit } from 'lodash';
+import sinon from 'sinon';
 
+import { runGraphQLCostCommand } from '../../../../scripts/graphql-cost';
 import { getQueryCost } from '../../../../server/graphql/cost';
 import { CostTier } from '../../../../server/graphql/cost/extensions';
 import {
@@ -28,7 +28,6 @@ import {
 } from '../../../../server/graphql/cost/report';
 import schemaV2 from '../../../../server/graphql/v2/schema';
 
-const API_ROOT = path.join(__dirname, '../../../..');
 const FIXTURES = path.join(__dirname, 'fixtures');
 
 /** A small schema where `Account.stats` declares `statsWeight` */
@@ -343,10 +342,7 @@ describe('server/graphql/cost/report', () => {
     });
   });
 
-  describe('scripts/graphql-cost.ts', function () {
-    // Each run loads the whole V2 schema
-    this.timeout(120_000);
-
+  describe('scripts/graphql-cost.ts', () => {
     let tmpDir: string;
     before(() => {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'graphql-cost-'));
@@ -356,12 +352,18 @@ describe('server/graphql/cost/report', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    const run = (...args: string[]) =>
-      spawnSync(
-        path.join(API_ROOT, 'node_modules/.bin/babel-node'),
-        ['--extensions', '.js,.ts', 'scripts/graphql-cost.ts', ...args],
-        { cwd: API_ROOT, encoding: 'utf8', env: omit(process.env, ['GRAPHQL_COST_MAX']) },
-      );
+    // Runs the command in-process: spawning `babel-node` recompiled the whole API for each run (~30s in CI)
+    const run = (...args: string[]): { status: number; stderr: string } => {
+      const stderr: string[] = [];
+      const logStub = sinon.stub(console, 'log');
+      const errorStub = sinon.stub(console, 'error').callsFake((...values) => stderr.push(values.join(' ')));
+      try {
+        return { status: runGraphQLCostCommand(args), stderr: stderr.join('\n') };
+      } finally {
+        logStub.restore();
+        errorStub.restore();
+      }
+    };
 
     it('returns the expected costs of the fixture documents against the V2 schema', () => {
       const jsonPath = path.join(tmpDir, 'report.json');

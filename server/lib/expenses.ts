@@ -1,6 +1,7 @@
-import { isNull, merge, omitBy } from 'lodash';
+import { isNull, merge, pickBy } from 'lodash';
 
 import ExpenseStatus from '../constants/expense-status';
+import ExpenseType from '../constants/expense-type';
 import { Loaders } from '../graphql/loaders';
 import { Collective, Expense } from '../models';
 
@@ -59,7 +60,12 @@ export const getSupportedExpenseTypes = async (
   const parent = collective.ParentCollectiveId && (await getCollectiveById(collective.ParentCollectiveId));
 
   // Aggregate all configs, using the order of priority collective > parent > host
-  const getExpenseTypes = account => omitBy(account?.settings?.expenseTypes, isNull);
+  // Unknown keys (e.g. legacy `invoices`) are ignored: they are not valid `ExpenseType` values and would break the API
+  const getExpenseTypes = account =>
+    pickBy(
+      account?.settings?.expenseTypes,
+      (value, key) => !isNull(value) && Object.values(ExpenseType).includes(key as ExpenseType),
+    );
   const defaultExpenseTypes = { GRANT: false, INVOICE: true, RECEIPT: true };
   const aggregatedConfig = merge(defaultExpenseTypes, ...[host, parent, collective].map(getExpenseTypes));
   const supportedFromConfig = Object.keys(aggregatedConfig).filter(key => aggregatedConfig[key]); // Return only the truthy ones

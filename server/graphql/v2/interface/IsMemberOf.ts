@@ -108,7 +108,7 @@ export const IsMemberOfFields = {
         args.offset = 0;
       }
       if (args.limit > 1000 && !isRemoteUserRoot(req)) {
-        throw new Error('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
+        throw new ValidationFailed('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
       }
 
       const where: MemberWhereOptions = {
@@ -215,6 +215,9 @@ export const IsMemberOfFields = {
         const { field, direction } = args.orderBy;
         if (field === ORDER_BY_PSEUDO_FIELDS.MEMBER_COUNT) {
           order.push([sequelize.literal('"collective.memberCount"'), 'DESC']);
+          // Only uses columns of the `members__collective_id_role` partial index, so Postgres counts with an
+          // index-only scan. `MemberCollectiveId` is required by the model, so no need to filter out NULLs (doing
+          // so would force a heap fetch for every backer of every listed account).
           collectiveAttributesInclude.push([
             sequelize.literal(`(
                     SELECT COUNT(*)
@@ -222,7 +225,6 @@ export const IsMemberOfFields = {
                     WHERE
                         "collective->members"."CollectiveId" = collective.id
                         AND "collective->members".role = 'BACKER'
-                        AND "collective->members"."MemberCollectiveId" IS NOT NULL
                         AND "collective->members"."deletedAt" IS NULL
                 )`),
             'memberCount',

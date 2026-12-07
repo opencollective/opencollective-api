@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
+import sinon from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import ExpenseStatuses from '../../../../server/constants/expense-status';
@@ -7,7 +8,7 @@ import OrderStatuses from '../../../../server/constants/order-status';
 import MemberRoles from '../../../../server/constants/roles';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import CollectiveLoaders from '../../../../server/graphql/loaders/collective';
-import { sequelize, User } from '../../../../server/models';
+import { Collective, sequelize, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -26,6 +27,31 @@ import { makeRequest, resetTestDB } from '../../../utils';
 describe('server/graphql/loaders/collective', () => {
   before(async () => {
     await resetTestDB();
+  });
+
+  describe('bySlug', () => {
+    it('loads collectives by slug in a single query, with the same results as a lookup by slug', async () => {
+      const collectives = await multiple(fakeCollective, 3);
+      const deletedCollective = await fakeCollective();
+      await deletedCollective.destroy();
+
+      const loader = CollectiveLoaders.bySlug();
+      const slugs = [...collectives.map(c => c.slug), deletedCollective.slug, 'this-slug-does-not-exist'];
+      const querySpy = sinon.spy(sequelize, 'query');
+      let results;
+      try {
+        results = await Promise.all(slugs.map(slug => loader.load(slug)));
+      } finally {
+        querySpy.restore();
+      }
+
+      expect(querySpy.callCount).to.eq(1);
+      expect(results.map(c => c?.id ?? null)).to.deep.eq([...collectives.map(c => c.id), null, null]);
+
+      // Same results as the unbatched lookup
+      const unbatched = await Promise.all(slugs.map(slug => Collective.findOne({ where: { slug } })));
+      expect(unbatched.map(c => c?.id ?? null)).to.deep.eq(results.map(c => c?.id ?? null));
+    });
   });
 
   describe('isApproved', () => {

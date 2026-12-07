@@ -116,7 +116,7 @@ const HostApplicationMutations = {
       } else if (collective.isPrivate) {
         throw new Forbidden('Private accounts cannot apply to hosts');
       } else if (![CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(collective.type)) {
-        throw new Error('Account must be a collective or a fund');
+        throw new ValidationFailed('Account must be a collective or a fund');
       } else if (!req.remoteUser.isAdminOfCollective(collective)) {
         throw new Forbidden('You need to be an Admin of the account');
       }

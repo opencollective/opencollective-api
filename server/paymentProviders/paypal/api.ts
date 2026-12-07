@@ -1,5 +1,6 @@
 import config from 'config';
 
+import { BadRequest } from '../../graphql/errors';
 import logger from '../../lib/logger';
 import { getHostPaypalAccount } from '../../lib/paypal';
 import { reportMessageToSentry } from '../../lib/sentry';
@@ -139,10 +140,13 @@ const parsePaypalError = async (
   defaultMessage = 'PayPal request failed',
 ): Promise<{
   message: string;
+  /** The error is caused by the payer or the request (e.g. declined card), not by our integration */
+  isUserFacing: boolean;
   metadata: { response: Response; error: Error | Record<string, unknown>; status: number; url: string };
 }> => {
   let error;
   let message = defaultMessage;
+  let isUserFacing = false;
 
   // Parse error
   try {
@@ -164,6 +168,7 @@ const parsePaypalError = async (
     const errorDetails = error.details[0];
     if (errorDetails.issue === 'INSTRUMENT_DECLINED') {
       message = 'The payment method was declined by PayPal. Please try with a different payment method.';
+      isUserFacing = true;
     } else if (errorDetails.issue === 'REFUND_FAILED_INSUFFICIENT_FUNDS') {
       message =
         'Capture could not be refunded due to insufficient funds. Please check to see if you have sufficient funds in your PayPal account or if the bank account linked to your PayPal account is verified and has sufficient funds.';
@@ -173,12 +178,13 @@ const parsePaypalError = async (
     } else if (errorDetails.issue === 'REFUND_TIME_LIMIT_EXCEEDED') {
       message =
         'This contribution is too old to refund through PayPal. PayPal only allows refunds within 180 days of the original payment.';
+      isUserFacing = true;
     } else {
       message = `${message} (${errorDetails.issue})`;
     }
   }
 
-  return { message, metadata: { response, error, status: response.status, url: response.url } };
+  return { message, isUserFacing, metadata: { response, error, status: response.status, url: response.url } };
 };
 
 /** Assemble POST requests for communicating with PayPal API */
@@ -247,7 +253,13 @@ export async function paypalRequestV2(
 
   const result: Response = await fetch(url, params);
   if (!result.ok) {
-    const { message, metadata } = await parsePaypalError(result);
+    const { message, isUserFacing, metadata } = await parsePaypalError(result);
+    if (isUserFacing) {
+      // Expected errors that the user can act on: return them as a clean GraphQL error, not reported to Sentry
+      logger.warn(`PayPal request V2 failed: ${message}`);
+      throw new BadRequest(message);
+    }
+
     logger.error(`PayPal request V2 failed`, metadata);
     reportMessageToSentry(`PayPal request V2 failed`, { extra: metadata });
     throw new Error(message);

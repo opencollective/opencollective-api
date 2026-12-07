@@ -497,7 +497,8 @@ describe('server/graphql/v2/object/Individual', () => {
   });
 
   describe('kycVerifications', () => {
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
 
@@ -568,7 +569,8 @@ describe('server/graphql/v2/object/Individual', () => {
   });
 
   describe('kycStatus', () => {
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
 

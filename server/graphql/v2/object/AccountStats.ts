@@ -123,6 +123,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           },
         },
         resolve(account, args, req) {
+          if (args.withBlockedFunds && args.dateTo) {
+            throw new ValidationFailed('withBlockedFunds cannot be used together with dateTo');
+          }
           return account.getBalanceAmount({
             loaders: req.loaders,
             endDate: args.dateTo,
@@ -558,8 +561,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             description: 'Filter by ExpenseType',
           },
         },
-        async resolve(collective, args) {
+        async resolve(collective, args, req) {
           return collective.getTotalPaidExpensesAmount({
+            loaders: req.loaders,
             startDate: args.dateFrom,
             endDate: args.dateTo,
             currency: args.currency,
@@ -899,6 +903,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           const timeUnit = args.timeUnit || getTimeUnit(getNumberOfDays(dateFrom, dateTo, collective) || 1);
           const collectiveIds = await getCollectiveIds(collective, args.includeChildren);
           const kinds = args.kind ? intersection(args.kind, [CONTRIBUTION, ADDED_FUNDS]) : [CONTRIBUTION];
+          // The default dates (account creation to now) only shape the time unit and the response. Filtering on
+          // them would add nothing, and the wide date range makes Postgres scan the platform-wide
+          // "Transactions_Orders_by_date" index instead of starting from the account's orders.
           const results = await sequelize.query<ContributionAmountRow>(
             `
             SELECT
@@ -915,8 +922,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
               AND o."FromCollectiveId" NOT IN (:collectiveIds)
               AND t."type" = 'CREDIT'
               AND t."kind" = 'CONTRIBUTION'
-              ${dateFrom ? `AND COALESCE(t."clearedAt", t."createdAt") >= :startDate` : ``}
-              ${dateTo ? `AND COALESCE(t."clearedAt", t."createdAt") <= :endDate` : ``}
+              ${args.dateFrom ? `AND COALESCE(t."clearedAt", t."createdAt") >= :startDate` : ``}
+              ${args.dateTo ? `AND COALESCE(t."clearedAt", t."createdAt") <= :endDate` : ``}
             GROUP BY "date", "label", t."currency"
             ORDER BY "date", ABS(SUM(t."amount")) DESC
             `,

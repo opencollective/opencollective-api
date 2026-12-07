@@ -21,9 +21,12 @@ import {
   executeOrder,
   getHostFeePercent,
   pauseOrder,
+  pauseOrderInDb,
   resumeOrder,
+  resumeOrderInDb,
   sendOrderPendingEmail,
 } from '../../../server/lib/payments';
+import * as SentryLib from '../../../server/lib/sentry';
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
 import type { Order, PaymentMethod, User } from '../../../server/models';
@@ -43,6 +46,7 @@ import {
   fakeUser,
   randStr,
 } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
 /** `newPlatformTipsLedger` is an internal flag stored in `data`. */
@@ -76,65 +80,75 @@ const SNAPSHOT_COLUMNS = [
   'description',
 ];
 
+/** Mocks Fixer: EUR->USD is served by a fixed rate, every other request fails so the currency lib uses its mock rates. */
+const mockFixer = () => {
+  nock('https://data.fixer.io', { encodedQueryParams: true })
+    .get('/latest')
+    .times(19)
+    .query({
+      access_key: config.fixer.accessKey, // eslint-disable-line camelcase
+      base: 'EUR',
+      symbols: 'USD',
+    })
+    .reply(200, { base: 'EUR', date: '2017-10-05', rates: { USD: 1.1742 } });
+
+  // Other Fixer requests must fail so the currency lib falls back to its mock rate. Since nock 15,
+  // unmatched requests get a 501 response instead of an error, so we need to make them fail explicitly.
+  nock('https://data.fixer.io').persist().get(/.*/).query(true).replyWithError('Unmocked Fixer request');
+};
+
+/** Stubs Stripe, Sentry metrics and the ledger config, and spies on emails. */
+const stubPaymentServices = sandbox => {
+  sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+  const metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
+  sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
+  sandbox.stub(stripe.customers, 'retrieve').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
+  sandbox.stub(stripe.tokens, 'retrieve').callsFake(async id => ({ id }));
+  sandbox.stub(stripe.tokens, 'create').callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' }));
+
+  const paymentMethodId = randStr('pm_');
+  sandbox
+    .stub(stripe.paymentMethods, 'create')
+    .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
+  sandbox
+    .stub(stripe.paymentMethods, 'attach')
+    .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
+  sandbox.stub(stripe.paymentIntents, 'create').callsFake(() =>
+    Promise.resolve({
+      id: 'pi_1F82vtBYycQg1OMfS2Rctiau',
+      status: 'requires_confirmation',
+    }),
+  );
+  sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
+    Promise.resolve({
+      charges: { data: [{ id: 'ch_1AzPXHD8MNtzsDcgXpUhv4pm' }] },
+      status: 'succeeded',
+    }),
+  );
+  sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(stripeMocks.balance));
+  sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
+  const emailSendSpy = sandbox.spy(emailLib, 'send');
+  return { metricsCountStub, emailSendSpy };
+};
+
 describe('server/lib/payments', () => {
   let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy, metricsCountStub;
 
-  before(() => {
-    nock('https://data.fixer.io', { encodedQueryParams: true })
-      .get('/latest')
-      .times(19)
-      .query({
-        access_key: config.fixer.accessKey, // eslint-disable-line camelcase
-        base: 'EUR',
-        symbols: 'USD',
-      })
-      .reply(200, { base: 'EUR', date: '2017-10-05', rates: { USD: 1.1742 } });
-
-    // Other Fixer requests must fail so the currency lib falls back to its mock rate. Since nock 15,
-    // unmatched requests get a 501 response instead of an error, so we need to make them fail explicitly.
-    nock('https://data.fixer.io').persist().get(/.*/).query(true).replyWithError('Unmocked Fixer request');
-  });
+  before(mockFixer);
 
   after(() => {
     nock.cleanAll();
   });
 
   beforeEach(async () => {
-    await utils.resetTestDB({ groupedTruncate: false });
+    await waitForBackgroundQueries();
+    await utils.resetTestDB();
     await utils.seedDefaultVendors();
   });
 
   beforeEach(() => {
     sandbox = createSandbox();
-    sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
-    metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
-    sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.customers, 'retrieve').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.tokens, 'retrieve').callsFake(async id => ({ id }));
-    sandbox.stub(stripe.tokens, 'create').callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' }));
-
-    const paymentMethodId = randStr('pm_');
-    sandbox
-      .stub(stripe.paymentMethods, 'create')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
-    sandbox
-      .stub(stripe.paymentMethods, 'attach')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
-    sandbox.stub(stripe.paymentIntents, 'create').callsFake(() =>
-      Promise.resolve({
-        id: 'pi_1F82vtBYycQg1OMfS2Rctiau',
-        status: 'requires_confirmation',
-      }),
-    );
-    sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
-      Promise.resolve({
-        charges: { data: [{ id: 'ch_1AzPXHD8MNtzsDcgXpUhv4pm' }] },
-        status: 'succeeded',
-      }),
-    );
-    sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(stripeMocks.balance));
-    sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
-    emailSendSpy = sandbox.spy(emailLib, 'send');
+    ({ metricsCountStub, emailSendSpy } = stubPaymentServices(sandbox));
   });
 
   afterEach(() => sandbox.restore());
@@ -1109,6 +1123,56 @@ describe('server/lib/payments', () => {
       // TODO(LedgerRefactor)
     });
 
+    describe('processor fee report', () => {
+      const createFeelessContribution = () =>
+        models.Transaction.createFromContributionPayload({
+          CreatedByUserId: user.id,
+          FromCollectiveId: order.FromCollectiveId,
+          CollectiveId: collective.id,
+          type: 'CREDIT',
+          OrderId: order.id,
+          amount: 5000,
+          currency: 'USD',
+          hostCurrency: 'USD',
+          amountInHostCurrency: 5000,
+          hostCurrencyFxRate: 1,
+          paymentProcessorFeeInHostCurrency: 0,
+          description: 'Contribution without processor fee',
+        });
+
+      const stubSentryCaptureMessage = () => {
+        const scope = new SentryLib.Sentry.Scope();
+        sandbox.stub(SentryLib.Sentry, 'withScope').callsFake(callback => callback(scope));
+        return sandbox.stub(scope, 'captureMessage');
+      };
+
+      it('does not report a missing processor fee when the processor refunded no fee', async () => {
+        const transaction = await createFeelessContribution();
+        const captureMessageStub = stubSentryCaptureMessage();
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(captureMessageStub).to.not.have.been.calledWith(
+          'No processor fee found for refund with refundedPaymentProcessorFee set',
+        );
+        const refunds = await models.Transaction.count({
+          where: { OrderId: order.id, kind: TransactionKind.CONTRIBUTION, isRefund: true },
+        });
+        expect(refunds).to.equal(2);
+      });
+
+      it('reports a missing processor fee when the processor refunded a fee', async () => {
+        const transaction = await createFeelessContribution();
+        const captureMessageStub = stubSentryCaptureMessage();
+
+        await createRefundTransaction(transaction, 100, null, user);
+
+        expect(captureMessageStub).to.have.been.calledWith(
+          'No processor fee found for refund with refundedPaymentProcessorFee set',
+        );
+      });
+    });
+
     describe('refunding the same transaction twice', () => {
       const createContribution = () =>
         models.Transaction.createFromContributionPayload({
@@ -1288,6 +1352,34 @@ describe('server/lib/payments', () => {
       });
     });
   }); /* createRefundTransaction */
+});
+
+// These tests create their own fixtures and don't need a fresh database or the shared fixtures above,
+// so the database is reset only once for the whole block.
+describe('server/lib/payments', () => {
+  let sandbox: SinonSandbox, emailSendSpy;
+
+  before(mockFixer);
+
+  after(() => {
+    nock.cleanAll();
+  });
+
+  before(async () => {
+    await utils.resetTestDB();
+    await utils.seedDefaultVendors();
+  });
+
+  beforeEach(() => {
+    sandbox = createSandbox();
+    ({ emailSendSpy } = stubPaymentServices(sandbox));
+  });
+
+  afterEach(() => sandbox.restore());
+
+  // The DB is not reset between these tests: let the background work of `executeOrder` (activities, emails)
+  // finish so that it doesn't leak into the next tests or test files.
+  afterEach(waitForBackgroundQueries);
 
   describe('sendOrderPendingEmail', () => {
     let order;
@@ -1345,6 +1437,32 @@ describe('server/lib/payments', () => {
   });
 
   describe('pause and resume orders', () => {
+    describe('when the subscription is not preloaded', () => {
+      const fakeOrderWithoutPreloadedSubscription = async (orderStatus: status, isActive: boolean) => {
+        const { id, SubscriptionId } = await fakeOrder(
+          { status: orderStatus, interval: 'month' },
+          { withSubscription: true },
+        );
+        await models.Subscription.update({ isActive }, { where: { id: SubscriptionId } });
+        return (await models.Order.findByPk(id))!;
+      };
+
+      it('pauses the subscription', async () => {
+        const order = await fakeOrderWithoutPreloadedSubscription(status.ACTIVE, true);
+        await pauseOrderInDb(order, 'Paused for no reason', 'HOST');
+        const subscription = await order.getSubscription();
+        expect(subscription.isActive).to.be.false;
+        expect(subscription.deactivatedAt).to.be.a('Date');
+      });
+
+      it('resumes the subscription', async () => {
+        const order = await fakeOrderWithoutPreloadedSubscription(status.PAUSED, false);
+        await resumeOrderInDb(order, "Let's continue");
+        const subscription = await order.getSubscription();
+        expect(subscription.isActive).to.be.true;
+      });
+    });
+
     describe('stripe', () => {
       let orderToPause;
 

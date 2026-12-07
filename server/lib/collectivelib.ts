@@ -1,11 +1,12 @@
 import * as LibTaxes from '@opencollective/taxes';
 import config from 'config';
-import { compact, get, pick } from 'lodash';
+import { compact, get, isEqual, isNil, isPlainObject, pick } from 'lodash';
 import isURL from 'validator/lib/isURL';
 
 import activities from '../constants/activities';
 import { collectiveSlugReservedList, isCollectiveSlugReserved } from '../constants/collective-slugs';
 import { CollectiveType } from '../constants/collectives';
+import ExpenseType from '../constants/expense-type';
 import { MODERATION_CATEGORIES } from '../constants/moderation-categories';
 import PlatformConstants from '../constants/platform';
 import { VAT_OPTIONS } from '../constants/vat';
@@ -269,12 +270,45 @@ export function filterCollectiveSettings(
 }
 
 /**
- * Returns false if settings are valid or an error as string otherwise
- * @param {object|null} settings
+ * Returns an error message if `expenseTypes` is not a map of `ExpenseType` to boolean (or null to reset), false otherwise.
  */
-export function validateSettings(settings: Record<string, unknown>): string | boolean {
+function validateExpenseTypesSettings(expenseTypes: unknown): string | false {
+  if (isNil(expenseTypes)) {
+    return false;
+  } else if (!isPlainObject(expenseTypes)) {
+    return 'Invalid type for expense types settings';
+  }
+
+  for (const [expenseType, isEnabled] of Object.entries(expenseTypes)) {
+    if (!Object.values(ExpenseType).includes(expenseType as ExpenseType)) {
+      return `Invalid expense type: ${expenseType}`;
+    } else if (!isNil(isEnabled) && typeof isEnabled !== 'boolean') {
+      return `Invalid value for expense type ${expenseType}: must be a boolean`;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Returns false if settings are valid or an error as string otherwise
+ * @param settings the new settings
+ * @param previousSettings the settings currently stored, if any. Used to skip the validation of values that did not
+ * change, so that legacy invalid data does not prevent editing other settings.
+ */
+export function validateSettings(
+  settings: Record<string, unknown>,
+  previousSettings?: Record<string, unknown> | null,
+): string | boolean {
   if (!settings) {
     return false;
+  }
+
+  if (!isEqual(settings.expenseTypes, previousSettings?.expenseTypes)) {
+    const expenseTypesError = validateExpenseTypesSettings(settings.expenseTypes);
+    if (expenseTypesError) {
+      return expenseTypesError;
+    }
   }
 
   // Validate VAT

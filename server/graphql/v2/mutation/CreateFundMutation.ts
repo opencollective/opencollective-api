@@ -56,7 +56,7 @@ async function createFund(_, args, req: Request) {
   };
 
   if (!canUseSlug(fundData.slug, req.remoteUser)) {
-    throw new Error(`The slug '${fundData.slug}' is not allowed.`);
+    throw new ValidationFailed(`The slug '${fundData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
   }
   const withSlug = await models.Collective.findOne({ where: { slug: fundData.slug } });
   if (withSlug) {

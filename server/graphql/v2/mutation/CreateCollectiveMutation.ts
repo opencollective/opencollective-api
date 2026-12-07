@@ -68,7 +68,7 @@ async function createCollective(_, args, req) {
     };
 
     if (!canUseSlug(collectiveData.slug, remoteUser)) {
-      throw new Error(`The slug '${collectiveData.slug}' is not allowed.`);
+      throw new ValidationFailed(`The slug '${collectiveData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
     }
     const collectiveWithSlug = await models.Collective.findOne({ where: { slug: collectiveData.slug }, transaction });
 
