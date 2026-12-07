@@ -541,6 +541,33 @@ describe('server/graphql/v2/mutation/AccountingCategoriesMutations', () => {
       );
     });
 
+    it('fails if the rule to update does not exist', async () => {
+      const admin = await fakeUser();
+      const host = await fakeActiveHost({
+        data: { features: { [FEATURE.ACCOUNTING_CATEGORIZATION_RULES]: true }, isFirstPartyHost: true },
+        admin,
+      });
+      const category = await fakeAccountingCategory({ CollectiveId: host.id });
+      const result = await graphqlQueryV2(
+        updateContributionAccountingCategoryRulesMutation,
+        {
+          account: { legacyId: host.id },
+          rules: [
+            {
+              id: 'unknown-rule-id',
+              accountingCategory: { id: idEncode(category.id, 'accounting-category') },
+              name: 'Rule',
+              enabled: true,
+              predicates: [],
+            },
+          ],
+        },
+        admin,
+      );
+
+      expect(result.errors![0].message).to.equal('Contribution accounting category rule not found');
+    });
+
     it('fails if the target category belongs to another host', async () => {
       const admin = await fakeUser();
       const host = await fakeActiveHost({

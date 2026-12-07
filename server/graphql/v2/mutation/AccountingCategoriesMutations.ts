@@ -14,7 +14,7 @@ import models, { sequelize } from '../../../models';
 import AccountingCategory, { AccountingCategoryAppliesTo } from '../../../models/AccountingCategory';
 import { AccountingCategoryRule } from '../../../models/AccountingCategoryRule';
 import { enforceScope } from '../../common/scope-check';
-import { Forbidden, ValidationFailed } from '../../errors';
+import { Forbidden, NotFound, ValidationFailed } from '../../errors';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 import { AccountingCategoryInput, AccountingCategoryInputFields } from '../input/AccountingCategoryInput';
 import {
@@ -275,16 +275,19 @@ export default {
             let existingRuleId = null;
             if (rule.id) {
               const existingRule = await AccountingCategoryRule.findOne({ where: { publicId: rule.id } });
+              if (!existingRule) {
+                throw new NotFound('Contribution accounting category rule not found');
+              }
 
-              if (existingRule && existingRule.type !== 'CONTRIBUTION') {
+              if (existingRule.type !== 'CONTRIBUTION') {
                 throw new ValidationFailed('This mutation can only update contribution accounting category rules');
               }
 
-              if (existingRule && existingRule.CollectiveId !== account.id) {
+              if (existingRule.CollectiveId !== account.id) {
                 throw new Forbidden('You are not authorized to update this rule');
               }
 
-              existingRuleId = existingRule!.id;
+              existingRuleId = existingRule.id;
             }
 
             const normalizedPredicates = [];
