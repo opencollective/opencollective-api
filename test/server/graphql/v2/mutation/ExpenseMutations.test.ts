@@ -3494,6 +3494,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             draftKey: 'fake-key',
           },
           anotherUser,
+          null,
+          { 'user-agent': 'test-user-agent' },
         );
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
@@ -3502,6 +3504,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.data.editExpense.description).to.equal(updatedExpenseData.description);
         expect(result.data.editExpense.payee.slug).to.equal(updatedExpenseData.payee.organization.slug);
         expect(result.data.editExpense.status).to.equal(expenseStatus.UNVERIFIED);
+
+        const newUser = await models.User.findOne({ where: { email: updatedExpenseData.payee.email.toLowerCase() } });
+        expect(newUser!.data.creationRequest).to.deep.equal({ ip: '127.0.0.1', userAgent: 'test-user-agent' });
 
         const user = await models.User.findOne({ where: { email: updatedExpenseData.payee.email } });
         expect(user).to.exist;

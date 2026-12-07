@@ -3222,7 +3222,7 @@ export async function submitExpenseDraft(
         redirect: `/${existingExpense.collective!.slug}/expenses/${expenseData.id}`,
         creationRequest: {
           ip: req.ip,
-          userAgent: req.header?.['user-agent'],
+          userAgent: req.get('user-agent'),
         },
       },
     );
