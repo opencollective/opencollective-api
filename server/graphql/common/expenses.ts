@@ -2941,7 +2941,7 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     const accountHolderName = payoutMethodData?.accountHolderName;
     const legalName = <string>expenseData.fromCollective!.legalName;
     if (accountHolderName && legalName && !isAccountHolderNameAndLegalNameMatch(accountHolderName, legalName)) {
-      logger.warn('The legal name should match the bank account holder name (${accountHolderName} ≠ ${legalName})');
+      logger.warn('The legal name should match the bank account holder name');
     }
 
     const connectedAccount =
@@ -3903,7 +3903,7 @@ export async function editExpense(
     const accountHolderName = payoutMethodData?.accountHolderName;
     const legalName = <string>fromCollective!.legalName;
     if (accountHolderName && legalName && !isAccountHolderNameAndLegalNameMatch(accountHolderName, legalName)) {
-      logger.warn('The legal name should match the bank account holder name (${accountHolderName} ≠ ${legalName})');
+      logger.warn('The legal name should match the bank account holder name');
     }
   }
 
