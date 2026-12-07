@@ -1,11 +1,15 @@
+import { readFileSync } from 'fs';
+
 import { expect } from 'chai';
 import config from 'config';
+import type { Request } from 'express';
 import jwt from 'jsonwebtoken';
 import moment from 'moment';
 import sinon from 'sinon';
 import request from 'supertest';
 
 import { sessionCache } from '../../../server/lib/cache';
+import { identifyService, isRateLimitExempt } from '../../../server/middleware/authentication';
 import models from '../../../server/models';
 import { fakePersonalToken, fakeUser, fakeUserToken } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
@@ -493,6 +497,94 @@ describe('server/middleware/authentication', () => {
       expect(response.status).to.not.equal(401);
       // May return 400/500 for invalid webhook data, but auth passed
       expect([200, 400, 500]).to.include(response.status);
+    });
+  });
+
+  describe('identifyService / isRateLimitExempt', () => {
+    // A minimal Express request: headers (case-insensitive via get), query, body, personal token
+    const fakeRequest = ({
+      headers = {},
+      ...rest
+    }: { headers?: Record<string, string>; [key: string]: unknown } = {}) =>
+      ({ get: (name: string) => headers[name.toLowerCase()], query: {}, ...rest }) as unknown as Request;
+
+    // The request, once through identifyService
+    const identified = (params?: Parameters<typeof fakeRequest>[0]) => {
+      const req = fakeRequest(params);
+      identifyService(req, null, () => {});
+      return req;
+    };
+
+    let sandbox;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sandbox
+        .stub(config.keys.opencollective, 'serviceSecrets')
+        .value({ frontend: 'frontend-secret', images: 'images-secret', pdf: null });
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    it('has no secret by default: the public ones are for staging, development, ci and e2e only', () => {
+      // config/default.json applies wherever a variable is missing, production included
+      const defaults = JSON.parse(readFileSync('config/default.json', 'utf8'));
+      expect(Object.values(defaults.keys.opencollective.serviceSecrets).filter(Boolean)).to.be.empty;
+      expect(readFileSync('config/production.json', 'utf8')).to.not.include('serviceSecrets');
+    });
+
+    it('verifies the service whose secret is sent as oc-secret', () => {
+      const frontend = { name: 'frontend', verified: true };
+      expect(identified({ headers: { 'oc-secret': 'frontend-secret' } }).service).to.deep.equal(frontend);
+      expect(identified({ headers: { 'oc-secret': 'images-secret' } }).service?.name).to.equal('images');
+      // The secret prevails over the user agent
+      const headers = { 'oc-secret': 'frontend-secret', 'user-agent': 'opencollective-images/1.0' };
+      expect(identified({ headers }).service).to.deep.equal(frontend);
+    });
+
+    it('names the service from its user agent, not verified', () => {
+      const frontend = { name: 'frontend', verified: false };
+      const userAgent = 'opencollective-frontend/1.0 node-fetch/1.0';
+      expect(identified({ headers: { 'user-agent': userAgent } }).service).to.deep.equal(frontend);
+      expect(identified({ headers: { 'user-agent': userAgent, 'oc-secret': 'unknown' } }).service).to.deep.equal(
+        frontend,
+      );
+      expect(identified({ headers: { 'user-agent': 'pdf/1.0' } }).service?.name).to.equal('pdf');
+    });
+
+    it('names no service without a secret or a user agent of ours', () => {
+      expect(identified().service).to.be.undefined;
+      expect(identified({ headers: { 'oc-secret': 'unknown' } }).service).to.be.undefined;
+      expect(identified({ headers: { 'oc-secret': 'null' } }).service).to.be.undefined;
+      expect(identified({ headers: { 'oc-application': 'frontend' } }).service).to.be.undefined;
+      expect(identified({ headers: { 'user-agent': 'Mozilla/5.0 (Macintosh)' } }).service).to.be.undefined;
+      expect(identified({ headers: { 'user-agent': 'opencollective-other/1.0' } }).service).to.be.undefined;
+      expect(identified({ headers: { 'user-agent': 'curl/8.0 opencollective-frontend/1.0' } }).service).to.be.undefined;
+    });
+
+    it('exempts our services from the rate limit, only verified', () => {
+      expect(isRateLimitExempt(identified({ headers: { 'oc-secret': 'frontend-secret' } }))).to.be.true;
+      expect(isRateLimitExempt(identified({ headers: { 'oc-secret': 'unknown' } }))).to.be.false;
+      expect(isRateLimitExempt(identified({ headers: { 'user-agent': 'opencollective-frontend/1.0' } }))).to.be.false;
+      expect(isRateLimitExempt(identified())).to.be.false;
+    });
+
+    it('still exempts the shared API key, in the query or the body', () => {
+      const apiKey = config.keys.opencollective.apiKey;
+      // eslint-disable-next-line camelcase
+      expect(isRateLimitExempt(identified({ query: { api_key: apiKey } }))).to.be.true;
+      // eslint-disable-next-line camelcase
+      expect(isRateLimitExempt(identified({ body: { api_key: apiKey } }))).to.be.true;
+      // eslint-disable-next-line camelcase
+      expect(isRateLimitExempt(identified({ query: { api_key: 'wrong' } }))).to.be.false;
+    });
+
+    it('keeps the limit of a personal token forwarded by one of our services', () => {
+      const req = identified({ headers: { 'oc-secret': 'frontend-secret' }, personalToken: { id: 1 } });
+      expect(req.service.verified).to.be.true;
+      expect(isRateLimitExempt(req)).to.be.false;
     });
   });
 

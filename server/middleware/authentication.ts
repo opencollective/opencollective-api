@@ -13,6 +13,7 @@ import { v4 as uuid } from 'uuid';
 import * as connectedAccounts from '../controllers/connectedAccounts';
 import { verifyJwt } from '../lib/auth';
 import { sessionCache } from '../lib/cache';
+import { timingSafeEqualString } from '../lib/encryption';
 import errors from '../lib/errors';
 import logger from '../lib/logger';
 import RateLimit from '../lib/rate-limit';
@@ -553,6 +554,42 @@ export function authorizeClient(req: Request, res: Response, next: NextFunction)
     debug('Missing API key');
     next();
   }
+}
+
+/**
+ * Recognizes which of our own services (frontend, images, rest, pdf…) makes the request, and
+ * sets `req.service`. It doesn't authenticate a user. Two levels:
+ * - verified: the service sends its secret in the `oc-secret` header (`OC_SECRET` on its side,
+ *   `keys.opencollective.serviceSecrets` here). The secret alone names the service.
+ * - not verified: without a known secret, the user agent our services set on their calls
+ *   (`opencollective-frontend/1.0`, `contributors-svg/1.0`…). Anyone can send it: enough to
+ *   name a client, never to grant something.
+ *
+ * The GraphQL context is the request, so a resolver can restrict itself to some services with
+ * `req.service?.verified && req.service.name`.
+ */
+export function identifyService(req: Request, res: Response, next: NextFunction) {
+  const serviceSecrets: Record<string, string | null> = config.keys.opencollective.serviceSecrets;
+  const services = Object.keys(serviceSecrets);
+  const secret = req.get('oc-secret');
+  const verified = secret && services.find(service => timingSafeEqualString(secret, serviceSecrets[service]));
+  const claimed = req.get('user-agent')?.match(/^(?:opencollective-)?([a-z-]+)\//)?.[1];
+  if (verified) {
+    req.service = { name: verified, verified: true };
+  } else if (services.includes(claimed)) {
+    req.service = { name: claimed, verified: false };
+  }
+  next();
+}
+
+/**
+ * Whether the request is exempt from the GraphQL rate limit: the ones made by our own services,
+ * verified. A personal token keeps its own limit, also when one of our services forwards it.
+ */
+export function isRateLimitExempt(req: Request): boolean {
+  // The API key shared by all our services, being replaced by the secret of each service
+  const apiKey = req.query?.api_key || req.body?.api_key;
+  return apiKey === config.keys.opencollective.apiKey || (!req.personalToken && Boolean(req.service?.verified));
 }
 
 /**

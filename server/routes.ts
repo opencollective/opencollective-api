@@ -74,6 +74,8 @@ export default async (app: express.Application) => {
 
   app.use(withTiming('authorizeClient', authentication.authorizeClient));
 
+  app.use(authentication.identifyService); // sets req.service when one of our services makes the request
+
   /**
    * Sign In related features
    */
@@ -129,11 +131,8 @@ export default async (app: express.Application) => {
         }
         return next();
       },
-      whitelist: function (req: express.Request) {
-        const apiKey = req.query.api_key || req.body?.api_key;
-        // No limit with internal API Key
-        return apiKey === config.keys.opencollective.apiKey;
-      },
+      // No limit for our own services
+      whitelist: authentication.isRateLimitExempt,
       onRateLimited: function (req: express.Request, res: express.Response) {
         let message;
         if (req.personalToken) {
