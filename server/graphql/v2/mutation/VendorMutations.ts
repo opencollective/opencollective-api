@@ -49,6 +49,9 @@ const vendorMutations = {
       if (!req.remoteUser.isAdminOfCollective(host)) {
         throw new Unauthorized("You're not authorized to create a vendor for this host");
       }
+      if (!host.hasMoneyManagement) {
+        throw new ValidationFailed('Vendors must be created under a fiscal host');
+      }
 
       const { vendorInfo, useVendorPolicy } = args.vendor;
       // `visibleToAccounts` is the deprecated alias of `canBeUsedWithAccounts`.

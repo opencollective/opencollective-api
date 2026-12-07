@@ -2,6 +2,8 @@ import crypto from 'crypto';
 
 import config from 'config';
 import slugify from 'limax';
+import { UniqueConstraintError } from 'sequelize';
+import { v4 as uuid } from 'uuid';
 
 import activities from '../constants/activities';
 import { CollectiveType } from '../constants/collectives';
@@ -15,7 +17,7 @@ import { crypto as cryptoLib } from '../lib/encryption';
 import logger from '../lib/logger';
 import { toNegative } from '../lib/math';
 import { createRefundTransaction } from '../lib/payments';
-import models, { Op, sequelize } from '../models';
+import models, { Collective, Op, sequelize } from '../models';
 import type Transaction from '../models/Transaction';
 
 export const getVirtualCardForTransaction = async cardId => {
@@ -108,6 +110,7 @@ export const persistVirtualCardTransaction = async (virtualCard, transaction) =>
       await models.ExpenseItem.update({ amount }, { where: { ExpenseId: processingExpense.id } });
       await processingExpense.update({
         amount,
+        FromCollectiveId: vendor.id,
         PaymentMethodId: paymentMethod.id,
         data: { ...expenseData, missingDetails: true, ...transaction.data },
       });
@@ -290,25 +293,101 @@ export const persistVirtualCardTransaction = async (virtualCard, transaction) =>
   }
 };
 
-export const getOrCreateVendor = async (vendorProviderId, vendorName) => {
-  const slug = vendorProviderId.toString().toLowerCase();
-  const hash = cryptoLib.hash(`${slug}${vendorName}`);
-  const uniqueSlug = slugify(`${vendorName}-${hash.slice(0, 6)}`);
+type VirtualCardMerchant = { networkId: string; name: string };
 
-  const [vendor] = await models.Collective.findOrCreate({
-    where: { [Op.or]: [{ slug }, { slug: uniqueSlug }] },
-    defaults: { name: vendorName, type: CollectiveType.VENDOR, slug: uniqueSlug },
+/**
+ * Merchant vendors are platform-wide accounts created by the system: they have no parent and no creator.
+ */
+const MERCHANT_VENDOR_CONDITIONS = { type: CollectiveType.VENDOR, ParentCollectiveId: null, CreatedByUserId: null };
+
+/** The conditions must match the expressions of the `collectives__virtual_card_merchant` index */
+const findVendorByMerchant = ({ networkId, name }: VirtualCardMerchant): Promise<Collective | null> => {
+  return models.Collective.findOne({
+    where: {
+      ...MERCHANT_VENDOR_CONDITIONS,
+      [Op.and]: [
+        sequelize.where(sequelize.literal(`"Collective"."data" -> 'virtualCardMerchant' ->> 'networkId'`), networkId),
+        sequelize.where(sequelize.literal(`"Collective"."data" -> 'virtualCardMerchant' ->> 'name'`), name),
+      ],
+    },
+  });
+};
+
+/** Vendors created before the merchant was stored on them can only be found by their slug */
+const claimLegacyVendor = async (merchant: VirtualCardMerchant, slugs: string[]): Promise<Collective | null> => {
+  const vendors = await models.Collective.findAll({
+    where: {
+      ...MERCHANT_VENDOR_CONDITIONS,
+      slug: slugs,
+      [Op.and]: [sequelize.literal(`"Collective"."data" -> 'virtualCardMerchant' IS NULL`)],
+    },
   });
 
-  if (vendor.name !== vendorName) {
-    logger.warn(`Virtual Card: vendor name mismatch for ${vendorProviderId}: '${vendorName}' / '${vendor.name}'`);
-  }
-  // Update existing vendor to use uniqueSlug.
-  if (vendor.slug === slug) {
-    await vendor.update({ slug: uniqueSlug });
+  const vendor = slugs.map(slug => vendors.find(v => v.slug === slug)).find(Boolean);
+  if (!vendor) {
+    return null;
   }
 
-  return vendor;
+  if (vendor.name !== merchant.name) {
+    logger.warn(`Virtual Card: vendor name mismatch for ${merchant.networkId}: '${merchant.name}' / '${vendor.name}'`);
+  }
+
+  try {
+    // Concurrent events can pick the same vendor, only the first one gets it
+    const [, [claimedVendor]] = await models.Collective.update(
+      { data: { ...vendor.data, virtualCardMerchant: merchant } },
+      {
+        where: { id: vendor.id, [Op.and]: [sequelize.literal(`"data" -> 'virtualCardMerchant' IS NULL`)] },
+        returning: true,
+      },
+    );
+    return claimedVendor || null;
+  } catch (e) {
+    // The merchant was stored on another vendor in the meantime
+    if (e instanceof UniqueConstraintError) {
+      return null;
+    }
+    throw e;
+  }
+};
+
+export const getOrCreateVendor = async (vendorProviderId, vendorName: string): Promise<Collective> => {
+  const merchant = { networkId: vendorProviderId.toString().toLowerCase(), name: vendorName };
+  const hash = cryptoLib.hash(`${merchant.networkId}${vendorName}`);
+  const nameSlug = slugify(`${vendorName}-${hash.slice(0, 6)}`);
+
+  const existingVendor =
+    (await findVendorByMerchant(merchant)) || (await claimLegacyVendor(merchant, [nameSlug, merchant.networkId]));
+  if (existingVendor) {
+    return existingVendor;
+  }
+
+  const createVendor = (slug: string) =>
+    models.Collective.create({
+      type: CollectiveType.VENDOR,
+      name: vendorName,
+      slug,
+      data: { virtualCardMerchant: merchant },
+    });
+
+  try {
+    return await createVendor(nameSlug);
+  } catch (e) {
+    if (!(e instanceof UniqueConstraintError)) {
+      throw e;
+    }
+  }
+
+  // Either the slug is taken by another account, or a concurrent event just created the vendor
+  try {
+    return (await findVendorByMerchant(merchant)) || (await createVendor(`${nameSlug}-${uuid().slice(0, 8)}`));
+  } catch (e) {
+    const vendor = e instanceof UniqueConstraintError && (await findVendorByMerchant(merchant));
+    if (!vendor) {
+      throw e;
+    }
+    return vendor;
+  }
 };
 
 export const validateRedirectUrl = (redirect: string): void => {

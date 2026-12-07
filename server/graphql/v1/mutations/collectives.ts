@@ -93,6 +93,11 @@ export async function createCollective(_, args, req: express.Request) {
     }
   }
 
+  // Only system vendors have no parent
+  if (collectiveData.type === CollectiveType.VENDOR && !parentCollective?.hasMoneyManagement) {
+    throw new ValidationFailed('Vendors must be created under a fiscal host');
+  }
+
   if (collectiveData.HostCollectiveId) {
     hostCollective = await req.loaders.Collective.byId.load(collectiveData.HostCollectiveId);
     if (!hostCollective) {
