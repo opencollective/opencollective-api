@@ -695,7 +695,7 @@ async function payExpensesBatchGroup({
     if (batchGroup.status === 'NEW') {
       expenses.forEach(expense => {
         if (moment().isSameOrAfter(expense.data.quote.expirationTime)) {
-          throw new Error(`Expense ${expense.id} quote expired. Unschedule expense and try again`);
+          throw new ValidationFailed(`Expense ${expense.id} quote expired. Unschedule expense and try again`);
         }
       });
 
