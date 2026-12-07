@@ -97,6 +97,17 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(result.errors[0].message).to.match(/You're not authorized to create a vendor for this host/);
     });
 
+    it('must be a fiscal host', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser, hasMoneyManagement: false });
+      const result = await graphqlQueryV2(
+        createVendorMutation,
+        { host: { legacyId: organization.id }, vendor: { name: 'Zorg' } },
+        hostAdminUser,
+      );
+      expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
+      expect(await models.Collective.count({ where: { ParentCollectiveId: organization.id } })).to.eq(0);
+    });
+
     it('must be connected to tax forms to upload a legal document', async () => {
       const hostWithoutTaxForm = await fakeHost({ admin: hostAdminUser });
       const result = await graphqlQueryV2(

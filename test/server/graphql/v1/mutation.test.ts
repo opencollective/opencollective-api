@@ -88,6 +88,52 @@ describe('server/graphql/v1/mutation', () => {
   });
 
   describe('createCollective tests', () => {
+    describe('creates a vendor', () => {
+      const createVendorMutation = gqlV1 /* GraphQL */ `
+        mutation CreateCollective($collective: CollectiveInputType!) {
+          createCollective(collective: $collective) {
+            id
+          }
+        }
+      `;
+
+      const createVendor = (remoteUser: User, ParentCollectiveId?: number) =>
+        utils.graphqlQuery(
+          createVendorMutation,
+          { collective: { name: 'Vendor', type: CollectiveType.VENDOR, ParentCollectiveId } },
+          remoteUser,
+        );
+
+      const countVendors = () => models.Collective.count({ where: { type: CollectiveType.VENDOR } });
+
+      it('fails without a parent account', async () => {
+        const result = await createVendor(user1);
+        expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
+        expect(await countVendors()).to.eq(0);
+      });
+
+      it('fails if the parent account is not a fiscal host', async () => {
+        const result = await createVendor(await user1.populateRoles(), collective1.id);
+        expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
+        expect(await countVendors()).to.eq(0);
+      });
+
+      it('fails if the user is not an admin of the fiscal host', async () => {
+        const fiscalHost = await fakeActiveHost();
+        const result = await createVendor(user1, fiscalHost.id);
+        expect(result.errors?.[0].message).to.contain('You must be logged in as an admin');
+        expect(await countVendors()).to.eq(0);
+      });
+
+      it('works for a fiscal host admin', async () => {
+        const fiscalHost = await fakeActiveHost({ admin: user1 });
+        const result = await createVendor(await user1.populateRoles(), fiscalHost.id);
+        expect(result.errors).to.not.exist;
+        const vendor = await models.Collective.findByPk(result.data.createCollective.id);
+        expect(vendor.ParentCollectiveId).to.eq(fiscalHost.id);
+      });
+    });
+
     const createCollectiveMutation = gqlV1 /* GraphQL */ `
       mutation CreateCollective($collective: CollectiveInputType!) {
         createCollective(collective: $collective) {
