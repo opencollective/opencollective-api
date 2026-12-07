@@ -775,7 +775,7 @@ export const nockFixerRates = ratesConfig => {
     .get(/.*/)
     .query(({ base, symbols }: { base: string; symbols: string }) => {
       const splitSymbols = symbols.split(',');
-      if (splitSymbols.every(symbol => Boolean(ratesConfig[base][symbol]))) {
+      if (splitSymbols.every(symbol => Boolean(ratesConfig[base]?.[symbol]))) {
         logger.debug(`Fixer: Returning mock value for ${base} -> ${symbols}`);
         return true;
       } else {
