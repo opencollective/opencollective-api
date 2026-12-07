@@ -1,7 +1,7 @@
 import assert from 'assert';
 
 import config from 'config';
-import { difference, groupBy } from 'lodash';
+import { difference, groupBy, isNil } from 'lodash';
 import type { FindAttributeOptions, GroupOption, Transaction as SequelizeTransaction } from 'sequelize';
 import { QueryTypes } from 'sequelize';
 
@@ -101,11 +101,59 @@ type GetSumCollectivesAmountSpentOptions = AmountOptions & {
 };
 
 type GetTotalAmountPaidExpensesOptions = {
+  loaders?: Loaders | null;
   startDate?: Date | null;
   endDate?: Date | null;
   expenseType?: string | string[] | null;
   currency?: SupportedCurrency;
 };
+
+/** Sum of PAID expenses for one payee, per expense type and currency */
+export type PaidExpensesAmountRow = {
+  FromCollectiveId: number;
+  type: string;
+  currency: SupportedCurrency;
+  value: number;
+};
+
+const getPaidExpensesDateFilter = (startDate?: Date | null, endDate?: Date | null) => {
+  if (!startDate && !endDate) {
+    return undefined;
+  }
+
+  return {
+    ...(startDate ? { [Op.gte]: startDate } : {}),
+    ...(endDate ? { [Op.lt]: endDate } : {}),
+  };
+};
+
+/**
+ * Batched version of `getTotalAmountPaidExpenses`: returns the sum of PAID expenses for each payee in
+ * `collectiveIds`, grouped by expense type and currency so callers can filter by type in memory.
+ */
+export async function getPaidExpensesAmountsByType(
+  collectiveIds: readonly number[],
+  { startDate, endDate }: { startDate?: Date | null; endDate?: Date | null } = {},
+): Promise<PaidExpensesAmountRow[]> {
+  const createdAt = getPaidExpensesDateFilter(startDate, endDate);
+  const results = await models.Expense.findAll({
+    attributes: [
+      'FromCollectiveId',
+      'type',
+      'currency',
+      [sequelize.fn('COALESCE', sequelize.fn('SUM', sequelize.col('amount')), 0), 'value'],
+    ],
+    where: {
+      FromCollectiveId: collectiveIds as number[],
+      status: 'PAID',
+      ...(createdAt ? { createdAt } : {}),
+    },
+    group: ['FromCollectiveId', 'type', 'currency'],
+    raw: true,
+  });
+
+  return (results as unknown as PaidExpensesAmountRow[]).map(row => ({ ...row, value: Number(row.value) }));
+}
 
 type GetContributionsAndContributorsCountOptions = DateRangeOptions & {
   loaders?: Loaders | null;
@@ -526,9 +574,33 @@ export async function getSumCollectivesAmountSpent(
 
 export async function getTotalAmountPaidExpenses(
   collective: Collective,
-  { startDate, endDate, expenseType, currency }: GetTotalAmountPaidExpensesOptions = {},
+  { loaders, startDate, endDate, expenseType, currency }: GetTotalAmountPaidExpensesOptions = {},
 ): Promise<CurrencyAmount> {
   currency = currency || collective.currency;
+
+  if (loaders) {
+    const rows = await loaders.Collective.paidExpensesAmountsByType
+      .buildLoader({ startDate, endDate })
+      .load(collective.id);
+    const expenseTypes = isNil(expenseType) ? null : Array.isArray(expenseType) ? expenseType : [expenseType];
+    const totalsByCurrency: Partial<Record<SupportedCurrency, number>> = {};
+    for (const row of rows) {
+      if (!expenseTypes || expenseTypes.includes(row.type)) {
+        totalsByCurrency[row.currency] = (totalsByCurrency[row.currency] || 0) + row.value;
+      }
+    }
+
+    let value = 0;
+    for (const [resultCurrency, resultValue] of Object.entries(totalsByCurrency)) {
+      const fxRate = await loaders.CurrencyExchangeRate.cachedFxRate.load({
+        fromCurrency: resultCurrency as SupportedCurrency,
+        toCurrency: currency,
+      });
+      value += roundCentsAmount(resultValue * fxRate, currency);
+    }
+
+    return { value, currency };
+  }
 
   const where: {
     FromCollectiveId: number;
