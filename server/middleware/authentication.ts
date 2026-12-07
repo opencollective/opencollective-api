@@ -1,5 +1,6 @@
 import { URLSearchParams } from 'url';
 
+import hyperwatch from '@hyperwatch/hyperwatch';
 import * as Sentry from '@sentry/node';
 import config from 'config';
 import debugLib from 'debug';
@@ -31,6 +32,11 @@ const { User, UserToken } = models;
 const { CustomError, Unauthorized } = errors;
 
 const debug = debugLib('auth');
+
+// The user agent parser of Hyperwatch (`modules.get` isn't typed per module)
+const { lookup: lookupAgent } = hyperwatch.modules.get('agent') as unknown as {
+  lookup: (userAgent: string) => Promise<{ family?: string | null }>;
+};
 
 /**
  * Middleware related to authentication.
@@ -568,16 +574,20 @@ export function authorizeClient(req: Request, res: Response, next: NextFunction)
  * The GraphQL context is the request, so a resolver can restrict itself to some services with
  * `req.service?.verified && req.service.name`.
  */
-export function identifyService(req: Request, res: Response, next: NextFunction) {
+export async function identifyService(req: Request, res: Response, next: NextFunction) {
   const serviceSecrets: Record<string, string | null> = config.keys.opencollective.serviceSecrets;
   const services = Object.keys(serviceSecrets);
   const secret = req.get('oc-secret');
   const verified = secret && services.find(service => timingSafeEqualString(secret, serviceSecrets[service]));
-  const claimed = req.get('user-agent')?.match(/^(?:opencollective-)?([a-z-]+)\//)?.[1];
   if (verified) {
     req.service = { name: verified, verified: true };
-  } else if (services.includes(claimed)) {
-    req.service = { name: claimed, verified: false };
+  } else if (req.get('user-agent')) {
+    // The Hyperwatch parser (cached), so the name is the one Hyperwatch and Watch give to the agent
+    const agent = await lookupAgent(req.get('user-agent'));
+    const claimed = agent?.family?.replace(/^opencollective-/, '');
+    if (services.includes(claimed)) {
+      req.service = { name: claimed, verified: false };
+    }
   }
   next();
 }
