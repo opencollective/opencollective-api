@@ -3,6 +3,7 @@ import { GraphQLString } from 'graphql';
 import expenseStatus from '../../../constants/expense-status';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import { assertExpenseAccessibleForPrivateCollective } from '../../common/expenses';
+import { BadRequest } from '../../errors';
 import { fetchExpenseWithReference, GraphQLExpenseReferenceInput } from '../input/ExpenseReferenceInput';
 import { GraphQLExpense } from '../object/Expense';
 
@@ -28,9 +29,15 @@ const ExpenseQuery = {
     if (args.expense) {
       expense = await fetchExpenseWithReference(args.expense, req);
     } else if (args.id) {
-      expense = await req.loaders.Expense.byId.load(args.id);
+      // The deprecated `id` argument historically took the internal (numeric) id. Clients also pass public ids
+      // (`ex_xxx`) or encoded ids, which must not reach the integer lookup (OC-API-7NA).
+      if (/^\d+$/.test(args.id)) {
+        expense = await req.loaders.Expense.byId.load(Number(args.id));
+      } else {
+        expense = await fetchExpenseWithReference({ id: args.id }, { loaders: req.loaders });
+      }
     } else {
-      throw new Error('You must either provide an id or an expense');
+      throw new BadRequest('You must either provide an id or an expense');
     }
 
     if (!expense) {
