@@ -137,6 +137,10 @@ export const getRatesFromDb = async (
 
 const LATEST_USD_RATES_CACHE_KEY = 'fx-latest-usd-rates';
 const LATEST_USD_RATES_TTL = 60 * 60; // 1 hour
+// After a failed USD request, callers go straight to the request for their pair for a while: during a Fixer outage,
+// trying the USD request first on every lookup would double the requests
+const LATEST_USD_RATES_FAILED_CACHE_KEY = 'fx-latest-usd-rates-failed';
+const LATEST_USD_RATES_FAILED_TTL = 5 * 60; // 5 minutes
 // A stored rate older than this before the requested date is stale: the daily job missed a day
 const PAST_RATE_MAX_AGE_HOURS = 48;
 
@@ -185,6 +189,8 @@ const getLatestUsdRates = async (): Promise<Record<string, number>> => {
   const fromCache = await cache.get(LATEST_USD_RATES_CACHE_KEY);
   if (fromCache) {
     return fromCache;
+  } else if (await cache.get(LATEST_USD_RATES_FAILED_CACHE_KEY)) {
+    throw new Error('The latest USD rates request failed recently');
   }
 
   if (!latestUsdRatesRequest) {
@@ -196,9 +202,14 @@ const getLatestUsdRates = async (): Promise<Record<string, number>> => {
       rates.USD = 1;
       await cache.set(LATEST_USD_RATES_CACHE_KEY, rates, LATEST_USD_RATES_TTL);
       return rates;
-    })().finally(() => {
-      latestUsdRatesRequest = null;
-    });
+    })()
+      .catch(async error => {
+        await cache.set(LATEST_USD_RATES_FAILED_CACHE_KEY, true, LATEST_USD_RATES_FAILED_TTL);
+        throw error;
+      })
+      .finally(() => {
+        latestUsdRatesRequest = null;
+      });
   }
   return latestUsdRatesRequest;
 };

@@ -340,6 +340,22 @@ describe('server/lib/currency', () => {
       expect(requests.map(r => r.searchParams.get('base'))).to.deep.eq(['USD', 'EUR']);
     });
 
+    it('skips the USD request for a while after it failed', async () => {
+      sandbox.stub(SentryLib, 'reportMessageToSentry');
+      nockFixer(
+        '/latest',
+        url =>
+          url.searchParams.get('base') === 'USD'
+            ? [200, { success: false, error: { code: 104, info: 'Usage limit reached' } }]
+            : [200, { base: 'EUR', rates: url.searchParams.get('symbols') === 'NZD' ? { NZD: 2 } : { GBP: 0.6 } }],
+        5,
+      );
+
+      expect(await CurrencyLib.fetchFxRates('EUR', ['NZD'])).to.deep.eq({ NZD: 2 });
+      expect(await CurrencyLib.fetchFxRates('EUR', ['GBP'])).to.deep.eq({ GBP: 0.6 });
+      expect(requests.map(r => r.searchParams.get('base'))).to.deep.eq(['USD', 'EUR', 'EUR']);
+    });
+
     it('falls back to the request for the pair when the USD rates miss a currency', async () => {
       nockFixer(
         '/latest',
