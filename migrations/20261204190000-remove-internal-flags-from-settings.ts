@@ -80,7 +80,8 @@ module.exports = {
           'isPlatformRevenueDirectlyCollected', "data"->'isPlatformRevenueDirectlyCollected',
           'newPlatformTipsLedger', "data"->'newPlatformTipsLedger'
         ))
-        || (CASE WHEN "data" ? 'budgetVersion' AND "data"->'budgetVersion' <> 'null'::jsonb THEN
+        || (CASE WHEN "data" ? 'budgetVersion' AND "data"->'budgetVersion' <> 'null'::jsonb
+          AND COALESCE(jsonb_typeof("settings"->'budget'), 'null') IN ('object', 'null') THEN
           jsonb_build_object('budget',
             (CASE WHEN jsonb_typeof("settings"->'budget') = 'object' THEN "settings"->'budget' ELSE '{}'::jsonb END)
             || jsonb_build_object('version', "data"->'budgetVersion'))
