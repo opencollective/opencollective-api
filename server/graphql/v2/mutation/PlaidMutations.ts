@@ -92,7 +92,17 @@ export const plaidMutations = {
         description: 'If true, the account selection flow will be enabled. Requires a `transactionImport`.',
       },
     },
-    resolve: async (_, args, req: express.Request) => {
+    resolve: async (
+      _: void,
+      args: {
+        host: AccountReferenceInput;
+        transactionImport?: GraphQLTransactionsImportReferenceInputFields;
+        countries?: NonNullable<Parameters<typeof generatePlaidLinkToken>[2]['countries']>[number][];
+        locale?: string;
+        accountSelectionEnabled?: boolean;
+      },
+      req: express.Request,
+    ) => {
       checkRemoteUserCanUseTransactions(req);
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -113,15 +123,15 @@ export const plaidMutations = {
 
       const params: Parameters<typeof generatePlaidLinkToken>[2] = {
         products: ['auth', 'transactions'],
-        countries: isEmpty(args.countries) ? ['US'] : args.countries,
+        countries: isEmpty(args.countries) ? ['US'] : args.countries!,
         locale: args.locale || 'en',
         accountSelectionEnabled: args.accountSelectionEnabled,
       };
 
       if (args.transactionImport) {
-        const transactionImport = await fetchTransactionsImportWithReference(args.transactionImport, {
+        const transactionImport = (await fetchTransactionsImportWithReference(args.transactionImport, {
           throwIfMissing: true,
-        });
+        }))!;
         if (transactionImport.CollectiveId !== host.id) {
           throw new Forbidden('You do not have permission to update this import');
         }
@@ -172,7 +182,7 @@ export const plaidMutations = {
       },
     },
     resolve: async (
-      _,
+      _: void,
       args: {
         host: AccountReferenceInput;
         transactionImport: GraphQLTransactionsImportReferenceInputFields;
@@ -181,7 +191,7 @@ export const plaidMutations = {
         sourceName?: string;
         name?: string;
       },
-      req,
+      req: express.Request,
     ) => {
       checkRemoteUserCanUseTransactions(req);
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -217,7 +227,14 @@ export const plaidMutations = {
         description: 'The transactions import to refresh',
       },
     },
-    resolve: async (_, args, req) => {
+    resolve: async (
+      _: void,
+      args: {
+        connectedAccount?: Parameters<typeof fetchConnectedAccountWithReference>[0];
+        transactionImport?: GraphQLTransactionsImportReferenceInputFields;
+      },
+      req: express.Request,
+    ) => {
       checkRemoteUserCanUseTransactions(req);
 
       let transactionsImport: TransactionsImport | null;
@@ -231,9 +248,9 @@ export const plaidMutations = {
           connectedAccount = await transactionsImport.getConnectedAccount();
         }
       } else if (args.connectedAccount) {
-        connectedAccount = await fetchConnectedAccountWithReference(args.connectedAccount, {
+        connectedAccount = (await fetchConnectedAccountWithReference(args.connectedAccount, {
           throwIfMissing: true,
-        });
+        }))!;
 
         transactionsImport = await TransactionsImport.findOne({
           where: { ConnectedAccountId: connectedAccount.id },

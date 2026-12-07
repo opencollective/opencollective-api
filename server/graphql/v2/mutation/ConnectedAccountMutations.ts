@@ -19,14 +19,32 @@ import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import {
   fetchAccountingCategoryWithReference,
   GraphQLAccountingCategoryReferenceInput,
+  type GraphQLAccountingCategoryReferenceInputFields,
 } from '../input/AccountingCategoryInput';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLConnectedAccountCreateInput } from '../input/ConnectedAccountCreateInput';
 import {
   fetchConnectedAccountWithReference,
   GraphQLConnectedAccountReferenceInput,
 } from '../input/ConnectedAccountReferenceInput';
 import { GraphQLConnectedAccount } from '../object/ConnectedAccount';
+
+type ConnectedAccountReference = Parameters<typeof fetchConnectedAccountWithReference>[0];
+
+type CreateConnectedAccountArgs = {
+  connectedAccount: { clientId?: string; token?: string; service: Service };
+  account: AccountReferenceInput;
+};
+
+type ConnectedAccountArgs = { connectedAccount: ConnectedAccountReference };
+
+type SetBalanceCategoryArgs = ConnectedAccountArgs & {
+  accountingCategory?: GraphQLAccountingCategoryReferenceInputFields | null;
+};
 
 const connectedAccountMutations = {
   createConnectedAccount: {
@@ -42,7 +60,7 @@ const connectedAccountMutations = {
         description: 'Account where the external account will be connected',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ConnectedAccountModel> {
+    async resolve(_: void, args: CreateConnectedAccountArgs, req: express.Request): Promise<ConnectedAccountModel> {
       checkRemoteUserCanUseConnectedAccounts(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -111,12 +129,12 @@ const connectedAccountMutations = {
         description: 'ConnectedAccount reference containing either id or legacyId',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ConnectedAccountModel> {
+    async resolve(_: void, args: ConnectedAccountArgs, req: express.Request): Promise<ConnectedAccountModel> {
       checkRemoteUserCanUseConnectedAccounts(req);
 
-      const connectedAccount = await fetchConnectedAccountWithReference(args.connectedAccount, {
+      const connectedAccount = (await fetchConnectedAccountWithReference(args.connectedAccount, {
         throwIfMissing: true,
-      });
+      }))!;
 
       const collective = await req.loaders.Collective.byId.load(connectedAccount.CollectiveId);
       if (!req.remoteUser.isAdminOfCollective(collective)) {
@@ -181,12 +199,12 @@ const connectedAccountMutations = {
         description: 'The balance/clearing accounting category to set. Pass null to unset.',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ConnectedAccountModel> {
+    async resolve(_: void, args: SetBalanceCategoryArgs, req: express.Request): Promise<ConnectedAccountModel> {
       checkRemoteUserCanUseConnectedAccounts(req);
 
-      const connectedAccount = await fetchConnectedAccountWithReference(args.connectedAccount, {
+      const connectedAccount = (await fetchConnectedAccountWithReference(args.connectedAccount, {
         throwIfMissing: true,
-      });
+      }))!;
 
       const collective = await req.loaders.Collective.byId.load(connectedAccount.CollectiveId);
       if (!req.remoteUser.isAdminOfCollective(collective)) {
@@ -200,14 +218,14 @@ const connectedAccountMutations = {
         );
       }
 
-      let accountingCategoryId = null;
+      let accountingCategoryId: number | null = null;
       if (args.accountingCategory) {
         const accountingCategory = await fetchAccountingCategoryWithReference(args.accountingCategory, {
           throwIfMissing: true,
           loaders: req.loaders,
         });
         checkIsValidBalanceAccountingCategory(accountingCategory, collective);
-        accountingCategoryId = accountingCategory.id;
+        accountingCategoryId = accountingCategory!.id;
       }
 
       if (connectedAccount.service === Service.TRANSFERWISE) {
