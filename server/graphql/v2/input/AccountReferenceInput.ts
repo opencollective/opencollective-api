@@ -113,12 +113,12 @@ export const fetchAccountWithReference = async (
     // TODO: It makes no sense to check for `input.id` being a number here, we're suppose to only use this function with account references
     collective = await loadCollectiveById(input['legacyId'] || input.id);
   } else if (input.slug) {
-    collective = await models.Collective.findOne({
-      where: { slug: input.slug.toLowerCase() },
-      paranoid,
-      transaction: dbTransaction,
-      lock,
-    });
+    const slug = input.slug.toLowerCase();
+    if (loaders && !dbTransaction && paranoid) {
+      collective = await loaders.Collective.bySlug.load(slug);
+    } else {
+      collective = await models.Collective.findOne({ where: { slug }, paranoid, transaction: dbTransaction, lock });
+    }
   } else {
     throw new BadRequest('Please provide an id or a slug');
   }

@@ -217,6 +217,7 @@ export const generateLoaders = req => {
       ...context.loaders.Collective,
       byPublicId: generateEntityByPublicIdLoader(Collective),
       idByPublicId: generateEntityIdByPublicIdLoader(Collective),
+      bySlug: collectiveLoaders.bySlug(),
       byUserId: collectiveLoaders.byUserId(),
       mainProfileFromIncognito: collectiveLoaders.mainProfileFromIncognito(),
       isApproved: collectiveLoaders.isApproved(),
