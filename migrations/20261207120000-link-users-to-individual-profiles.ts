@@ -118,11 +118,19 @@ const migrateUser = async (sequelize: QueryInterface['sequelize'], user: LinkedU
     adminMemberId = member.id;
   }
 
-  // 3. Move the incognito profile(s) over to the new profile. When several users are linked to the same account,
-  // only the incognito profiles that belong to this user are moved.
+  // 3. Move the incognito profile(s) over to the new profile. When several users are (or were, before this migration)
+  // linked to the same account, only the incognito profiles that belong to this user are moved.
   const [{ linkedUsersCount }] = await sequelize.query<{ linkedUsersCount: number }>(
-    `SELECT COUNT(*)::integer AS "linkedUsersCount" FROM "Users" WHERE "CollectiveId" = :orgId`,
-    { type: QueryTypes.SELECT, replacements: { orgId }, transaction },
+    `
+    SELECT (
+      (SELECT COUNT(*) FROM "Users" WHERE "CollectiveId" = :orgId)
+      + (
+        SELECT COUNT(*) FROM "Collectives"
+        WHERE type = 'USER' AND id <> :profileId AND (data ->> 'migratedFromCollectiveId')::integer = :orgId
+      )
+    )::integer AS "linkedUsersCount"
+  `,
+    { type: QueryTypes.SELECT, replacements: { orgId, profileId: profile.id }, transaction },
   );
   const incognitoMemberships = await sequelize.query<MigratedIncognitoMembership>(
     `

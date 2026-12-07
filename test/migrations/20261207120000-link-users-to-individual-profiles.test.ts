@@ -213,7 +213,22 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
       replacements: { id: user1Incognito.id },
     });
 
+    // Incognito profile of someone else (not linked to the organization anymore): must not go to any of them
+    const otherUser = await fakeUser();
+    const otherIncognito = await fakeCollective({
+      type: CollectiveType.USER,
+      isIncognito: true,
+      HostCollectiveId: null,
+      CreatedByUserId: otherUser.id,
+      data: { UserId: otherUser.id, UserCollectiveId: organization.id },
+    });
+    await fakeMember({ CollectiveId: otherIncognito.id, MemberCollectiveId: organization.id, role: roles.ADMIN });
+
     await migration.up(sequelize.getQueryInterface());
+    const otherIncognitoMember = await models.Member.findOne({
+      where: { CollectiveId: otherIncognito.id, role: roles.ADMIN },
+    });
+    expect(otherIncognitoMember.MemberCollectiveId).to.eq(organization.id);
     const [migratedUser1, migratedUser2] = [await loadUser(user1.id), await loadUser(user2.id)];
     expect(migratedUser1.CollectiveId).to.not.eq(migratedUser2.CollectiveId);
     expect((await migratedUser1.getIncognitoProfile())?.id).to.eq(user1Incognito.id);
