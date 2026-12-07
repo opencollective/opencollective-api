@@ -8,6 +8,7 @@ import type Stripe from 'stripe';
 
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
+import * as sentryLib from '../../../../server/lib/sentry';
 import stripe from '../../../../server/lib/stripe';
 import models, { PaymentMethod, User } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
@@ -57,6 +58,45 @@ describe('server/paymentProviders/stripe/common', () => {
 
       expect(stripeCustomer).to.equal('cus_test');
       assert.notCalled(stubOf(stripe.customers.create));
+    });
+  });
+
+  describe('#createChargeTransactions()', () => {
+    const sandbox = createSandbox();
+    beforeEach(() => utils.resetTestDB());
+    afterEach(sandbox.restore);
+
+    it('reports a settlement currency that differs from the host currency with ids only', async () => {
+      const host = await fakeCollective({ currency: 'EUR', hasMoneyManagement: true });
+      await fakeConnectedAccount({ CollectiveId: host.id, service: Service.STRIPE, username: 'acct_test' });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'EUR' });
+      const order = await fakeOrder(
+        { CollectiveId: collective.id, currency: 'USD', totalAmount: 1000, data: { reqIp: '127.0.0.1' } },
+        { withSubscription: false },
+      );
+      sandbox.stub(stripe.balanceTransactions, 'retrieve').resolves({
+        id: 'txn_test',
+        amount: 1000,
+        currency: 'usd',
+        fee_details: [],
+      } as unknown as Stripe.Response<Stripe.BalanceTransaction>);
+      const reportMessageToSentry = sandbox.stub(sentryLib, 'reportMessageToSentry');
+
+      await common.createChargeTransactions({ id: 'ch_test', balance_transaction: 'txn_test' } as Stripe.Charge, {
+        order,
+      });
+
+      const currencyMismatchReports = reportMessageToSentry
+        .getCalls()
+        .filter(call => call.args[0] === 'Stripe currency does not match host currency for order');
+      expect(currencyMismatchReports).to.have.length(1);
+      expect(currencyMismatchReports[0].args[1].extra).to.deep.equal({
+        currency: 'USD',
+        hostCurrency: 'EUR',
+        balanceTransactionId: 'txn_test',
+        hostId: host.id,
+        orderId: order.id,
+      });
     });
   });
 

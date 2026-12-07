@@ -172,12 +172,20 @@ export const createChargeTransactions = async (
   if (!isSupportedCurrency(hostCurrency)) {
     reportMessageToSentry(`Stripe: Unsupported currency for order`, {
       severity: 'error',
-      extra: { currency: hostCurrency, balanceTransaction, order },
+      extra: { currency: hostCurrency, balanceTransactionId: balanceTransaction.id, orderId: order.id },
     });
   } else if (hostCurrency !== host.currency) {
+    // Only ids: the full order/host models carry personal data (IP address, Stripe payment intents with their
+    // client secrets...) that must not end up in Sentry (OC-API-8A7)
     reportMessageToSentry(`Stripe currency does not match host currency for order`, {
       severity: 'error',
-      extra: { currency: hostCurrency, hostCurrency: host.currency, balanceTransaction, host, order },
+      extra: {
+        currency: hostCurrency,
+        hostCurrency: host.currency,
+        balanceTransactionId: balanceTransaction.id,
+        hostId: host.id,
+        orderId: order.id,
+      },
     });
   }
 
