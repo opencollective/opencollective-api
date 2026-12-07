@@ -598,8 +598,11 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     const destroyInTransaction = async (transaction: Transaction) => {
       await this.update({ email: newEmail }, { transaction });
       const collective = await Collective.findByPk(this.CollectiveId, { transaction });
-      if (collective) {
+      // Only the individual profile belongs to the user: never delete another account (e.g. an organization)
+      if (collective?.type === CollectiveType.USER) {
         await collective.destroy({ transaction });
+      } else if (collective) {
+        logger.warn(`User #${this.id} is linked to a non-USER account (#${collective.id}), not deleting it`);
       }
       return this.destroy({ transaction });
     };
@@ -925,6 +928,28 @@ User.init(
   {
     sequelize,
     paranoid: true,
+    hooks: {
+      beforeSave: async (user, options) => {
+        // A user must be linked to their individual profile: `hasRole`, `isAdmin`, `isMember` give admin access to
+        // `CollectiveId` and `safeDestroy` deletes it, so it can't be another type of account (e.g. an organization)
+        if (user.CollectiveId && user.changed('CollectiveId')) {
+          const collective = await Collective.findByPk(user.CollectiveId, {
+            attributes: ['id', 'type'],
+            paranoid: false,
+            transaction: options.transaction,
+          });
+          if (collective && collective.type !== CollectiveType.USER) {
+            throw new ValidationFailed('A user can only be linked to an individual profile');
+          }
+        }
+      },
+      beforeBulkUpdate: options => {
+        // Run `beforeSave` for each updated user when the link to the profile changes
+        if (options.fields?.includes('CollectiveId')) {
+          options.individualHooks = true;
+        }
+      },
+    },
   },
 );
 

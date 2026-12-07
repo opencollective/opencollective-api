@@ -6,13 +6,21 @@ import type { JwtPayload } from 'jsonwebtoken';
 import { ValidationError } from 'sequelize';
 import { stub, useFakeTimers } from 'sinon';
 
+import { CollectiveType } from '../../../server/constants/collectives';
 import { Service } from '../../../server/constants/connected-account';
 import MemberRoles from '../../../server/constants/roles';
 import { ValidationFailed } from '../../../server/graphql/errors';
 import * as auth from '../../../server/lib/auth';
-import models from '../../../server/models';
+import models, { sequelize } from '../../../server/models';
 import { randEmail } from '../../stores';
-import { fakeCollective, fakeConnectedAccount, fakeEvent, fakeUser, multiple } from '../../test-helpers/fake-data';
+import {
+  fakeCollective,
+  fakeConnectedAccount,
+  fakeEvent,
+  fakeOrganization,
+  fakeUser,
+  multiple,
+} from '../../test-helpers/fake-data';
 import * as utils from '../../utils';
 const userData = utils.data('user1');
 
@@ -21,6 +29,12 @@ const withLegacyPassword = (email: string, password = '123456') =>
   ({ email, password }) as Parameters<typeof User.create>[0];
 
 const { User } = models;
+
+/** Links a user to an account without going through the model, like the legacy data did */
+const linkUserInDB = (user, CollectiveId: number) =>
+  sequelize.query(`UPDATE "Users" SET "CollectiveId" = :CollectiveId WHERE id = :id`, {
+    replacements: { CollectiveId, id: user.id },
+  });
 
 describe('server/models/User', () => {
   beforeEach(() => utils.resetTestDB());
@@ -45,6 +59,53 @@ describe('server/models/User', () => {
       expect(user).to.have.property('email', userData.email.toLowerCase());
       expect(user).to.have.property('createdAt');
       expect(user).to.have.property('updatedAt');
+    });
+  });
+
+  describe('CollectiveId', () => {
+    it('can be linked to a USER profile', async () => {
+      const user = await fakeUser();
+      const otherProfile = await fakeCollective({ type: CollectiveType.USER, HostCollectiveId: null });
+      await user.update({ CollectiveId: otherProfile.id });
+      await user.reload();
+      expect(user.CollectiveId).to.eq(otherProfile.id);
+    });
+
+    it('rejects a link to a non-USER account on update', async () => {
+      const user = await fakeUser();
+      const organization = await fakeOrganization();
+      await expect(user.update({ CollectiveId: organization.id })).to.be.rejectedWith(
+        ValidationFailed,
+        'A user can only be linked to an individual profile',
+      );
+      await user.reload();
+      expect(user.CollectiveId).to.not.eq(organization.id);
+    });
+
+    it('rejects a link to a non-USER account on create', async () => {
+      const collective = await fakeCollective();
+      await expect(User.create({ email: randEmail(), CollectiveId: collective.id })).to.be.rejectedWith(
+        ValidationFailed,
+        'A user can only be linked to an individual profile',
+      );
+    });
+
+    it('rejects a link to a non-USER account on bulk update', async () => {
+      const user = await fakeUser();
+      const organization = await fakeOrganization();
+      await expect(User.update({ CollectiveId: organization.id }, { where: { id: user.id } })).to.be.rejectedWith(
+        ValidationFailed,
+        'A user can only be linked to an individual profile',
+      );
+    });
+
+    it('does not block other updates of users already linked to a non-USER account', async () => {
+      const user = await fakeUser();
+      const organization = await fakeOrganization();
+      await linkUserInDB(user, organization.id);
+      await user.reload();
+      await user.update({ newsletterOptIn: true });
+      expect(user.newsletterOptIn).to.be.true;
     });
   });
 
@@ -303,6 +364,22 @@ describe('server/models/User', () => {
   });
 
   describe('safeDestroy', () => {
+    it('does not delete a non-USER account the user is linked to', async () => {
+      const user = await fakeUser();
+      const profile = user.collective;
+      const organization = await fakeOrganization();
+      await linkUserInDB(user, organization.id);
+      await user.reload();
+      await user.safeDestroy();
+
+      const deletedUser = await User.findByPk(user.id, { paranoid: false });
+      expect(deletedUser.deletedAt).to.not.be.null;
+      await organization.reload();
+      expect(organization.deletedAt).to.be.null;
+      await profile.reload();
+      expect(profile.deletedAt).to.be.null;
+    });
+
     it('soft-deletes the user and frees up the email', async () => {
       const email = randEmail();
       const user = await fakeUser({ email });
@@ -310,6 +387,8 @@ describe('server/models/User', () => {
 
       const deletedUser = await User.findByPk(user.id, { paranoid: false });
       expect(deletedUser.deletedAt).to.not.be.null;
+      const deletedProfile = await models.Collective.findByPk(user.CollectiveId, { paranoid: false });
+      expect(deletedProfile.deletedAt).to.not.be.null;
       expect(deletedUser.email).to.not.eq(email);
       expect(deletedUser.email.startsWith(`${email.split('@')[0]}-`)).to.be.true;
       expect(deletedUser.email.endsWith(`@${email.split('@')[1]}`)).to.be.true;
