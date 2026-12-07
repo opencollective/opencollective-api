@@ -20531,7 +20531,7 @@ type Query {
     offset: Int! = 0
 
     """
-    Search accounts related to this term based on name, description, tags, slug, and location. Logged-in users can also search individuals by exact email: other filters are ignored in that case.
+    Search accounts related to this term based on name, description, tags, slug, and location. Logged-in users can also search individuals by exact email, unless a host, parent, isHost, tag, country or onlyOpenToApplications filter is set.
     """
     searchTerm: String
 

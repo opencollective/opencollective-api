@@ -67,7 +67,7 @@ const AccountsCollectionQuery = {
     searchTerm: {
       ...CommonAccountsCollectionQueryArgs.searchTerm,
       description:
-        'Search accounts related to this term based on name, description, tags, slug, and location. Logged-in users can also search individuals by exact email: other filters are ignored in that case.',
+        'Search accounts related to this term based on name, description, tags, slug, and location. Logged-in users can also search individuals by exact email, unless a host, parent, isHost, tag, country or onlyOpenToApplications filter is set.',
     },
     host: {
       type: new GraphQLList(GraphQLAccountReferenceInput),
@@ -137,12 +137,23 @@ const AccountsCollectionQuery = {
     const { offset, limit } = args;
     const cleanTerm = args.searchTerm?.trim();
 
-    // Same rule as v1 `search`: exact email match for logged-in users (root keeps its own matching). Other filters are ignored.
+    // Same rule as v1 `search`: exact email match for logged-in users (not OAuth/personal tokens; root keeps its own matching).
+    // Skipped when a restricting filter is set, so scoped searches (host, tag, ...) stay scoped. `includeVendorsForHost` is additive.
     const types = args.type?.length ? args.type : null;
+    const hasRestrictingFilter =
+      args.host?.length ||
+      args.parent?.length ||
+      args.isHost ||
+      args.tag?.length ||
+      args.country?.length ||
+      args.onlyOpenToApplications;
     if (
       cleanTerm &&
       isEmail(cleanTerm) &&
       req.remoteUser &&
+      !req.userToken &&
+      !req.personalToken &&
+      !hasRestrictingFilter &&
       !isRemoteUserRoot(req) &&
       (!types || types.includes('INDIVIDUAL'))
     ) {
