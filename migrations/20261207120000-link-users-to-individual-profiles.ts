@@ -29,8 +29,8 @@ import logger from '../server/lib/logger';
  * profiles that are used by something else since (memberships, orders, payout methods...): deleting them would
  * delete or nullify these rows.
  *
- * When several users are linked to the same account, each one only gets the incognito profiles that belong to them
- * (`data.UserId`, or `CreatedByUserId` when it is not set).
+ * Incognito profiles only move to the user they belong to (`data.UserId`, or `CreatedByUserId` when it is not set). Ones
+ * that name no user also move when the user is the only one linked to the account.
  */
 
 type LinkedUser = {
@@ -118,8 +118,9 @@ const migrateUser = async (sequelize: QueryInterface['sequelize'], user: LinkedU
     adminMemberId = member.id;
   }
 
-  // 3. Move the incognito profile(s) over to the new profile. When several users are (or were, before this migration)
-  // linked to the same account, only the incognito profiles that belong to this user are moved.
+  // 3. Move the incognito profile(s) over to the new profile. A profile that names another user (`data.UserId`) is
+  // never moved. One that names no user is moved if this user created it, or if no other user is (or was, before this
+  // migration) linked to the same account.
   const [{ linkedUsersCount }] = await sequelize.query<{ linkedUsersCount: number }>(
     `
     SELECT (
@@ -142,9 +143,8 @@ const migrateUser = async (sequelize: QueryInterface['sequelize'], user: LinkedU
       AND ic.type = 'USER'
       AND ic."isIncognito" IS TRUE
       AND (
-        :isOnlyLinkedUser
-        OR (ic.data ->> 'UserId')::integer = :userId
-        OR ((ic.data ->> 'UserId') IS NULL AND ic."CreatedByUserId" = :userId)
+        (ic.data ->> 'UserId')::integer = :userId
+        OR ((ic.data ->> 'UserId') IS NULL AND (:isOnlyLinkedUser OR ic."CreatedByUserId" = :userId))
       )
     ORDER BY m.id
     FOR UPDATE OF m, ic
@@ -215,6 +215,13 @@ const unmigrateProfile = async (
   transaction: Transaction,
 ) => {
   const orgId = profile.data.migratedFromCollectiveId;
+
+  // Lock the profile so that nothing can start referencing it (foreign key checks wait on this lock) until the
+  // reference check below
+  await sequelize.query(`SELECT id FROM "Collectives" WHERE id = :id FOR UPDATE`, {
+    replacements: { id: profile.id },
+    transaction,
+  });
 
   await sequelize.query(`UPDATE "Users" SET "CollectiveId" = :orgId, "updatedAt" = NOW() WHERE "CollectiveId" = :id`, {
     replacements: { orgId, id: profile.id },

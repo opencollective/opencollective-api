@@ -199,6 +199,41 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
     expect(user.CollectiveId).to.eq(data.regularUser.CollectiveId);
   });
 
+  it('does not give a sole linked user the incognito profile of another user', async () => {
+    const organization = await fakeOrganization();
+    const user = await fakeUser();
+    await linkUserInDB(user, organization.id);
+    const otherUser = await fakeUser();
+    const otherIncognito = await fakeCollective({
+      type: CollectiveType.USER,
+      isIncognito: true,
+      HostCollectiveId: null,
+      CreatedByUserId: user.id, // Not the owner: `data.UserId` takes precedence
+      data: { UserId: otherUser.id, UserCollectiveId: organization.id },
+    });
+    await fakeMember({ CollectiveId: otherIncognito.id, MemberCollectiveId: organization.id, role: roles.ADMIN });
+    // Legacy profile that names no user: it goes to the sole linked user
+    const ownerlessIncognito = await fakeCollective({
+      type: CollectiveType.USER,
+      isIncognito: true,
+      HostCollectiveId: null,
+      CreatedByUserId: otherUser.id,
+      data: {},
+    });
+    await fakeMember({ CollectiveId: ownerlessIncognito.id, MemberCollectiveId: organization.id, role: roles.ADMIN });
+
+    await migration.up(sequelize.getQueryInterface());
+    const migratedUser = await loadUser(user.id);
+    const otherMember = await models.Member.findOne({ where: { CollectiveId: otherIncognito.id, role: roles.ADMIN } });
+    expect(otherMember.MemberCollectiveId).to.eq(organization.id);
+    await otherIncognito.reload();
+    expect(otherIncognito.data['UserCollectiveId']).to.eq(organization.id);
+    const ownerlessMember = await models.Member.findOne({
+      where: { CollectiveId: ownerlessIncognito.id, role: roles.ADMIN },
+    });
+    expect(ownerlessMember.MemberCollectiveId).to.eq(migratedUser.CollectiveId);
+  });
+
   it('only moves the incognito profiles of each user when several users are linked to the same account', async () => {
     const organization = await fakeOrganization();
     const [user1, user2] = [await fakeUser(), await fakeUser()];
