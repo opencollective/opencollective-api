@@ -141,8 +141,9 @@ const LATEST_USD_RATES_TTL = 60 * 60; // 1 hour
 // trying the USD request first on every lookup would double the requests
 const LATEST_USD_RATES_FAILED_CACHE_KEY = 'fx-latest-usd-rates-failed';
 const LATEST_USD_RATES_FAILED_TTL = 5 * 60; // 5 minutes
-// A stored rate older than this before the requested date is stale: the daily job missed a day
-const PAST_RATE_MAX_AGE_HOURS = 48;
+// A stored rate older than this before the requested date is stale: the daily job (about 05:00 UTC) missed a day.
+// For a bare date (end of that day), only a rate recorded on that day passes; the 2 extra hours allow for a late job.
+const PAST_RATE_MAX_AGE_HOURS = 26;
 
 /**
  * One request to Fixer. Throws when Fixer answers with an error: the caller decides on the fallback.
@@ -185,31 +186,33 @@ let latestUsdRatesRequest: Promise<Record<string, number>> | null = null;
  * The latest rates from USD to every supported currency, shared by all the "latest" lookups: one Fixer
  * request per hour whatever the currency pairs asked. Concurrent callers share the same request.
  */
-const getLatestUsdRates = async (): Promise<Record<string, number>> => {
-  const fromCache = await cache.get(LATEST_USD_RATES_CACHE_KEY);
-  if (fromCache) {
-    return fromCache;
-  } else if (await cache.get(LATEST_USD_RATES_FAILED_CACHE_KEY)) {
-    throw new Error('The latest USD rates request failed recently');
-  }
-
+const getLatestUsdRates = (): Promise<Record<string, number>> => {
+  // The whole lookup is shared, cache reads included: a caller that missed the cache while another request was in
+  // flight would otherwise start a second one
   if (!latestUsdRatesRequest) {
     latestUsdRatesRequest = (async () => {
-      const rates = await requestFixerRates('USD', SUPPORTED_CURRENCIES, 'latest');
-      if (keys(rates).length === 0) {
-        throw new Error('Fixer returned no rates');
+      const fromCache = await cache.get(LATEST_USD_RATES_CACHE_KEY);
+      if (fromCache) {
+        return fromCache;
+      } else if (await cache.get(LATEST_USD_RATES_FAILED_CACHE_KEY)) {
+        throw new Error('The latest USD rates request failed recently');
       }
-      rates.USD = 1;
-      await cache.set(LATEST_USD_RATES_CACHE_KEY, rates, LATEST_USD_RATES_TTL);
-      return rates;
-    })()
-      .catch(async error => {
+
+      try {
+        const rates = await requestFixerRates('USD', SUPPORTED_CURRENCIES, 'latest');
+        if (keys(rates).length === 0) {
+          throw new Error('Fixer returned no rates');
+        }
+        rates.USD = 1;
+        await cache.set(LATEST_USD_RATES_CACHE_KEY, rates, LATEST_USD_RATES_TTL);
+        return rates;
+      } catch (error) {
         await cache.set(LATEST_USD_RATES_FAILED_CACHE_KEY, true, LATEST_USD_RATES_FAILED_TTL);
         throw error;
-      })
-      .finally(() => {
-        latestUsdRatesRequest = null;
-      });
+      }
+    })().finally(() => {
+      latestUsdRatesRequest = null;
+    });
   }
   return latestUsdRatesRequest;
 };

@@ -5,6 +5,7 @@ import nock from 'nock';
 import sinon from 'sinon';
 
 import { SUPPORTED_CURRENCIES, SupportedCurrency } from '../../../server/constants/currencies';
+import cache from '../../../server/lib/cache';
 import * as CurrencyLib from '../../../server/lib/currency';
 import * as SentryLib from '../../../server/lib/sentry';
 import models from '../../../server/models';
@@ -290,6 +291,35 @@ describe('server/lib/currency', () => {
       const rates = await CurrencyLib.fetchFxRates('EUR', ['NZD'], '2022-03-10');
 
       expect(rates).to.deep.eq({ NZD: 1.9 });
+      expect(requests).to.have.length(1);
+    });
+
+    it('falls back to the Fixer historical rates when the daily job missed the requested day', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T05:04:00.000Z' });
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'NZD', rate: 1.6, createdAt: '2022-03-01T05:04:00.000Z' });
+      nockFixer('/2022-03-02', url => [200, { base: url.searchParams.get('base'), rates: { NZD: 1.9 } }]);
+
+      const rates = await CurrencyLib.fetchFxRates('EUR', ['NZD'], '2022-03-02');
+
+      expect(rates).to.deep.eq({ NZD: 1.9 });
+      expect(requests).to.have.length(1);
+    });
+
+    it('makes one request when a lookup misses the cache while the USD request is in flight', async () => {
+      nockFixer('/latest', replyWithUsdRates, 5);
+      // Hold the second lookup between its cache reads until the first one is done, so it saw the cache empty
+      let failureMarkerReads = 0;
+      const get = cache.get;
+      sandbox.stub(cache, 'get').callsFake(async (key: string) => {
+        if (key === 'fx-latest-usd-rates-failed' && ++failureMarkerReads === 2) {
+          await first;
+        }
+        return get(key);
+      });
+
+      const first = CurrencyLib.fetchFxRates('EUR', ['NZD']);
+      await Promise.all([first, CurrencyLib.fetchFxRates('GBP', ['EUR'])]);
+
       expect(requests).to.have.length(1);
     });
 
