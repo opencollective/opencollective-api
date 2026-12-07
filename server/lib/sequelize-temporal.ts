@@ -167,8 +167,10 @@ const Temporal = <M extends ModelStatic<Model>>(
       return;
     }
 
+    // History records are copies of values that were already validated (or legitimately skipped validation) on the main
+    // record: running the validators again would reject updates of records holding legacy data the validators now refuse.
     const historyRecord = getDataValues(obj, hookOptions).then(dataValues =>
-      modelHistory.create(dataValues, { transaction: hookOptions.transaction }),
+      modelHistory.create(dataValues, { transaction: hookOptions.transaction, validate: false }),
     );
 
     if (options.blocking) {

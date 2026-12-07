@@ -515,6 +515,66 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(result.errors[0].message).to.match(/Invalid filtering category/);
     });
 
+    describe('expenseTypes', () => {
+      const editExpenseTypes = (key: string, value: unknown) =>
+        graphqlQueryV2(editSettingsMutation, { account: { legacyId: collective.id }, key, value }, adminUser);
+
+      it('can enable and disable valid expense types', async () => {
+        const result = await editExpenseTypes('expenseTypes', { GRANT: true, INVOICE: false, RECEIPT: null });
+        expect(result.errors).to.not.exist;
+        expect(result.data.editAccountSetting.settings.expenseTypes).to.deep.eq({
+          GRANT: true,
+          INVOICE: false,
+          RECEIPT: null,
+        });
+
+        const nestedResult = await editExpenseTypes('expenseTypes.RECEIPT', true);
+        expect(nestedResult.errors).to.not.exist;
+        expect(nestedResult.data.editAccountSetting.settings.expenseTypes.RECEIPT).to.be.true;
+      });
+
+      it('rejects unknown expense types', async () => {
+        const result = await editExpenseTypes('expenseTypes', { invoices: true });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.match(/Invalid expense type: invoices/);
+
+        const nestedResult = await editExpenseTypes('expenseTypes.invoices', true);
+        expect(nestedResult.errors).to.exist;
+        expect(nestedResult.errors[0].message).to.match(/Invalid expense type: invoices/);
+
+        await collective.reload();
+        expect(collective.settings.expenseTypes).to.not.exist;
+      });
+
+      it('rejects non-boolean values and non-object settings', async () => {
+        const result = await editExpenseTypes('expenseTypes', { INVOICE: 'yes' });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.match(/Invalid value for expense type INVOICE: must be a boolean/);
+
+        const arrayResult = await editExpenseTypes('expenseTypes', ['INVOICE']);
+        expect(arrayResult.errors).to.exist;
+        expect(arrayResult.errors[0].message).to.match(/Invalid type for expense types settings/);
+      });
+
+      it('does not prevent editing other settings when the stored expense types are invalid', async () => {
+        // Simulate legacy data saved before the validation existed
+        await collective.update({ settings: { expenseTypes: { invoices: true } } }, { validate: false });
+
+        const result = await editExpenseTypes('lang', 'fr');
+        expect(result.errors).to.not.exist;
+        expect(result.data.editAccountSetting.settings).to.deep.eq({ expenseTypes: { invoices: true }, lang: 'fr' });
+
+        // But the invalid expense types can't be edited without being fixed
+        const invalidEditResult = await editExpenseTypes('expenseTypes.GRANT', true);
+        expect(invalidEditResult.errors).to.exist;
+        expect(invalidEditResult.errors[0].message).to.match(/Invalid expense type: invoices/);
+
+        const fixResult = await editExpenseTypes('expenseTypes', { INVOICE: true });
+        expect(fixResult.errors).to.not.exist;
+        expect(fixResult.data.editAccountSetting.settings.expenseTypes).to.deep.eq({ INVOICE: true });
+      });
+    });
+
     it('validates that the terms of service is a proper url address', async () => {
       const result = await graphqlQueryV2(
         editSettingsMutation,
