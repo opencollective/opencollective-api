@@ -1,7 +1,6 @@
 import { isNull, merge, omitBy } from 'lodash';
 
 import ExpenseStatus from '../constants/expense-status';
-import ExpenseType from '../constants/expense-type';
 import { Loaders } from '../graphql/loaders';
 import { Collective, Expense } from '../models';
 
@@ -63,10 +62,7 @@ export const getSupportedExpenseTypes = async (
   const getExpenseTypes = account => omitBy(account?.settings?.expenseTypes, isNull);
   const defaultExpenseTypes = { GRANT: false, INVOICE: true, RECEIPT: true };
   const aggregatedConfig = merge(defaultExpenseTypes, ...[host, parent, collective].map(getExpenseTypes));
-  // Return only the truthy ones, ignoring unknown keys from legacy or hand-edited settings (e.g. `invoices`)
-  const supportedFromConfig = Object.keys(aggregatedConfig).filter(
-    key => aggregatedConfig[key] && Object.values(ExpenseType).includes(key as ExpenseType),
-  );
+  const supportedFromConfig = Object.keys(aggregatedConfig).filter(key => aggregatedConfig[key]); // Return only the truthy ones
   if (supportedFromConfig.includes('GRANT')) {
     const hasGrantsFeature = await hasFeature(host, FEATURE.FUNDS_GRANTS_MANAGEMENT, { loaders });
     if (!hasGrantsFeature) {
