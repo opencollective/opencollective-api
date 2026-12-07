@@ -14,7 +14,7 @@ import notifyLib from '../../../server/lib/notifications';
 import { notify, notifyByEmail } from '../../../server/lib/notifications/email';
 import * as SentryLib from '../../../server/lib/sentry';
 import slackLib from '../../../server/lib/slack';
-import { Activity, User } from '../../../server/models';
+import { Activity, Collective, User } from '../../../server/models';
 import { CommentType } from '../../../server/models/Comment';
 import {
   fakeActiveHost,
@@ -358,6 +358,48 @@ describe('server/lib/notification', () => {
       await notifyAdminsOfCollective(collective.id, activity);
       expect(sendEmailSpy.callCount).to.equal(1);
       expect(sendEmailSpy.firstCall.args[1]).to.equal(adminUser.email);
+    });
+
+    it('checks the subscriptions of all admins at once, not the legacy data.user check per email', async () => {
+      const collective = await fakeCollective();
+      const submitter = await fakeUser();
+      const admins = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      await Promise.all(
+        admins.map(admin =>
+          fakeMember({ CollectiveId: collective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN }),
+        ),
+      );
+      const activity = {
+        type: activities.COLLECTIVE_EXPENSE_CREATED,
+        CollectiveId: collective.id,
+        data: { user: submitter.collective.minimal, collective: collective.minimal },
+      };
+
+      await notifyAdminsOfCollective(collective.id, activity);
+      expect(sendEmailSpy.callCount).to.equal(3);
+      expect(sendEmailSpy.getCalls().map(call => call.args[1])).to.have.members(admins.map(admin => admin.email));
+      sendEmailSpy.getCalls().forEach(call => expect(call.args[3].skipNotificationActiveCheck).to.be.true);
+    });
+
+    it('loads the admins profiles with the users instead of one by one', async () => {
+      const collective = await fakeCollective();
+      const admins = await Promise.all([1, 2, 3].map(i => fakeUser({}, { name: `Admin ${i}` })));
+      await Promise.all(
+        admins.map(admin =>
+          fakeMember({ CollectiveId: collective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN }),
+        ),
+      );
+
+      const findCollectiveSpy = sandbox.spy(Collective, 'findByPk');
+      const activity = { type: activities.ACTIVITY_ALL, CollectiveId: collective.id, data: {} };
+      await notifyAdminsOfCollective(collective.id, activity);
+
+      // The notified collective, loaded once by `notify.collective` and once by `getUnsubscribers`: none per admin
+      expect(findCollectiveSpy.callCount).to.equal(2);
+      expect(findCollectiveSpy.getCalls().every(call => call.args[0] === collective.id)).to.be.true;
+      expect(sendEmailSpy.callCount).to.equal(3);
+      const recipients = sendEmailSpy.getCalls().map(call => [call.args[1], call.args[2].recipientName]);
+      expect(recipients).to.have.deep.members(admins.map((admin, idx) => [admin.email, `Admin ${idx + 1}`]));
     });
   });
 

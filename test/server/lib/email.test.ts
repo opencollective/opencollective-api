@@ -6,6 +6,7 @@ import sinon, { stub } from 'sinon';
 import emailLib, { getTemplateAttributes } from '../../../server/lib/email';
 import { REDACTED } from '../../../server/lib/redact-secrets';
 import * as SentryLib from '../../../server/lib/sentry';
+import models from '../../../server/models';
 import * as utils from '../../utils';
 
 const emailData = utils.data('emailData');
@@ -95,6 +96,36 @@ describe('server/lib/email', () => {
         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
         'List-Unsubscribe':
           '<http://localhost:3000/email/unsubscribe/user1%40opencollective.com/enmarchebe/order.processed/fbb17fc67d353d6a23b83d40deeac07c08a546361faa19b0c8d72fdc71ead9cf7c323d4dfd1a5b969c3de973fea142be177455cf70291faa7bc53676e782a55d>',
+      });
+    });
+
+    describe('notification active check', () => {
+      let isActiveStub: sinon.SinonStub;
+      const data = { loginLink: 'http://localhost:3000/signin/xxx', user: { id: 42 }, collective: { id: 43 } };
+
+      beforeEach(() => {
+        isActiveStub = stub(models.Notification, 'isActive').resolves(false);
+      });
+
+      afterEach(() => {
+        isActiveStub.restore();
+      });
+
+      it('does not send the email when the notification is not active for data.user', async () => {
+        await emailLib.send('user.new.token', 'user@example.com', data, { sendEvenIfNotProduction: true });
+        expect(isActiveStub.calledOnce).to.be.true;
+        expect(isActiveStub.firstCall.args[0]).to.equal('user.new.token');
+        expect(isActiveStub.firstCall.args[1]).to.deep.equal({ id: 42 });
+        expect(nm.sendMail.called).to.be.false;
+      });
+
+      it('skips the check with skipNotificationActiveCheck', async () => {
+        await emailLib.send('user.new.token', 'user@example.com', data, {
+          sendEvenIfNotProduction: true,
+          skipNotificationActiveCheck: true,
+        });
+        expect(isActiveStub.called).to.be.false;
+        expect(nm.sendMail.calledOnce).to.be.true;
       });
     });
 
