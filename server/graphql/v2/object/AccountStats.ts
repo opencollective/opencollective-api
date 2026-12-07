@@ -123,6 +123,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           },
         },
         resolve(account, args, req) {
+          if (args.withBlockedFunds && args.dateTo) {
+            throw new ValidationFailed('withBlockedFunds cannot be used together with dateTo');
+          }
           return account.getBalanceAmount({
             loaders: req.loaders,
             endDate: args.dateTo,
