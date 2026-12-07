@@ -1,7 +1,8 @@
 import config from 'config';
-import { omit, toUpper } from 'lodash';
+import { omit, pick, toUpper } from 'lodash';
 import type Stripe from 'stripe';
 
+import { BadRequest } from '../../graphql/errors';
 import logger from '../../lib/logger';
 import { getApplicationFee } from '../../lib/payments';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
@@ -233,6 +234,20 @@ export default {
       const userFriendlyError = userFriendlyErrorMessage(error as Error);
       if (userFriendlyError) {
         throw new Error(userFriendlyError);
+      }
+
+      // Any other card error (decline, limit exceeded, etc.) is an expected outcome on the payer's side, not a bug.
+      // Stripe writes these messages to be shown to the payer, so we forward them instead of reporting them. We throw
+      // a typed error so that the GraphQL Sentry plugin does not report it either, and keep the Stripe codes on it
+      // for the payment metrics (`mapErrorToType`).
+      if (stripeError.type === 'StripeCardError') {
+        logger.warn(
+          `Stripe Card Error: ${(error as Error).message}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
+        );
+        // eslint-disable-next-line custom-errors/no-unthrown-errors -- thrown below, after copying the Stripe codes
+        const cardError = new BadRequest((error as Error).message || 'Your card was declined.');
+        Object.assign(cardError, pick(stripeError, ['type', 'code', 'decline_code']));
+        throw cardError;
       }
 
       logger.error(`Unknown Stripe Payment Error: ${(error as Error).message}`);
