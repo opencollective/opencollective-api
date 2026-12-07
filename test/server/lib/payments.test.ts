@@ -24,6 +24,7 @@ import {
   resumeOrder,
   sendOrderPendingEmail,
 } from '../../../server/lib/payments';
+import * as SentryLib from '../../../server/lib/sentry';
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
 import type { Order, PaymentMethod, User } from '../../../server/models';
@@ -1118,6 +1119,56 @@ describe('server/lib/payments', () => {
 
     it('should revert the settlement if the tip was already paid', async () => {
       // TODO(LedgerRefactor)
+    });
+
+    describe('processor fee report', () => {
+      const createFeelessContribution = () =>
+        models.Transaction.createFromContributionPayload({
+          CreatedByUserId: user.id,
+          FromCollectiveId: order.FromCollectiveId,
+          CollectiveId: collective.id,
+          type: 'CREDIT',
+          OrderId: order.id,
+          amount: 5000,
+          currency: 'USD',
+          hostCurrency: 'USD',
+          amountInHostCurrency: 5000,
+          hostCurrencyFxRate: 1,
+          paymentProcessorFeeInHostCurrency: 0,
+          description: 'Contribution without processor fee',
+        });
+
+      const stubSentryCaptureMessage = () => {
+        const scope = new SentryLib.Sentry.Scope();
+        sandbox.stub(SentryLib.Sentry, 'withScope').callsFake(callback => callback(scope));
+        return sandbox.stub(scope, 'captureMessage');
+      };
+
+      it('does not report a missing processor fee when the processor refunded no fee', async () => {
+        const transaction = await createFeelessContribution();
+        const captureMessageStub = stubSentryCaptureMessage();
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(captureMessageStub).to.not.have.been.calledWith(
+          'No processor fee found for refund with refundedPaymentProcessorFee set',
+        );
+        const refunds = await models.Transaction.count({
+          where: { OrderId: order.id, kind: TransactionKind.CONTRIBUTION, isRefund: true },
+        });
+        expect(refunds).to.equal(2);
+      });
+
+      it('reports a missing processor fee when the processor refunded a fee', async () => {
+        const transaction = await createFeelessContribution();
+        const captureMessageStub = stubSentryCaptureMessage();
+
+        await createRefundTransaction(transaction, 100, null, user);
+
+        expect(captureMessageStub).to.have.been.calledWith(
+          'No processor fee found for refund with refundedPaymentProcessorFee set',
+        );
+      });
     });
 
     describe('refunding the same transaction twice', () => {
