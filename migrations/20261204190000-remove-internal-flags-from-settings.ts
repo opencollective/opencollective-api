@@ -58,7 +58,9 @@ module.exports = {
       SET "settings" = CASE
         WHEN jsonb_typeof("settings"->'budget') = 'object' AND ("settings"->'budget') - 'version' <> '{}'::jsonb
         THEN jsonb_set("settings", '{budget}', ("settings"->'budget') - 'version')
-        ELSE "settings" - 'budget'
+        WHEN jsonb_typeof("settings"->'budget') = 'object'
+        THEN "settings" - 'budget'
+        ELSE "settings"
       END - 'isPlatformRevenueDirectlyCollected' - 'newPlatformTipsLedger'
       WHERE jsonb_typeof("settings") = 'object'
       AND (
@@ -76,12 +78,13 @@ module.exports = {
       SET "settings" = (CASE WHEN jsonb_typeof("settings") = 'object' THEN "settings" ELSE '{}'::jsonb END)
         || jsonb_strip_nulls(jsonb_build_object(
           'isPlatformRevenueDirectlyCollected', "data"->'isPlatformRevenueDirectlyCollected',
-          'newPlatformTipsLedger', "data"->'newPlatformTipsLedger',
-          'budget', CASE WHEN "data" ? 'budgetVersion' THEN
-            (CASE WHEN jsonb_typeof("settings"->'budget') = 'object' THEN "settings"->'budget' ELSE '{}'::jsonb END)
-            || jsonb_build_object('version', "data"->'budgetVersion')
-          END
+          'newPlatformTipsLedger', "data"->'newPlatformTipsLedger'
         ))
+        || (CASE WHEN "data" ? 'budgetVersion' AND "data"->'budgetVersion' <> 'null'::jsonb THEN
+          jsonb_build_object('budget',
+            (CASE WHEN jsonb_typeof("settings"->'budget') = 'object' THEN "settings"->'budget' ELSE '{}'::jsonb END)
+            || jsonb_build_object('version', "data"->'budgetVersion'))
+        ELSE '{}'::jsonb END)
       WHERE jsonb_typeof("data") = 'object'
       AND ("data" ? 'budgetVersion' OR "data" ? 'isPlatformRevenueDirectlyCollected' OR "data" ? 'newPlatformTipsLedger')
     `);
