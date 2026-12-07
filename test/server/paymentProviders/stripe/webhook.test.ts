@@ -45,9 +45,12 @@ const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 describe('webhook', () => {
   let sandbox, metricsCountStub;
 
-  beforeEach(async () => {
-    await utils.resetTestDB();
-    await utils.seedDefaultVendors();
+  beforeEach(async function () {
+    // `webhook()` tests reject invalid bodies before touching the DB: no need to reset it
+    if (this.currentTest?.parent?.title !== 'webhook()') {
+      await utils.resetTestDB();
+      await utils.seedDefaultVendors();
+    }
     sandbox = createSandbox();
     sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
     metricsCountStub = sandbox.stub(Sentry.metrics, 'count');

@@ -23,6 +23,7 @@ import {
   fakeUser,
   randStr,
 } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
 const AMOUNT = 1099;
@@ -72,7 +73,10 @@ describe('server/lib/payments-legacy', () => {
     nock.cleanAll();
   });
 
-  beforeEach(() => utils.resetTestDB());
+  beforeEach(async () => {
+    await waitForBackgroundQueries();
+    await utils.resetTestDB();
+  });
 
   beforeEach(() => {
     sandbox = createSandbox();

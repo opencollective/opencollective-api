@@ -300,7 +300,6 @@ describe('server/lib/budget', () => {
     let collective, otherCollective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective();
       otherCollective = await fakeCollective();
     });
@@ -481,7 +480,6 @@ describe('server/lib/budget', () => {
     let collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective();
     });
 
@@ -622,7 +620,6 @@ describe('server/lib/budget', () => {
     let collective;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective({ currency: 'USD' });
     });
 
@@ -737,7 +734,6 @@ describe('server/lib/budget', () => {
     let project;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective({ currency: 'USD' });
       project = await fakeCollective({
         currency: 'USD',

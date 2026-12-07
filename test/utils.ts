@@ -48,27 +48,117 @@ export const resetCaches = async () => {
   await sessionCache.clear();
 };
 
-export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) => {
-  const resetFn = async () => {
-    // Using a manual query rather than `await sequelize.truncate({ cascade: true,  restartIdentity: true });`
-    // for performance reasons: https://github.com/sequelize/sequelize/issues/15865
-    const tableNames = values(sequelize.models).map(m => `"${m.tableName}"`);
-    if (groupedTruncate) {
-      await sequelize.query(`TRUNCATE TABLE ${tableNames.join(', ')} RESTART IDENTITY CASCADE`);
-    } else {
-      // It was noted that using this syntax could avoid deadlocks
-      for (const tableName of tableNames) {
-        await sequelize.query(`TRUNCATE TABLE ${tableName} RESTART IDENTITY CASCADE`);
-      }
+/** Materialized views refreshed by `resetTestDB`, in dependency order */
+const MATERIALIZED_VIEWS_TO_RESET = [
+  'TransactionBalances',
+  'CollectiveBalanceCheckpoint', // depends on TransactionBalances
+  'CollectiveOrderStats',
+  'CollectiveTagStats',
+  'ExpenseTagStats',
+  'CollectiveTransactionStats',
+  'HostedCollectivesDailyFinancialActivity',
+];
+
+let hasDoneFullReset = false;
+
+const getModelTableNames = (): string[] => values(sequelize.models).map(m => m.tableName);
+
+/**
+ * The historical reset: truncate all the tables and refresh all the materialized views. Slow (~1-2s with fsync
+ * on, as `TRUNCATE` creates new files for every table, index and toast table), so we only run it once per process.
+ */
+const fullResetTestDB = async ({ groupedTruncate }: { groupedTruncate: boolean }) => {
+  // Using a manual query rather than `await sequelize.truncate({ cascade: true,  restartIdentity: true });`
+  // for performance reasons: https://github.com/sequelize/sequelize/issues/15865
+  const tableNames = getModelTableNames().map(name => `"${name}"`);
+  if (groupedTruncate) {
+    await sequelize.query(`TRUNCATE TABLE ${tableNames.join(', ')} RESTART IDENTITY CASCADE`);
+  } else {
+    // It was noted that using this syntax could avoid deadlocks
+    for (const tableName of tableNames) {
+      await sequelize.query(`TRUNCATE TABLE ${tableName} RESTART IDENTITY CASCADE`);
     }
-    // TODO: Do we really want to refresh all materialized views? That sounds expensive
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "TransactionBalances"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveOrderStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTagStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "ExpenseTagStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTransactionStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "HostedCollectivesDailyFinancialActivity"`);
+  }
+  for (const view of MATERIALIZED_VIEWS_TO_RESET) {
+    await sequelize.query(`REFRESH MATERIALIZED VIEW "${view}"`);
+  }
+};
+
+/**
+ * Brings the DB to the same state as `fullResetTestDB` (all model tables empty, their identity sequences restarted,
+ * materialized views consistent with the empty tables) in a single round trip, only touching what changed:
+ * - only the non-empty tables get truncated, in a single statement. Truncating every table is what makes the full
+ *   reset slow; truncating a handful is cheap. We don't use `DELETE`: it leaves free space that later inserts can
+ *   reuse, so rows would stop coming back in insertion order and break snapshots of queries without `ORDER BY`.
+ * - sequences that were used get restarted with `setval`.
+ * - materialized views get refreshed only if they're not empty: their sources are all model tables, and they
+ *   return no rows when these are empty.
+ */
+const incrementalResetTestDB = async () => {
+  const tablesArray = `ARRAY[${getModelTableNames()
+    .map(name => `'${name}'`)
+    .join(', ')}]::text[]`;
+  const viewsArray = `ARRAY[${MATERIALIZED_VIEWS_TO_RESET.map(name => `'${name}'`).join(', ')}]::text[]`;
+  await sequelize.query(`
+    DO $$
+    DECLARE
+      tbl text;
+      seq record;
+      has_rows boolean;
+      to_truncate text[] := '{}';
+    BEGIN
+      FOREACH tbl IN ARRAY ${tablesArray} LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_rows;
+        IF has_rows THEN
+          to_truncate := to_truncate || format('%I', tbl);
+        END IF;
+      END LOOP;
+
+      IF array_length(to_truncate, 1) > 0 THEN
+        EXECUTE format('TRUNCATE TABLE %s RESTART IDENTITY CASCADE', array_to_string(to_truncate, ', '));
+      END IF;
+
+      FOR seq IN
+        SELECT s.schemaname, s.sequencename, s.start_value
+        FROM pg_sequences s
+        INNER JOIN pg_class seq_class ON seq_class.relname = s.sequencename
+        INNER JOIN pg_namespace ns ON ns.oid = seq_class.relnamespace AND ns.nspname = s.schemaname
+        INNER JOIN pg_depend dep ON dep.objid = seq_class.oid AND dep.classid = 'pg_class'::regclass AND dep.deptype IN ('a', 'i')
+        INNER JOIN pg_class tbl_class ON tbl_class.oid = dep.refobjid
+        WHERE s.schemaname = current_schema()
+        AND tbl_class.relname = ANY(${tablesArray})
+        AND s.last_value IS NOT NULL
+      LOOP
+        PERFORM setval(format('%I.%I', seq.schemaname, seq.sequencename), seq.start_value, false);
+      END LOOP;
+
+      FOREACH tbl IN ARRAY ${viewsArray} LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_rows;
+        IF has_rows THEN
+          EXECUTE format('REFRESH MATERIALIZED VIEW %I', tbl);
+        END IF;
+      END LOOP;
+    END
+    $$;
+  `);
+};
+
+/**
+ * Empties all the tables, restarts their identity sequences (snapshots rely on IDs starting at 1) and resets the
+ * materialized views. The first call in a process does a full `TRUNCATE`; the next ones only clean what changed.
+ *
+ * @param groupedTruncate - when falling back on the full truncate, whether to truncate all tables in a single statement
+ */
+export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) => {
+  let isRetry = false;
+  const resetFn = async () => {
+    if (!hasDoneFullReset || isRetry || process.env.TEST_DB_FULL_RESET) {
+      // Nothing else runs on the first reset of the process, so there's no deadlock risk in grouping the truncate
+      await fullResetTestDB({ groupedTruncate: groupedTruncate || !hasDoneFullReset });
+      hasDoneFullReset = true;
+    } else {
+      await incrementalResetTestDB();
+    }
   };
 
   let t = 1;
@@ -84,7 +174,10 @@ export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) 
       console.error(
         `Error while resetting the DB for connection ${JSON.stringify(config.database)}. Error: ${JSON.stringify(e)}\nRetrying...`,
       );
-      await sleep(1000 * t);
+      // Retry the incremental reset once (e.g. after a deadlock with a query left running by the previous test),
+      // then fall back on the full reset
+      isRetry = t >= 2;
+      await sleep(100 * t);
       t++;
     }
   }

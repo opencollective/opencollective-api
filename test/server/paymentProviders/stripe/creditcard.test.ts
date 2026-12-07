@@ -29,17 +29,20 @@ const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('server/paymentProviders/stripe/creditcard', () => {
   describe('#processOrder()', async () => {
-    beforeEach(() => utils.resetTestDB());
-    const stripePaymentMethodId = randStr('pm_');
+    // Each test creates its own collective, host, payment method and order, so the database
+    // only needs to be reset once, along with the platform collective that platform tips expect.
+    before(async () => {
+      await utils.resetTestDB();
+      await fakeCollective({ id: PlatformConstants.PlatformCollectiveId });
+    });
+    let stripePaymentMethodId: string;
 
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
     let collective, host, paymentMethod, order;
     beforeEach(async () => {
-      // platform tip transaction expects platform collective
-      await fakeCollective({ id: PlatformConstants.PlatformCollectiveId });
-
+      stripePaymentMethodId = randStr('pm_'); // Must be unique across payment methods
       const fromCollective = await fakeCollective();
       collective = await fakeCollective();
       host = collective.host;

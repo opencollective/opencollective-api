@@ -47,7 +47,8 @@ describe('server/graphql/v2/interface/Account', () => {
       }
     `;
 
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
     it('returns error if user is not authenticated', async () => {
@@ -381,8 +382,12 @@ describe('server/graphql/v2/interface/Account', () => {
       }
     `;
 
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
+    });
+
+    beforeEach(async () => {
       await resetCaches();
     });
 
@@ -1011,7 +1016,8 @@ describe('server/graphql/v2/interface/Account', () => {
       }
     `;
 
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
 

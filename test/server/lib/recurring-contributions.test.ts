@@ -26,6 +26,7 @@ import models, { sequelize } from '../../../server/models';
 import collective from '../../../server/paymentProviders/opencollective/collective';
 import { randEmail } from '../../stores';
 import { fakeCollective, fakeOrder, fakePaymentMethod, fakeTransaction } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
 type OrderFixture = Partial<Omit<Order, 'Subscription'>> & {
@@ -365,8 +366,15 @@ describe('server/lib/recurring-contributions', () => {
     describe('payment outcome metrics', () => {
       let metricsCountStub;
 
-      beforeEach(async () => {
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
         await utils.resetTestDB();
+      });
+
+      // Let the background work (activities, emails) finish so that it doesn't leak into the next test
+      afterEach(waitForBackgroundQueries);
+
+      beforeEach(async () => {
         sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
         metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
       });
@@ -433,9 +441,13 @@ describe('server/lib/recurring-contributions', () => {
     });
 
     describe('Update dates after processing an order @database', () => {
-      beforeEach(async () => {
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
         await utils.resetTestDB();
       });
+
+      // Let the background work (activities, emails) finish so that it doesn't leak into the next test
+      afterEach(waitForBackgroundQueries);
 
       it('should update dates after successfully processing async order monthly ', async () => {
         // Given an order with a subscription

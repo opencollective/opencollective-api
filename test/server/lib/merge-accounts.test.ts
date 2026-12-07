@@ -92,26 +92,32 @@ const generateTestData = async () => {
   // Make sure we're on a fresh DB
   await resetTestDB({ groupedTruncate: false });
 
-  // Create noise data to make sure merge tools don't affect others data
-  await addFakeDataToAccount(await Faker.fakeCollective({ slug: 'noise-collective' }));
-  await addFakeDataToAccount(await Faker.fakeOrganization({ slug: 'noise-organization' }));
-  await addFakeDataToAccount((await Faker.fakeUser({}, { slug: 'noise-user' })).collective);
+  // Accounts are independent from each other, so they are created in parallel
+  const [fromCollective, toCollective, fromUser, toUser, fromOrganization, toOrganization] = await Promise.all([
+    // Create noise data to make sure merge tools don't affect others data
+    Faker.fakeCollective({ slug: 'noise-collective' }).then(addFakeDataToAccount),
+    Faker.fakeOrganization({ slug: 'noise-organization' }).then(addFakeDataToAccount),
+    Faker.fakeUser({}, { slug: 'noise-user' }).then(user => addFakeDataToAccount(user.collective)),
+  ]).then(() =>
+    // Create the accounts that will be merged
+    Promise.all([
+      Faker.fakeCollective({ slug: 'from-collective' }),
+      Faker.fakeCollective({ slug: 'to-collective' }),
+      Faker.fakeUser({}, { slug: 'from-user', countryISO: 'FR' }),
+      Faker.fakeUser({}, { slug: 'to-user', countryISO: null }),
+      Faker.fakeCollective({ slug: 'from-org', countryISO: 'FR' }),
+      Faker.fakeCollective({ slug: 'to-org', countryISO: null }),
+    ]),
+  );
 
-  // Create the accounts that will be merged
-  const fromCollective = await Faker.fakeCollective({ slug: 'from-collective' });
-  const toCollective = await Faker.fakeCollective({ slug: 'to-collective' });
-  await addFakeDataToAccount(fromCollective);
-  await addFakeDataToAccount(toCollective);
-
-  const fromUser = await Faker.fakeUser({}, { slug: 'from-user', countryISO: 'FR' });
-  const toUser = await Faker.fakeUser({}, { slug: 'to-user', countryISO: null });
-  await addFakeDataToAccount(fromUser.collective);
-  await addFakeDataToAccount(toUser.collective);
-
-  const fromOrganization = await Faker.fakeCollective({ slug: 'from-org', countryISO: 'FR' });
-  const toOrganization = await Faker.fakeCollective({ slug: 'to-org', countryISO: null });
-  await addFakeDataToAccount(fromOrganization);
-  await addFakeDataToAccount(toOrganization);
+  await Promise.all([
+    addFakeDataToAccount(fromCollective),
+    addFakeDataToAccount(toCollective),
+    addFakeDataToAccount(fromUser.collective),
+    addFakeDataToAccount(toUser.collective),
+    addFakeDataToAccount(fromOrganization),
+    addFakeDataToAccount(toOrganization),
+  ]);
 };
 
 const sumCounts = (count1, count2) => {
@@ -142,8 +148,7 @@ describe('server/lib/merge-accounts', () => {
       toCollective: Collective | null;
 
     before(async () => {
-      await resetTestDB();
-      await generateTestData();
+      await generateTestData(); // Resets the DB
 
       // Load accounts
       fromCollective = await models.Collective.findBySlug('from-collective');

@@ -31,7 +31,6 @@ describe('server/graphql/v1/mutation', () => {
   after(() => sandbox.restore());
 
   beforeEach('reset db', async () => {
-    await new Promise(res => setTimeout(res, 500));
     await utils.resetTestDB();
   });
 

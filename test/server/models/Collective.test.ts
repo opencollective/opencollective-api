@@ -1650,8 +1650,6 @@ describe('server/models/Collective', () => {
   describe('getTotalBankTransfers', () => {
     let collective, order;
     beforeEach(async () => {
-      await utils.resetTestDB();
-
       collective = await fakeCollective({ hasMoneyManagement: true });
       order = await fakeOrder({
         status: status.PAID,
@@ -1697,8 +1695,6 @@ describe('server/models/Collective', () => {
   describe('getTotalAddedFunds', () => {
     let collective, order, paymentMethod: PaymentMethod;
     beforeEach(async () => {
-      await utils.resetTestDB();
-
       collective = await fakeCollective({ hasMoneyManagement: true });
       paymentMethod = await fakePaymentMethod({
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
@@ -1750,8 +1746,6 @@ describe('server/models/Collective', () => {
   describe('getTotalTransferwisePayouts', () => {
     let collective, expense: Expense, payoutMethod: PayoutMethod;
     beforeEach(async () => {
-      await utils.resetTestDB();
-
       collective = await fakeCollective({ hasMoneyManagement: true });
       payoutMethod = await fakePayoutMethod({
         type: PayoutMethodTypes.BANK_ACCOUNT,
