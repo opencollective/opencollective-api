@@ -97,6 +97,16 @@ describe('server/models/User', () => {
         ValidationFailed,
         'A user can only be linked to an individual profile',
       );
+      await user.reload();
+      expect(user.CollectiveId).to.not.eq(organization.id);
+    });
+
+    it('can be linked to a USER profile on bulk update', async () => {
+      const user = await fakeUser();
+      const otherProfile = await fakeCollective({ type: CollectiveType.USER, HostCollectiveId: null });
+      await User.update({ CollectiveId: otherProfile.id }, { where: { id: user.id } });
+      await user.reload();
+      expect(user.CollectiveId).to.eq(otherProfile.id);
     });
 
     it('does not block other updates of users already linked to a non-USER account', async () => {

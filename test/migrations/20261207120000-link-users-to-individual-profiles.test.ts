@@ -10,11 +10,15 @@ import models, { sequelize } from '../../server/models';
 import type User from '../../server/models/User';
 import {
   fakeCollective,
+  fakeConnectedAccount,
   fakeExpense,
   fakeIncognitoProfile,
   fakeMember,
+  fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
+  fakePayoutMethod,
+  fakeTransaction,
   fakeUser,
 } from '../test-helpers/fake-data';
 import { resetTestDB } from '../utils';
@@ -50,6 +54,10 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
       service: PAYMENT_METHOD_SERVICE.STRIPE,
     });
     const orgExpense = await fakeExpense({ FromCollectiveId: organization.id, CollectiveId: collective.id });
+    const orgPayoutMethod = await fakePayoutMethod({ CollectiveId: organization.id });
+    const orgConnectedAccount = await fakeConnectedAccount({ CollectiveId: organization.id });
+    const orgOrder = await fakeOrder({ FromCollectiveId: organization.id, CollectiveId: collective.id });
+    const orgTransaction = await fakeTransaction({ FromCollectiveId: organization.id, CollectiveId: collective.id });
 
     // Soft-deleted user linked to an organization
     const deletedUser = await fakeUser();
@@ -74,6 +82,10 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
       orgMembership,
       orgPaymentMethod,
       orgExpense,
+      orgPayoutMethod,
+      orgConnectedAccount,
+      orgOrder,
+      orgTransaction,
       deletedUser,
       deletedUserOrganization,
       userWithDeletedOrg,
@@ -138,6 +150,14 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
     expect(data.orgPaymentMethod.CollectiveId).to.eq(data.organization.id);
     await data.orgExpense.reload();
     expect(data.orgExpense.FromCollectiveId).to.eq(data.organization.id);
+    await data.orgPayoutMethod.reload();
+    expect(data.orgPayoutMethod.CollectiveId).to.eq(data.organization.id);
+    await data.orgConnectedAccount.reload();
+    expect(data.orgConnectedAccount.CollectiveId).to.eq(data.organization.id);
+    await data.orgOrder.reload();
+    expect(data.orgOrder.FromCollectiveId).to.eq(data.organization.id);
+    await data.orgTransaction.reload();
+    expect(data.orgTransaction.FromCollectiveId).to.eq(data.organization.id);
 
     // Deleting the user now deletes their profile, not the organization
     await user.safeDestroy();
@@ -179,12 +199,97 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
     expect(user.CollectiveId).to.eq(data.regularUser.CollectiveId);
   });
 
+  it('only moves the incognito profiles of each user when several users are linked to the same account', async () => {
+    const organization = await fakeOrganization();
+    const [user1, user2] = [await fakeUser(), await fakeUser()];
+    for (const user of [user1, user2]) {
+      await linkUserInDB(user, organization.id);
+      await user.reload();
+    }
+    const user2Incognito = await fakeIncognitoProfile(user2);
+    // Legacy incognito profile without `data.UserId`: matched on `CreatedByUserId`
+    const user1Incognito = await fakeIncognitoProfile(user1);
+    await sequelize.query(`UPDATE "Collectives" SET data = data - 'UserId' - 'UserCollectiveId' WHERE id = :id`, {
+      replacements: { id: user1Incognito.id },
+    });
+
+    await migration.up(sequelize.getQueryInterface());
+    const [migratedUser1, migratedUser2] = [await loadUser(user1.id), await loadUser(user2.id)];
+    expect(migratedUser1.CollectiveId).to.not.eq(migratedUser2.CollectiveId);
+    expect((await migratedUser1.getIncognitoProfile())?.id).to.eq(user1Incognito.id);
+    expect((await migratedUser2.getIncognitoProfile())?.id).to.eq(user2Incognito.id);
+    for (const user of [migratedUser1, migratedUser2]) {
+      await user.populateRoles({ force: true });
+      expect(user.isAdmin(organization.id)).to.be.true;
+    }
+
+    // `down` restores the incognito profile that had no `UserCollectiveId`
+    await migration.down(sequelize.getQueryInterface());
+    await user1Incognito.reload();
+    expect(user1Incognito.data).to.not.have.property('UserCollectiveId');
+    await user2Incognito.reload();
+    expect(user2Incognito.data['UserCollectiveId']).to.eq(organization.id);
+    expect((await loadUser(user1.id)).CollectiveId).to.eq(organization.id);
+    expect((await loadUser(user2.id)).CollectiveId).to.eq(organization.id);
+  });
+
   it('is idempotent', async () => {
     await setup();
     await migration.up(sequelize.getQueryInterface());
-    const count = await models.Collective.count({ paranoid: false });
+    const countAll = () =>
+      Promise.all([
+        models.Collective.count({ paranoid: false }),
+        models.Member.count({ paranoid: false }),
+        sequelize.query(`SELECT id, "CollectiveId" FROM "Users" ORDER BY id`, { type: QueryTypes.SELECT }),
+      ]);
+    const before = await countAll();
     await migration.up(sequelize.getQueryInterface());
-    expect(await models.Collective.count({ paranoid: false })).to.eq(count);
+    expect(await countAll()).to.deep.eq(before);
+  });
+
+  it('down leaves alone profiles that were used since', async () => {
+    const data = await setup();
+    await migration.up(sequelize.getQueryInterface());
+    const user = await loadUser(data.activeUser.id);
+    const profileId = user.CollectiveId;
+    const otherCollective = await fakeCollective();
+    const membership = await fakeMember({
+      CollectiveId: otherCollective.id,
+      MemberCollectiveId: profileId,
+      role: roles.BACKER,
+    });
+    const payoutMethod = await fakePayoutMethod({ CollectiveId: profileId });
+
+    await migration.down(sequelize.getQueryInterface());
+
+    // Nothing changed for this user
+    expect((await loadUser(user.id)).CollectiveId).to.eq(profileId);
+    expect(await models.Collective.findByPk(profileId)).to.exist;
+    await membership.reload();
+    expect(membership.MemberCollectiveId).to.eq(profileId);
+    await payoutMethod.reload();
+    expect(payoutMethod.CollectiveId).to.eq(profileId);
+    await user.populateRoles({ force: true });
+    expect(user.isAdmin(data.organization.id)).to.be.true;
+    expect((await user.getIncognitoProfile())?.id).to.eq(data.incognitoProfile.id);
+
+    // The other users were reverted
+    expect((await loadUser(data.deletedUser.id)).CollectiveId).to.eq(data.deletedUserOrganization.id);
+    expect((await loadUser(data.userWithDeletedOrg.id)).CollectiveId).to.eq(data.deletedOrganization.id);
+  });
+
+  it('down does not touch a profile whose data was copied to another account', async () => {
+    const data = await setup();
+    await migration.up(sequelize.getQueryInterface());
+    const profileId = (await loadUser(data.activeUser.id)).CollectiveId;
+    // Like `editAccountType`, which copies the profile (data included) and links the user to the copy
+    const profile = await models.Collective.findByPk(profileId);
+    const copy = await fakeCollective({ type: CollectiveType.USER, HostCollectiveId: null, data: profile.data });
+    await linkUserInDB(data.activeUser, copy.id);
+
+    await migration.down(sequelize.getQueryInterface());
+    expect((await loadUser(data.activeUser.id)).CollectiveId).to.eq(copy.id);
+    expect(await models.Collective.findByPk(copy.id)).to.exist;
   });
 
   it('down reverts every step', async () => {

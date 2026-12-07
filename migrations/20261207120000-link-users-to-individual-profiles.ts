@@ -24,8 +24,13 @@ import logger from '../server/lib/logger';
  * Nothing else is moved: the organization keeps its payment methods, payout methods, connected accounts,
  * memberships, orders, expenses and transactions.
  *
- * What was done is recorded in the new profile's `data` (`migratedFromCollectiveId`, `migratedAdminMemberId`,
- * `migratedIncognitoMemberships`), which `down` uses to reverse every step.
+ * What was done is recorded in the new profile's `data` (`migratedProfileId`, `migratedFromCollectiveId`, `migratedAdminMemberId`,
+ * `migratedIncognitoMemberships`), which `down` uses to reverse every step. `down` leaves alone (and logs) the
+ * profiles that are used by something else since (memberships, orders, payout methods...): deleting them would
+ * delete or nullify these rows.
+ *
+ * When several users are linked to the same account, each one only gets the incognito profiles that belong to them
+ * (`data.UserId`, or `CreatedByUserId` when it is not set).
  */
 
 type LinkedUser = {
@@ -47,6 +52,7 @@ type MigratedIncognitoMembership = {
 type MigratedProfile = {
   id: number;
   data: {
+    migratedProfileId: number;
     migratedFromCollectiveId: number;
     migratedAdminMemberId?: number | null;
     migratedIncognitoMemberships?: MigratedIncognitoMembership[];
@@ -112,7 +118,12 @@ const migrateUser = async (sequelize: QueryInterface['sequelize'], user: LinkedU
     adminMemberId = member.id;
   }
 
-  // 3. Move the incognito profile(s) over to the new profile
+  // 3. Move the incognito profile(s) over to the new profile. When several users are linked to the same account,
+  // only the incognito profiles that belong to this user are moved.
+  const [{ linkedUsersCount }] = await sequelize.query<{ linkedUsersCount: number }>(
+    `SELECT COUNT(*)::integer AS "linkedUsersCount" FROM "Users" WHERE "CollectiveId" = :orgId`,
+    { type: QueryTypes.SELECT, replacements: { orgId }, transaction },
+  );
   const incognitoMemberships = await sequelize.query<MigratedIncognitoMembership>(
     `
     SELECT m.id AS "MemberId", m."CollectiveId", (ic.data ->> 'UserCollectiveId')::integer AS "previousUserCollectiveId"
@@ -122,10 +133,19 @@ const migrateUser = async (sequelize: QueryInterface['sequelize'], user: LinkedU
       AND m.role = 'ADMIN'
       AND ic.type = 'USER'
       AND ic."isIncognito" IS TRUE
+      AND (
+        :isOnlyLinkedUser
+        OR (ic.data ->> 'UserId')::integer = :userId
+        OR ((ic.data ->> 'UserId') IS NULL AND ic."CreatedByUserId" = :userId)
+      )
     ORDER BY m.id
     FOR UPDATE OF m, ic
   `,
-    { type: QueryTypes.SELECT, replacements: { orgId }, transaction },
+    {
+      type: QueryTypes.SELECT,
+      replacements: { orgId, userId: user.id, isOnlyLinkedUser: linkedUsersCount === 1 },
+      transaction,
+    },
   );
 
   if (incognitoMemberships.length > 0) {
@@ -160,6 +180,7 @@ const migrateUser = async (sequelize: QueryInterface['sequelize'], user: LinkedU
     `
     UPDATE "Collectives"
     SET data = data || jsonb_build_object(
+      'migratedProfileId', id,
       'migratedAdminMemberId', CAST(:adminMemberId AS integer),
       'migratedIncognitoMemberships', CAST(:incognitoMemberships AS jsonb)
     )
@@ -224,7 +245,51 @@ const unmigrateProfile = async (
     });
   }
 
+  // The profile may have been used since `up` (memberships, orders, payout methods...). Deleting it would cascade or
+  // nullify these rows: in that case, the whole revert of this profile is rolled back and it is left as is.
+  const references = await findReferences(sequelize, profile.id, transaction);
+  if (references.length > 0) {
+    throw new ProfileInUseError(`Profile #${profile.id} is referenced by ${references.join(', ')}`);
+  }
+
   await sequelize.query(`DELETE FROM "Collectives" WHERE id = :id`, { replacements: { id: profile.id }, transaction });
+};
+
+class ProfileInUseError extends Error {}
+
+/** Returns the `table.column` foreign keys (system catalog names) that still reference the account */
+const findReferences = async (
+  sequelize: QueryInterface['sequelize'],
+  collectiveId: number,
+  transaction: Transaction,
+): Promise<string[]> => {
+  const foreignKeys = await sequelize.query<{ tableName: string; columnName: string }>(
+    `
+    SELECT cl.relname AS "tableName", a.attname AS "columnName"
+    FROM pg_constraint con
+    INNER JOIN pg_class cl ON cl.oid = con.conrelid
+    INNER JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ANY (con.conkey)
+    WHERE con.contype = 'f'
+      AND con.confrelid = '"Collectives"'::regclass
+      AND array_length(con.conkey, 1) = 1
+    ORDER BY 1, 2
+  `,
+    { type: QueryTypes.SELECT, transaction },
+  );
+
+  const references: string[] = [];
+  for (const { tableName, columnName } of foreignKeys) {
+    const [row] = await sequelize.query(`SELECT 1 FROM "${tableName}" WHERE "${columnName}" = :collectiveId LIMIT 1`, {
+      type: QueryTypes.SELECT,
+      replacements: { collectiveId },
+      transaction,
+    });
+    if (row) {
+      references.push(`${tableName}.${columnName}`);
+    }
+  }
+
+  return references;
 };
 
 module.exports = {
@@ -243,13 +308,19 @@ module.exports = {
 
     for (const user of users) {
       await sequelize.transaction(async transaction => {
-        // Lock the user and check it was not changed since the selection
-        const [current] = await sequelize.query<{ CollectiveId: number }>(
-          `SELECT "CollectiveId" FROM "Users" WHERE id = :id FOR UPDATE`,
+        // Lock the user and its account, and re-read them in case they changed since the selection
+        const [current] = await sequelize.query<LinkedUser & { type: string }>(
+          `
+          SELECT u.id, u."CollectiveId", u."deletedAt" AS "userDeletedAt", c."deletedAt" AS "collectiveDeletedAt", c.type
+          FROM "Users" u
+          INNER JOIN "Collectives" c ON u."CollectiveId" = c.id
+          WHERE u.id = :id
+          FOR UPDATE OF u, c
+        `,
           { type: QueryTypes.SELECT, replacements: { id: user.id }, transaction },
         );
-        if (current?.CollectiveId === user.CollectiveId) {
-          await migrateUser(sequelize, user, transaction);
+        if (current && current.type !== 'USER') {
+          await migrateUser(sequelize, current, transaction);
         }
       });
     }
@@ -259,17 +330,27 @@ module.exports = {
     const { sequelize } = queryInterface;
     const profiles = await sequelize.query<MigratedProfile>(
       `
-      SELECT id, data
-      FROM "Collectives"
-      WHERE type = 'USER'
-        AND (data ->> 'migratedFromCollectiveId') IS NOT NULL
-      ORDER BY id
+      SELECT c.id, c.data
+      FROM "Collectives" c
+      INNER JOIN "Users" u ON u."CollectiveId" = c.id AND u.id = (c.data ->> 'UserId')::integer
+      WHERE c.type = 'USER'
+        AND (c.data ->> 'migratedFromCollectiveId') IS NOT NULL
+        AND (c.data ->> 'migratedProfileId')::integer = c.id -- Not a copy of the profile (e.g. by editAccountType)
+      ORDER BY c.id
     `,
       { type: QueryTypes.SELECT },
     );
 
     for (const profile of profiles) {
-      await sequelize.transaction(transaction => unmigrateProfile(sequelize, profile, transaction));
+      try {
+        await sequelize.transaction(transaction => unmigrateProfile(sequelize, profile, transaction));
+      } catch (error) {
+        if (error instanceof ProfileInUseError) {
+          logger.warn(`Not reverting profile #${profile.id}: ${error.message}`);
+        } else {
+          throw error;
+        }
+      }
     }
   },
 };
