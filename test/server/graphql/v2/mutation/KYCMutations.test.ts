@@ -243,7 +243,7 @@ describe('server/graphql/v2/mutation/KYCMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.requestKYCVerification).to.exist;
       expect(result.data.requestKYCVerification.createdByUser).to.exist;
-      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.id);
+      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.CollectiveId);
     });
 
     it('accepts publicId for requestedByAccount and verifyAccount', async () => {
@@ -274,7 +274,7 @@ describe('server/graphql/v2/mutation/KYCMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       expect(result.data.requestKYCVerification).to.exist;
-      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.id);
+      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.CollectiveId);
     });
 
     it('allows manual KYC request without legal address', async () => {
