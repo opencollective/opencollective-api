@@ -1,6 +1,7 @@
 import assert from 'assert';
 
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import type express from 'express';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 import slugify from 'limax';
 import { isEmpty, isEqual, isUndefined, omit, pick, uniq } from 'lodash';
 import { v4 as uuid } from 'uuid';
@@ -13,7 +14,7 @@ import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { assertCanConvertOrganizationToVendor, convertOrganizationToVendor } from '../../../lib/vendors';
 import models, { Activity, Collective, LegalDocument, Op, sequelize } from '../../../models';
 import { ExpenseStatus } from '../../../models/Expense';
-import { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
 import { checkRemoteUserCanUseHost, isRemoteUserRoot } from '../../common/scope-check';
 import { BadRequest, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
@@ -28,7 +29,7 @@ import { GraphQLVendor } from '../object/Vendor';
 
 export const VENDOR_INFO_FIELDS = ['contact', 'taxFormUrl', 'taxFormRequired', 'taxType', 'taxId', 'notes'];
 
-const vendorMutations = {
+const vendorMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createVendor: {
     type: new GraphQLNonNull(GraphQLVendor),
     description: 'Create a new vendor for given host',
@@ -285,7 +286,7 @@ const vendorMutations = {
       }
 
       if (args.vendor.payoutMethod) {
-        let payoutMethod;
+        let payoutMethod: PayoutMethod | null | undefined;
 
         // Validate currency arguments
         if (
@@ -358,20 +359,20 @@ const vendorMutations = {
               const existingPayoutMethods = await vendor.getPayoutMethods({ where: { isSaved: true }, transaction });
               await Promise.all(
                 existingPayoutMethods
-                  .filter(pm => pm.id !== payoutMethod.id)
+                  .filter(pm => pm.id !== payoutMethod!.id)
                   .map(pm => pm.update({ isSaved: false }, { transaction })),
               );
-              await payoutMethod.update({ isSaved: true }, { transaction });
+              await payoutMethod!.update({ isSaved: true }, { transaction });
             });
           } else if (await payoutMethod.canBeEdited()) {
             await sequelize.transaction(async transaction => {
               const existingPayoutMethods = await vendor.getPayoutMethods({ where: { isSaved: true }, transaction });
               await Promise.all(
                 existingPayoutMethods
-                  .filter(pm => pm.id !== payoutMethod.id)
+                  .filter(pm => pm.id !== payoutMethod!.id)
                   .map(pm => pm.update({ isSaved: false }, { transaction })),
               );
-              payoutMethod = await payoutMethod.update(
+              payoutMethod = await payoutMethod!.update(
                 { name: updatedName, currency: updatedCurrency, data: updatedData, isSaved: true },
                 { transaction },
               );
@@ -384,7 +385,7 @@ const vendorMutations = {
               return models.PayoutMethod.create(
                 {
                   name: updatedName,
-                  type: payoutMethod.type,
+                  type: payoutMethod!.type,
                   currency: updatedCurrency,
                   data: updatedData,
                   isSaved: true,

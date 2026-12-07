@@ -1,6 +1,6 @@
 import config from 'config';
 import type { Request } from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfig, GraphQLNonNull } from 'graphql';
 import { pick } from 'lodash';
 
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
@@ -41,7 +41,7 @@ type DeleteApplicationArgs = {
   application: ApplicationReferenceInput;
 };
 
-const createApplication = {
+const createApplication: GraphQLFieldConfig<void, Request> = {
   type: GraphQLApplication,
   args: {
     application: {
@@ -54,7 +54,7 @@ const createApplication = {
 
     const collective = args.application.account
       ? await fetchAccountWithReference(args.application.account, { throwIfMissing: true })
-      : req.remoteUser.collective;
+      : req.remoteUser.collective!;
 
     // Enforce 2FA
     await twoFactorAuthLib.enforceForAccount(req, collective);
@@ -83,7 +83,7 @@ const createApplication = {
   },
 };
 
-const updateApplication = {
+const updateApplication: GraphQLFieldConfig<void, Request> = {
   type: GraphQLApplication,
   args: {
     application: {
@@ -111,7 +111,7 @@ const updateApplication = {
     // Doing this we're not supporting update to NULL
     if (args.application.redirectUri && args.application.redirectUri !== application.callbackUrl) {
       assertOAuthRedirectUri(args.application.redirectUri);
-      await twoFactorAuthLib.enforceForAccount(req, application.collective, { alwaysAskForToken: true });
+      await twoFactorAuthLib.enforceForAccount(req, application.collective!, { alwaysAskForToken: true });
       updateParams.callbackUrl = args.application.redirectUri;
     }
 
@@ -119,7 +119,7 @@ const updateApplication = {
   },
 };
 
-const deleteApplication = {
+const deleteApplication: GraphQLFieldConfig<void, Request> = {
   type: GraphQLApplication,
   args: {
     application: {

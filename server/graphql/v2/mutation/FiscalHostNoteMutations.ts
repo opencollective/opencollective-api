@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 
 import ActivityTypes from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
@@ -40,7 +40,7 @@ const assertValidFiscalHostNoteTarget = async (
   req: express.Request,
   unauthorizedMessage: string,
 ): Promise<void> => {
-  if (!req.remoteUser.isAdminOfCollective(host)) {
+  if (!req.remoteUser!.isAdminOfCollective(host)) {
     throw new Unauthorized(unauthorizedMessage);
   } else if (!(await host.isHost())) {
     throw new BadRequest('Only fiscal hosts can have fiscal host notes');
@@ -71,7 +71,7 @@ const resolveNoteTargetAccount = async (account: Collective, req: express.Reques
   return mainProfile;
 };
 
-const fiscalHostNoteMutations = {
+const fiscalHostNoteMutations: GraphQLFieldConfigMap<void, express.Request> = {
   setFiscalHostNote: {
     type: new GraphQLNonNull(GraphQLFiscalHostNote),
     description: 'Add or update a host-private note about an account. Scope: "host".',

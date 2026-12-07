@@ -1,5 +1,5 @@
 import express from 'express';
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 
 import Channels from '../../../constants/channels';
 import models from '../../../models';
@@ -8,7 +8,7 @@ import { GraphQLActivityAndClassesType } from '../enum/ActivityType';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import { GraphQLActivitySubscription } from '../object/ActivitySubscription';
 
-const notificationMutations = {
+const notificationMutations: GraphQLFieldConfigMap<void, express.Request> = {
   setEmailNotification: {
     type: GraphQLActivitySubscription,
     description: 'Set email notification subscription for requesting logged-in user',

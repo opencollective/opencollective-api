@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 import { compact, uniq } from 'lodash';
 import moment from 'moment';
 
@@ -17,7 +17,7 @@ const MESSAGE_MAX_LENGTH = 1000;
 /** One manual request per host and account during this period */
 const RATE_LIMIT_HOURS = 24;
 
-const contributorInfoMutations = {
+const contributorInfoMutations: GraphQLFieldConfigMap<void, express.Request> = {
   requestContributorInfo: {
     type: new GraphQLNonNull(GraphQLBoolean),
     description: 'Email an individual or organization to add or correct its legal name and/or address. Scope: "host".',

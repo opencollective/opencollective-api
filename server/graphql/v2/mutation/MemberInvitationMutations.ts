@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { pick } from 'lodash';
 
@@ -51,7 +51,7 @@ async function isFiscalHostAdminWithNoCollectiveAdmins(
   return adminCount === 0;
 }
 
-const memberInvitationMutations = {
+const memberInvitationMutations: GraphQLFieldConfigMap<void, express.Request> = {
   inviteMember: {
     type: new GraphQLNonNull(GraphQLMemberInvitation),
     description: 'Invite a new member to the Collective. Scope: "account".',
@@ -250,7 +250,7 @@ const memberInvitationMutations = {
 
       if (args.invitation) {
         invitation = await fetchMemberInvitationWithReference(args.invitation, { throwIfMissing: true });
-        account = await invitation.getCollective();
+        account = await invitation!.getCollective();
       } else if (args.account && args.memberAccount) {
         account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
         const memberAccount = await fetchAccountWithReference(args.memberAccount, { throwIfMissing: true });
@@ -275,7 +275,7 @@ const memberInvitationMutations = {
 
       await checkCanEditTeam(account, req);
       await twoFactorAuthLib.enforceForAccount(req, account);
-      await invitation.destroy();
+      await invitation!.destroy();
       return true;
     },
   },
@@ -297,15 +297,15 @@ const memberInvitationMutations = {
 
       const invitation = await fetchMemberInvitationWithReference(args.invitation, { throwIfMissing: true });
 
-      if (!req.remoteUser.isAdmin(invitation.MemberCollectiveId)) {
+      if (!req.remoteUser.isAdmin(invitation!.MemberCollectiveId)) {
         throw new Forbidden('Only an admin of the invited account can reply to the invitation');
       }
 
-      const collective = await invitation.getCollective();
+      const collective = await invitation!.getCollective();
       await checkCanEditTeam(collective, req);
 
       if (args.accept) {
-        await invitation.accept();
+        await invitation!.accept();
 
         // Restore financial contributions if Collective now has enough admins to comply with host policy
         if (collective.data?.features?.[FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS] === false) {
@@ -316,12 +316,12 @@ const memberInvitationMutations = {
               role: MemberRoles.ADMIN,
             },
           });
-          if (host?.data?.policies?.[POLICIES.COLLECTIVE_MINIMUM_ADMINS]?.numberOfAdmins <= adminCount) {
+          if ((host?.data?.policies?.[POLICIES.COLLECTIVE_MINIMUM_ADMINS]?.numberOfAdmins as number) <= adminCount) {
             await collective.enableFeature(FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS);
           }
         }
       } else {
-        await invitation.decline();
+        await invitation!.decline();
       }
 
       return args.accept;

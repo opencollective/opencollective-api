@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfig, GraphQLFieldResolver, GraphQLNonNull } from 'graphql';
 import slugify from 'limax';
 import { pick } from 'lodash';
 import { v4 as uuid } from 'uuid';
@@ -18,7 +18,7 @@ import { GraphQLEvent } from '../object/Event';
 
 const DEFAULT_EVENT_SETTINGS = {};
 
-async function createEvent(_, args, req: Request) {
+async function createEvent(_: void, args: Parameters<GraphQLFieldResolver<void, Request>>[1], req: Request) {
   checkRemoteUserCanUseAccount(req);
 
   const parent = await fetchAccountWithReference(args.account);
@@ -84,7 +84,7 @@ async function createEvent(_, args, req: Request) {
   return event;
 }
 
-const createEventMutation = {
+const createEventMutation: GraphQLFieldConfig<void, Request> = {
   type: GraphQLEvent,
   description: 'Create an Event. Scope: "account".',
   args: {

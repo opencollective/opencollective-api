@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfig, GraphQLFieldResolver, GraphQLNonNull } from 'graphql';
 import { pick, set } from 'lodash';
 
 import { CollectiveType, PROJECTS_ALLOWED_ACCOUNT_TYPES } from '../../../constants/collectives';
@@ -34,7 +34,7 @@ const DEFAULT_PROJECT_SETTINGS = {
   },
 };
 
-async function createProject(_, args, req: Request) {
+async function createProject(_: void, args: Parameters<GraphQLFieldResolver<void, Request>>[1], req: Request) {
   checkRemoteUserCanUseAccount(req);
 
   const parent = await fetchAccountWithReference(args.parent);
@@ -113,7 +113,7 @@ async function createProject(_, args, req: Request) {
   return project;
 }
 
-const createProjectMutation = {
+const createProjectMutation: GraphQLFieldConfig<void, Request> = {
   type: GraphQLProject,
   description: 'Create a Project. Scope: "account".',
   args: {
