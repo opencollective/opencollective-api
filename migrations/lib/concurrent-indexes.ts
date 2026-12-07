@@ -7,6 +7,7 @@ type ConcurrentIndex = {
   definition: string;
   /** Partial index predicate, without `WHERE` */
   where?: string | null;
+  unique?: boolean;
 };
 
 const isIndexValid = async (queryInterface: QueryInterface, name: string): Promise<boolean | null> => {
@@ -34,14 +35,14 @@ const isIndexValid = async (queryInterface: QueryInterface, name: string): Promi
  */
 const createIndexConcurrently = async (
   queryInterface: QueryInterface,
-  { name, table, definition, where }: ConcurrentIndex,
+  { name, table, definition, where, unique }: ConcurrentIndex,
 ): Promise<void> => {
   if ((await isIndexValid(queryInterface, name)) === false) {
     await queryInterface.sequelize.query(`DROP INDEX CONCURRENTLY IF EXISTS "${name}"`);
   }
 
   await queryInterface.sequelize.query(
-    `CREATE INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" ${definition}${where ? ` WHERE ${where}` : ''}`,
+    `CREATE ${unique ? 'UNIQUE ' : ''}INDEX CONCURRENTLY IF NOT EXISTS "${name}" ON "${table}" ${definition}${where ? ` WHERE ${where}` : ''}`,
   );
 
   if (!(await isIndexValid(queryInterface, name))) {
