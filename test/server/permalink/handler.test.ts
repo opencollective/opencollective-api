@@ -369,11 +369,10 @@ describe('server/lib/permalink/handler', () => {
         });
         return { publicId: comment.publicId, remoteUser: null, expense, comment };
       },
-      expectedUrl: ({ expense, comment }) =>
-        `/${comment.collective.slug}/expenses/${expense.id}#comment-${comment.publicId}`,
+      expectedUrl: ({ expense, comment }) => `/${comment.collective.slug}/expenses/${expense.id}`,
     },
     {
-      title: 'routes admins to the public update page, where comments are displayed',
+      title: 'routes admins to the update view',
       setup: async () => {
         const { remoteUser, collective } = await createCollectiveAdmin();
         const update = await fakeUpdate({
@@ -389,8 +388,7 @@ describe('server/lib/permalink/handler', () => {
         });
         return { publicId: comment.publicId, remoteUser, collective, update, comment };
       },
-      expectedUrl: ({ collective, update, comment }) =>
-        `/${collective.slug}/updates/${update.slug}#comment-${comment.publicId}`,
+      expectedUrl: ({ collective, update }) => `/dashboard/${collective.slug}/updates/${update.publicId}`,
     },
     {
       title: 'routes admins to the conversation view',
@@ -408,8 +406,8 @@ describe('server/lib/permalink/handler', () => {
         });
         return { publicId: comment.publicId, remoteUser, collective, conversation, comment };
       },
-      expectedUrl: ({ collective, conversation, comment }) =>
-        `/${collective.slug}/conversations/${conversation.slug}-${conversation.publicId}#comment-${comment.publicId}`,
+      expectedUrl: ({ collective, conversation }) =>
+        `/${collective.slug}/conversations/${conversation.slug}-${conversation.publicId}`,
     },
     {
       title: 'routes admins to the host application view',
@@ -423,10 +421,10 @@ describe('server/lib/permalink/handler', () => {
           FromCollectiveId: collective.id,
           CreatedByUserId: remoteUser.id,
         });
-        return { publicId: comment.publicId, remoteUser, host, collective, application, comment };
+        return { publicId: comment.publicId, remoteUser, host, collective, application };
       },
-      expectedUrl: ({ host, application, comment }) =>
-        `/dashboard/${host.slug}/host-applications?hostApplicationId=${application.publicId}#comment-${comment.publicId}`,
+      expectedUrl: ({ host, application }) =>
+        `/dashboard/${host.slug}/host-applications?hostApplicationId=${application.publicId}`,
     },
     {
       title: 'routes collective admins to the host application view',
@@ -439,10 +437,10 @@ describe('server/lib/permalink/handler', () => {
           FromCollectiveId: collective.id,
           CreatedByUserId: remoteUser.id,
         });
-        return { publicId: comment.publicId, remoteUser, collective, application, comment };
+        return { publicId: comment.publicId, remoteUser, collective, application };
       },
-      expectedUrl: ({ collective, application, comment }) =>
-        `/dashboard/${collective.slug}/host?hostApplicationId=${application.publicId}#comment-${comment.publicId}`,
+      expectedUrl: ({ collective, application }) =>
+        `/dashboard/${collective.slug}/host?hostApplicationId=${application.publicId}`,
     },
   ]);
 

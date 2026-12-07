@@ -6,7 +6,7 @@ import models, { type Collective } from '../../../models';
 import { canSeeAllPrivateAccounts, canSeePrivateAccount } from '../../private-accounts';
 
 import { handleAccessDenied, handleNotFound, handleUnauthorized, preserveTargetedComment } from './common';
-import { getCollectivePageRoute, getDashboardRoute, type Handler, redirect, withUrlHash } from './utils';
+import { getCollectivePageRoute, getDashboardRoute, type Handler, redirect } from './utils';
 
 /**
  * Collective attributes needed by the handlers below: permission checks (`id`, `isPrivate`, `ParentCollectiveId`,
@@ -320,18 +320,11 @@ export const handleConversation: Handler = async (req, res) => {
 export const handleComment: Handler = async (req, res) => {
   const comment = await models.Comment.findOne({
     where: { publicId: req.params.id },
-    attributes: [
-      'id',
-      'publicId',
-      'ConversationId',
-      'UpdateId',
-      'ExpenseId',
-      'HostApplicationId',
-      'OrderId',
-      'deletedAt',
+    attributes: ['id', 'ConversationId', 'UpdateId', 'ExpenseId', 'HostApplicationId', 'OrderId'],
+    include: [
+      { model: models.Collective, as: 'collective', attributes: COLLECTIVE_ATTRIBUTES, required: true },
+      { model: models.Collective, as: 'fromCollective', attributes: COLLECTIVE_ATTRIBUTES, required: true },
     ],
-    include: [{ model: models.Collective, as: 'collective', attributes: COLLECTIVE_ATTRIBUTES, required: true }],
-    paranoid: false, // A deleted comment still redirects to its parent entity, just without targeting the comment
   });
   if (!comment) {
     return handleNotFound(req, res);
@@ -339,34 +332,27 @@ export const handleComment: Handler = async (req, res) => {
     return;
   }
 
-  // Redirect to the parent entity, targeting the comment so that the frontend can scroll to it and highlight it
-  const parentRes = comment.deletedAt ? res : withUrlHash(res, `comment-${comment.publicId}`);
   if (comment.ConversationId) {
     const conversation = await models.Conversation.findByPk(comment.ConversationId, { attributes: ['id', 'publicId'] });
     if (!conversation) {
       return handleNotFound(req, res);
     }
     req.params.id = conversation.publicId;
-    return handleConversation(req, parentRes);
+    return handleConversation(req, res);
   } else if (comment.UpdateId) {
-    // Always use the public update page, as the dashboard update view does not display comments
-    const update = await models.Update.findByPk(comment.UpdateId, {
-      attributes: ['id', 'slug'],
-      include: { model: models.Collective, as: 'collective', attributes: COLLECTIVE_ATTRIBUTES, required: true },
-    });
+    const update = await models.Update.findByPk(comment.UpdateId, { attributes: ['id', 'publicId'] });
     if (!update) {
       return handleNotFound(req, res);
-    } else if (await blockUnlessCanSeePrivateCollective(req, res, update.collective)) {
-      return;
     }
-    return redirect(parentRes, `${await getCollectivePageRoute(update.collective!)}/updates/${update.slug}`);
+    req.params.id = update.publicId;
+    return handleUpdate(req, res);
   } else if (comment.ExpenseId) {
     const expense = await models.Expense.findByPk(comment.ExpenseId, { attributes: ['id', 'publicId'] });
     if (!expense) {
       return handleNotFound(req, res);
     }
     req.params.id = expense.publicId;
-    return handleExpense(req, parentRes);
+    return handleExpense(req, res);
   } else if (comment.HostApplicationId) {
     const hostApplication = await models.HostApplication.findByPk(comment.HostApplicationId, {
       attributes: ['id', 'publicId'],
@@ -375,14 +361,14 @@ export const handleComment: Handler = async (req, res) => {
       return handleNotFound(req, res);
     }
     req.params.id = hostApplication.publicId;
-    return handleHostApplication(req, parentRes);
+    return handleHostApplication(req, res);
   } else if (comment.OrderId) {
     const order = await models.Order.findByPk(comment.OrderId, { attributes: ['id', 'publicId'] });
     if (!order) {
       return handleNotFound(req, res);
     }
     req.params.id = order.publicId;
-    return handleOrder(req, parentRes);
+    return handleOrder(req, res);
   }
 
   return handleNotFound(req, res);
