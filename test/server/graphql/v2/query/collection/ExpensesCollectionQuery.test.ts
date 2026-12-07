@@ -253,6 +253,13 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenses[0].id);
     });
 
+    it('with createdByAccount, returns nothing for a profile without a user', async () => {
+      const userlessProfile = await fakeCollective({ type: CollectiveType.USER, HostCollectiveId: null });
+      const result = await graphqlQueryV2(expenseQuery, { createdByAccount: { legacyId: userlessProfile.id } });
+      expect(result.errors).to.not.exist;
+      expect(result.data.expenses.nodes).to.have.length(0);
+    });
+
     describe('with account', () => {
       describe('children expenses', () => {
         it('are not returned by default', async () => {

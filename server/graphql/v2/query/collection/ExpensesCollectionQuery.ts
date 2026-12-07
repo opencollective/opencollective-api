@@ -743,7 +743,7 @@ export const ExpensesCollectionQueryResolver = async (
 
     const user = await req.loaders.User.byCollectiveId.load(createdByAccount.id);
     if (!user) {
-      throw new Error('User not found');
+      return { nodes: [], offset: 0, limit: 0, totalCount: 0 }; // Profiles without a user (e.g. guest contributors) can't create expenses
     }
 
     where['UserId'] = user.id;
