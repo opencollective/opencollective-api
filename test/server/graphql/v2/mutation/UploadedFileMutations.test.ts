@@ -82,6 +82,7 @@ describe('server/graphql/v2/mutation/UploadedFileMutations', () => {
       const result = await graphqlQueryV2(uploadFileMutation, args);
       expect(result.errors).to.exist;
       expect(result.errors[0].message).to.eq('You need to be logged in to upload files');
+      expect(result.errors[0].extensions.code).to.eq('Unauthorized');
     });
 
     it('simply uploads a file', async () => {
@@ -113,6 +114,7 @@ describe('server/graphql/v2/mutation/UploadedFileMutations', () => {
           const result = await graphqlQueryV2(uploadFileMutation, args, user);
           expect(result.errors).to.exist;
           expect(result.errors[0].message).to.eq(`This mutation does not support the kinds ${kind}`);
+          expect(result.errors[0].extensions.code).to.eq('BadRequest');
         }
       });
 

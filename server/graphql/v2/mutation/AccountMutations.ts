@@ -727,7 +727,7 @@ const accountMutations = {
           case 'name':
             if (args.account[key] !== account[key]) {
               if (!req.remoteUser.isAdminOfAnyPlatformAccount() && containsProtectedBrandName(args.account.name)) {
-                throw new Error(`The name '${args.account.name}' is not allowed.`);
+                throw new ValidationFailed(`The name '${args.account.name}' is not allowed.`);
               }
               previousData[key] = account[key];
               newData[key] = args.account[key];
@@ -737,7 +737,7 @@ const accountMutations = {
           case 'slug':
             if (args.account[key] !== account[key]) {
               if (!collectivelib.canUseSlug(args.account.slug, req.remoteUser)) {
-                throw new Error(`The slug '${args.account.slug}' is not allowed.`);
+                throw new ValidationFailed(`The slug '${args.account.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
               }
               previousData[key] = account[key];
               newData[key] = args.account[key];
