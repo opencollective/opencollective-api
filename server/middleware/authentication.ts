@@ -583,13 +583,25 @@ export function identifyService(req: Request, res: Response, next: NextFunction)
 }
 
 /**
- * Whether the request is exempt from the GraphQL rate limit: the ones made by our own services,
- * verified. A personal token keeps its own limit, also when one of our services forwards it.
+ * Whether the request is exempt from the GraphQL rate limit:
+ * - the ones made by our own services, verified;
+ * - the ones forwarded by our Cloudflare workers (opencollective.com/api), which send their own
+ *   secret as `oc-secret` (`keys.opencollective.workersSecret`). The workers aren't a service:
+ *   they forward the requests of any visitor, already rate limited by Cloudflare.
+ * A personal token keeps its own limit, also when one of our services or the workers forward it.
  */
 export function isRateLimitExempt(req: Request): boolean {
-  // The API key shared by all our services, being replaced by the secret of each service
+  // The API key shared by all our services and the workers, being replaced by their own secrets
   const apiKey = req.query?.api_key || req.body?.api_key;
-  return apiKey === config.keys.opencollective.apiKey || (!req.personalToken && Boolean(req.service?.verified));
+  if (apiKey === config.keys.opencollective.apiKey) {
+    return true;
+  } else if (req.personalToken) {
+    return false;
+  }
+  return (
+    Boolean(req.service?.verified) ||
+    timingSafeEqualString(req.get('oc-secret'), config.keys.opencollective.workersSecret)
+  );
 }
 
 /**

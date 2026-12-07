@@ -522,6 +522,7 @@ describe('server/middleware/authentication', () => {
       sandbox
         .stub(config.keys.opencollective, 'serviceSecrets')
         .value({ frontend: 'frontend-secret', images: 'images-secret', pdf: null });
+      sandbox.stub(config.keys.opencollective, 'workersSecret').value('workers-secret');
     });
 
     afterEach(() => {
@@ -532,7 +533,8 @@ describe('server/middleware/authentication', () => {
       // config/default.json applies wherever a variable is missing, production included
       const defaults = JSON.parse(readFileSync('config/default.json', 'utf8'));
       expect(Object.values(defaults.keys.opencollective.serviceSecrets).filter(Boolean)).to.be.empty;
-      expect(readFileSync('config/production.json', 'utf8')).to.not.include('serviceSecrets');
+      expect(defaults.keys.opencollective.workersSecret).to.be.null;
+      expect(readFileSync('config/production.json', 'utf8')).to.not.match(/serviceSecrets|workersSecret/);
     });
 
     it('verifies the service whose secret is sent as oc-secret', () => {
@@ -571,6 +573,16 @@ describe('server/middleware/authentication', () => {
       expect(isRateLimitExempt(identified())).to.be.false;
     });
 
+    it('exempts the requests forwarded by the workers, which are not a service', () => {
+      const req = identified({
+        headers: { 'oc-secret': 'workers-secret', 'user-agent': 'opencollective-frontend/1.0' },
+      });
+      expect(req.service).to.deep.equal({ name: 'frontend', verified: false });
+      expect(isRateLimitExempt(req)).to.be.true;
+      expect(identified({ headers: { 'oc-secret': 'workers-secret' } }).service).to.be.undefined;
+      expect(identified({ headers: { 'user-agent': 'workers/1.0' } }).service).to.be.undefined;
+    });
+
     it('still exempts the shared API key, in the query or the body', () => {
       const apiKey = config.keys.opencollective.apiKey;
       // eslint-disable-next-line camelcase
@@ -581,10 +593,12 @@ describe('server/middleware/authentication', () => {
       expect(isRateLimitExempt(identified({ query: { api_key: 'wrong' } }))).to.be.false;
     });
 
-    it('keeps the limit of a personal token forwarded by one of our services', () => {
+    it('keeps the limit of a personal token forwarded by one of our services or the workers', () => {
       const req = identified({ headers: { 'oc-secret': 'frontend-secret' }, personalToken: { id: 1 } });
       expect(req.service.verified).to.be.true;
       expect(isRateLimitExempt(req)).to.be.false;
+      expect(isRateLimitExempt(identified({ headers: { 'oc-secret': 'workers-secret' }, personalToken: { id: 1 } }))).to
+        .be.false;
     });
   });
 

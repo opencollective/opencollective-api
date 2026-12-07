@@ -76,9 +76,9 @@
         "images": "public-images",
         "rest": "public-rest",
         "pdf": "public-pdf",
-        "contributors-svg": "public-contributors-svg",
-        "workers": "public-workers"
-      }
+        "contributors-svg": "public-contributors-svg"
+      },
+      "workersSecret": "public-workers"
     }
   }
 }
