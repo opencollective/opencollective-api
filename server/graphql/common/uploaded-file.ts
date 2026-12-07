@@ -106,7 +106,9 @@ export async function hasUploadedFilePermission(
       UNION ALL
       (
         SELECT "ExpenseId"
-        FROM "ExpenseAttachedFiles" where url = :url
+        FROM "ExpenseAttachedFiles"
+        INNER JOIN "Expenses" ON "Expenses".id = "ExpenseId" AND "Expenses"."deletedAt" IS NULL
+        WHERE url = :url
       )
     ) LIMIT 1
   `,
