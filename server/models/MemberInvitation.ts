@@ -11,6 +11,7 @@ import {
 import ActivityTypes from '../constants/activities';
 import { CollectiveType } from '../constants/collectives';
 import roles, { MemberRoleLabels } from '../constants/roles';
+import { ValidationFailed } from '../graphql/errors';
 import { purgeCacheForCollective } from '../lib/cache';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize, { DataTypes } from '../lib/sequelize';
@@ -127,7 +128,7 @@ class MemberInvitation extends ModelWithPublicId<
     });
 
     if (existingMember) {
-      throw new Error(`This user already have the ${memberParams.role} role on this Collective`);
+      throw new ValidationFailed(`This user already have the ${memberParams.role} role on this Collective`);
     }
 
     // Update the existing invitation if it exists

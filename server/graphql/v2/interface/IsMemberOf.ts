@@ -108,7 +108,7 @@ export const IsMemberOfFields = {
         args.offset = 0;
       }
       if (args.limit > 1000 && !isRemoteUserRoot(req)) {
-        throw new Error('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
+        throw new ValidationFailed('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
       }
 
       const where: MemberWhereOptions = {

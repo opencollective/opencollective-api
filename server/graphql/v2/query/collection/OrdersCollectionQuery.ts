@@ -35,7 +35,7 @@ import {
 import models, { Collective, ManualPaymentProvider, Op, PaymentMethod, Tier, User } from '../../../../models';
 import { checkScope, enforceScope, isRemoteUserRoot } from '../../../common/scope-check';
 import { searchCollectionWeight } from '../../../cost/argument-costs';
-import { Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../../errors';
+import { BadRequest, Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../../errors';
 import { GraphQLOrderCollection } from '../../collection/OrderCollection';
 import { GraphQLAccountOrdersFilter, GraphQLAccountOrdersFilterValues } from '../../enum/AccountOrdersFilter';
 import { GraphQLContributionFrequency } from '../../enum/ContributionFrequency';
@@ -390,11 +390,11 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
   enforceScope(req, 'orders');
 
   if (args.limit > 1000 && !isRemoteUserRoot(req)) {
-    throw new Error('Cannot fetch more than 1,000 orders at the same time, please adjust the limit');
+    throw new BadRequest('Cannot fetch more than 1,000 orders at the same time, please adjust the limit');
   }
 
   if (args.searchTerm && args.searchTerm.trim().length < 3) {
-    throw new Error('Search term must be at least 3 characters long');
+    throw new BadRequest('Search term must be at least 3 characters long');
   }
 
   // A search with no account scope tests every public contribution: only logged-in users can run it
