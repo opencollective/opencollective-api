@@ -21,6 +21,7 @@ import {
   fakeMember,
   fakeOrder,
   fakeOrganization,
+  fakeTier,
   fakeTransaction,
   fakeUpdate,
   fakeUser,
@@ -130,6 +131,112 @@ const expensePayeeQuery = gql`
       id
       payee {
         slug
+      }
+    }
+  }
+`;
+
+const expensePayeeDataQuery = gql`
+  query ExpensePayeeData($id: String!) {
+    expense(expense: { id: $id }) {
+      id
+      payee {
+        slug
+        name
+        stats {
+          id
+        }
+        memberOf {
+          totalCount
+        }
+        childrenAccounts {
+          totalCount
+        }
+        expensesTags {
+          tag
+        }
+        conversationsTags {
+          tag
+        }
+        conversations {
+          totalCount
+        }
+        updates {
+          totalCount
+        }
+        transactionReports {
+          timeUnit
+        }
+        ... on AccountWithHost {
+          summary {
+            expenseCount
+          }
+        }
+        ... on AccountWithContributions {
+          totalFinancialContributors
+          tiers {
+            totalCount
+          }
+          contributors {
+            totalCount
+          }
+          activeContributors {
+            totalCount
+          }
+        }
+      }
+    }
+  }
+`;
+
+const expensePayeeMembersQuery = gql`
+  query ExpensePayeeMembers($id: String!) {
+    expense(expense: { id: $id }) {
+      id
+      payee {
+        slug
+        members {
+          totalCount
+        }
+      }
+    }
+  }
+`;
+
+const expensePayeeParentQuery = gql`
+  query ExpensePayeeParent($id: String!) {
+    expense(expense: { id: $id }) {
+      id
+      payee {
+        slug
+        parentAccount {
+          slug
+        }
+        duplicatedFromAccount {
+          slug
+        }
+        duplicatedAccounts {
+          totalCount
+        }
+        ... on AccountWithParent {
+          parent {
+            slug
+          }
+        }
+      }
+    }
+  }
+`;
+
+const expensesWithPayeeQuery = gql`
+  query ExpensesWithPayee($slug: String!) {
+    expenses(account: { slug: $slug }, orderBy: { field: CREATED_AT, direction: ASC }) {
+      totalCount
+      nodes {
+        id
+        payee {
+          slug
+        }
       }
     }
   }
@@ -689,6 +796,250 @@ describe('test/stories/private-organization', () => {
       for (const remoteUser of [siblingAdmin, randomUser, undefined]) {
         const result = await graphqlQueryV2(expensePayeeQuery, { id: expense.publicId }, remoteUser);
         expectForbiddenError(result);
+      }
+    });
+  });
+
+  describe('Scenario 8: payee of the expenses that people manage', () => {
+    let hostAdmin: User,
+      hostAccountant: User,
+      collectiveAdmin: User,
+      collectiveAccountant: User,
+      projectAdmin: User,
+      payeeCollectiveAdmin: User,
+      otherCollectiveAdmin: User,
+      privateIndividual: User,
+      randomUser: User;
+    let privateCollective, privateProject, payeeCollective, payeeProject;
+    let expenseFromIndividual, expenseFromCollective, expenseFromProject, projectExpense;
+
+    before(async function () {
+      this.timeout(60_000);
+      await resetTestDB();
+
+      const fakeUserWithPrivateProfile = () => fakeUser({}, { isPrivate: true });
+      hostAdmin = await fakeUserWithPrivateProfile();
+      hostAccountant = await fakeUserWithPrivateProfile();
+      collectiveAdmin = await fakeUserWithPrivateProfile();
+      collectiveAccountant = await fakeUserWithPrivateProfile();
+      projectAdmin = await fakeUserWithPrivateProfile();
+      payeeCollectiveAdmin = await fakeUserWithPrivateProfile();
+      otherCollectiveAdmin = await fakeUserWithPrivateProfile();
+      privateIndividual = await fakeUserWithPrivateProfile(); // No role on any account
+      randomUser = await fakeUser();
+
+      const privateHost = await fakeActiveHost({ isPrivate: true });
+      const fakeHostedCollective = (data = {}) =>
+        fakeCollective({ HostCollectiveId: privateHost.id, isPrivate: true, approvedAt: new Date(), ...data });
+      privateCollective = await fakeHostedCollective();
+      payeeCollective = await fakeHostedCollective();
+      const otherCollective = await fakeHostedCollective();
+      privateProject = await fakeHostedCollective({
+        type: CollectiveType.PROJECT,
+        ParentCollectiveId: privateCollective.id,
+      });
+
+      const memberships: Array<[{ id: number }, User, MemberRoles]> = [
+        [privateHost, hostAdmin, MemberRoles.ADMIN],
+        [privateHost, hostAccountant, MemberRoles.ACCOUNTANT],
+        [privateCollective, collectiveAdmin, MemberRoles.ADMIN],
+        [privateCollective, collectiveAccountant, MemberRoles.ACCOUNTANT],
+        [privateProject, projectAdmin, MemberRoles.ADMIN],
+        [payeeCollective, payeeCollectiveAdmin, MemberRoles.ADMIN],
+        [otherCollective, otherCollectiveAdmin, MemberRoles.ADMIN],
+      ];
+      for (const [account, user, role] of memberships) {
+        await fakeMember({ CollectiveId: account.id, MemberCollectiveId: user.CollectiveId, role });
+      }
+
+      // Some data on the collective that gets paid
+      payeeProject = await fakeHostedCollective({
+        type: CollectiveType.PROJECT,
+        ParentCollectiveId: payeeCollective.id,
+        data: { duplicatedFromCollectiveId: payeeCollective.id, duplicatedToCollectiveIds: [payeeCollective.id] },
+      });
+      await fakeTier({ CollectiveId: payeeCollective.id });
+      await fakeExpense({ CollectiveId: payeeCollective.id, tags: ['internal'], status: 'PENDING' });
+      await fakeConversation({ CollectiveId: payeeCollective.id, tags: ['internal'] });
+      await fakeUpdate({ CollectiveId: payeeCollective.id, publishedAt: new Date() });
+      await fakeMember({
+        CollectiveId: payeeCollective.id,
+        MemberCollectiveId: (await fakeUser()).CollectiveId,
+        role: MemberRoles.BACKER,
+      });
+
+      expenseFromIndividual = await fakeExpense({
+        CollectiveId: privateCollective.id,
+        FromCollectiveId: privateIndividual.CollectiveId,
+        UserId: privateIndividual.id,
+        status: 'PENDING',
+      });
+      expenseFromCollective = await fakeExpense({
+        CollectiveId: privateCollective.id,
+        FromCollectiveId: payeeCollective.id,
+        UserId: payeeCollectiveAdmin.id,
+        status: 'PENDING',
+      });
+      expenseFromProject = await fakeExpense({
+        CollectiveId: privateCollective.id,
+        FromCollectiveId: payeeProject.id,
+        UserId: payeeCollectiveAdmin.id,
+        status: 'PENDING',
+      });
+      projectExpense = await fakeExpense({
+        CollectiveId: privateProject.id,
+        FromCollectiveId: privateIndividual.CollectiveId,
+        UserId: privateIndividual.id,
+        status: 'PENDING',
+      });
+    });
+
+    it('admins and accountants of the account and of its host see who the payee is', async () => {
+      for (const remoteUser of [collectiveAdmin, collectiveAccountant, hostAdmin, hostAccountant]) {
+        const result = await graphqlQueryV2(expensePayeeQuery, { id: expenseFromIndividual.publicId }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.expense.payee.slug).to.eq(privateIndividual.collective.slug);
+
+        const otherResult = await graphqlQueryV2(expensePayeeQuery, { id: expenseFromCollective.publicId }, remoteUser);
+        expect(otherResult.errors).to.be.undefined;
+        expect(otherResult.data.expense.payee.slug).to.eq(payeeCollective.slug);
+      }
+    });
+
+    it('admins of the parent see who the payee of an expense of the project is', async () => {
+      for (const remoteUser of [collectiveAdmin, collectiveAccountant, projectAdmin]) {
+        const result = await graphqlQueryV2(expensePayeeQuery, { id: projectExpense.publicId }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.expense.payee.slug).to.eq(privateIndividual.collective.slug);
+      }
+    });
+
+    it('the payees are returned in the list of expenses of the account', async () => {
+      for (const remoteUser of [collectiveAdmin, collectiveAccountant, hostAdmin, hostAccountant]) {
+        const result = await graphqlQueryV2(expensesWithPayeeQuery, { slug: privateCollective.slug }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.expenses.nodes.map(node => node.payee.slug)).to.deep.eq([
+          privateIndividual.collective.slug,
+          payeeCollective.slug,
+          payeeProject.slug,
+        ]);
+      }
+    });
+
+    it('other users cannot see the expenses', async () => {
+      for (const remoteUser of [otherCollectiveAdmin, randomUser, undefined]) {
+        for (const expense of [expenseFromIndividual, expenseFromCollective, expenseFromProject, projectExpense]) {
+          const result = await graphqlQueryV2(expensePayeeQuery, { id: expense.publicId }, remoteUser);
+          expectForbiddenError(result);
+        }
+      }
+
+      // The admins of the project do not manage the expenses of its parent
+      const result = await graphqlQueryV2(expensePayeeQuery, { id: expenseFromIndividual.publicId }, projectAdmin);
+      expectForbiddenError(result);
+    });
+
+    it('the data of the payee account stays with the people who can see this account', async () => {
+      for (const remoteUser of [collectiveAdmin, collectiveAccountant]) {
+        const result = await graphqlQueryV2(expensePayeeDataQuery, { id: expenseFromCollective.publicId }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.expense.payee).to.deep.eq({
+          slug: payeeCollective.slug,
+          name: payeeCollective.name,
+          stats: null,
+          memberOf: { totalCount: 0 },
+          childrenAccounts: { totalCount: 0 },
+          expensesTags: [],
+          conversationsTags: [],
+          conversations: { totalCount: 0 },
+          updates: { totalCount: 0 },
+          transactionReports: null,
+          summary: null,
+          totalFinancialContributors: 0,
+          tiers: { totalCount: 0 },
+          contributors: { totalCount: 0 },
+          activeContributors: { totalCount: 0 },
+        });
+
+        const membersResult = await graphqlQueryV2(
+          expensePayeeMembersQuery,
+          { id: expenseFromCollective.publicId },
+          remoteUser,
+        );
+        expectForbiddenError(membersResult);
+      }
+    });
+
+    it('the accounts linked to the payee are returned to the people who can see them', async () => {
+      for (const remoteUser of [collectiveAdmin, collectiveAccountant]) {
+        const result = await graphqlQueryV2(expensePayeeParentQuery, { id: expenseFromProject.publicId }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.expense.payee).to.deep.eq({
+          slug: payeeProject.slug,
+          parentAccount: null,
+          parent: null,
+          duplicatedFromAccount: null,
+          duplicatedAccounts: { totalCount: 0 },
+        });
+      }
+
+      for (const remoteUser of [hostAdmin, hostAccountant]) {
+        const result = await graphqlQueryV2(expensePayeeParentQuery, { id: expenseFromProject.publicId }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.expense.payee).to.deep.eq({
+          slug: payeeProject.slug,
+          parentAccount: { slug: payeeCollective.slug },
+          parent: { slug: payeeCollective.slug },
+          duplicatedFromAccount: { slug: payeeCollective.slug },
+          duplicatedAccounts: { totalCount: 1 },
+        });
+      }
+    });
+
+    it('the admins of a project still get its parent', async () => {
+      const result = await graphqlQueryV2(expensePayeeParentQuery, { id: projectExpense.publicId }, projectAdmin);
+      expect(result.errors).to.be.undefined;
+
+      const projectQuery = gql`
+        query Project($slug: String!) {
+          account(slug: $slug) {
+            slug
+            ... on AccountWithParent {
+              parent {
+                slug
+              }
+            }
+          }
+        }
+      `;
+      const projectResult = await graphqlQueryV2(projectQuery, { slug: privateProject.slug }, projectAdmin);
+      expect(projectResult.errors).to.be.undefined;
+      expect(projectResult.data.account.parent.slug).to.eq(privateCollective.slug);
+    });
+
+    it('the people who can see the payee account get its data', async () => {
+      for (const remoteUser of [hostAdmin, hostAccountant]) {
+        const result = await graphqlQueryV2(expensePayeeDataQuery, { id: expenseFromCollective.publicId }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        const payee = result.data.expense.payee;
+        expect(payee.stats.id).to.be.a('string');
+        expect(payee.childrenAccounts.totalCount).to.eq(1);
+        expect(payee.expensesTags).to.deep.eq([{ tag: 'internal' }]);
+        expect(payee.conversationsTags).to.deep.eq([{ tag: 'internal' }]);
+        expect(payee.conversations.totalCount).to.eq(1);
+        expect(payee.updates.totalCount).to.eq(1);
+        expect(payee.transactionReports.timeUnit).to.eq('MONTH');
+        expect(payee.summary.expenseCount).to.be.a('number');
+        expect(payee.tiers.totalCount).to.eq(1);
+        expect(payee.totalFinancialContributors).to.eq(1);
+
+        const membersResult = await graphqlQueryV2(
+          expensePayeeMembersQuery,
+          { id: expenseFromCollective.publicId },
+          remoteUser,
+        );
+        expect(membersResult.errors).to.be.undefined;
+        expect(membersResult.data.expense.payee.members.totalCount).to.be.greaterThan(0);
       }
     });
   });

@@ -31,6 +31,25 @@ export async function canSeeAllPrivateAccounts(req: Request, accounts: Collectiv
 }
 
 /**
+ * Returns the account linked to the given one (its parent, the account it was duplicated from...) for a field of this
+ * account. People can get a private account they cannot see, like the payee of an expense they manage: they get its
+ * profile, not the private accounts it is linked to.
+ */
+export async function getVisibleLinkedAccount(
+  req: Request,
+  account: Collective,
+  linkedAccount: Collective | null,
+): Promise<Collective | null> {
+  if (!account.isPrivate || !linkedAccount?.isPrivate) {
+    return linkedAccount;
+  } else if ((await canSeePrivateAccount(req, account)) || (await canSeePrivateAccount(req, linkedAccount))) {
+    return linkedAccount;
+  } else {
+    return null;
+  }
+}
+
+/**
  * Returns true when the remote user is allowed to see everything hosted by the given account, like the figures
  * aggregated from all its hosted accounts. For a private host, that's only its admins and accountants: the admins of
  * a hosted collective can see the host, but not the other accounts it hosts.

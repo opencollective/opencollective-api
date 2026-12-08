@@ -18,7 +18,6 @@ import type Stripe from 'stripe';
 import { v4 as uuid } from 'uuid';
 
 import ActivityTypes from '../../../constants/activities';
-import { CollectiveType } from '../../../constants/collectives';
 import { Service } from '../../../constants/connected-account';
 import expenseStatus from '../../../constants/expense-status';
 import logger from '../../../lib/logger';
@@ -28,7 +27,6 @@ import RateLimit from '../../../lib/rate-limit';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import stripe, { convertToStripeAmount } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication/lib';
-import { canUserUseVendor } from '../../../lib/vendor-visibility';
 import models, { sequelize } from '../../../models';
 import type Collective from '../../../models/Collective';
 import { CommentType } from '../../../models/Comment';
@@ -37,6 +35,7 @@ import { checkIsValidBalanceAccountingCategory } from '../../common/balance-acco
 import { createComment } from '../../common/comment';
 import {
   approveExpense,
+  assertCanUseAsDraftPayee,
   canDeleteExpense,
   canEditExpenseAccountingCategory,
   canEditPaidBy,
@@ -769,20 +768,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const attachedFiles = await prepareAttachedFiles(req, expenseData.attachedFiles);
       const invoiceFile = await prepareInvoiceFile(req, expenseData.invoiceFile);
 
-      // The payee must be visible to the user. The only other accepted payee is a vendor of the
-      // account's fiscal host that the user is allowed to use on this account.
-      const assertCanUseAsPayee = async (payeeAccount: Collective): Promise<void> => {
-        const host = collective.host;
-        const isHostVendorUsableByUser =
-          payeeAccount.isPrivate &&
-          payeeAccount.type === CollectiveType.VENDOR &&
-          Boolean(host) &&
-          payeeAccount.ParentCollectiveId === host!.id &&
-          (await canUserUseVendor({ remoteUser, vendor: payeeAccount, collective, host: host!, loaders: req.loaders }));
-        if (!isHostVendorUsableByUser) {
-          await assertCanSeeAccount(req, payeeAccount);
-        }
-      };
+      const assertCanUseAsPayee = (payeeAccount: Collective): Promise<void> =>
+        assertCanUseAsDraftPayee(req, payeeAccount, collective, expenseData.type);
 
       let payee;
       if (expenseData.payee?.legacyId || expenseData.payee?.id) {

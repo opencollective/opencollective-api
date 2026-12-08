@@ -812,12 +812,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
     it('private organization can submit expenses to collectives under the same fiscal host', async () => {
       const user = await fakeUser();
-      const collectiveAdmin = await fakeUser();
-      const host = await fakeActiveHost({ currency: 'USD' });
+      const host = await fakeActiveHost({ currency: 'USD', isPrivate: true });
       const collective = await fakeCollective({
         HostCollectiveId: host.id,
         currency: 'USD',
-        admin: collectiveAdmin.collective,
+        isPrivate: true,
+        approvedAt: new Date(),
+        admin: user.collective,
       });
       const payeeOrg = await fakeCollective({
         type: CollectiveType.ORGANIZATION,
@@ -837,6 +838,75 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       expect(result.data.createExpense.payee.legacyId).to.eq(payeeOrg.id);
+    });
+
+    describe('between private and public accounts', () => {
+      const MIXED_ACCOUNTS_MESSAGE = 'Expenses between a private account and a public account are not allowed.';
+      let user, publicCollective, privateCollective;
+
+      const submitExpense = (account, payee) =>
+        graphqlQueryV2(
+          createExpenseMutation,
+          {
+            expense: { ...getValidExpenseData(), payee: { legacyId: payee.id } },
+            account: { legacyId: account.id },
+          },
+          user,
+        );
+
+      before(async () => {
+        user = await fakeUser();
+        publicCollective = await fakeCollective({ currency: 'USD' });
+        const privateHost = await fakeActiveHost({ isPrivate: true, currency: 'USD' });
+        privateCollective = await fakeCollective({
+          HostCollectiveId: privateHost.id,
+          isPrivate: true,
+          approvedAt: new Date(),
+          currency: 'USD',
+          admin: user.collective,
+        });
+      });
+
+      it('cannot be submitted by a private organization to a public account', async () => {
+        const privateOrganization = await fakeOrganization({ isPrivate: true, admin: user.collective });
+        const result = await submitExpense(publicCollective, privateOrganization);
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(MIXED_ACCOUNTS_MESSAGE);
+        expect(await models.Expense.count({ where: { FromCollectiveId: privateOrganization.id } })).to.eq(0);
+      });
+
+      it('cannot be submitted by a public organization to a private account', async () => {
+        const organization = await fakeOrganization({ admin: user.collective });
+        const result = await submitExpense(privateCollective, organization);
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(MIXED_ACCOUNTS_MESSAGE);
+        expect(await models.Expense.count({ where: { FromCollectiveId: organization.id } })).to.eq(0);
+      });
+
+      it('can be submitted by a public organization to a public account', async () => {
+        const organization = await fakeOrganization({ admin: user.collective });
+        const result = await submitExpense(publicCollective, organization);
+
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createExpense.payee.legacyId).to.eq(organization.id);
+      });
+
+      it('can be submitted by individuals to any account, whether their profile is private or not', async () => {
+        for (const isPrivate of [true, false]) {
+          for (const account of [publicCollective, privateCollective]) {
+            user = await fakeUser({}, { isPrivate });
+            await privateCollective.addUserWithRole(user, 'ACCOUNTANT');
+            const result = await submitExpense(account, user.collective);
+
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createExpense.payee.legacyId).to.eq(user.CollectiveId);
+          }
+        }
+      });
     });
 
     describe('to a private account', () => {
@@ -2897,6 +2967,38 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(result.errors[0].message).to.eq('Expenses of type receipt are not allowed by the host');
     });
 
+    it('does not let the payee of an expense of a public account become a private organization', async () => {
+      const user = await fakeUser();
+      const privateOrganization = await fakeOrganization({ isPrivate: true, admin: user.collective });
+      const publicOrganization = await fakeOrganization({ admin: user.collective });
+      const expense = await fakeExpense({
+        status: 'PENDING',
+        type: ExpenseTypes.INVOICE,
+        FromCollectiveId: user.CollectiveId,
+        UserId: user.id,
+      });
+
+      const editPayee = payee =>
+        graphqlQueryV2(
+          editExpenseMutation,
+          { expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), payee: { legacyId: payee.id } } },
+          user,
+        );
+
+      const result = await editPayee(privateOrganization);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq(
+        'Expenses between a private account and a public account are not allowed.',
+      );
+      await expense.reload();
+      expect(expense.FromCollectiveId).to.eq(user.CollectiveId);
+
+      const publicResult = await editPayee(publicOrganization);
+      publicResult.errors && console.error(publicResult.errors);
+      expect(publicResult.errors).to.not.exist;
+      expect(publicResult.data.editExpense.payee.legacyId).to.eq(publicOrganization.id);
+    });
+
     describe('vendor permissions', () => {
       it('host admins can edit an expense to set a vendor', async () => {
         const hostAdminUser = await fakeUser();
@@ -3483,6 +3585,38 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.data.editExpense.description).to.equal(updatedExpenseData.description);
         await expense.reload();
         expect(expense.status).to.equal(expenseStatus.PENDING);
+      });
+
+      it('rejects a DRAFT submission of a public account on behalf of a private organization', async () => {
+        const user = await fakeUser();
+        const privateOrganization = await fakeOrganization({ isPrivate: true, admin: user.collective });
+        const payerCollective = await fakeCollective();
+        const expense = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type: ExpenseTypes.INVOICE,
+          CollectiveId: payerCollective.id,
+          data: { draftKey: 'fake-key', payee: { name: 'Invited payee', email: randEmail() } },
+        });
+
+        const result = await graphqlQueryV2(
+          editExpenseMutation,
+          {
+            expense: {
+              id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+              payee: { legacyId: privateOrganization.id },
+              payoutMethod: { type: 'OTHER', data: { content: 'Bank transfer', currency: 'USD' } },
+            },
+            draftKey: 'fake-key',
+          },
+          user,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          'Expenses between a private account and a public account are not allowed.',
+        );
+        await expense.reload();
+        expect(expense.status).to.equal(expenseStatus.DRAFT);
       });
 
       it('rejects a DRAFT submission on behalf of a payee the user does not administer, even with the draft key', async () => {
@@ -9616,11 +9750,15 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
 
         it('can be given by slug for an account that the user can see, or for a new profile', async () => {
-          const user = await fakeUserWithoutDraftLimit();
-          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: user.collective });
+          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: collectiveAdmin.collective });
           const organization = await fakeOrganization();
-          for (const slug of [privateOrganization.slug, organization.slug, 'a-profile-that-does-not-exist-yet']) {
-            const result = await draftExpense(publicCollective, user, { slug, name: 'Payee' });
+          const payees = [
+            { account: privateCollective, slug: privateOrganization.slug },
+            { account: publicCollective, slug: organization.slug },
+            { account: publicCollective, slug: 'a-profile-that-does-not-exist-yet' },
+          ];
+          for (const { account, slug } of payees) {
+            const result = await draftExpense(account, collectiveAdmin, { slug, name: 'Payee' });
             result.errors && console.error(result.errors);
             expect(result.errors).to.not.exist;
             expect(result.data.draftExpenseAndInviteUser.draft.payee.slug).to.eq(slug);
@@ -9628,13 +9766,123 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
 
         it('can be a private account that the user administers', async () => {
-          const user = await fakeUserWithoutDraftLimit();
-          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: user.collective });
-          const result = await draftExpense(publicCollective, user, { legacyId: privateOrganization.id });
+          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: collectiveAdmin.collective });
+          const result = await draftExpense(privateCollective, collectiveAdmin, { legacyId: privateOrganization.id });
 
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           expect(result.data.draftExpenseAndInviteUser.draft.payee.slug).to.eq(privateOrganization.slug);
+        });
+
+        it('cannot be a private organization on a public account, nor a public organization on a private account', async () => {
+          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: collectiveAdmin.collective });
+          const organization = await fakeOrganization();
+          const payees = [
+            { account: publicCollective, payee: privateOrganization },
+            { account: privateCollective, payee: organization },
+          ];
+          for (const { account, payee } of payees) {
+            const nbExpenses = await models.Expense.count({ where: { CollectiveId: account.id } });
+            for (const reference of [{ legacyId: payee.id }, { slug: payee.slug, name: 'Payee' }]) {
+              const result = await draftExpense(account, collectiveAdmin, reference);
+
+              expect(result.errors).to.exist;
+              expect(result.errors[0].message).to.eq(
+                'Expenses between a private account and a public account are not allowed.',
+              );
+              expect(await models.Expense.count({ where: { CollectiveId: account.id } })).to.eq(nbExpenses);
+            }
+          }
+        });
+
+        it('follows the same rules when the author of a draft changes its payee', async () => {
+          const MIXED_ACCOUNTS_MESSAGE = 'Expenses between a private account and a public account are not allowed.';
+          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: collectiveAdmin.collective });
+          const hiddenPrivateOrganization = await fakeOrganization({ isPrivate: true });
+          const organization = await fakeOrganization();
+          const cases = [
+            { account: publicCollective, payee: { legacyId: privateOrganization.id }, message: MIXED_ACCOUNTS_MESSAGE },
+            { account: publicCollective, payee: { slug: privateOrganization.slug }, message: MIXED_ACCOUNTS_MESSAGE },
+            { account: privateCollective, payee: { legacyId: organization.id }, message: MIXED_ACCOUNTS_MESSAGE },
+            {
+              account: privateCollective,
+              payee: { legacyId: hiddenPrivateOrganization.id },
+              message: PRIVATE_ACCOUNT_MESSAGE,
+            },
+            { account: privateCollective, payee: { legacyId: privateOrganization.id }, message: null },
+            { account: publicCollective, payee: { legacyId: organization.id }, message: null },
+          ];
+
+          for (const { account, payee, message } of cases) {
+            const invitedPayee = { name: 'Invited Payee', email: randEmail() };
+            const draftResult = await draftExpense(account, collectiveAdmin, invitedPayee);
+            draftResult.errors && console.error(draftResult.errors);
+            expect(draftResult.errors).to.not.exist;
+            const draft = await models.Expense.findByPk(draftResult.data.draftExpenseAndInviteUser.legacyId);
+
+            const result = await graphqlQueryV2(
+              editExpenseMutation,
+              { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), payee } },
+              collectiveAdmin,
+            );
+
+            await draft.reload();
+            if (message) {
+              expect(result.errors).to.exist;
+              expect(result.errors[0].message).to.eq(message);
+              expect(draft.data.payee).to.containSubset(invitedPayee);
+            } else {
+              result.errors && console.error(result.errors);
+              expect(result.errors).to.not.exist;
+              expect(draft.data.payee).to.containSubset(payee);
+            }
+          }
+        });
+
+        it('does not create an organization to submit a draft made on a private account', async () => {
+          const payeeEmail = randEmail();
+          const draftResult = await draftExpense(privateCollective, collectiveAdmin, {
+            name: 'Invited Payee',
+            email: payeeEmail,
+          });
+          expect(draftResult.errors).to.not.exist;
+          const draft = await models.Expense.findByPk(draftResult.data.draftExpenseAndInviteUser.legacyId);
+          const organizationSlug = randStr('new-organization-');
+
+          const result = await graphqlQueryV2(
+            editExpenseMutation,
+            {
+              expense: {
+                id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE),
+                payee: {
+                  name: 'Invited Payee',
+                  email: payeeEmail,
+                  organization: { name: 'New Organization', slug: organizationSlug },
+                },
+                payoutMethod: { type: 'PAYPAL', data: { email: randEmail(), currency: 'USD' } },
+              },
+              draftKey: draft.data.draftKey,
+            },
+            await fakeUser(),
+          );
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq(
+            'Expenses between a private account and a public account are not allowed.',
+          );
+          expect(await models.Collective.count({ where: { slug: organizationSlug } })).to.eq(0);
+          expect(await models.User.count({ where: { email: payeeEmail } })).to.eq(0);
+          await draft.reload();
+          expect(draft.status).to.eq(expenseStatus.DRAFT);
+        });
+
+        it('can be an individual with a private profile on a public account', async () => {
+          const user = await fakeUser({ data: { limits: { draftExpenses: 'bypass' } } }, { isPrivate: true });
+          const result = await draftExpense(publicCollective, user, { legacyId: user.CollectiveId });
+
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.draftExpenseAndInviteUser.draft.payee.slug).to.eq(user.collective.slug);
         });
 
         it('can be a public account', async () => {

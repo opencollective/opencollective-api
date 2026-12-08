@@ -395,9 +395,14 @@ export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = 
             allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, expense.FromCollectiveId);
           }
 
-          // Expenses are guarded above, but we still add this layer of protection just in case
+          // Expenses are guarded above, but we still add this layer of protection just in case. The people who manage
+          // the expense for the account that pays it need to know who the payee is: they get the payee account even
+          // when it is private, and the data under this account keeps its own visibility checks.
           const payee = await req.loaders.Collective.byId.load(expense.FromCollectiveId);
-          await assertCanSeeAccount(req, payee);
+          if (payee?.isPrivate && !(await ExpenseLib.isManagedByRemoteUser(req, expense))) {
+            await assertCanSeeAccount(req, payee);
+          }
+
           return payee;
         },
       },
