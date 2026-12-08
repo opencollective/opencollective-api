@@ -24,6 +24,7 @@ import { PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
 import roles, { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { getCollectiveAvatarUrl } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
+import { canSeePrivateAccount } from '../../lib/private-accounts';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
 import models, { Op, sequelize } from '../../models';
 import { getFeatureStatusResolver } from '../common/features';
@@ -81,11 +82,12 @@ export const UserType = new GraphQLObjectType({
       },
       collective: {
         type: CollectiveInterfaceType,
-        resolve(user, args, req) {
+        async resolve(user, args, req) {
           if (!user.CollectiveId) {
             return null;
           }
-          return req.loaders.Collective.byId.load(user.CollectiveId);
+          const collective = await req.loaders.Collective.byId.load(user.CollectiveId);
+          return (await canSeePrivateAccount(req, collective)) ? collective : null;
         },
       },
       image: {
@@ -882,6 +884,12 @@ export const TierType = new GraphQLObjectType({
               },
             ];
           }
+          // We never return private accounts related stuff on GraphQL V1
+          query.include = [
+            ...(query.include || []),
+            { association: 'fromCollective', where: { isPrivate: false }, required: true, attributes: [] },
+            { association: 'collective', where: { isPrivate: false }, required: true, attributes: [] },
+          ];
           return tier.getOrders(query);
         },
       },
@@ -984,14 +992,16 @@ export const OrderType = new GraphQLObjectType({
             return null;
           }
 
-          return req.loaders.Collective.byId.load(order.FromCollectiveId);
+          const fromCollective = await req.loaders.Collective.byId.load(order.FromCollectiveId);
+          return (await canSeePrivateAccount(req, fromCollective)) ? fromCollective : null;
         },
       },
       collective: {
         description: 'Collective that receives the order',
         type: CollectiveInterfaceType,
-        resolve(order, args, req) {
-          return req.loaders.Collective.byId.load(order.CollectiveId);
+        async resolve(order, args, req) {
+          const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
+          return (await canSeePrivateAccount(req, collective)) ? collective : null;
         },
       },
       tier: {
@@ -1255,8 +1265,9 @@ export const PaymentMethodType = new GraphQLObjectType({
       },
       collective: {
         type: CollectiveInterfaceType,
-        resolve(paymentMethod, args, req) {
-          return req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+        async resolve(paymentMethod, args, req) {
+          const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+          return (await canSeePrivateAccount(req, collective)) ? collective : null;
         },
       },
       emitter: {
@@ -1266,7 +1277,8 @@ export const PaymentMethodType = new GraphQLObjectType({
           if (paymentMethod.SourcePaymentMethodId) {
             const sourcePaymentMethod = await models.PaymentMethod.findByPk(paymentMethod.SourcePaymentMethodId);
             if (sourcePaymentMethod) {
-              return req.loaders.Collective.byId.load(sourcePaymentMethod.CollectiveId);
+              const emitter = await req.loaders.Collective.byId.load(sourcePaymentMethod.CollectiveId);
+              return (await canSeePrivateAccount(req, emitter)) ? emitter : null;
             }
           }
         },

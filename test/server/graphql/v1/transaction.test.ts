@@ -7,7 +7,16 @@ import { expect } from 'chai';
 import gqlV1 from 'fake-tag';
 import { describe, it } from 'mocha';
 
+import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import * as store from '../../../stores';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeOrganization,
+  fakePrivateOrganization,
+  fakeTransaction,
+  fakeUser,
+} from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
 describe('server/graphql/v1/transaction', () => {
@@ -177,6 +186,163 @@ describe('server/graphql/v1/transaction', () => {
         offset,
       });
       expect(result).to.matchSnapshot();
+    });
+  });
+
+  describe('accounts related to the transactions', () => {
+    let privateOrgAdmin, contributorUser, randomUser;
+    let publicCollective, privateOrg, publicEmitter;
+
+    before(async () => {
+      privateOrgAdmin = await fakeUser();
+      contributorUser = await fakeUser();
+      randomUser = await fakeUser();
+      const host = await fakeActiveHost();
+      publicCollective = await fakeCollective({ HostCollectiveId: host.id });
+      privateOrg = await fakePrivateOrganization({ admin: privateOrgAdmin });
+      publicEmitter = await fakeOrganization();
+
+      // Contributions between public accounts made with gift cards
+      for (const emitter of [privateOrg, publicEmitter]) {
+        await fakeTransaction({
+          kind: TransactionKind.CONTRIBUTION,
+          amount: 2500,
+          description: `Gift card from ${emitter.slug}`,
+          CollectiveId: publicCollective.id,
+          FromCollectiveId: contributorUser.CollectiveId,
+          HostCollectiveId: host.id,
+          CreatedByUserId: contributorUser.id,
+          UsingGiftCardFromCollectiveId: emitter.id,
+        });
+      }
+    });
+
+    describe('createdByUser', () => {
+      const createdByUserQuery = gqlV1 /* GraphQL */ `
+        query AllTransactions($collectiveId: Int!) {
+          allTransactions(CollectiveId: $collectiveId) {
+            id
+            description
+            createdByUser {
+              id
+              collective {
+                id
+                slug
+              }
+            }
+          }
+        }
+      `;
+
+      let privateUser;
+
+      before(async () => {
+        privateUser = await fakeUser({}, { isPrivate: true });
+        const publicOrg = await fakeOrganization({ admin: privateUser });
+        await fakeTransaction({
+          kind: TransactionKind.CONTRIBUTION,
+          amount: 1000,
+          description: 'Created by a user with a private profile',
+          CollectiveId: publicCollective.id,
+          FromCollectiveId: publicOrg.id,
+          HostCollectiveId: publicCollective.HostCollectiveId,
+          CreatedByUserId: privateUser.id,
+        });
+      });
+
+      const fetchCreatedByUsers = async (remoteUser = null) => {
+        const variables = { collectiveId: publicCollective.id };
+        const result = await utils.graphqlQuery(createdByUserQuery, variables, remoteUser);
+        expect(result.errors).to.not.exist;
+        const getCreatedByUser = description =>
+          result.data.allTransactions.find(t => t.description === description).createdByUser;
+        return {
+          private: getCreatedByUser('Created by a user with a private profile'),
+          public: getCreatedByUser(`Gift card from ${publicEmitter.slug}`),
+        };
+      };
+
+      it('only returns the profile of the user to people who can see it', async () => {
+        for (const remoteUser of [null, randomUser]) {
+          const createdByUsers = await fetchCreatedByUsers(remoteUser);
+          expect(createdByUsers.private.collective).to.be.null;
+          expect(createdByUsers.public.collective.slug).to.eq(contributorUser.collective.slug);
+        }
+      });
+
+      it('only returns the memberships of the user to people who can see their profile', async () => {
+        const membershipsQuery = gqlV1 /* GraphQL */ `
+          query AllTransactions($collectiveId: Int!) {
+            allTransactions(CollectiveId: $collectiveId) {
+              id
+              createdByUser {
+                id
+                memberOf {
+                  id
+                  member {
+                    id
+                    slug
+                  }
+                }
+              }
+            }
+          }
+        `;
+
+        const variables = { collectiveId: publicCollective.id };
+        for (const remoteUser of [null, randomUser]) {
+          const result = await utils.graphqlQuery(membershipsQuery, variables, remoteUser);
+          expect(JSON.stringify(result.data)).to.not.include(privateUser.collective.slug);
+        }
+
+        const resultForUser = await utils.graphqlQuery(membershipsQuery, variables, privateUser);
+        expect(JSON.stringify(resultForUser.data)).to.include(privateUser.collective.slug);
+      });
+
+      it('returns their own profile to the user', async () => {
+        const createdByUsers = await fetchCreatedByUsers(privateUser);
+        expect(createdByUsers.private.collective.slug).to.eq(privateUser.collective.slug);
+        expect(createdByUsers.public.collective.slug).to.eq(contributorUser.collective.slug);
+      });
+    });
+
+    describe('usingGiftCardFromCollective', () => {
+      const giftCardEmitterQuery = gqlV1 /* GraphQL */ `
+        query AllTransactions($collectiveId: Int!) {
+          allTransactions(CollectiveId: $collectiveId) {
+            id
+            description
+            usingGiftCardFromCollective {
+              id
+              slug
+            }
+          }
+        }
+      `;
+
+      const fetchGiftCardEmitters = async (remoteUser = null) => {
+        const variables = { collectiveId: publicCollective.id };
+        const result = await utils.graphqlQuery(giftCardEmitterQuery, variables, remoteUser);
+        expect(result.errors).to.not.exist;
+        const getEmitterSlug = emitter =>
+          result.data.allTransactions.find(t => t.description === `Gift card from ${emitter.slug}`)
+            .usingGiftCardFromCollective?.slug;
+        return { private: getEmitterSlug(privateOrg), public: getEmitterSlug(publicEmitter) };
+      };
+
+      it('is only returned to people who can see the emitter', async () => {
+        for (const remoteUser of [null, randomUser]) {
+          const emitters = await fetchGiftCardEmitters(remoteUser);
+          expect(emitters.private).to.not.exist;
+          expect(emitters.public).to.eq(publicEmitter.slug);
+        }
+      });
+
+      it('is returned to the admins of the emitter', async () => {
+        const emitters = await fetchGiftCardEmitters(privateOrgAdmin);
+        expect(emitters.private).to.eq(privateOrg.slug);
+        expect(emitters.public).to.eq(publicEmitter.slug);
+      });
     });
   });
 });
