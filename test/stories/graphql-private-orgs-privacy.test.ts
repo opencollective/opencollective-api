@@ -76,7 +76,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Account.stats': 'parent-gate',
 
   // ---- Host type nested fields ----
-  'Host.hostedAccounts': 'parent-gate', // Host itself is gated at entry; hostedAccounts inherits
+  'Host.hostedAccounts': 'entry-gate', // Private accounts are only listed to the people who have access to them
 
   // ---- Query.me ----
   'Query.me': 'no-private', // Returns the authenticated user, always accessible if logged in

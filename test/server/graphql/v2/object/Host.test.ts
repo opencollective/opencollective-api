@@ -7,6 +7,7 @@ import { createSandbox, SinonSandbox } from 'sinon';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import { PlatformSubscriptionTiers, PlatformSubscriptionTierTypes } from '../../../../../server/constants/plans';
 import MemberRoles from '../../../../../server/constants/roles';
+import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import SQLQueries from '../../../../../server/lib/queries';
 import models, { HostApplication, PlatformSubscription, User } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
@@ -23,10 +24,12 @@ import {
   fakePayoutMethod,
   fakeProject,
   fakeRequiredLegalDocument,
+  fakeTransaction,
   fakeUploadedFile,
   fakeUser,
   fakeVirtualCard,
 } from '../../../../test-helpers/fake-data';
+import { createPrivateAccountFixture, PrivateAccountFixture } from '../../../../test-helpers/private-account-fixture';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const hostQuery = gql`
@@ -978,6 +981,249 @@ describe('server/graphql/v2/object/Host', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.host.hostedAccounts.totalCount).to.equal(1);
       expect(result.data.host.hostedAccounts.nodes[0].publicId).to.equal(hostedAccount.publicId);
+    });
+  });
+
+  describe('hostedAccounts visibility', () => {
+    const hostedAccountsQuery = gql`
+      query HostedAccountsVisibility($slug: String!, $accountType: [AccountType]) {
+        host(slug: $slug) {
+          hostedAccounts(limit: 100, accountType: $accountType) {
+            totalCount
+            currencies
+            nodes {
+              slug
+            }
+          }
+        }
+      }
+    `;
+
+    let fixture: PrivateAccountFixture, privateCollectiveOnPublicHost;
+    before(async () => {
+      await resetTestDB();
+      fixture = await createPrivateAccountFixture();
+      await fixture.privateCollective.update({ currency: 'USD' });
+      await fixture.privateCollective2.update({ currency: 'EUR' });
+      privateCollectiveOnPublicHost = await fakeCollective({
+        HostCollectiveId: fixture.publicHost.id,
+        isPrivate: true,
+        currency: 'GBP',
+      });
+      await fixture.publicCollective.update({ currency: 'USD' });
+    });
+
+    const getHostedAccounts = async (host, user: User | null, accountType = ['COLLECTIVE']) => {
+      const result = await graphqlQueryV2(hostedAccountsQuery, { slug: host.slug, accountType }, user);
+      expect(result.errors).to.not.exist;
+      return result.data.host.hostedAccounts;
+    };
+
+    it('lists every account hosted by a private host to its admins and accountants, and to root users', async () => {
+      for (const user of [fixture.privateHostAdmin, fixture.privateHostAccountant, fixture.rootAdmin]) {
+        const hostedAccounts = await getHostedAccounts(fixture.privateHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.have.members([
+          fixture.privateCollective.slug,
+          fixture.privateCollective2.slug,
+        ]);
+        expect(hostedAccounts.totalCount).to.eq(2);
+        expect(hostedAccounts.currencies).to.have.members(['USD', 'EUR']);
+      }
+    });
+
+    it('only lists the accounts they have access to to the admins and accountants of a hosted account', async () => {
+      for (const user of [fixture.privateCollectiveAdmin, fixture.privateCollectiveAccountant]) {
+        const hostedAccounts = await getHostedAccounts(fixture.privateHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.deep.eq([fixture.privateCollective.slug]);
+        expect(hostedAccounts.totalCount).to.eq(1);
+        expect(hostedAccounts.currencies).to.deep.eq(['USD']);
+
+        // Including the projects and events of their account
+        const children = await getHostedAccounts(fixture.privateHost, user, ['PROJECT', 'EVENT']);
+        expect(children.nodes.map(node => node.slug)).to.have.members([
+          fixture.privateProject.slug,
+          fixture.privateEvent.slug,
+        ]);
+        expect(children.totalCount).to.eq(2);
+      }
+
+      const hostedAccounts = await getHostedAccounts(fixture.privateHost, fixture.privateCollectiveAdmin2);
+      expect(hostedAccounts.nodes.map(node => node.slug)).to.deep.eq([fixture.privateCollective2.slug]);
+      expect(hostedAccounts.totalCount).to.eq(1);
+      expect(hostedAccounts.currencies).to.deep.eq(['EUR']);
+    });
+
+    it('lists the public accounts hosted by a public host to everyone', async () => {
+      for (const user of [null, fixture.randomUser, fixture.privateCollectiveAdmin]) {
+        const hostedAccounts = await getHostedAccounts(fixture.publicHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.deep.eq([fixture.publicCollective.slug]);
+        expect(hostedAccounts.totalCount).to.eq(1);
+        expect(hostedAccounts.currencies).to.deep.eq(['USD']);
+      }
+    });
+
+    it('lists the private accounts hosted by a public host to the viewers who have access to them', async () => {
+      const publicHostAdmin = await fakeUser();
+      await fixture.publicHost.addUserWithRole(publicHostAdmin, MemberRoles.ADMIN);
+      const privateCollectiveAdmin = await fakeUser();
+      await privateCollectiveOnPublicHost.addUserWithRole(privateCollectiveAdmin, MemberRoles.ADMIN);
+      for (const user of [publicHostAdmin, privateCollectiveAdmin, fixture.rootAdmin]) {
+        const hostedAccounts = await getHostedAccounts(fixture.publicHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.have.members([
+          fixture.publicCollective.slug,
+          privateCollectiveOnPublicHost.slug,
+        ]);
+        expect(hostedAccounts.totalCount).to.eq(2);
+        expect(hostedAccounts.currencies).to.have.members(['USD', 'GBP']);
+      }
+    });
+  });
+
+  describe('host stats visibility', () => {
+    const hostStatsQuery = gql`
+      query HostStatsVisibility($slug: String!) {
+        host(slug: $slug) {
+          hostStats {
+            balance {
+              valueInCents
+            }
+            totalAmountReceived {
+              valueInCents
+            }
+          }
+        }
+      }
+    `;
+
+    const hostMetricsQuery = gql`
+      query HostMetricsVisibility($slug: String!) {
+        host(slug: $slug) {
+          hostMetrics {
+            totalMoneyManaged {
+              valueInCents
+            }
+          }
+        }
+      }
+    `;
+
+    const hostMetricsTimeSeriesQuery = gql`
+      query HostMetricsTimeSeriesVisibility(
+        $slug: String!
+        $accounts: [AccountReferenceInput!]
+        $dateFrom: DateTime
+        $dateTo: DateTime
+      ) {
+        host(slug: $slug) {
+          hostMetricsTimeSeries(account: $accounts, timeUnit: YEAR, dateFrom: $dateFrom, dateTo: $dateTo) {
+            totalReceived {
+              nodes {
+                amount {
+                  valueInCents
+                }
+              }
+            }
+            totalMoneyManaged {
+              nodes {
+                amount {
+                  valueInCents
+                }
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    const forbiddenMessage =
+      'This host is private. You need to be an admin or an accountant of the host to see its financial stats.';
+    const sumNodes = nodes => nodes.reduce((total, node) => total + node.amount.valueInCents, 0);
+    const queries = [hostStatsQuery, hostMetricsQuery, hostMetricsTimeSeriesQuery];
+
+    let fixture: PrivateAccountFixture, getVariables;
+    before(async () => {
+      await resetTestDB();
+      fixture = await createPrivateAccountFixture();
+      const transactionParams = {
+        type: 'CREDIT',
+        kind: TransactionKind.ADDED_FUNDS,
+        currency: 'USD',
+        createdAt: new Date(),
+      } as const;
+      await fakeTransaction(
+        {
+          ...transactionParams,
+          CollectiveId: fixture.privateCollective2.id,
+          HostCollectiveId: fixture.privateHost.id,
+          amount: 12345,
+        },
+        { createDoubleEntry: false },
+      );
+      await fakeTransaction(
+        {
+          ...transactionParams,
+          CollectiveId: fixture.publicCollective.id,
+          HostCollectiveId: fixture.publicHost.id,
+          amount: 6789,
+        },
+        { createDoubleEntry: false },
+      );
+
+      getVariables = (host, account) => ({
+        slug: host.slug,
+        accounts: [{ slug: account.slug }],
+        dateFrom: moment.utc().subtract(1, 'year').startOf('year').toISOString(),
+        dateTo: moment.utc().add(1, 'year').startOf('year').toISOString(),
+      });
+    });
+
+    it('gives the stats of a private host to its admins and accountants, and to root users', async () => {
+      const variables = getVariables(fixture.privateHost, fixture.privateCollective2);
+      for (const user of [fixture.privateHostAdmin, fixture.privateHostAccountant, fixture.rootAdmin]) {
+        const stats = await graphqlQueryV2(hostStatsQuery, variables, user);
+        expect(stats.errors).to.not.exist;
+        expect(stats.data.host.hostStats.totalAmountReceived.valueInCents).to.be.at.least(12345);
+
+        const metrics = await graphqlQueryV2(hostMetricsQuery, variables, user);
+        expect(metrics.errors).to.not.exist;
+        expect(metrics.data.host.hostMetrics.totalMoneyManaged.valueInCents).to.be.a('number');
+
+        const timeSeries = await graphqlQueryV2(hostMetricsTimeSeriesQuery, variables, user);
+        expect(timeSeries.errors).to.not.exist;
+        expect(sumNodes(timeSeries.data.host.hostMetricsTimeSeries.totalReceived.nodes)).to.eq(12345);
+        expect(sumNodes(timeSeries.data.host.hostMetricsTimeSeries.totalMoneyManaged.nodes)).to.eq(12345);
+      }
+    });
+
+    it('does not give the stats of a private host to the admins and accountants of its hosted accounts', async () => {
+      for (const user of [fixture.privateCollectiveAdmin, fixture.privateCollectiveAccountant]) {
+        for (const account of [fixture.privateCollective2, fixture.privateCollective]) {
+          for (const query of queries) {
+            const result = await graphqlQueryV2(query, getVariables(fixture.privateHost, account), user);
+            expect(result.errors).to.have.length(1);
+            expect(result.errors[0].message).to.eq(forbiddenMessage);
+            expect(result.data.host).to.be.null;
+          }
+        }
+      }
+    });
+
+    it('gives the stats of a public host to everyone', async () => {
+      const variables = getVariables(fixture.publicHost, fixture.publicCollective);
+      for (const user of [null, fixture.randomUser, fixture.privateCollectiveAdmin]) {
+        const stats = await graphqlQueryV2(hostStatsQuery, variables, user);
+        expect(stats.errors).to.not.exist;
+        expect(stats.data.host.hostStats.totalAmountReceived.valueInCents).to.be.at.least(6789);
+
+        const metrics = await graphqlQueryV2(hostMetricsQuery, variables, user);
+        expect(metrics.errors).to.not.exist;
+        expect(metrics.data.host.hostMetrics.totalMoneyManaged.valueInCents).to.be.a('number');
+
+        const timeSeries = await graphqlQueryV2(hostMetricsTimeSeriesQuery, variables, user);
+        expect(timeSeries.errors).to.not.exist;
+        expect(sumNodes(timeSeries.data.host.hostMetricsTimeSeries.totalReceived.nodes)).to.eq(6789);
+        expect(sumNodes(timeSeries.data.host.hostMetricsTimeSeries.totalMoneyManaged.nodes)).to.eq(6789);
+      }
     });
   });
 
