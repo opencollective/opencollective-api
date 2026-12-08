@@ -15,7 +15,7 @@ import { GraphQLAmount } from '../object/Amount';
 import { GraphQLHost } from '../object/Host';
 import { OrdersCollectionArgs, OrdersCollectionResolver } from '../query/collection/OrdersCollectionQuery';
 
-export const GraphQLPaymentMethod = new GraphQLObjectType({
+export const GraphQLPaymentMethod: GraphQLObjectType = new GraphQLObjectType({
   name: 'PaymentMethod',
   description: 'PaymentMethod model',
   fields: () => {
@@ -127,7 +127,7 @@ export const GraphQLPaymentMethod = new GraphQLObjectType({
           }
 
           // Protect and limit fields
-          let allowedFields = [];
+          let allowedFields: string[] = [];
           if (paymentMethod.type === PAYMENT_METHOD_TYPE.GIFTCARD) {
             allowedFields = ['email'];
           } else if (paymentMethod.type === PAYMENT_METHOD_TYPE.CREDITCARD) {

@@ -9,7 +9,7 @@ import { GraphQLAccount } from '../interface/Account';
 import { GraphQLOAuthAuthorization } from '../object/OAuthAuthorization';
 import URL from '../scalar/URL';
 
-export const GraphQLApplication = new GraphQLObjectType({
+export const GraphQLApplication: GraphQLObjectType = new GraphQLObjectType({
   name: 'Application',
   description: 'An OAuth application.',
   fields: () => ({

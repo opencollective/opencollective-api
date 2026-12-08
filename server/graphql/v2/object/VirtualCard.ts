@@ -30,7 +30,7 @@ export const canSeeVirtualCardPrivateInfo = async (
   }
 };
 
-export const GraphQLVirtualCard = new GraphQLObjectType({
+export const GraphQLVirtualCard: GraphQLObjectType = new GraphQLObjectType({
   name: 'VirtualCard',
   description: 'A Virtual Card used to pay expenses',
   fields: () => ({

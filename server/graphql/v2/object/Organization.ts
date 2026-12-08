@@ -2,15 +2,23 @@ import assert from 'assert';
 
 import config from 'config';
 import type express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfigMap,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLString,
+} from 'graphql';
 import { GraphQLDateTime, GraphQLNonEmptyString } from 'graphql-scalars';
-import { sql } from 'kysely';
+import { OrderByItemBuilder, RawBuilder, sql, SqlBool } from 'kysely';
 import { find, get, uniq } from 'lodash';
 import moment from 'moment';
 import { QueryTypes } from 'sequelize';
 
 import { roles } from '../../../constants';
 import { CollectiveType } from '../../../constants/collectives';
+import type { Service } from '../../../constants/connected-account';
 import expenseType from '../../../constants/expense-type';
 import OrderStatuses from '../../../constants/order-status';
 import POLICIES, { UseVendorPolicyValue } from '../../../constants/policies';
@@ -87,7 +95,7 @@ import { GraphQLManualPaymentProvider } from './ManualPaymentProvider';
 import { GraphQLTransactionsImportStats } from './OffPlatformTransactionsStats';
 import { GraphQLStripeConnectedAccount } from './StripeConnectedAccount';
 
-const getFilterDateRange = (startDate, endDate) => {
+const getFilterDateRange = (startDate: Date | null | undefined, endDate: Date | null | undefined) => {
   let dateRange;
   if (startDate && endDate) {
     dateRange = { [Op.gte]: startDate, [Op.lt]: endDate };
@@ -99,7 +107,7 @@ const getFilterDateRange = (startDate, endDate) => {
   return dateRange;
 };
 
-const getNumberOfDays = (startDate, endDate, host) => {
+const getNumberOfDays = (startDate: Date | null | undefined, endDate: Date | null | undefined, host: Collective) => {
   const momentStartDate = startDate && moment(startDate);
   const momentCreated = moment(host.createdAt);
   const momentFrom = momentStartDate?.isAfter(momentCreated) ? momentStartDate : momentCreated; // We bound the date range to the host creation date
@@ -107,7 +115,7 @@ const getNumberOfDays = (startDate, endDate, host) => {
   return Math.abs(momentFrom.diff(momentTo, 'days'));
 };
 
-export const getOrganizationFields = () => ({
+export const getOrganizationFields = (): GraphQLFieldConfigMap<Collective, express.Request> => ({
   ...AccountFields,
   ...AccountWithContributionsFields,
   ...AccountWithPlatformSubscriptionFields,
@@ -273,7 +281,7 @@ export const getOrganizationFields = () => ({
             // collectives the user is directly a admin of
             .selectFrom('Members as m')
             .innerJoin('Collectives as ac', 'ac.id', 'm.CollectiveId')
-            .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser.CollectiveId))
+            .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser!.CollectiveId))
             // short circuit if user is not logged in
             .$if(!req.remoteUser, qb => qb.where(sql<boolean>`false`))
             .where('m.role', '=', MemberRoles.ADMIN)
@@ -296,7 +304,7 @@ export const getOrganizationFields = () => ({
                 .innerJoin('Collectives as parent', 'parent.id', 'c.ParentCollectiveId')
                 .where('c.ParentCollectiveId', 'is not', null)
                 .where('c.deletedAt', 'is', null)
-                .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser.CollectiveId))
+                .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser!.CollectiveId))
                 // short circuit if user is not logged in
                 .$if(!req.remoteUser, qb => qb.where(sql<boolean>`false`))
                 .where('m.role', '=', MemberRoles.ADMIN)
@@ -362,7 +370,7 @@ export const getOrganizationFields = () => ({
         const accountIds = await expandAccountIdsWithParents(canBeUsedWithAccounts.map(acc => acc.id));
 
         query = query.where(({ or }) => {
-          const ors = [];
+          const ors: RawBuilder<SqlBool>[] = [];
           ors.push(sql`data#>'{canBeUsedWithAccountIds}' IS NULL`);
           ors.push(sql`data#>'{canBeUsedWithAccountIds}' = '[]'::jsonb`);
           ors.push(sql`data#>'{canBeUsedWithAccountIds}' = 'null'::jsonb`);
@@ -469,8 +477,9 @@ export const getOrganizationFields = () => ({
       // Since orderBy needs to be called after selection, we apply it here.
       // Requested Ordering
       if (args.orderBy) {
-        const direction = ob => (args.orderBy.direction === 'DESC' ? ob.desc().nullsLast() : ob.asc().nullsFirst());
-        const fields = {
+        const direction = (ob: OrderByItemBuilder) =>
+          args.orderBy.direction === 'DESC' ? ob.desc().nullsLast() : ob.asc().nullsFirst();
+        const fields: Record<string, string> = {
           TOTAL_CONTRIBUTED: 'totalContributed',
           TOTAL_EXPENDED: 'totalExpended',
           CREATED_AT: 'createdAt',
@@ -617,7 +626,9 @@ export const getOrganizationFields = () => ({
         throw new Unauthorized('You need to be logged in as an admin of the host to see its transactions imports');
       }
 
-      const where: Parameters<typeof models.TransactionsImport.findAll>[0]['where'] = { CollectiveId: host.id };
+      const where: NonNullable<Parameters<typeof models.TransactionsImport.findAll>[0]>['where'] = {
+        CollectiveId: host.id,
+      };
 
       if (args.status) {
         if (args.status === 'ACTIVE') {
@@ -662,7 +673,7 @@ export const getOrganizationFields = () => ({
         );
       }
 
-      const where: Parameters<typeof models.TransactionsImport.findAll>[0]['where'] = {
+      const where: NonNullable<Parameters<typeof models.TransactionsImport.findAll>[0]>['where'] = {
         CollectiveId: host.id,
         ...(args.type && { type: args.type }),
       };
@@ -738,7 +749,7 @@ export const getOrganizationFields = () => ({
       // This include is about:
       // 1. Security: making sure we only return transactions import rows for the host.
       // 2. Performance: the index on `TransactionsImports.CollectiveId` is used to filter the rows.
-      const include: Parameters<typeof TransactionsImportRow.findAll>[0]['include'] = [
+      const include: NonNullable<Parameters<typeof TransactionsImportRow.findAll>[0]>['include'] = [
         {
           association: 'import',
           required: true,
@@ -750,7 +761,7 @@ export const getOrganizationFields = () => ({
         },
       ];
 
-      const where: Parameters<typeof TransactionsImportRow.findAll>[0]['where'] = [];
+      const where: NonNullable<Parameters<typeof TransactionsImportRow.findAll>[0]>['where'] = [];
 
       // Filter by status
       if (args.status) {
@@ -899,7 +910,7 @@ export const getOrganizationFields = () => ({
           'You need to be logged in as an admin or an accountant of the host to see the contribution stats.',
         );
       }
-      const where: Parameters<typeof models.Transaction.findAll>[0]['where'] = {
+      const where: NonNullable<Parameters<typeof models.Transaction.findAll>[0]>['where'] = {
         HostCollectiveId: host.id,
         kind: [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS],
         type: TransactionTypes.CREDIT,
@@ -997,7 +1008,7 @@ export const getOrganizationFields = () => ({
           'You need to be logged in as an admin or an accountant of the host to see the expense stats.',
         );
       }
-      const where: Parameters<typeof models.Transaction.findAll>[0]['where'] = {
+      const where: NonNullable<Parameters<typeof models.Transaction.findAll>[0]>['where'] = {
         HostCollectiveId: host.id,
         kind: 'EXPENSE',
         type: TransactionTypes.DEBIT,
@@ -1158,7 +1169,13 @@ export const getOrganizationFields = () => ({
   supportedPayoutMethods: {
     type: new GraphQLList(GraphQLPayoutMethodType),
     description: 'The list of payout methods this Host accepts for its expenses',
-    async resolve(host, _, req) {
+    async resolve(
+      host: Collective & {
+        settings: { payouts?: { enableManualPayPalPayments?: boolean }; disableCustomPayoutMethod?: boolean };
+      },
+      _,
+      req,
+    ) {
       const connectedAccounts: ConnectedAccount[] = await req.loaders.Collective.connectedAccounts.load(host.id);
       const supportedPayoutMethods = [
         PayoutMethodTypes.ACCOUNT_BALANCE,
@@ -1192,7 +1209,7 @@ export const getOrganizationFields = () => ({
       }
 
       try {
-        return await host.getAccountForPaymentProvider('stripe');
+        return await host.getAccountForPaymentProvider('stripe' as Service);
       } catch {
         return null;
       }
@@ -1215,8 +1232,10 @@ export const getOrganizationFields = () => ({
     },
     // Not paginated yet as we don't expect to have too many categories for now
     async resolve(host, args, req) {
-      const where: Parameters<typeof models.AccountingCategory.findAll>[0]['where'] = { CollectiveId: host.id };
-      const order: Parameters<typeof models.AccountingCategory.findAll>[0]['order'] = [['code', 'ASC']]; // Code is unique per host, so sorting on it here should be consistent
+      const where: NonNullable<Parameters<typeof models.AccountingCategory.findAll>[0]>['where'] = {
+        CollectiveId: host.id,
+      };
+      const order: NonNullable<Parameters<typeof models.AccountingCategory.findAll>[0]>['order'] = [['code', 'ASC']]; // Code is unique per host, so sorting on it here should be consistent
       if (args.kind) {
         where.kind = uniq(args.kind);
       }

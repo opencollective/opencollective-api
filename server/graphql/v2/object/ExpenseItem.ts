@@ -40,8 +40,14 @@ const GraphQLExpenseItem = new GraphQLObjectType({
     amountV2: {
       type: new GraphQLNonNull(GraphQLAmount),
       description: 'Amount of this item',
-      resolve: async (item, _, req): Promise<GraphQLAmountFields> => {
-        let exchangeRate: GraphQLAmountFields['exchangeRate'] = null;
+      resolve: async (
+        item,
+        _,
+        req,
+      ): Promise<
+        Omit<GraphQLAmountFields, 'exchangeRate'> & { exchangeRate: GraphQLAmountFields['exchangeRate'] | null }
+      > => {
+        let exchangeRate: GraphQLAmountFields['exchangeRate'] | null = null;
         if (item.expenseCurrencyFxRate !== 1) {
           const expense = await req.loaders.Expense.byId.load(item.ExpenseId);
           exchangeRate = {
@@ -61,7 +67,7 @@ const GraphQLExpenseItem = new GraphQLObjectType({
       type: GraphQLCurrencyExchangeRate,
       description:
         'If the item currency is different than the expense currency, this field will expose the average exchange rate for this date as recorded by Open Collective. Used to decide whether the value in `amountV2.exchangeRate` looks correct.',
-      resolve: async (item, _, req): Promise<GraphQLAmountFields['exchangeRate']> => {
+      resolve: async (item, _, req): Promise<GraphQLAmountFields['exchangeRate'] | null> => {
         if (item.expenseCurrencyFxRate === 1) {
           return null;
         } else {
@@ -111,7 +117,7 @@ const GraphQLExpenseItem = new GraphQLObjectType({
     file: {
       type: GraphQLFileInfo,
       description: 'The file associated with this item (if any)',
-      resolve(item, _, req: express.Request): Promise<UploadedFile> {
+      resolve(item, _, req: express.Request): Promise<UploadedFile> | undefined {
         if (item.url && getContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_ATTACHMENTS_URL, item.ExpenseId)) {
           return req.loaders.UploadedFile.byUrl.load(item.url);
         }

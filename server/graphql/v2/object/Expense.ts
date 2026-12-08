@@ -104,13 +104,16 @@ const EXPENSE_DRAFT_ITEMS_PUBLIC_FIELDS = [
 ];
 const EXPENSE_DRAFT_ITEMS_PRIVATE_FIELDS = ['url'];
 
-const loadHostForExpense = async (expense, req) => {
+const loadHostForExpense = async (expense: ExpenseModel, req: Express.Request) => {
   return expense.HostCollectiveId
     ? req.loaders.Collective.byId.load(expense.HostCollectiveId)
     : req.loaders.Collective.hostByCollectiveId.load(expense.CollectiveId);
 };
 
-export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Request>({
+export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = new GraphQLObjectType<
+  ExpenseModel,
+  Express.Request
+>({
   name: 'Expense',
   description: 'This represents an Expense',
   fields: () => {
@@ -652,7 +655,10 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
               itemsFields = [...itemsFields, ...EXPENSE_DRAFT_ITEMS_PRIVATE_FIELDS];
             }
 
-            const draftData = pick(expense.data, draftFields);
+            const draftData: Record<string, unknown> & { invoiceFile?: { url?: string } } = pick(
+              expense.data,
+              draftFields,
+            );
 
             // Keep tax IDs consistent with the structured `Expense.taxes` resolver.
             if (Array.isArray(draftData.taxes) && !(await ExpenseLib.canSeeExpenseInvoiceInfo(req, expense))) {
@@ -776,7 +782,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
 
             const connectedAccount = await host.getAccountForPaymentProvider(Service.TRANSFERWISE);
             return await transferwise.validateTransferRequirements(
-              connectedAccount,
+              connectedAccount!, // Throws when missing
               payoutMethod,
               expense,
               args.details,

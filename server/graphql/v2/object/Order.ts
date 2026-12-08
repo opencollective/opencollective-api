@@ -18,6 +18,7 @@ import { getHostFeePercent } from '../../../lib/payments';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
+import type { Activity } from '../../../models';
 import models from '../../../models';
 import { CommentType } from '../../../models/Comment';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
@@ -44,7 +45,7 @@ import { GraphQLTaxInfo } from './TaxInfo';
 import { GraphQLTier } from './Tier';
 import { GraphQLTransactionsImportRow } from './TransactionsImportRow';
 
-const GraphQLOrderPendingTierChange = new GraphQLObjectType({
+const GraphQLOrderPendingTierChange: GraphQLObjectType = new GraphQLObjectType({
   name: 'OrderPendingTierChange',
   description:
     'A tier change requested on a recurring contribution. It takes effect once a charge pays for the new tier, typically on the next charge date.',
@@ -94,7 +95,7 @@ const GraphQLPendingOrderData = new GraphQLObjectType({
   }),
 });
 
-export const GraphQLOrder = new GraphQLObjectType({
+export const GraphQLOrder: GraphQLObjectType = new GraphQLObjectType({
   name: 'Order',
   description: 'Order model',
   fields: () => {
@@ -467,7 +468,7 @@ export const GraphQLOrder = new GraphQLObjectType({
         async resolve(order, _, req) {
           let activities = await req.loaders.Order.activities.load(order.id);
           if (!(await OrdersLib.canSeeOrderPrivateActivities(req, order))) {
-            activities = activities.filter(activity => !PRIVATE_ORDER_ACTIVITIES.includes(activity.type));
+            activities = activities.filter((activity: Activity) => !PRIVATE_ORDER_ACTIVITIES.includes(activity.type));
           }
 
           return {

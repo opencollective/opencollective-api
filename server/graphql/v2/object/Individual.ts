@@ -39,7 +39,7 @@ import { GraphQLHost } from './Host';
 import { GraphQLKYCStatus } from './KYCStatus';
 import { UserTwoFactorMethod as UserTwoFactorMethodObject } from './UserTwoFactorMethod';
 
-export const GraphQLIndividual = new GraphQLObjectType({
+export const GraphQLIndividual: GraphQLObjectType = new GraphQLObjectType({
   name: 'Individual',
   description: 'This represents an Individual account',
   interfaces: () => [GraphQLAccount],
@@ -137,7 +137,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             - Users can see their own address
             - Hosts can see the address of users submitting expenses to their collectives
         `,
-        async resolve(individual, _, req) {
+        async resolve(individual: Collective & { address?: string }, _, req) {
           const canSeeLocation =
             (await individual.isHost()) ||
             (checkScope(req, 'account') &&
@@ -148,7 +148,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             return null;
           }
 
-          let location;
+          let location: { country?: string; address?: string } | null | undefined;
           // For incognito profiles, we retrieve the location from the main user profile
           if (individual.isIncognito) {
             if (!checkScope(req, 'incognito')) {
@@ -229,7 +229,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             return { nodes: [], totalCount: 0, limit, offset };
           }
 
-          const query = { where: { UserId: user.id } };
+          const query: { where: { UserId: number }; limit?: number; offset?: number } = { where: { UserId: user.id } };
 
           if (limit) {
             query['limit'] = limit;
@@ -363,8 +363,8 @@ export const GraphQLIndividual = new GraphQLObjectType({
 
           const contributorProfiles = [{ account: userCollective, forAccount }];
           memberships.forEach(membership => {
-            contributorProfiles.push({ account: membership.collective, forAccount });
-            membership.collective.children?.forEach(children => {
+            contributorProfiles.push({ account: membership.collective!, forAccount });
+            membership.collective!.children?.forEach(children => {
               contributorProfiles.push({ account: children, forAccount });
             });
           });
