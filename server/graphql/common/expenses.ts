@@ -490,22 +490,11 @@ export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator
     isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated, // Virtual cards are created by the collective admins, but manually created ones are managed by host admins
   ];
 
-  const payoutMethod = payoutMethodId && (await req.loaders.PayoutMethod.byId.load(payoutMethodId));
-  if (payoutMethod) {
-    const removeOwnerRoles = () => {
+  // Submitter can see own information until the expense is paid
+  if (expense.status === expenseStatus.PAID && payoutMethodId) {
+    const payoutMethod = await req.loaders.PayoutMethod.byId.load(payoutMethodId);
+    if (payoutMethod && !payoutMethod.isSaved) {
       allowedRoles = allowedRoles.filter(role => role !== isOwner && role !== isOwnerAccountant);
-    };
-
-    if (expense.status === expenseStatus.PAID && !payoutMethod.isSaved) {
-      // Submitter can see own information until the expense is paid
-      removeOwnerRoles();
-    } else if (payoutMethod.CollectiveId !== expense.FromCollectiveId) {
-      // The payout method belongs to another account, e.g. the payee's host for expenses across hosts (see
-      // `getPayoutMethodFromExpenseData`). Submitting with it must not reveal its details: only admins of its owner can.
-      const owner = await req.loaders.Collective.byId.load(payoutMethod.CollectiveId);
-      if (!req.remoteUser?.isAdminOfCollective(owner)) {
-        removeOwnerRoles();
-      }
     }
   }
 

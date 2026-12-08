@@ -128,10 +128,7 @@ describe('server/graphql/common/expenses', () => {
     const hostAccountant = await fakeUser();
     const limitedHostAdmin = await fakeUser();
     const expenseOwner = await fakeUser();
-    const payoutMethod = await fakePayoutMethod({
-      type: PayoutMethodTypes.OTHER,
-      CollectiveId: expenseOwner.CollectiveId,
-    });
+    const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
     collective = collective || (await fakeCollective({ HostCollectiveId: host?.id }));
     const expense = await fakeExpense({
       CollectiveId: collective.id,
@@ -228,11 +225,6 @@ describe('server/graphql/common/expenses', () => {
       type: 'SETTLEMENT',
       FromCollectiveId: platform.id,
     });
-    // Platform expenses are paid to the platform's own payout method
-    await models.PayoutMethod.update(
-      { CollectiveId: platform.id },
-      { where: { id: contexts.settlement.expense.PayoutMethodId } },
-    );
     contexts.settlement.expense.fromCollective = await Collective.findByPk(platform.id);
 
     contexts.platformBilling = await prepareContext({
@@ -243,11 +235,6 @@ describe('server/graphql/common/expenses', () => {
       type: 'PLATFORM_BILLING',
       FromCollectiveId: platform.id,
     });
-    // Platform expenses are paid to the platform's own payout method
-    await models.PayoutMethod.update(
-      { CollectiveId: platform.id },
-      { where: { id: contexts.platformBilling.expense.PayoutMethodId } },
-    );
 
     contexts.platformBilling.expense.fromCollective = platform;
   });

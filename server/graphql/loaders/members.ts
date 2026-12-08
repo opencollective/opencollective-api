@@ -3,7 +3,7 @@ import _, { groupBy, keyBy, partition, remove, uniq } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
 import MemberRoles from '../../constants/roles';
-import models, { Collective, Member, Op, sequelize, Tier } from '../../models';
+import models, { Collective, Member, sequelize, Tier } from '../../models';
 
 export const generateAdminUsersEmailsForCollectiveLoader = () => {
   return new DataLoader(
@@ -219,36 +219,6 @@ export const generateRemoteUserIsAdminOfHostedAccountLoader = req => {
       'HostCollectiveId',
     );
     return hostIds.map(id => Boolean(groupedResults[id] && groupedResults[id][0].MembersCount > 0));
-  });
-};
-
-/**
- * A dataloader to check if the remote user administers an account approved by the given host (excluding the host
- * itself). Same condition as `fromCollective.hasActiveHost()` in `getPayoutMethodFromExpenseData`, so a pending host
- * application grants nothing. Admins of events and projects are covered either directly or through their parent,
- * since both share the same host.
- */
-export const generateRemoteUserIsAdminOfAccountApprovedByHostLoader = (req: Express.Request) => {
-  return new DataLoader(async (hostIds: readonly number[]): Promise<boolean[]> => {
-    const adminCollectiveIds = Object.entries(req.remoteUser?.rolesByCollectiveId || {})
-      .filter(([, roles]) => roles.includes(MemberRoles.ADMIN))
-      .map(([collectiveId]) => Number(collectiveId));
-
-    if (!adminCollectiveIds.length) {
-      return hostIds.map(() => false);
-    }
-
-    const accounts = await models.Collective.findAll({
-      attributes: ['id', 'HostCollectiveId'],
-      where: { id: adminCollectiveIds, HostCollectiveId: hostIds, approvedAt: { [Op.ne]: null } },
-      raw: true,
-    });
-
-    const approvedHostIds = new Set(
-      accounts.filter(account => account.id !== account.HostCollectiveId).map(account => account.HostCollectiveId),
-    );
-
-    return hostIds.map(hostId => approvedHostIds.has(hostId));
   });
 };
 
