@@ -10,7 +10,9 @@ import { TransactionKind } from '../../server/constants/transaction-kind';
 import logger from '../../server/lib/logger';
 import { getHostsWithPayPalConnected } from '../../server/lib/paypal';
 import { parseToBoolean } from '../../server/lib/utils';
-import models, { Op, sequelize } from '../../server/models';
+import models, { Collective, Op, sequelize } from '../../server/models';
+import Order from '../../server/models/Order';
+import Subscription from '../../server/models/Subscription';
 import { paypalRequest, paypalRequestV2 } from '../../server/paymentProviders/paypal/api';
 import {
   findTransactionByPaypalId,
@@ -29,7 +31,7 @@ const START_DATE = new Date(process.env.START_DATE || '2022-02-01');
 const END_DATE = new Date(process.env.END_DATE || moment(START_DATE).add(31, 'day').toDate());
 const SCRIPT_RUN_DATE = new Date();
 
-const getHostsSlugsFromOptions = async (options: Record<string, unknown>): Promise<string[]> => {
+const getHostsSlugsFromOptions = async (options: Record<string, unknown> & { hosts?: string[] }): Promise<string[]> => {
   if (options['hosts']?.['length']) {
     return <string[]>options['hosts'];
   } else {
@@ -41,7 +43,7 @@ const getHostsSlugsFromOptions = async (options: Record<string, unknown>): Promi
 /**
  * A generator to paginate the fetch of orders to avoid loading too much at once
  */
-async function* getPaypalPaymentOrdersIterator(host, orderWhere) {
+async function* getPaypalPaymentOrdersIterator(host: Collective, orderWhere: Record<string, unknown>) {
   const limit = 100;
   let offset = 0;
   let orders;
@@ -82,7 +84,7 @@ async function* getPaypalPaymentOrdersIterator(host, orderWhere) {
 
     const nbOrders = orders.length;
     while (orders.length) {
-      yield orders.shift();
+      yield orders.shift()!;
     }
 
     if (!nbOrders || nbOrders % limit !== 0) {
@@ -94,9 +96,9 @@ async function* getPaypalPaymentOrdersIterator(host, orderWhere) {
   } while (true);
 }
 
-const checkOrder = async (host, order) => {
-  const transactions = order.Transactions;
-  const creditTransaction = transactions.find(t => t.kind === TransactionKind.CONTRIBUTION && t.type === 'CREDIT');
+const checkOrder = async (host: Collective, order: Order) => {
+  const transactions = order.Transactions!;
+  const creditTransaction = transactions.find(t => t.kind === TransactionKind.CONTRIBUTION && t.type === 'CREDIT')!;
   const captureId = creditTransaction.data?.capture?.id || creditTransaction.data?.id;
   if (!captureId) {
     logger.warn(`Order ${order.id} has no capture id: ${JSON.stringify(creditTransaction.data)}`);
@@ -115,13 +117,13 @@ const checkOrder = async (host, order) => {
   return true;
 };
 
-const markOrderAsError = async order => {
+const markOrderAsError = async (order: Order) => {
   logger.info(`Marking Order ${order.id} as error`);
   await models.Transaction.update({ deletedAt: new Date() }, { where: { OrderId: order.id } });
   await order.update({ status: OrderStatus.ERROR });
 };
 
-const findOrdersWithErroneousStatus = async (_, commander) => {
+const findOrdersWithErroneousStatus = async (_: unknown, commander: Command) => {
   const options = commander.optsWithGlobals();
   const hostSlugs = await getHostsSlugsFromOptions(options);
   for (const hostSlug of hostSlugs) {
@@ -147,7 +149,7 @@ const findOrdersWithErroneousStatus = async (_, commander) => {
   }
 };
 
-const loadSubscription = async paypalSubscriptionId => {
+const loadSubscription = async (paypalSubscriptionId: string) => {
   let subscription = await models.Subscription.findOne({ where: { paypalSubscriptionId } });
   if (!subscription) {
     [subscription] = await sequelize.query(
@@ -171,7 +173,7 @@ const loadSubscription = async paypalSubscriptionId => {
   return subscription;
 };
 
-const getHostFromSubscription = async subscription => {
+const getHostFromSubscription = async (subscription: Subscription) => {
   const order = await models.Order.findOne({ where: { SubscriptionId: subscription.id } });
   const collective = await order?.getCollective();
   if (!collective.HostCollectiveId) {
@@ -182,7 +184,7 @@ const getHostFromSubscription = async subscription => {
   return models.Collective.findByPk(collective.HostCollectiveId);
 };
 
-const showSubscriptionDetails = async paypalSubscriptionId => {
+const showSubscriptionDetails = async (paypalSubscriptionId: string) => {
   let currentPage = 1;
   let totalPages;
 
@@ -211,7 +213,7 @@ const showSubscriptionDetails = async paypalSubscriptionId => {
     const responseSubscription = await fetchPaypalSubscription(host, paypalSubscriptionId);
     const responseTransactions = await fetchPaypalTransactionsForSubscription(host, paypalSubscriptionId);
     totalPages = <number>responseTransactions['totalPages'];
-    const formatJSON = obj => JSON.stringify(obj, null, 2);
+    const formatJSON = (obj: unknown) => JSON.stringify(obj, null, 2);
     logger.info(
       formatJSON({
         subscription: responseSubscription,
@@ -224,7 +226,7 @@ const showSubscriptionDetails = async paypalSubscriptionId => {
   } while (currentPage++ < totalPages);
 };
 
-const loadDataForSubscription = async paypalSubscriptionId => {
+const loadDataForSubscription = async (paypalSubscriptionId: string) => {
   let subscription = await models.Subscription.findOne({ where: { paypalSubscriptionId }, paranoid: false });
   if (!subscription) {
     [subscription] = await sequelize.query(
@@ -243,7 +245,7 @@ const loadDataForSubscription = async paypalSubscriptionId => {
   }
 
   // Load host from subscription
-  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'];
+  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'] as const;
   const order = await models.Order.findOne({
     paranoid: false,
     where: { SubscriptionId: subscription.id },
@@ -266,7 +268,7 @@ const loadDataForSubscription = async paypalSubscriptionId => {
   } else if (
     subscription.deletedAt ||
     order.deletedAt ||
-    !requiredAssociations.every(association => !order[association].deletedAt)
+    !requiredAssociations.every(association => !order[association]!.deletedAt)
   ) {
     throw new Error(
       `Subscription ${subscription.id} has deleted entities, please restore them first: ${requiredAssociations.map(
@@ -278,7 +280,7 @@ const loadDataForSubscription = async paypalSubscriptionId => {
   return { subscription, order, host };
 };
 
-const reconcileSubscription = async (paypalSubscriptionId: string, _, commander) => {
+const reconcileSubscription = async (paypalSubscriptionId: string, _: unknown, commander: Command) => {
   const options = commander.optsWithGlobals();
   let currentPage = 1;
   let totalPages;
@@ -307,7 +309,8 @@ const reconcileSubscription = async (paypalSubscriptionId: string, _, commander)
       );
     }
 
-    const hasPayPalSaleId = id => dbTransactions.find(dbTransaction => dbTransaction.data?.paypalSale?.['id'] === id);
+    const hasPayPalSaleId = (id: string) =>
+      dbTransactions.find(dbTransaction => dbTransaction.data?.paypalSale?.['id'] === id);
     const notRecordedPaypalTransactions = paypalTransactions.filter(
       paypalTransaction => !hasPayPalSaleId(paypalTransaction.id),
     );
@@ -316,7 +319,7 @@ const reconcileSubscription = async (paypalSubscriptionId: string, _, commander)
       const amount = get(paypalTransaction, 'amount_with_breakdown.gross_amount');
       const amountStr = amount ? `${amount['currency_code']} ${amount['value']}` : '~';
       console.log(
-        `PayPal transaction ${paypalTransaction.id} ${amountStr} to https://opencollective.com/${order.collective.slug} needs to be recorded in DB (${paypalTransaction['time']})`,
+        `PayPal transaction ${paypalTransaction.id} ${amountStr} to https://opencollective.com/${order.collective!.slug} needs to be recorded in DB (${paypalTransaction['time']})`,
       );
       if (options['fix']) {
         await recordPaypalTransaction(order, paypalTransaction, {
@@ -359,7 +362,7 @@ const reconcileSubscription = async (paypalSubscriptionId: string, _, commander)
   } while (currentPage++ < totalPages);
 };
 
-const cancelSubscription = async (paypalSubscriptionId: string, reason: string, _, commander) => {
+const cancelSubscription = async (paypalSubscriptionId: string, reason: string, _: unknown, commander: Command) => {
   const options = commander.optsWithGlobals();
   const subscription = await loadSubscription(paypalSubscriptionId);
   if (!subscription) {
@@ -375,7 +378,7 @@ const cancelSubscription = async (paypalSubscriptionId: string, reason: string, 
   }
 };
 
-const findOrphanSubscriptions = async (_, commander) => {
+const findOrphanSubscriptions = async (_: unknown, commander: Command) => {
   const options = commander.optsWithGlobals();
   const reason = `Some PayPal subscriptions were previously not cancelled properly. Please contact support@opencollective.com for any question.`;
   const hostSlugs = await getHostsSlugsFromOptions(options);
@@ -501,7 +504,7 @@ const findOrphanSubscriptions = async (_, commander) => {
   }
 };
 
-const findMissingPaypalTransactions = async (_, commander) => {
+const findMissingPaypalTransactions = async (_: unknown, commander: Command) => {
   const options = commander.optsWithGlobals();
   const hostSlugs = await getHostsSlugsFromOptions(options);
   for (const hostSlug of hostSlugs) {
@@ -561,7 +564,7 @@ const findMissingPaypalTransactions = async (_, commander) => {
             });
           } else {
             console.log(
-              `Would have recorded transaction ${paypalTransactionId} in ledger for order ${order.id} (${order.collective.slug})`,
+              `Would have recorded transaction ${paypalTransactionId} in ledger for order ${order.id} (${order.collective!.slug})`,
             );
           }
         }
@@ -575,7 +578,7 @@ const findMissingPaypalTransactions = async (_, commander) => {
 /**
  * See https://developer.paypal.com/docs/api/transaction-search/v1/#transactions-get-query-parameters
  */
-const getRefundedTransactionsFromPaypal = async (host, startDate, endDate) => {
+const getRefundedTransactionsFromPaypal = async (host: Collective, startDate: Date, endDate: Date) => {
   const urlParams = new URLSearchParams();
   urlParams.append('fields', 'all');
   urlParams.append('page_size', '100');
@@ -589,7 +592,7 @@ const getRefundedTransactionsFromPaypal = async (host, startDate, endDate) => {
   return response['transaction_details'];
 };
 
-const findRefundedContributions = async (_, commander) => {
+const findRefundedContributions = async (_: unknown, commander: Command) => {
   const options = commander.optsWithGlobals();
   const hostSlugs = await getHostsSlugsFromOptions(options);
   for (const hostSlug of hostSlugs) {
@@ -614,7 +617,7 @@ const main = async () => {
   const program = new Command();
   program.showSuggestionAfterError();
 
-  const commaSeparatedArgs = list => list.split(',');
+  const commaSeparatedArgs = (list: string) => list.split(',');
 
   // General options
   program.option(
