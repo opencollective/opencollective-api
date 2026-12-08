@@ -105,7 +105,7 @@ const isIncomingTransaction = (transaction: PaypalTransactionSearchResult['trans
  * Load subscription and all its associations. Returns null if the subscription is not found (it was likely created
  * outside the platform) and fails if it has missing associations.
  */
-const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
+const loadDataForSubscription = async (paypalSubscriptionId: string | undefined, expectedHost: Collective) => {
   let subscription = await models.Subscription.findOne({ where: { paypalSubscriptionId }, paranoid: false });
   if (!subscription) {
     [subscription] = await sequelize.query(
@@ -124,7 +124,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   // Load associations
-  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'];
+  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'] as const;
   const order = await models.Order.findOne({
     paranoid: false,
     where: { SubscriptionId: subscription.id },
@@ -136,7 +136,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   if (!requiredAssociations.every(association => order[association] && !order[association].deletedAt)) {
-    const getAssociationStatus = association =>
+    const getAssociationStatus = (association: (typeof requiredAssociations)[number]) =>
       !order[association]
         ? `${association}: missing`
         : order[association].deletedAt
@@ -150,7 +150,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   } else if (
     subscription.deletedAt ||
     order.deletedAt ||
-    !requiredAssociations.every(association => !order[association].deletedAt)
+    !requiredAssociations.every(association => !order[association]!.deletedAt)
   ) {
     throw new Error(
       `Subscription ${subscription.id} has deleted entities, please restore them first: ${requiredAssociations.map(
@@ -160,7 +160,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   // Check host
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (!host) {
     throw new Error(
       `Could not find host for PayPal subscription ${paypalSubscriptionId} (subscription #${subscription.id})`,
@@ -389,7 +389,7 @@ const getDateChunks = (fromDate: moment.Moment, toDate: moment.Moment, nbOfDays 
   return dateChunks;
 };
 
-const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.Moment) => {
+const processHost = async (host: Collective, periodStart: moment.Moment, periodEnd: moment.Moment) => {
   // PayPal doesn't let you fetch date ranges greater than 31 days, so we're splitting the date range in chunks
   for (const { fromDate, toDate } of getDateChunks(periodStart, periodEnd)) {
     let currentPage = 1;

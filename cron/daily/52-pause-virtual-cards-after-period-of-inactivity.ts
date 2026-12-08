@@ -76,12 +76,12 @@ async function pauseVirtualCardDueToInactivity(virtualCard: VirtualCard) {
     await virtualCard.pause({ pauseReason: 'INACTIVITY' });
     await models.Activity.create({
       type: activities.COLLECTIVE_VIRTUAL_CARD_SUSPENDED_DUE_TO_INACTIVITY,
-      CollectiveId: virtualCard.collective.id,
-      HostCollectiveId: virtualCard.host.id,
+      CollectiveId: virtualCard.collective!.id,
+      HostCollectiveId: virtualCard.host!.id,
       data: {
         virtualCard: virtualCard.info,
-        host: virtualCard.host.info,
-        collective: virtualCard.collective.info,
+        host: virtualCard.host!.info,
+        collective: virtualCard.collective!.info,
       },
     });
   } catch (e) {

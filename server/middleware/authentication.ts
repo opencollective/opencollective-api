@@ -4,9 +4,9 @@ import hyperwatch from '@hyperwatch/hyperwatch';
 import * as Sentry from '@sentry/node';
 import config from 'config';
 import debugLib from 'debug';
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { stripIgnoredCharacters } from 'graphql';
-import { get, isNil, omitBy, pick } from 'lodash';
+import { get, isNil, omitBy } from 'lodash';
 import moment from 'moment';
 import passport from 'passport';
 import { v4 as uuid } from 'uuid';
@@ -22,6 +22,7 @@ import { clearRedirectCookie, setRedirectCookie } from '../lib/redirect-cookie';
 import { dbUserToSentryUser, reportMessageToSentry } from '../lib/sentry';
 import { getBearerTokenFromCookie, getBearerTokenFromRequestHeaders, parseToBoolean } from '../lib/utils';
 import models from '../models';
+import type UserModel from '../models/User';
 import paymentProviders from '../paymentProviders';
 
 const GITHUB_OAUTH_STATE_CACHE_PREFIX = 'oauth-github-state:';
@@ -51,6 +52,15 @@ const { lookup: lookupAgent } = hyperwatch.modules.get('agent') as unknown as {
  * - a user is identified with a JWT
  */
 
+type RequestWithJwtPayload = Request & { jwtPayload: NonNullable<Request['jwtPayload']> };
+
+type OAuthProvider = {
+  oauth: {
+    redirectUrl: (user: UserModel, CollectiveId: string, query: Request['query']) => Promise<string>;
+    callback: RequestHandler;
+  };
+};
+
 /**
  * Express-jwt will either force all routes to have auth and throw
  * errors for public routes. Or authorize all the routes and not throw
@@ -60,7 +70,7 @@ const { lookup: lookupAgent } = hyperwatch.modules.get('agent') as unknown as {
 const parseJwt = (req: Request) => {
   const params = req.params || {};
   const body = req.body || {};
-  let token: string = params.access_token || body.access_token;
+  let token: string | null | undefined = params.access_token || body.access_token;
   if (!token) {
     token = getBearerTokenFromRequestHeaders(req) || getBearerTokenFromCookie(req);
   }
@@ -108,7 +118,7 @@ const isAllowedResetPasswordGraphqlRequest = (req: Request): boolean => {
   }
 };
 
-const checkJwtScope = (req: Request) => {
+const checkJwtScope = (req: RequestWithJwtPayload) => {
   const errorMessage = `Cannot use this token on this route (scope: ${req.jwtPayload.scope})`;
 
   const scope = req.jwtPayload.scope || 'session';
@@ -130,7 +140,7 @@ const checkJwtScope = (req: Request) => {
 
     case 'login':
       if (!path.startsWith('/users/exchange-login-token')) {
-        if (['production', 'staging'].includes(config.env)) {
+        if (['production', 'staging'].includes(config.env as string)) {
           throw new errors.Unauthorized(errorMessage);
         } else {
           logger.info(`${errorMessage}. Ignoring in non-production environment.`);
@@ -166,7 +176,7 @@ const checkJwtScope = (req: Request) => {
  *  - req.remoteUser
  *  - req.remoteUser.memberships[CollectiveId] = [roles]
  */
-const _authenticateUserByJwt = async (req: Request, res: Response, next: NextFunction) => {
+const _authenticateUserByJwt = async (req: RequestWithJwtPayload, res: Response, next: NextFunction) => {
   const userId = Number(req.jwtPayload.sub);
   const user = await User.findByPk(userId, {
     include: [{ association: 'collective', required: false }],
@@ -237,7 +247,7 @@ const _authenticateUserByJwt = async (req: Request, res: Response, next: NextFun
     if (user.lastLoginAt) {
       if (!req.jwtPayload.lastLoginAt || user.lastLoginAt.getTime() !== req.jwtPayload.lastLoginAt) {
         const errorMessage = 'This login link is expired or has already been used';
-        if (['production', 'staging'].includes(config.env)) {
+        if (['production', 'staging'].includes(config.env as string)) {
           logger.warn(errorMessage);
           return next(new errors.Unauthorized(errorMessage));
         } else {
@@ -288,7 +298,7 @@ export function authenticateUser(req: Request, res: Response, next: NextFunction
   }
 
   try {
-    checkJwtScope(req);
+    checkJwtScope(req as RequestWithJwtPayload);
   } catch (e) {
     debug('>>> checkJwtScope error', e);
     return next(e);
@@ -299,7 +309,7 @@ export function authenticateUser(req: Request, res: Response, next: NextFunction
     return next(new errors.Unauthorized('Invalid token'));
   }
 
-  _authenticateUserByJwt(req, res, next).catch(next);
+  _authenticateUserByJwt(req as RequestWithJwtPayload, res, next).catch(next);
 }
 
 export const rateLimitServiceAuthentication = async (req: Request, res: Response, next: NextFunction) => {
@@ -353,8 +363,6 @@ export const authenticateService = async (req: Request, res: Response, next: Nex
     return res.json({ redirectUrl: authUrl.toString() });
   }
 
-  const opts: passport.AuthenticateOptions = { callbackURL: getOAuthCallbackUrl(req) };
-
   if (!req.query.CollectiveId) {
     return next(new errors.ValidationFailed(undefined, 'CollectiveId', 'Please provide a CollectiveId'));
   } else if (Array.isArray(req.query.CollectiveId)) {
@@ -363,14 +371,14 @@ export const authenticateService = async (req: Request, res: Response, next: Nex
     return next(new errors.Unauthorized('Please login as an admin of this collective to add a connected account'));
   }
 
-  if (paymentProviders[service]) {
-    return paymentProviders[service].oauth
-      .redirectUrl(req.remoteUser, req.query.CollectiveId, req.query)
+  if ((paymentProviders as unknown as Record<string, OAuthProvider>)[service]) {
+    return (paymentProviders as unknown as Record<string, OAuthProvider>)[service].oauth
+      .redirectUrl(req.remoteUser, req.query.CollectiveId as string, req.query)
       .then(redirectUrl => res.send({ redirectUrl }))
       .catch(next);
   }
 
-  return passport.authenticate(service, opts)(req, res, next);
+  return next(new errors.NotFound('Service not supported'));
 };
 
 export const authenticateServiceCallback = async (req: Request, res: Response, next: NextFunction) => {
@@ -384,7 +392,7 @@ export const authenticateServiceCallback = async (req: Request, res: Response, n
 
   const { service } = req.params;
   if (get(paymentProviders, `${service}.oauth.callback`)) {
-    return paymentProviders[service].oauth.callback(req, res, next);
+    return (paymentProviders as unknown as Record<string, OAuthProvider>)[service].oauth.callback(req, res, next);
   }
 
   if (service === 'github') {
@@ -412,40 +420,22 @@ export const authenticateServiceCallback = async (req: Request, res: Response, n
 
     // Rebuild the exact callback URL used during initiation so GitHub accepts the code exchange
     const callbackURL = buildGitHubCallbackUrl(storedState.context, storedState.CollectiveId);
-    return passport.authenticate(service, { callbackURL }, async (err, accessToken, data) => {
-      if (err) {
-        return next(err);
-      } else if (!accessToken) {
-        return next(new errors.Unauthorized('No access token returned from OAuth provider'));
-      }
-      return connectedAccounts.createOrUpdate(req, res, next, accessToken, data).catch(next);
-    })(req, res, next);
+    return passport.authenticate(
+      service,
+      { callbackURL },
+      async (err: unknown, accessToken: string | undefined, data: connectedAccounts.OAuthData) => {
+        if (err) {
+          return next(err);
+        } else if (!accessToken) {
+          return next(new errors.Unauthorized('No access token returned from OAuth provider'));
+        }
+        return connectedAccounts.createOrUpdate(req, res, next, accessToken, data).catch(next);
+      },
+    )(req, res, next);
   }
 
-  const opts = { callbackURL: getOAuthCallbackUrl(req) };
-  return passport.authenticate(service, opts, async (err, accessToken, data) => {
-    if (err) {
-      return next(err);
-    } else if (!accessToken) {
-      return next(new errors.Unauthorized('No access token returned from OAuth provider'));
-    }
-
-    return connectedAccounts.createOrUpdate(req, res, next, accessToken, data).catch(next);
-  })(req, res, next);
+  return next(new errors.NotFound('Service not supported'));
 };
-
-function getOAuthCallbackUrl(req: Request) {
-  const { service } = req.params;
-  const params = new URLSearchParams(
-    omitBy(pick(req.query, ['context', 'CollectiveId']), isNil) as Record<string, string>,
-  );
-
-  if (params.toString().length > 0) {
-    return `${config.host.website}/api/connected-accounts/${service}/callback?${params.toString()}`;
-  } else {
-    return `${config.host.website}/api/connected-accounts/${service}/callback`;
-  }
-}
 
 function buildGitHubCallbackUrl(context?: string, CollectiveId?: string): string {
   const params = new URLSearchParams(omitBy({ context, CollectiveId }, isNil) as Record<string, string>);
@@ -507,7 +497,7 @@ export async function checkPersonalToken(req: Request, res: Response, next: Next
       }
 
       req.personalToken = personalToken;
-      req.remoteUser = personalToken.user;
+      req.remoteUser = personalToken.user!;
 
       if (!req.remoteUser.isAdminOfCollective(personalToken.collective)) {
         next(new Unauthorized('Invalid personal token for collective'));
@@ -597,10 +587,10 @@ export async function identifyService(req: Request, res: Response, next: NextFun
     req.service = { name: verified, verified: true };
   } else if (req.get('user-agent')) {
     // The Hyperwatch parser (cached), so the name is the one Hyperwatch and Watch give to the agent
-    const agent = await lookupAgent(req.get('user-agent'));
+    const agent = await lookupAgent(req.get('user-agent')!);
     const claimed = agent?.family?.replace(/^opencollective-/, '');
-    if (services.includes(claimed)) {
-      req.service = { name: claimed, verified: false };
+    if ((services as (string | undefined)[]).includes(claimed)) {
+      req.service = { name: claimed as string, verified: false };
     }
   }
   next();

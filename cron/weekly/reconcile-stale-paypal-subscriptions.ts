@@ -72,7 +72,7 @@ const createSilentCancellationActivity = async (
     paypalStatus,
     statusUpdateTime,
     previousStatus,
-  }: { paypalStatus: PayPalSubscription['status']; statusUpdateTime?: Date; previousStatus: Order['status'] },
+  }: { paypalStatus: PayPalSubscription['status']; statusUpdateTime?: Date | null; previousStatus: Order['status'] },
 ): Promise<void> => {
   await models.Activity.create({
     type: ActivityTypes.SUBSCRIPTION_CANCELED,
@@ -84,9 +84,9 @@ const createSilentCancellationActivity = async (
     data: {
       notify: false, // Background reconciliation: the contributor is never emailed
       subscription: order.Subscription,
-      collective: order.collective.minimal,
+      collective: order.collective!.minimal,
       user: order.createdByUser?.minimal,
-      fromCollective: order.fromCollective.minimal,
+      fromCollective: order.fromCollective!.minimal,
       host: host.minimal,
       order: order.info,
       tier: order.Tier?.info,
@@ -147,8 +147,8 @@ const reconcileStaleContribution = async (
   order: Order,
   { dryRun, hostsCache }: { dryRun: boolean; hostsCache: Record<number, Collective> },
 ): Promise<ReconciliationOutcome> => {
-  const subscription = order.Subscription;
-  const paymentMethod = order.paymentMethod;
+  const subscription = order.Subscription!;
+  const paymentMethod = order.paymentMethod!;
 
   // When a contribution is edited, the subscription is re-pointed to a new PayPal subscription after
   // the previous one got cancelled on PayPal (see `setupPaypalSubscriptionForOrder`). Such rows are
@@ -164,7 +164,7 @@ const reconcileStaleContribution = async (
   // collective's current host (e.g. collectives that changed host)
   const host = await getPaypalHostForOrder(order, { hostsCache });
   if (!host) {
-    logger.warn(`Skipping order #${order.id}: collective ${order.collective.slug} has no host`);
+    logger.warn(`Skipping order #${order.id}: collective ${order.collective!.slug} has no host`);
     return 'skipped';
   } else if (!isHostSelected(host)) {
     return 'skipped';

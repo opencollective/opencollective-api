@@ -24,35 +24,35 @@ const getPlatformConstants = () => ({
   },
 
   get PlatformCollectiveId() {
-    return parseInt(config.platform.collectiveId) || this.OfitechCollectiveId;
+    return parseInt(config.platform!.collectiveId) || this.OfitechCollectiveId;
   },
 
   get PlatformUserId() {
     // https://opencollective.com/ofitech-admin
-    return parseInt(config.platform.userId) || 741159;
+    return parseInt(config.platform!.userId) || 741159;
   },
 
   get PlatformCurrency(): SupportedCurrency {
-    return (config.platform.currency || 'USD') as SupportedCurrency;
+    return (config.platform!.currency || 'USD') as SupportedCurrency;
   },
 
   get PlatformAddress() {
-    return config.platform.address || '440 N Barranca Ave #3489, Covina, CA 91723';
+    return config.platform!.address || '440 N Barranca Ave #3489, Covina, CA 91723';
   },
 
   get PlatformCountry() {
-    return config.platform.country || 'US';
+    return config.platform!.country || 'US';
   },
 
   get PlatformName() {
-    return config.platform.name || 'Open Collective';
+    return config.platform!.name || 'Open Collective';
   },
 
   /** Gets all platform collective ids - old and new */
   get AllPlatformCollectiveIds() {
     return uniq(
       [
-        parseInt(config.platform.collectiveId),
+        parseInt(config.platform!.collectiveId),
         this.OCICollectiveId,
         this.OfitechCollectiveId,
         this.OficoCollectiveId,
@@ -62,7 +62,7 @@ const getPlatformConstants = () => ({
 
   get CurrentPlatformCollectiveIds() {
     return uniq(
-      [parseInt(config.platform.collectiveId), this.OfitechCollectiveId, this.OficoCollectiveId].filter(Boolean),
+      [parseInt(config.platform!.collectiveId), this.OfitechCollectiveId, this.OficoCollectiveId].filter(Boolean),
     );
   },
 

@@ -2,7 +2,10 @@
 
 /** @type {import('sequelize-cli').Migration} */
 
-const dropViews = async (queryInterface, transaction) => {
+const dropViews = async (
+  queryInterface: import('sequelize').QueryInterface,
+  transaction: import('sequelize').Transaction,
+) => {
   await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "AdminCommunityHostTransactionSummary";`, {
     transaction,
   });
@@ -15,7 +18,11 @@ const dropViews = async (queryInterface, transaction) => {
   });
 };
 
-const createTransactionSummary = async (queryInterface, summaryQuery, transaction) => {
+const createTransactionSummary = async (
+  queryInterface: import('sequelize').QueryInterface,
+  summaryQuery: string,
+  transaction: import('sequelize').Transaction,
+) => {
   await queryInterface.sequelize.query(
     `CREATE MATERIALIZED VIEW "AdminCommunityTransactionSummary" AS (
     ${summaryQuery}
@@ -44,7 +51,10 @@ const createTransactionSummary = async (queryInterface, summaryQuery, transactio
   );
 };
 
-const createDependentViews = async (queryInterface, transaction) => {
+const createDependentViews = async (
+  queryInterface: import('sequelize').QueryInterface,
+  transaction: import('sequelize').Transaction,
+) => {
   await queryInterface.sequelize.query(
     `
     CREATE MATERIALIZED VIEW "AdminCommunityHostYearlyTransactionSummary"

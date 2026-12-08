@@ -735,6 +735,20 @@ describe('server/middleware/authentication', () => {
     });
   });
 
+  describe('PayPal, which is connected through GraphQL and the frontend', () => {
+    it('returns 404 for the callback', async () => {
+      await request(expressApp).get('/connected-accounts/paypal/callback?code=some-code').expect(404);
+    });
+
+    it('returns 404 when starting a connection', async () => {
+      const user = await fakeUser();
+      await request(expressApp)
+        .get(`/connected-accounts/paypal/oauthUrl?CollectiveId=${user.CollectiveId}`)
+        .set('Authorization', `Bearer ${user.jwt({ scope: 'session' })}`)
+        .expect(404);
+    });
+  });
+
   describe('authenticateServiceCallback - GitHub OAuth', () => {
     it('returns 401 when state param is missing', async () => {
       const response = await request(expressApp).get('/connected-accounts/github/callback?code=some-code').expect(401);

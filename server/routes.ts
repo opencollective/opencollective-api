@@ -6,7 +6,7 @@ import { expressMiddleware } from '@as-integrations/express5';
 import { ApolloArmor } from '@escape.tech/graphql-armor';
 import config from 'config';
 import type express from 'express';
-import { print as convertASTToString } from 'graphql';
+import { type GraphQLError, print as convertASTToString, type ValidationContext } from 'graphql';
 import graphqlUploadExpress from 'graphql-upload/graphqlUploadExpress.mjs';
 import { get } from 'lodash';
 import multer from 'multer';
@@ -53,12 +53,12 @@ import sanitizer from './middleware/sanitizer';
 
 const upload = multer();
 
-const noCache = (req, res, next) => {
+const noCache = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   res.set('Cache-Control', 'no-cache');
   next();
 };
 
-export default async (app: express.Application) => {
+export default async (app: express.Application & { oauth?: typeof oauth }) => {
   await runBeforeRoutesHooks(app);
   /**
    * Extract GraphQL API Key
@@ -112,7 +112,12 @@ export default async (app: express.Application) => {
   const redisClient = await createRedisClient(RedisInstanceType.DEFAULT);
   if (redisClient) {
     const expressLimiterOptions = {
-      lookup: function (req: express.Request, res: express.Response, opts, next: express.NextFunction) {
+      lookup: function (
+        req: express.Request,
+        res: express.Response,
+        opts: { lookup: unknown; total?: number; expire?: number },
+        next: express.NextFunction,
+      ) {
         if (req.personalToken) {
           opts.lookup = 'personalToken.id';
           // 100 requests / minute for registered API Key
@@ -212,22 +217,23 @@ export default async (app: express.Application) => {
    * @param {ValidationContext} ctx
    * @param {GraphQLError} err
    */
-  const getGraphQLComplexityRejectionLogger = checkName => (ctx, err) => {
-    let queryName = 'Query';
-    const document = ctx?.getDocument();
-    const operation = document?.definitions?.find(d => d.kind === 'OperationDefinition');
-    queryName = get(operation, 'name.value') || queryName;
-    reportMessageToSentry(`Query complexity is too high (${checkName})`, {
-      handler: HandlerType.GQL,
-      severity: 'warning',
-      transactionName: `GraphQL complexity too high (${checkName}): ${queryName}`,
-      extra: {
-        message: err.message,
-        body: document?.loc?.source?.body || '',
-        query: document ? convertASTToString(document) : '',
-      },
-    });
-  };
+  const getGraphQLComplexityRejectionLogger =
+    (checkName: string) => (ctx: ValidationContext | null, err: GraphQLError) => {
+      let queryName = 'Query';
+      const document = ctx?.getDocument();
+      const operation = document?.definitions?.find(d => d.kind === 'OperationDefinition');
+      queryName = get(operation, 'name.value') || queryName;
+      reportMessageToSentry(`Query complexity is too high (${checkName})`, {
+        handler: HandlerType.GQL,
+        severity: 'warning',
+        transactionName: `GraphQL complexity too high (${checkName}): ${queryName}`,
+        extra: {
+          message: err.message,
+          body: document?.loc?.source?.body || '',
+          query: document ? convertASTToString(document) : '',
+        },
+      });
+    };
 
   const apolloArmor = new ApolloArmor({
     // Depth is the number of nested fields in a query
@@ -300,7 +306,7 @@ export default async (app: express.Application) => {
 
   const apolloExpressMiddlewareOptions = {
     // Align with behavior from previously used `express-graphql` package
-    context: async ({ req }) => {
+    context: async ({ req }: { req: express.Request }) => {
       return req;
     },
   };
@@ -341,7 +347,7 @@ export default async (app: express.Application) => {
    * Generic OAuth (ConnectedAccounts)
    * To keep in sync with opencollective-frontend/pages/api/connected-accounts/[service]/oauthUrl.js
    */
-  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise', 'paypal']);
+  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise']);
 
   /**
    * Webhooks that should bypass api key check
@@ -468,7 +474,7 @@ export default async (app: express.Application) => {
   /**
    * Override default 404 handler to make sure to obfuscate api_key visible in URL
    */
-  function simple404Middleware(_req, res: express.Response) {
+  function simple404Middleware(_req: express.Request, res: express.Response) {
     res.sendStatus(404);
   }
   app.use(simple404Middleware);
@@ -476,7 +482,7 @@ export default async (app: express.Application) => {
   /**
    * Cleanup middleware timing tracking
    */
-  function timeTrackingMiddleware(req, res, next) {
+  function timeTrackingMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
     if (req.middlewareTimingTracker) {
       req.middlewareTimingTracker.clear();
     }

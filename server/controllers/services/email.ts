@@ -50,6 +50,9 @@ export const messageSupport = async (req: Request, res: Response) => {
   if (!(body && body.name && body.email && body.message?.length)) {
     res.status(400).send('All inputs required');
     return;
+  } else if (body.relatedCollectives && !Array.isArray(body.relatedCollectives)) {
+    res.status(400).send('relatedCollectives must be a list');
+    return;
   }
 
   const {
@@ -72,7 +75,7 @@ export const messageSupport = async (req: Request, res: Response) => {
   if (body.relatedCollectives?.length > 0) {
     relatedCollectives = body.relatedCollectives
       .slice(0, 50)
-      .map(url => `<a href='${url}'>${url}</a>`)
+      .map((url: string) => `<a href='${url}'>${url}</a>`)
       .join(', ');
   }
 

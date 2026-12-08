@@ -8,6 +8,11 @@ module.exports = {
       newAmount = '"amount"',
       newNetAmountInCollectiveCurrency = '"netAmountInCollectiveCurrency"',
       newAmountInHostCurrency = '"amountInHostCurrency"',
+    }: {
+      type: 'CREDIT' | 'DEBIT';
+      newAmount?: string;
+      newNetAmountInCollectiveCurrency?: string;
+      newAmountInHostCurrency?: string;
     }) => `
       UPDATE "Transactions"
       SET

@@ -18,8 +18,10 @@ import { startExportWorker } from './workers/exports';
 import { sequelize } from './models';
 import routes from './routes';
 
-async function startExpressServer(workerId) {
-  const expressApp = express();
+type ExpressAppWithServer = express.Express & { __server__?: http.Server };
+
+async function startExpressServer(workerId: number) {
+  const expressApp: ExpressAppWithServer = express();
   // Created here rather than with `expressApp.listen()` so Hyperwatch can handle WebSocket upgrades on it
   const server = http.createServer(expressApp);
 
@@ -62,7 +64,7 @@ async function startExpressServer(workerId) {
 }
 
 // Start the express server
-let appPromise: Promise<express.Express> | undefined;
+let appPromise: Promise<ExpressAppWithServer> | undefined;
 if (parseToBoolean(config.services.server)) {
   appPromise = startExpressServer(1);
 }
@@ -70,7 +72,7 @@ if (parseToBoolean(config.services.server)) {
 const pStopExportWorker = startExportWorker();
 
 let isShuttingDown = false;
-const gracefullyShutdown = async signal => {
+const gracefullyShutdown = async (signal: string) => {
   if (!isShuttingDown) {
     logger.info(`Received ${signal}. Shutting down.`);
     isShuttingDown = true;

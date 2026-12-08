@@ -95,6 +95,22 @@ describe('server/routes/email', () => {
     );
   });
 
+  describe('contact form', () => {
+    it('rejects related collectives that are not a list', async () => {
+      const user = await models.User.createUserWithCollective({
+        name: 'Contact',
+        email: randEmail('contact@test.com'),
+      });
+      const response = await request(expressApp)
+        .post('/contact/send-message')
+        .query({ api_key: utils.data('application').api_key }) // eslint-disable-line camelcase
+        .set('Authorization', `Bearer ${user.jwt({ scope: 'session' })}`)
+        .send({ name: 'Contact', email: user.email, message: 'Hello', relatedCollectives: 'https://example.com' });
+
+      expect(response.status).to.equal(400);
+    });
+  });
+
   describe('unsubscribe', () => {
     const template = 'mailinglist.admins';
 

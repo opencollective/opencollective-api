@@ -67,12 +67,12 @@ const createActivity = (
     type,
     CollectiveId: order.CollectiveId,
     FromCollectiveId: order.FromCollectiveId,
-    HostCollectiveId: order.collective.HostCollectiveId,
+    HostCollectiveId: order.collective!.HostCollectiveId,
     OrderId: order.id,
     UserId: order.CreatedByUserId,
     data: {
       subscription: order.Subscription,
-      collective: order.collective.minimal,
+      collective: order.collective!.minimal,
       fromCollective: order.fromCollective.minimal,
       reasonCode: reason.code,
       reason: reason.message,
@@ -128,7 +128,7 @@ export async function run() {
 
   for (const accountOrders of Object.values(groupedOrders)) {
     const sortedAccountOrders = sortBy(accountOrders, ['Subscription.isManagedExternally']);
-    const collective = sortedAccountOrders[0].collective;
+    const collective = sortedAccountOrders[0].collective!;
     const collectiveHandle = collective.slug;
     logger.info(`Updating ${sortedAccountOrders.length} subscriptions for @${collectiveHandle}`);
     for (const order of sortedAccountOrders) {
@@ -138,30 +138,30 @@ export async function run() {
 
         if (order.data.needsAsyncDeactivation) {
           logger.debug(
-            `Cancelling subscription ${order.Subscription.id} from order ${order.id} of @${collectiveHandle}`,
+            `Cancelling subscription ${order.Subscription!.id} from order ${order.id} of @${collectiveHandle}`,
           );
           if (!process.env.DRY) {
             const isPaypalHostDisconnected =
-              Boolean(order.Subscription.paypalSubscriptionId) && !(host && (await getHostPaypalAccount(host)));
+              Boolean(order.Subscription!.paypalSubscriptionId) && !(host && (await getHostPaypalAccount(host)));
             if (isPaypalHostDisconnected) {
               // The host that owns the subscription on PayPal is not connected anymore: we can't cancel it there.
               // Deactivate it locally rather than retrying forever, and report it once.
               logger.warn(
-                `Order #${order.id}: the PayPal host of subscription ${order.Subscription.paypalSubscriptionId} is not connected, deactivating locally`,
+                `Order #${order.id}: the PayPal host of subscription ${order.Subscription!.paypalSubscriptionId} is not connected, deactivating locally`,
               );
               reportMessageToSentry('Could not cancel PayPal subscription: host is not connected to PayPal', {
                 feature: FEATURE.RECURRING_CONTRIBUTIONS,
                 severity: 'warning',
                 extra: {
                   orderId: order.id,
-                  paypalSubscriptionId: order.Subscription.paypalSubscriptionId,
+                  paypalSubscriptionId: order.Subscription!.paypalSubscriptionId,
                   hostSlug: host?.slug,
                 },
               });
-              await order.Subscription.update({ isActive: false, deactivatedAt: new Date() });
+              await order.Subscription!.update({ isActive: false, deactivatedAt: new Date() });
             } else {
               logger.debug('Deactivating subscription');
-              await order.Subscription.deactivate(reason.message, host);
+              await order.Subscription!.deactivate(reason.message, host);
             }
             logger.debug('Updating order');
             await order.update({
@@ -184,12 +184,12 @@ export async function run() {
           }
         } else if (order.data.needsAsyncReactivation) {
           logger.debug(
-            `Reactivating subscription ${order.Subscription.id} from order ${order.id} of @${collectiveHandle}`,
+            `Reactivating subscription ${order.Subscription!.id} from order ${order.id} of @${collectiveHandle}`,
           );
           if (!process.env.DRY) {
             const paymentMethodProvider = findPaymentMethodProvider(order.paymentMethod);
             if (isPaymentProviderWithExternalRecurring(paymentMethodProvider)) {
-              const { resumed, shouldCancel } = await paymentMethodProvider.resumeSubscription(
+              const { resumed, shouldCancel } = await paymentMethodProvider.resumeSubscription!(
                 order,
                 order.data.messageForContributors,
               );
@@ -199,7 +199,7 @@ export async function run() {
                     status: OrderStatuses.CANCELLED,
                     data: { ...order.data, needsAsyncReactivation: false },
                   });
-                  await order.Subscription.update({ isActive: false, deactivatedAt: new Date() });
+                  await order.Subscription!.update({ isActive: false, deactivatedAt: new Date() });
                 }
 
                 continue;
@@ -218,7 +218,7 @@ export async function run() {
               ]),
             });
             logger.debug('Updating subscription');
-            await order.Subscription.update({ isActive: true, deactivatedAt: null });
+            await order.Subscription!.update({ isActive: true, deactivatedAt: null });
 
             if (order.data.createStatusChangeActivity) {
               logger.debug('Creating the activity and sending email');
@@ -226,11 +226,11 @@ export async function run() {
             }
           }
         } else if (order.data.needsAsyncPause) {
-          logger.debug(`Pausing subscription ${order.Subscription.id} from order ${order.id} of @${collectiveHandle}`);
+          logger.debug(`Pausing subscription ${order.Subscription!.id} from order ${order.id} of @${collectiveHandle}`);
           if (!process.env.DRY) {
             const paymentMethodProvider = findPaymentMethodProvider(order.paymentMethod);
             if (isPaymentProviderWithExternalRecurring(paymentMethodProvider)) {
-              await paymentMethodProvider.pauseSubscription(order, order.data.messageForContributors);
+              await paymentMethodProvider.pauseSubscription!(order, order.data.messageForContributors);
             }
 
             logger.debug('Updating order');
@@ -239,7 +239,7 @@ export async function run() {
               data: omit(order.data, ['needsAsyncPause', 'createStatusChangeActivity']),
             });
             logger.debug('Updating subscription');
-            await order.Subscription.update({ isActive: false, deactivatedAt: new Date() });
+            await order.Subscription!.update({ isActive: false, deactivatedAt: new Date() });
 
             if (order.data.createStatusChangeActivity) {
               logger.debug('Creating the activity and sending email');
@@ -249,7 +249,7 @@ export async function run() {
         }
 
         // To prevent rate-limiting issues when calling 3rd party payment processor APIs
-        if (order.Subscription.isManagedExternally) {
+        if (order.Subscription!.isManagedExternally) {
           await sleep(500);
         }
       } catch (e) {

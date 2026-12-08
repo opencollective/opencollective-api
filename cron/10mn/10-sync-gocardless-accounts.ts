@@ -40,7 +40,7 @@ const run = async () => {
 
   for (const importInstance of importsToUpdate) {
     try {
-      await syncGoCardlessAccount(importInstance.connectedAccount, importInstance, {
+      await syncGoCardlessAccount(importInstance.connectedAccount!, importInstance, {
         log: debug.enabled('gocardless'),
       });
     } catch (err) {
