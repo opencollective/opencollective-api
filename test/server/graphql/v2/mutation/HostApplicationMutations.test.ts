@@ -324,6 +324,37 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         }
       });
 
+      it('does not name a private account that the host admin cannot see', async () => {
+        const privateOrganization = await fakeOrganization({ isPrivate: true });
+        const result = await callProcessAction(
+          { account: { legacyId: privateOrganization.id }, action: 'APPROVE' },
+          hostAdmin,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('This account is private. You must be a member to view it.');
+      });
+
+      it('goes on with the usual checks for a private account that the host admin can see', async () => {
+        const privateHostAdmin = await fakeUser();
+        const privateHost = await fakeActiveHost({ admin: privateHostAdmin, hasHosting: true, isPrivate: true });
+        const privateCollective = await fakeCollective({
+          HostCollectiveId: privateHost.id,
+          isPrivate: true,
+          isActive: false,
+          approvedAt: null,
+        });
+        const result = await graphqlQueryV2(
+          PROCESS_HOST_APPLICATION_MUTATION,
+          { host: { slug: privateHost.slug }, account: { legacyId: privateCollective.id }, action: 'APPROVE' },
+          privateHostAdmin,
+        );
+
+        // Private hosts do not receive applications
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('This feature is not supported for your account');
+      });
+
       it('cannot process application for already approved collective via hostApplication reference', async () => {
         const isolatedHostAdmin = await fakeUser();
         const isolatedCollectiveAdmin = await fakeUser();

@@ -23,6 +23,7 @@ import * as github from '../../../lib/github';
 import { OSCValidator, ValidatedRepositoryInfo } from '../../../lib/osc-validator';
 import { isBlockedForUnpaidPlatformBilling } from '../../../lib/platform-subscriptions';
 import { getPolicy } from '../../../lib/policies';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { sanitizeHostApplicationData, sanitizeHostApplicationMessage, stripHTML } from '../../../lib/sanitize-html';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
@@ -261,6 +262,7 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
         host = await hostApplication!.getHost();
       } else {
         account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+        await assertCanSeeAccount(req, account);
         host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
       }
 

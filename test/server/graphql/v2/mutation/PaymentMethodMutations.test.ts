@@ -4,11 +4,12 @@ import gql from 'fake-tag';
 import { createSandbox } from 'sinon';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
+import MemberRoles from '../../../../../server/constants/roles';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../../../server/lib/rate-limit';
 import stripe from '../../../../../server/lib/stripe';
 import models, { User } from '../../../../../server/models';
 import * as StripeCreditCardLib from '../../../../../server/paymentProviders/stripe/creditcard';
-import { fakeActiveHost, fakeOrganization, fakeUser, randStr } from '../../../../test-helpers/fake-data';
+import { fakeActiveHost, fakeMember, fakeOrganization, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const addCreditCardMutation = gql`
@@ -191,5 +192,73 @@ describe('server/graphql/v2/mutation/PaymentMethodMutations', () => {
         sandbox.restore();
       }
     });
+  });
+
+  describe('private accounts', () => {
+    const PRIVATE_ACCOUNT_MESSAGE = 'This account is private. You must be a member to view it.';
+    let randomUser: User, accountant: User, privateOrganization, publicOrganization;
+
+    const callAddCreditCard = (account, remoteUser) =>
+      graphqlQueryV2(
+        addCreditCardMutation,
+        {
+          name: '4242',
+          account: { legacyId: account.id },
+          creditCardInfo: {
+            token: 'tok_testtoken123456789012345',
+            brand: 'VISA',
+            country: 'US',
+            expMonth: 11,
+            expYear: 2030,
+          },
+        },
+        remoteUser,
+      );
+
+    const callAddStripePaymentMethodFromSetupIntent = (account, remoteUser) =>
+      graphqlQueryV2(
+        addStripePaymentMethodFromSetupIntentMutation,
+        {
+          setupIntent: { id: randStr('seti_'), stripeAccount: randStr('acct_') },
+          account: { legacyId: account.id },
+        },
+        remoteUser,
+      );
+
+    before(async () => {
+      await resetTestDB();
+      randomUser = await fakeUser();
+      accountant = await fakeUser();
+      privateOrganization = await fakeOrganization({ isPrivate: true });
+      publicOrganization = await fakeOrganization();
+      await fakeMember({
+        CollectiveId: privateOrganization.id,
+        MemberCollectiveId: accountant.CollectiveId,
+        role: MemberRoles.ACCOUNTANT,
+      });
+    });
+
+    for (const [mutationName, callMutation] of [
+      ['addCreditCard', callAddCreditCard],
+      ['addStripePaymentMethodFromSetupIntent', callAddStripePaymentMethodFromSetupIntent],
+    ] as const) {
+      describe(mutationName, () => {
+        it('does not name a private account that the user cannot see', async () => {
+          const result = await callMutation(privateOrganization, randomUser);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+        });
+
+        it('names the account for people who can see it but are not admins', async () => {
+          const resultForPrivateAccount = await callMutation(privateOrganization, accountant);
+          expect(resultForPrivateAccount.errors).to.exist;
+          expect(resultForPrivateAccount.errors[0].message).to.equal(`Must be an admin of ${privateOrganization.name}`);
+
+          const resultForPublicAccount = await callMutation(publicOrganization, randomUser);
+          expect(resultForPublicAccount.errors).to.exist;
+          expect(resultForPublicAccount.errors[0].message).to.equal(`Must be an admin of ${publicOrganization.name}`);
+        });
+      });
+    }
   });
 });
