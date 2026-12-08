@@ -504,7 +504,7 @@ const findOrphanSubscriptions = async (_: unknown, commander: Command) => {
   }
 };
 
-const findMissingPaypalTransactions = async (_: unknown, commander: Command) => {
+export const findMissingPaypalTransactions = async (_: unknown, commander: Command) => {
   const options = commander.optsWithGlobals();
   const hostSlugs = await getHostsSlugsFromOptions(options);
   for (const hostSlug of hostSlugs) {
@@ -524,7 +524,7 @@ const findMissingPaypalTransactions = async (_: unknown, commander: Command) => 
       urlParams.append('end_date', END_DATE.toISOString());
       const apiUrl = `reporting/transactions?${urlParams.toString()}`;
       const response = await paypalRequest(apiUrl, null, host, 'GET');
-      totalPages = <number>response['totalPages'];
+      totalPages = <number>response['total_pages'];
 
       // Make sure all transactions exist in the ledger
       for (const paypalTransaction of <PaypalTransactionSearchResult['transaction_details']>(
