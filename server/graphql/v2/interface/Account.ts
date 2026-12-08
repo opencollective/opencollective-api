@@ -20,7 +20,6 @@ import { Service } from '../../../constants/connected-account';
 import FEATURE from '../../../constants/feature';
 import FEATURE_STATUS from '../../../constants/feature-status';
 import PlatformConstants from '../../../constants/platform';
-import MemberRoles from '../../../constants/roles';
 import { getBudgetVersion } from '../../../lib/budget';
 import { getSupportedExpenseTypes } from '../../../lib/expenses';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
@@ -1519,40 +1518,6 @@ const accountWebhooks = {
 /** Payout method types that can be borrowed from the payee's host, see `getPayoutMethodFromExpenseData` */
 const CROSS_HOST_PAYOUT_METHOD_TYPES = [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL];
 
-/** Per request: IDs of the hosts that approved an account the remote user administers */
-const approvedHostIdsOfAdministeredAccounts = new WeakMap<express.Request, Promise<Set<number>>>();
-
-/**
- * Returns true if the remote user administers an account approved by `host` (excluding the host itself). Same
- * condition as `fromCollective.hasActiveHost()` in `getPayoutMethodFromExpenseData`, so a pending host application
- * grants nothing. Admins of events and projects are covered either directly or through their parent, since both share
- * the same host. Runs a single query per request, however many hosts are resolved.
- */
-const isAdminOfAccountHostedBy = async (req: express.Request, host: Collective): Promise<boolean> => {
-  if (!approvedHostIdsOfAdministeredAccounts.has(req)) {
-    const adminCollectiveIds = Object.entries(req.remoteUser.rolesByCollectiveId || {})
-      .filter(([, roles]) => roles.includes(MemberRoles.ADMIN))
-      .map(([collectiveId]) => Number(collectiveId));
-
-    approvedHostIdsOfAdministeredAccounts.set(
-      req,
-      !adminCollectiveIds.length
-        ? Promise.resolve(new Set<number>())
-        : models.Collective.findAll({
-            attributes: ['id', 'HostCollectiveId'],
-            where: { id: adminCollectiveIds, HostCollectiveId: { [Op.ne]: null }, approvedAt: { [Op.ne]: null } },
-            raw: true,
-          }).then(
-            accounts =>
-              new Set(accounts.filter(account => account.id !== account.HostCollectiveId).map(a => a.HostCollectiveId)),
-          ),
-    );
-  }
-
-  const hostIds = await approvedHostIdsOfAdministeredAccounts.get(req);
-  return hostIds.has(host.id);
-};
-
 export const AccountFields = {
   ...accountFieldsDefinition(),
   id: {
@@ -1769,8 +1734,12 @@ export const AccountFields = {
       } else if (!req.remoteUser.isAdminOfCollective(collective)) {
         // Expenses across hosts: admins of hosted accounts can submit expenses paid to their host's bank account or
         // PayPal (see `getPayoutMethodFromExpenseData`), so they need to see these payout methods to pick one.
-        // Their details stay private: `PayoutMethod.data` and `PayoutMethod.name` have their own admin checks.
-        if (collective.hasMoneyManagement && (await isAdminOfAccountHostedBy(req, collective))) {
+        // `PayoutMethod.data`, `name` and `isSaved` keep their own admin checks, so this list only exposes ids, type,
+        // currency, `isVerified` and timestamps. `includeArchived` is ignored here.
+        if (
+          collective.hasMoneyManagement &&
+          (await req.loaders.Member.remoteUserIsAdminOfAccountApprovedByHost.load(collective.id))
+        ) {
           const payoutMethods: PayoutMethod[] = await req.loaders.PayoutMethod.byCollectiveId.load(collective.id);
           return orderBy(
             payoutMethods.filter(pm => CROSS_HOST_PAYOUT_METHOD_TYPES.includes(pm.type)),

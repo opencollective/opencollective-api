@@ -3,7 +3,7 @@ import _, { groupBy, keyBy, partition, remove, uniq } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
 import MemberRoles from '../../constants/roles';
-import models, { Collective, Member, sequelize, Tier } from '../../models';
+import models, { Collective, Member, Op, sequelize, Tier } from '../../models';
 
 export const generateAdminUsersEmailsForCollectiveLoader = () => {
   return new DataLoader(
@@ -186,6 +186,45 @@ export const generateMemberIsActiveLoader = (req: Express.Request) => {
     }
 
     return memberIds.map(id => activeMemberIds.has(id));
+  });
+};
+
+/**
+ * Whether the remote user administers an account approved by the given host, other than the host itself. Same
+ * condition as `fromCollective.hasActiveHost()` in `getPayoutMethodFromExpenseData`, used for expenses across hosts.
+ * Runs a single query per request, however many hosts are loaded.
+ */
+export const generateRemoteUserIsAdminOfAccountApprovedByHostLoader = req => {
+  let approvedHostIds: Promise<Set<number>> | null = null;
+  const getApprovedHostIds = (): Promise<Set<number>> => {
+    if (!approvedHostIds) {
+      approvedHostIds = models.Member.findAll({
+        attributes: [],
+        raw: true,
+        where: { role: MemberRoles.ADMIN, MemberCollectiveId: req.remoteUser.CollectiveId },
+        include: {
+          association: 'collective',
+          required: true,
+          attributes: ['HostCollectiveId'],
+          where: {
+            HostCollectiveId: { [Op.ne]: null },
+            approvedAt: { [Op.ne]: null },
+            id: { [Op.ne]: sequelize.col('collective.HostCollectiveId') },
+          },
+        },
+      }).then(members => new Set(members.map(member => member['collective.HostCollectiveId'])));
+    }
+
+    return approvedHostIds;
+  };
+
+  return new DataLoader(async (hostIds: readonly number[]): Promise<boolean[]> => {
+    if (!req.remoteUser) {
+      return hostIds.map(() => false);
+    }
+
+    const hostIdsSet = await getApprovedHostIds();
+    return hostIds.map(id => hostIdsSet.has(id));
   });
 };
 

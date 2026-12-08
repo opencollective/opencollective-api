@@ -1,10 +1,11 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import nock from 'nock';
+import sinon from 'sinon';
 
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
-import { User } from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
@@ -1346,11 +1347,12 @@ describe('server/graphql/v2/interface/Account', () => {
         expectCrossHostPayoutMethods(await getPayoutMethods(user));
       });
 
-      it('only returns the payout methods of the hosts that approved the user accounts, in a single request', async () => {
+      it('only returns the payout methods of the hosts that approved the user accounts, with one query for all hosts', async () => {
         const user = await fakeUser();
         await fakeCollective({ admin: user, HostCollectiveId: host.id });
         await fakeCollective({ admin: user, HostCollectiveId: otherHost.id, isActive: false, approvedAt: null });
         await fakePayoutMethod({ CollectiveId: otherHost.id, type: PayoutMethodTypes.PAYPAL });
+        const findAllSpy = sinon.spy(models.Member, 'findAll');
         const result = await graphqlQueryV2(
           gql`
             query AccountsPayoutMethods($slug: String!, $otherSlug: String!) {
@@ -1369,6 +1371,11 @@ describe('server/graphql/v2/interface/Account', () => {
           { slug: host.slug, otherSlug: otherHost.slug },
           user,
         );
+        const approvedHostQueries = findAllSpy
+          .getCalls()
+          .filter(call => (call.args[0]?.include as { where?: Record<string, unknown> })?.where?.approvedAt);
+        findAllSpy.restore();
+        expect(approvedHostQueries).to.have.length(1);
         expect(result.errors).to.not.exist;
         expect(result.data.host.payoutMethods.map(pm => pm.publicId)).to.deep.equal([
           bankAccount.publicId,
