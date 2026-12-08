@@ -7,13 +7,18 @@ import type { QueryInterface } from 'sequelize';
  * (opencollective/opencollective#9034): the expense was submitted with `InvoiceFileId` and `reference` set to `NULL`,
  * while the inviter's values stayed in `Expense.data.invoiceFile` and `Expense.data.reference`.
  *
- * For submitted invoices that come from a draft invite (`data.invitedByCollectiveId`), this migration:
+ * Scope: all hosts, no date limit. For every submitted invoice that comes from a draft invite
+ * (`data.invitedByCollectiveId`), this migration:
  * - re-links `InvoiceFileId` to the uploaded file in `data.invoiceFile`, when the expense has no invoice file, the
- *   uploaded file still exists and no other expense uses it
+ *   uploaded file still exists, no other expense uses it and no other candidate expense points to it (so that two
+ *   expenses never share one file: deleting or replacing the invoice of one would delete the other's)
  * - restores `reference` from `data.reference`, when the expense has no reference
  *
- * Each change is flagged in `data` (`invoiceFileRelinkedFromDraft`, `referenceRestoredFromDraft`) so `down` can revert
- * it. Running it again changes nothing: it only touches `NULL` columns.
+ * This also re-attaches the inviter's file where the payee picked "No, generate an invoice for me".
+ *
+ * Each change is flagged in `data` (`invoiceFileRelinkedFromDraft`, `referenceRestoredFromDraft`). `down` reverts
+ * only the values that still equal what `up` set, so later edits by the payee are kept. Running `up` again changes
+ * nothing: it only touches `NULL` columns.
  */
 
 const DRAFT_INVITE_INVOICES = `
@@ -26,23 +31,27 @@ const DRAFT_INVITE_INVOICES = `
 module.exports = {
   async up(queryInterface: QueryInterface) {
     await queryInterface.sequelize.query(`
+      WITH candidates AS (
+        SELECT e."id", e."data"->'invoiceFile'->>'url' AS "url"
+        FROM "Expenses" e
+        WHERE ${DRAFT_INVITE_INVOICES}
+        AND e."InvoiceFileId" IS NULL
+        AND e."data"->'invoiceFile'->>'url' IS NOT NULL
+      ), single_candidate_urls AS (
+        SELECT "url" FROM candidates GROUP BY "url" HAVING COUNT(*) = 1
+      )
       UPDATE "Expenses" e
       SET
         "InvoiceFileId" = uf."id",
         "data" = e."data" || '{"invoiceFileRelinkedFromDraft": true}'::jsonb,
         "updatedAt" = NOW()
-      FROM "UploadedFiles" uf
-      WHERE ${DRAFT_INVITE_INVOICES}
-      AND e."InvoiceFileId" IS NULL
-      AND uf."url" = e."data"->'invoiceFile'->>'url'
+      FROM candidates c
+      INNER JOIN single_candidate_urls USING ("url")
+      INNER JOIN "UploadedFiles" uf ON uf."url" = c."url"
+      WHERE e."id" = c."id"
       AND uf."kind" = 'EXPENSE_INVOICE'
       AND uf."deletedAt" IS NULL
       AND NOT EXISTS (SELECT 1 FROM "Expenses" other WHERE other."InvoiceFileId" = uf."id")
-      -- In case several uploaded files share the URL, link the first one
-      AND uf."id" = (
-        SELECT MIN(u2."id") FROM "UploadedFiles" u2
-        WHERE u2."url" = uf."url" AND u2."kind" = 'EXPENSE_INVOICE' AND u2."deletedAt" IS NULL
-      )
     `);
 
     await queryInterface.sequelize.query(`
@@ -58,16 +67,25 @@ module.exports = {
   },
 
   async down(queryInterface: QueryInterface) {
+    // Only revert values that still equal what `up` set: keep a later edit from the payee
     await queryInterface.sequelize.query(`
-      UPDATE "Expenses"
-      SET "InvoiceFileId" = NULL, "data" = "data" - 'invoiceFileRelinkedFromDraft'
-      WHERE "data" ? 'invoiceFileRelinkedFromDraft'
+      UPDATE "Expenses" e
+      SET
+        "InvoiceFileId" = CASE
+          WHEN e."InvoiceFileId" = (SELECT uf."id" FROM "UploadedFiles" uf WHERE uf."url" = e."data"->'invoiceFile'->>'url')
+          THEN NULL
+          ELSE e."InvoiceFileId"
+        END,
+        "data" = e."data" - 'invoiceFileRelinkedFromDraft'
+      WHERE e."data" ? 'invoiceFileRelinkedFromDraft'
     `);
 
     await queryInterface.sequelize.query(`
-      UPDATE "Expenses"
-      SET "reference" = NULL, "data" = "data" - 'referenceRestoredFromDraft'
-      WHERE "data" ? 'referenceRestoredFromDraft'
+      UPDATE "Expenses" e
+      SET
+        "reference" = CASE WHEN e."reference" = e."data"->>'reference' THEN NULL ELSE e."reference" END,
+        "data" = e."data" - 'referenceRestoredFromDraft'
+      WHERE e."data" ? 'referenceRestoredFromDraft'
     `);
   },
 };

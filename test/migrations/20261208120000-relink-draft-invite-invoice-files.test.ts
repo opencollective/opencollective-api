@@ -91,4 +91,42 @@ describe('migrations/20261208120000-relink-draft-invite-invoice-files', () => {
     expect(reverted.data).to.not.have.property('referenceRestoredFromDraft');
     expect((await reload(withInvoice.expense)).InvoiceFileId).to.eq(otherFile.id);
   });
+
+  it('skips a file that several candidate expenses point to', async () => {
+    const sharedFile = await fakeUploadedFile({ kind: 'EXPENSE_INVOICE' });
+    const first = await fakeSubmittedDraftInvite({ invoiceFile: sharedFile });
+    const second = await fakeSubmittedDraftInvite({ invoiceFile: sharedFile });
+
+    await migration.up(sequelize.getQueryInterface());
+
+    expect((await reload(first.expense)).InvoiceFileId).to.be.null;
+    expect((await reload(second.expense)).InvoiceFileId).to.be.null;
+    expect((await reload(first.expense)).reference).to.eq('INV 042'); // The reference is still restored
+    await migration.down(sequelize.getQueryInterface());
+  });
+
+  it('keeps the values edited after the migration on down', async () => {
+    const { expense, file } = await fakeSubmittedDraftInvite();
+    const untouched = await fakeSubmittedDraftInvite();
+    await migration.up(sequelize.getQueryInterface());
+    expect((await reload(expense)).InvoiceFileId).to.eq(file.id);
+
+    // The payee replaces the invoice and changes the reference
+    const newFile = await fakeUploadedFile({ kind: 'EXPENSE_INVOICE' });
+    await models.Expense.update(
+      { InvoiceFileId: newFile.id, reference: 'PAYEE-REF' },
+      { where: { id: expense.id }, hooks: false },
+    );
+
+    await migration.down(sequelize.getQueryInterface());
+
+    const edited = await reload(expense);
+    expect(edited.InvoiceFileId).to.eq(newFile.id);
+    expect(edited.reference).to.eq('PAYEE-REF');
+    expect(edited.data).to.not.have.property('invoiceFileRelinkedFromDraft');
+    expect(edited.data).to.not.have.property('referenceRestoredFromDraft');
+    const reverted = await reload(untouched.expense);
+    expect(reverted.InvoiceFileId).to.be.null;
+    expect(reverted.reference).to.be.null;
+  });
 });
