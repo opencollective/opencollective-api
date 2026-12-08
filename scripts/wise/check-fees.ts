@@ -276,8 +276,8 @@ type RefundData = {
   };
 };
 
-program.command('refund [hosts]').action(async hosts => {
-  hosts = hosts ? hosts.split(',') : [];
+export const refundFees = async (hosts: string[]) => {
+  const isDry = process.env.DRY !== 'false';
   console.log(`Refunding Collectives for fees on expenses previously checked for hosts ${hosts.join(', ')}...`);
   for (const slug of hosts) {
     const expenses = await models.Expense.findAll({
@@ -319,20 +319,6 @@ program.command('refund [hosts]').action(async hosts => {
           totalRefunded += amountInHostCurrency;
           const hostCurrencyFxRate = await getFxRate(collective.currency, host.currency);
           const amount = Math.round(amountInHostCurrency / hostCurrencyFxRate);
-          const hostPaymentMethod = await host.getOrCreateHostPaymentMethod();
-          const order = await models.Order.create({
-            description: 'Wise Payment Processor Fee Compensation',
-            totalAmount: amount,
-            currency: collective.currency,
-            FromCollectiveId: host.id,
-            CollectiveId: collective.id,
-            platformTipEligible: false,
-            status: OrderStatuses.PAID,
-            PaymentMethodId: hostPaymentMethod.id,
-            CreatedByUserId: 11257,
-            data: { hostFeePercent: 0, paymentProcessorFee: 0 },
-          });
-
           const transactionData = {
             type: TransactionTypes.CREDIT,
             kind: TransactionKind.ADDED_FUNDS,
@@ -347,7 +333,6 @@ program.command('refund [hosts]').action(async hosts => {
             amountInHostCurrency: amountInHostCurrency,
             hostCurrency: host.currency,
             hostCurrencyFxRate: hostCurrencyFxRate,
-            OrderId: order.id,
             // No fees
             platformFeeInHostCurrency: 0,
             hostFeeInHostCurrency: 0,
@@ -355,9 +340,22 @@ program.command('refund [hosts]').action(async hosts => {
             createdAt: new Date(),
             clearedAt: new Date(),
           };
-          if (!IS_DRY) {
+          if (!isDry) {
+            const hostPaymentMethod = await host.getOrCreateHostPaymentMethod();
+            const order = await models.Order.create({
+              description: 'Wise Payment Processor Fee Compensation',
+              totalAmount: amount,
+              currency: collective.currency,
+              FromCollectiveId: host.id,
+              CollectiveId: collective.id,
+              platformTipEligible: false,
+              status: OrderStatuses.PAID,
+              PaymentMethodId: hostPaymentMethod.id,
+              CreatedByUserId: 11257,
+              data: { hostFeePercent: 0, paymentProcessorFee: 0 },
+            });
             // Create refund transaction
-            const transaction = await models.Transaction.createDoubleEntry(transactionData);
+            const transaction = await models.Transaction.createDoubleEntry({ ...transactionData, OrderId: order.id });
             // Mark expenses as refunded
             await Promise.all(
               collectiveExpenses.map(expense =>
@@ -384,7 +382,10 @@ program.command('refund [hosts]').action(async hosts => {
     }
     console.log(`Total refunded by ${slug}: ${totalRefunded / 100}`);
   }
+};
 
+program.command('refund [hosts]').action(async hosts => {
+  await refundFees(hosts ? hosts.split(',') : []);
   sequelize.close();
 });
 
@@ -399,4 +400,6 @@ Example call:
 `,
 );
 
-program.parse();
+if (require.main === module) {
+  program.parse();
+}
