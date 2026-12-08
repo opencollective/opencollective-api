@@ -519,4 +519,14 @@ describe('server/paymentProviders/stripe/common', () => {
       expect(paymentMethod.data.stripePaymentMethodId).to.equal('pm_sepa');
     });
   });
+
+  describe('#createOrRetrievePaymentMethodFromSetupIntent() without a payment method', () => {
+    it('reports the setup intent status', async () => {
+      const setupIntent = { status: 'requires_payment_method', payment_method: null } as unknown as Stripe.SetupIntent;
+
+      await expect(common.createOrRetrievePaymentMethodFromSetupIntent(setupIntent)).to.be.rejectedWith(
+        'Invalid setup intent status: requires_payment_method',
+      );
+    });
+  });
 });

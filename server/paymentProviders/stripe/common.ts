@@ -589,6 +589,10 @@ export async function createPaymentMethod(
 export async function createOrRetrievePaymentMethodFromSetupIntent(
   setupIntent: Stripe.SetupIntent,
 ): Promise<PaymentMethod> {
+  if (!setupIntent.payment_method) {
+    throw new Error(`Invalid setup intent status: ${setupIntent.status}`);
+  }
+
   const stripePaymentMethodId =
     typeof setupIntent.payment_method === 'string' ? setupIntent.payment_method : setupIntent.payment_method.id;
 
