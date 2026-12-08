@@ -116,7 +116,7 @@ const fetchUserSubscribers = async (notificationType: string, backerCollective: 
   return subscribers;
 };
 
-const init = async (): Promise<void> => {
+export const run = async (): Promise<void> => {
   const startTime = new Date();
   const query = {
     attributes: ['FromCollectiveId'],
@@ -152,7 +152,12 @@ const init = async (): Promise<void> => {
 
   console.log(`Preparing the ${month} report for ${FromCollectiveIds.length} backers`);
   for (const FromCollectiveId of FromCollectiveIds) {
-    await processBacker(FromCollectiveId);
+    try {
+      await processBacker(FromCollectiveId);
+    } catch (e) {
+      console.error(e);
+      reportErrorToSentry(e as Error, { extra: { FromCollectiveId } });
+    }
   }
 
   const timeLapsed = Math.round((new Date().getTime() - startTime.getTime()) / 1000);
@@ -489,5 +494,5 @@ if (require.main === module) {
 
   console.log('startDate', startDate, 'endDate', endDate);
 
-  runCronJob('user-report', init, 23 * 60 * 60);
+  runCronJob('user-report', run, 23 * 60 * 60);
 }
