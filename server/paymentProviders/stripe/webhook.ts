@@ -1295,6 +1295,11 @@ const REVIEWABLE_ORDER_STATUSES = [
 // Charge on Stripe had a fraud review opened
 export const reviewOpened = async (event: Stripe.Event) => {
   const review = event.data.object as Stripe.Review;
+  // Without this, the lookup below would match any transaction that has no payment intent
+  if (!review.payment_intent) {
+    return;
+  }
+
   const paymentIntentTransaction = await models.Transaction.findOne({
     where: { data: { charge: { payment_intent: review.payment_intent } } },
     include: [
@@ -1374,6 +1379,11 @@ export const reviewOpened = async (event: Stripe.Event) => {
 // Charge on Stripe had a fraud review closed (either approved/refunded)
 export const reviewClosed = async (event: Stripe.Event) => {
   const review = event.data.object as Stripe.Review;
+  // Without this, the lookup below would match any transaction that has no payment intent
+  if (!review.payment_intent) {
+    return;
+  }
+
   const stripePaymentIntentId = review.payment_intent;
   const closedReason = review.closed_reason;
   const clearedAt = (event.created && moment.unix(event.created).toDate()) as Date;
