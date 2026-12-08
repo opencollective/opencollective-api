@@ -103,10 +103,10 @@ const conversationsQuery = gql`
 `;
 
 const membersQuery = gql`
-  query Members($slug: String!, $role: [MemberRole]) {
+  query Members($slug: String!, $role: [MemberRole], $orderByTotalContributed: OrderDirection) {
     account(slug: $slug) {
       slug
-      members(role: $role) {
+      members(role: $role, orderByTotalContributed: $orderByTotalContributed) {
         totalCount
         nodes {
           role
@@ -559,6 +559,57 @@ describe('test/stories/private-organization', () => {
         UserId: otherCollectiveAdmin.id,
         status: 'PENDING',
       });
+    });
+
+    it('admins of a private collective see their teammates in its members', async () => {
+      const result = await graphqlQueryV2(membersQuery, { slug: privateCollective.slug }, collectiveAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(getMemberSlugs(result)).to.include.members([
+        collectiveAdmin.collective.slug,
+        otherCollectiveAdmin.collective.slug,
+      ]);
+    });
+
+    it('admins of a private host see the other admins in its members', async () => {
+      const result = await graphqlQueryV2(membersQuery, { slug: privateHost.slug, role: ['ADMIN'] }, hostAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.account.members.totalCount).to.eq(2);
+      expect(getMemberSlugs(result)).to.have.members([hostAdmin.collective.slug, otherHostAdmin.collective.slug]);
+    });
+
+    it('admins of a private host see the admins of a hosted collective in its members', async () => {
+      const result = await graphqlQueryV2(membersQuery, { slug: privateCollective.slug, role: ['ADMIN'] }, hostAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.account.members.totalCount).to.eq(2);
+      expect(getMemberSlugs(result)).to.have.members([
+        collectiveAdmin.collective.slug,
+        otherCollectiveAdmin.collective.slug,
+      ]);
+    });
+
+    it('admins of a private collective see their teammates in the members of its projects', async () => {
+      const result = await graphqlQueryV2(membersQuery, { slug: privateProject.slug }, collectiveAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.account.members.totalCount).to.eq(3);
+      expect(getMemberSlugs(result)).to.have.members([
+        collectiveAdmin.collective.slug,
+        otherCollectiveAdmin.collective.slug,
+        projectAdmin.collective.slug,
+      ]);
+    });
+
+    it('teammates are also listed when the members are ordered by total contributed', async () => {
+      const result = await graphqlQueryV2(
+        membersQuery,
+        { slug: privateCollective.slug, orderByTotalContributed: 'DESC' },
+        collectiveAdmin,
+      );
+      expect(result.errors).to.be.undefined;
+      expect(result.data.account.members.totalCount).to.eq(2);
+      expect(getMemberSlugs(result)).to.have.members([
+        collectiveAdmin.collective.slug,
+        otherCollectiveAdmin.collective.slug,
+      ]);
     });
 
     it('admins of a project do not see the admins of its parent in its members', async () => {

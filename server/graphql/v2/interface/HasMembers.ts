@@ -263,6 +263,27 @@ export const HasMembersFields = {
               { ParentCollectiveId: directAccess },
               { HostCollectiveId: directAccess },
             ];
+
+            // Teammates with a private profile: the admins and accountants of an account are visible to the admins and
+            // accountants of this account, of its fiscal host and of its parent (same rule as `canSeePrivateAccount`).
+            const parent =
+              collective.ParentCollectiveId && (await req.loaders.Collective.byId.load(collective.ParentCollectiveId));
+            const teamAccountIds = [collective, parent]
+              .filter(Boolean)
+              .filter(account =>
+                [account.id, account.HostCollectiveId, account.ParentCollectiveId].some(id =>
+                  directAccess.includes(id),
+                ),
+              )
+              .map(account => account.id);
+            if (teamAccountIds.length > 0) {
+              collectiveConditions[Op.or].push({
+                type: CollectiveType.USER,
+                isIncognito: false,
+                '$Member.CollectiveId$': teamAccountIds,
+                '$Member.role$': Array.from(MemberRolesForPrivateAccounts),
+              });
+            }
           }
         }
       }

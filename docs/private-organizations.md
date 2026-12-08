@@ -26,6 +26,8 @@ The `req.loaders.Collective.canSeePrivateAccount` DataLoader (`server/graphql/lo
 
 Everyone else is treated as unauthorized for **direct** account reads.
 
+`Account.members` filters the member accounts in SQL (`server/graphql/v2/interface/HasMembers.ts`) and applies the same teammate rule to the admins and accountants of the listed account and of its parent.
+
 Helpers in `server/lib/private-accounts.ts`:
 
 - `assertCanSeeAccount` / `assertCanSeeAllAccounts` throw **`Forbidden`** with a message that the account is private, so the client can tell **"exists but denied"** from a generic not-found where that distinction is intentional.
