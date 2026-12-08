@@ -806,6 +806,41 @@ describe('webhook', () => {
     });
   });
 
+  describe('reviews without a payment intent', () => {
+    let order, transaction;
+
+    beforeEach(async () => {
+      const user = await fakeUser();
+      order = await fakeOrder({ CreatedByUserId: user.id, status: OrderStatuses.PAID });
+      transaction = await fakeTransaction({
+        CreatedByUserId: user.id,
+        OrderId: order.id,
+        data: { charge: { id: randStr('ch_') } as Stripe.Charge },
+      });
+    });
+
+    const expectUntouched = async () => {
+      await transaction.reload();
+      await order.reload();
+      expect(transaction.isInReview).to.be.false;
+      expect(order.status).to.equal(OrderStatuses.PAID);
+      expect(await models.Transaction.count({ where: { OrderId: order.id, isRefund: true } })).to.equal(0);
+    };
+
+    const withoutPaymentIntent = (event: Stripe.Event) =>
+      set(cloneDeep(event), 'data.object.payment_intent', null) as Stripe.Event;
+
+    it('does not put an unrelated transaction in review', async () => {
+      await webhook.reviewOpened(withoutPaymentIntent(stripeMocks.webhook_review_opened));
+      await expectUntouched();
+    });
+
+    it('does not refund an unrelated transaction', async () => {
+      await webhook.reviewClosed(withoutPaymentIntent(stripeMocks.webhook_review_closed_refunded_as_fraud));
+      await expectUntouched();
+    });
+  });
+
   describe('paymentIntent', () => {
     let order, event;
 

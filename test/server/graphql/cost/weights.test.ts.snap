@@ -77,5 +77,6 @@ SearchResults.updates: Report
 TierStats.recurringAmount: Query
 TierStats.totalAmountReceived: Query
 TransactionsImport.stats: Query
-Update.audienceStats: Default to Report (arguments)"
+Update.audienceStats: Default to Report (arguments)
+VirtualCard.remainingLimit: Query"
 `;

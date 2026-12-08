@@ -26,19 +26,19 @@ const paymentMethodProvider: BasePaymentProviderService = {
   },
 
   processOrder: async order => {
-    if (!order.fromCollective.isActive) {
+    if (!order.fromCollective!.isActive) {
       throw new Error('Cannot use the Open Collective payment method if not active.');
     } else if (!order.paymentMethod) {
       throw new Error('No payment method set on this order');
-    } else if (order.paymentMethod.CollectiveId !== order.fromCollective.id) {
+    } else if (order.paymentMethod.CollectiveId !== order.fromCollective!.id) {
       throw new Error(
         'Cannot use the Open Collective payment method to make a payment on behalf of another collective',
       );
     }
 
     // Get the host of the fromCollective and collective
-    const fromCollectiveHost = await order.fromCollective.getHostCollective();
-    const host = await order.collective.getHostCollective();
+    const fromCollectiveHost = await order.fromCollective!.getHostCollective();
+    const host = await order.collective!.getHostCollective();
     if (!fromCollectiveHost) {
       throw new Error('Cannot use the Open Collective payment method without an Host.');
     }
@@ -58,7 +58,7 @@ const paymentMethodProvider: BasePaymentProviderService = {
     // The balance is returned in the payment method currency, which can differ from the order currency.
     // `paymentMethodProvider.getBalance` reads the same balance; the payment method belongs to `order.fromCollective`.
     const checkBalance = async (sqlTransaction?: SequelizeTransaction) => {
-      const balance = await order.fromCollective.getBalance({
+      const balance = await order.fromCollective!.getBalance({
         currency: paymentMethodCurrency,
         withBlockedFunds: true,
         transaction: sqlTransaction,
@@ -123,7 +123,7 @@ const paymentMethodProvider: BasePaymentProviderService = {
     // Check the balance and record the ledger entries atomically: the source balance is locked for the duration
     // of the SQL transaction, so concurrent debits can't all pass the check against the same funds.
     const transaction = await sequelize.transaction(async sqlTransaction => {
-      await lockCollectiveBalance(order.fromCollective.id, sqlTransaction);
+      await lockCollectiveBalance(order.fromCollective!.id, sqlTransaction);
       await checkBalance(sqlTransaction);
       return models.Transaction.createFromContributionPayload(transactionPayload, { sqlTransaction });
     });

@@ -110,7 +110,7 @@ export const checkScheduledPayoutsBeforePaying = async (
   for (const expense of expenses.filter(e => stillScheduledIds.has(e.id))) {
     // Scheduling records who scheduled the payout in the same write as the status. Payouts scheduled before that
     // was recorded fall back to the last scheduling activity, which is written right after the status.
-    const { data: currentData, updatedAt } = current.get(expense.id);
+    const { data: currentData, updatedAt } = current.get(expense.id)!;
     const isBeingScheduled = Date.now() - new Date(updatedAt).getTime() < SCHEDULING_GRACE_PERIOD_MS;
     let scheduledByUserId = currentData?.scheduledForPaymentByUserId as number | undefined;
     if (!scheduledByUserId) {
@@ -170,7 +170,7 @@ export const checkScheduledPayoutsBeforePaying = async (
     const balanceWithBlockedFunds = await collective.getBalanceWithBlockedFunds();
     let available = balanceWithBlockedFunds + sum([...amountsInCollectiveCurrency.values()]);
     for (const expense of sortBy(collectiveExpenses, 'id')) {
-      const amount = neededInCollectiveCurrency.get(expense.id);
+      const amount = neededInCollectiveCurrency.get(expense.id)!;
       if (amount > available) {
         await unschedulePayout(expense, 'The collective does not have enough funds to pay this expense anymore');
       } else {
@@ -188,13 +188,13 @@ export const payExpensesBatch = async (expenses: Expense[]): Promise<Expense[]> 
   const isSameHost = expenses.every(
     e =>
       !isNil(e.collective?.HostCollectiveId) &&
-      e.collective.HostCollectiveId === firstExpense.collective.HostCollectiveId,
+      e.collective.HostCollectiveId === firstExpense.collective!.HostCollectiveId,
   );
   if (!isSameHost) {
     throw new Error('All expenses should have collective prop populated and belong to the same Host.');
   }
 
-  const host = await firstExpense.collective.getHostCollective();
+  const host = await firstExpense.collective!.getHostCollective();
   if (!host) {
     throw new Error(`Could not find the host reimbursing the expense.`);
   }
@@ -222,7 +222,7 @@ export const payExpensesBatch = async (expenses: Expense[]): Promise<Expense[]> 
     sender_batch_header: {
       recipient_type: 'EMAIL',
       email_message: 'Good news, your expense was paid!',
-      email_subject: `Expense Payout for ${firstExpense.collective.name}`,
+      email_subject: `Expense Payout for ${firstExpense.collective!.name}`,
       sender_batch_id,
     },
     items,
@@ -231,7 +231,7 @@ export const payExpensesBatch = async (expenses: Expense[]): Promise<Expense[]> 
   let response: PayoutRequestResult | PayoutError;
   let parsedErrorResponse: PayoutError | undefined;
   try {
-    response = await paypal.executePayouts(connectedAccount, requestBody);
+    response = await paypal.executePayouts(connectedAccount!, requestBody);
     // Detect and throw parsed PayoutError
     if (!('batch_header' in response) && 'name' in response) {
       parsedErrorResponse = response;
@@ -310,7 +310,7 @@ const fetchPayoutItemError = async (
 
   try {
     const connectedAccount = await host.getAccountForPaymentProvider(PROVIDER_NAME);
-    const payoutItem = await paypal.getPayoutItem(connectedAccount, item.payout_item_id);
+    const payoutItem = await paypal.getPayoutItem(connectedAccount!, item.payout_item_id);
     return { error: payoutItem?.errors ?? getStatusDerivedError(item), payoutItem: payoutItem ?? item };
   } catch (e) {
     logger.error(`PayPal: failed to fetch payout item ${item.payout_item_id} for expense #${expense.id}`, e);
@@ -341,7 +341,7 @@ export const checkBatchItemStatus = async (
   switch (item.transaction_status) {
     case 'SUCCESS':
       if (expense.status !== status.PAID) {
-        const fees = {};
+        const fees: Record<string, number> = {};
         let fxRate = 1 / (toNumber(item.currency_conversion?.exchange_rate) || 1);
 
         // When dealing with multi-currency expenses, if the host has a positive balance in the
@@ -438,7 +438,7 @@ export const checkBatchItemStatus = async (
 
 export const checkBatchStatus = async (batch: Expense[]): Promise<Expense[]> => {
   const [firstExpense] = batch;
-  const host = await firstExpense.collective.getHostCollective();
+  const host = await firstExpense.collective!.getHostCollective();
   if (!host) {
     throw new Error(`Could not find the host paying the expense.`);
   }

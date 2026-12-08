@@ -7,7 +7,7 @@ import logger from '../../lib/logger';
 import { getApplicationFee } from '../../lib/payments';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertToStripeAmount } from '../../lib/stripe';
-import models, { Collective } from '../../models';
+import models, { Collective, ConnectedAccount } from '../../models';
 import Order from '../../models/Order';
 import PaymentMethod from '../../models/PaymentMethod';
 import User from '../../models/User';
@@ -30,10 +30,10 @@ import {
  * Creates and confirms a payment intent, on success creates associated transactions
  */
 const createChargeAndTransactions = async (
-  hostStripeAccount,
+  hostStripeAccount: ConnectedAccount,
   { order, stripePaymentMethod }: { order: Order; stripePaymentMethod: { id: string; customer: string } },
 ) => {
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   const isPlatformRevenueDirectlyCollected =
     host && APPLICATION_FEE_INCOMPATIBLE_CURRENCIES.includes(toUpper(host.currency))
       ? false
@@ -66,8 +66,8 @@ const createChargeAndTransactions = async (
       confirm: shouldConfirmOnCreate,
       confirmation_method: 'manual',
       metadata: {
-        from: `${config.host.website}/${order.fromCollective.slug}`,
-        to: `${config.host.website}/${order.collective.slug}`,
+        from: `${config.host.website}/${order.fromCollective!.slug}`,
+        to: `${config.host.website}/${order.collective!.slug}`,
         orderId: order.id,
       },
     };
@@ -113,7 +113,10 @@ const createChargeAndTransactions = async (
 
   if (stripePaymentIntent.next_action) {
     await order.update({ data: { ...order.data, stripePaymentIntent: stripePaymentIntent } }); // Store the payment intent to make sure it will be re-used after the 3D secure confirmation
-    const paymentIntentError = new Error('Payment Intent require action');
+    const paymentIntentError = new Error('Payment Intent require action') as Error & {
+      stripeAccount?: string;
+      stripeResponse?: { paymentIntent: Stripe.PaymentIntent };
+    };
     paymentIntentError['stripeAccount'] = hostStripeAccount.username;
     paymentIntentError['stripeResponse'] = { paymentIntent: stripePaymentIntent };
     throw paymentIntentError;
@@ -149,7 +152,7 @@ export const setupCreditCard = async (
   paymentMethod: PaymentMethod,
   { user, collective }: { user?: User; collective?: Collective } = {},
 ) => {
-  paymentMethod = await attachCardToPlatformCustomer(paymentMethod, collective, user);
+  paymentMethod = await attachCardToPlatformCustomer(paymentMethod, collective!, user);
 
   let setupIntent;
   if (paymentMethod.data.setupIntent) {
@@ -174,7 +177,9 @@ export const setupCreditCard = async (
   }
 
   if (setupIntent.next_action) {
-    const setupIntentError = new Error('Setup Intent require action');
+    const setupIntentError = new Error('Setup Intent require action') as Error & {
+      stripeResponse?: { setupIntent: Stripe.SetupIntent };
+    };
     setupIntentError['stripeResponse'] = { setupIntent };
     throw setupIntentError;
   }
@@ -190,7 +195,7 @@ export default {
   },
 
   processOrder: async order => {
-    const hostStripeAccount = await order.collective.getHostStripeAccount();
+    const hostStripeAccount = await order.collective!.getHostStripeAccount();
 
     let transactions;
     try {
@@ -258,9 +263,9 @@ export default {
       throw new Error(UNKNOWN_ERROR_MSG);
     }
 
-    await order.paymentMethod.update({
+    await order.paymentMethod!.update({
       confirmedAt: new Date(),
-      saved: order.paymentMethod.saved || Boolean(order.data?.savePaymentMethod),
+      saved: order.paymentMethod!.saved || Boolean(order.data?.savePaymentMethod),
     });
 
     return transactions;

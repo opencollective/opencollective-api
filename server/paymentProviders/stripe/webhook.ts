@@ -42,6 +42,7 @@ import {
 import stripe, { convertFromStripeAmount, convertToStripeAmount, getDashboardObjectIdURL } from '../../lib/stripe';
 import { createTransactionsFromPaidStripeExpense, getPaymentProcessorFeeVendor } from '../../lib/transactions';
 import models, { sequelize } from '../../models';
+import type Collective from '../../models/Collective';
 import Expense, { ExpenseStatus } from '../../models/Expense';
 import Order from '../../models/Order';
 import PaymentMethod from '../../models/PaymentMethod';
@@ -58,6 +59,9 @@ import {
 import * as virtualcard from './virtual-cards';
 
 const debug = debugLib('stripe');
+
+/** An order loaded with its `collective` and `fromCollective` associations */
+type OrderWithAccounts = Order & { collective: Collective; fromCollective: Collective };
 
 const getWhereStripePaymentIntentId = (id: string) => ({
   data: { stripePaymentIntent: { id } },
@@ -479,6 +483,9 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
   }, Promise.resolve());
 };
 
+/** The expense, and whether it has to be marked as paid (in which case the payment date is set) */
+type ExpensePaymentResult = [Expense, true, Date] | [Expense | null, false, undefined?];
+
 async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
   const stripeAccount = event.account ?? config.stripe.accountId;
   const stripePaymentIntent = event.data.object as Stripe.PaymentIntent;
@@ -488,7 +495,7 @@ async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
     charge = await stripe.charges.retrieve(charge, { expand: ['balance_transaction'] }, { stripeAccount });
   }
 
-  const [expense, shouldMarkPaid, paidAt] = await sequelize.transaction(async transaction => {
+  const [expense, shouldMarkPaid, paidAt] = await sequelize.transaction<ExpensePaymentResult>(async transaction => {
     const expense = await findExpenseForStripePaymentIntent(stripePaymentIntent, event.account, {
       lock: transaction.LOCK.UPDATE,
       transaction,
@@ -918,6 +925,9 @@ const handleOrderPaymentIntentFailed = async (event: Stripe.Event) => {
   sendOrderFailedEmail(order, userFriendlyError);
 };
 
+/** The expense, and whether it transitioned to ERROR */
+type ExpenseFailureResult = [Expense, true] | [Expense | null, false];
+
 async function handleExpensePaymentIntentFailed(event: Stripe.Event) {
   const stripePaymentIntent = event.data.object as Stripe.PaymentIntent;
   const charge = getPaymentIntentCharge(stripePaymentIntent);
@@ -925,7 +935,7 @@ async function handleExpensePaymentIntentFailed(event: Stripe.Event) {
 
   // Lock the expense: the webhook lock is per payment intent, so a success for another intent of the same
   // expense can be handled concurrently, and a failure must never overwrite a recorded payment.
-  const [expense, isTerminalFailure] = await sequelize.transaction(async transaction => {
+  const [expense, isTerminalFailure] = await sequelize.transaction<ExpenseFailureResult>(async transaction => {
     const expense = await findExpenseForStripePaymentIntent(stripePaymentIntent, event.account, {
       transaction,
       lock: transaction.LOCK.UPDATE,
@@ -1005,7 +1015,7 @@ const closeOrderDispute = async (order: Order, defaultStatus: OrderStatuses, res
   }
 
   const statusBeforeDispute = order.data?.statusBeforeDispute;
-  const status = restoredStatuses.includes(statusBeforeDispute) ? statusBeforeDispute : defaultStatus;
+  const status = restoredStatuses.includes(statusBeforeDispute!) ? statusBeforeDispute : defaultStatus;
   await order.update({ status, data: omit(order.data, 'statusBeforeDispute') });
 };
 
@@ -1040,7 +1050,7 @@ export const chargeDisputeCreated = async (event: Stripe.Event) => {
     return;
   }
 
-  const user = chargeTransaction.createdByUser;
+  const user = chargeTransaction.createdByUser!;
 
   const transactions = await models.Transaction.findAll({
     where: {
@@ -1059,7 +1069,7 @@ export const chargeDisputeCreated = async (event: Stripe.Event) => {
   await Promise.all(
     transactions.map(async transaction => {
       await transaction.update({ isDisputed: true });
-      const order = transaction.Order;
+      const order = transaction.Order!;
       if (order.status !== OrderStatuses.DISPUTED) {
         // Keep the previous status so `chargeDisputeClosed` can restore it
         await order.update({
@@ -1074,7 +1084,7 @@ export const chargeDisputeCreated = async (event: Stripe.Event) => {
     }),
   );
 
-  const order = chargeTransaction.Order;
+  const order = chargeTransaction.Order as OrderWithAccounts;
   await models.Activity.create({
     type: ActivityTypes.ORDER_DISPUTE_CREATED,
     CollectiveId: order.collective.id,
@@ -1148,12 +1158,13 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
   });
 
   if (transactions.length > 0) {
-    const order = chargeTransaction.Order;
+    const order = chargeTransaction.Order as OrderWithAccounts;
 
     const disputeTransaction = dispute.balance_transactions.find(
       tx => tx.type === 'adjustment' && tx.reporting_category === 'dispute',
     );
-    const clearedAt = disputeTransaction?.created && moment.unix(disputeTransaction.created).toDate();
+    const clearedAt = (disputeTransaction?.created && moment.unix(disputeTransaction.created).toDate()) as
+      Date | undefined;
     const refundTransactionGroup = uuid();
     // A lost dispute means it was decided as fraudulent
     if (dispute.status === 'lost') {
@@ -1241,7 +1252,7 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
       );
 
       // A recurring order leaves DISPUTED on its first close, so also look for other charges that are still disputed
-      const user = chargeTransaction.createdByUser;
+      const user = chargeTransaction.createdByUser!;
       const userHasDisputedOrders = await user.hasDisputedOrders();
       const userHasDisputedCharges = await models.Transaction.count({
         where: { CreatedByUserId: user.id, isDisputed: true },
@@ -1284,6 +1295,11 @@ const REVIEWABLE_ORDER_STATUSES = [
 // Charge on Stripe had a fraud review opened
 export const reviewOpened = async (event: Stripe.Event) => {
   const review = event.data.object as Stripe.Review;
+  // Without this, the lookup below would match any transaction that has no payment intent
+  if (!review.payment_intent) {
+    return;
+  }
+
   const paymentIntentTransaction = await models.Transaction.findOne({
     where: { data: { charge: { payment_intent: review.payment_intent } } },
     include: [
@@ -1323,7 +1339,7 @@ export const reviewOpened = async (event: Stripe.Event) => {
   await Promise.all(
     transactions.map(async transaction => {
       await transaction.update({ isInReview: true });
-      const order = transaction.Order;
+      const order = transaction.Order!;
       // Only put live orders in review: approving the review restores them as ACTIVE/PAID, which must not
       // revive an order that was cancelled, refunded, disputed or paused in the meantime
       if (REVIEWABLE_ORDER_STATUSES.includes(order.status)) {
@@ -1336,7 +1352,7 @@ export const reviewOpened = async (event: Stripe.Event) => {
     }),
   );
 
-  const order = paymentIntentTransaction.Order;
+  const order = paymentIntentTransaction.Order as OrderWithAccounts;
 
   await models.Activity.create({
     type: ActivityTypes.ORDER_REVIEW_OPENED,
@@ -1363,9 +1379,14 @@ export const reviewOpened = async (event: Stripe.Event) => {
 // Charge on Stripe had a fraud review closed (either approved/refunded)
 export const reviewClosed = async (event: Stripe.Event) => {
   const review = event.data.object as Stripe.Review;
+  // Without this, the lookup below would match any transaction that has no payment intent
+  if (!review.payment_intent) {
+    return;
+  }
+
   const stripePaymentIntentId = review.payment_intent;
   const closedReason = review.closed_reason;
-  const clearedAt = event.created && moment.unix(event.created).toDate();
+  const clearedAt = (event.created && moment.unix(event.created).toDate()) as Date;
 
   const paymentIntentTransaction = await models.Transaction.findOne({
     // Refund transactions created by OC copy `data.charge`, so skip them to find the original charge
@@ -1398,7 +1419,7 @@ export const reviewClosed = async (event: Stripe.Event) => {
     return;
   }
 
-  const user = paymentIntentTransaction.createdByUser;
+  const user = paymentIntentTransaction.createdByUser!;
 
   const transactions = await models.Transaction.findAll({
     where: {
@@ -1412,7 +1433,7 @@ export const reviewClosed = async (event: Stripe.Event) => {
   });
 
   if (transactions.length > 0) {
-    const order = paymentIntentTransaction.Order;
+    const order = paymentIntentTransaction.Order as OrderWithAccounts;
 
     // closedReasons: approved, refunded, refunded_as_fraud, disputed, redacted
     if (closedReason === 'refunded_as_fraud' || closedReason === 'refunded') {
@@ -1605,7 +1626,7 @@ async function handleIssuingWebhooks(request: Request<unknown, Stripe.Event>) {
     return;
   }
 
-  const secretOwnerHost = virtualCard.host;
+  const secretOwnerHost = virtualCard.host!;
   const stripeClient = await virtualcard.getStripeClient(secretOwnerHost);
   const webhookSigningSecret = await virtualcard.getWebhookSigninSecret(secretOwnerHost);
 

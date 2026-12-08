@@ -37,7 +37,7 @@ async function getBalance(): Promise<number> {
  */
 async function processOrder(order: Order): Promise<Transaction> {
   // gets the Credit transaction generated
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
 
   // In some tests, we don't have an order.paymentMethod set ...
   if (!order.paymentMethod) {
