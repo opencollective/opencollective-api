@@ -50,6 +50,9 @@ export const messageSupport = async (req: Request, res: Response) => {
   if (!(body && body.name && body.email && body.message?.length)) {
     res.status(400).send('All inputs required');
     return;
+  } else if (body.relatedCollectives && !Array.isArray(body.relatedCollectives)) {
+    res.status(400).send('relatedCollectives must be a list');
+    return;
   }
 
   const {
