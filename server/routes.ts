@@ -347,7 +347,7 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
    * Generic OAuth (ConnectedAccounts)
    * To keep in sync with opencollective-frontend/pages/api/connected-accounts/[service]/oauthUrl.js
    */
-  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise', 'paypal']);
+  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise']);
 
   /**
    * Webhooks that should bypass api key check

@@ -6,7 +6,7 @@ import config from 'config';
 import debugLib from 'debug';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { stripIgnoredCharacters } from 'graphql';
-import { get, isNil, omitBy, pick } from 'lodash';
+import { get, isNil, omitBy } from 'lodash';
 import moment from 'moment';
 import passport from 'passport';
 import { v4 as uuid } from 'uuid';
@@ -363,8 +363,6 @@ export const authenticateService = async (req: Request, res: Response, next: Nex
     return res.json({ redirectUrl: authUrl.toString() });
   }
 
-  const opts: passport.AuthenticateOptions = { callbackURL: getOAuthCallbackUrl(req) };
-
   if (!req.query.CollectiveId) {
     return next(new errors.ValidationFailed(undefined, 'CollectiveId', 'Please provide a CollectiveId'));
   } else if (Array.isArray(req.query.CollectiveId)) {
@@ -380,7 +378,7 @@ export const authenticateService = async (req: Request, res: Response, next: Nex
       .catch(next);
   }
 
-  return passport.authenticate(service, opts)(req, res, next);
+  return next(new errors.NotFound('Service not supported'));
 };
 
 export const authenticateServiceCallback = async (req: Request, res: Response, next: NextFunction) => {
@@ -436,34 +434,8 @@ export const authenticateServiceCallback = async (req: Request, res: Response, n
     )(req, res, next);
   }
 
-  const opts = { callbackURL: getOAuthCallbackUrl(req) };
-  return passport.authenticate(
-    service,
-    opts,
-    async (err: unknown, accessToken: string | undefined, data: connectedAccounts.OAuthData) => {
-      if (err) {
-        return next(err);
-      } else if (!accessToken) {
-        return next(new errors.Unauthorized('No access token returned from OAuth provider'));
-      }
-
-      return connectedAccounts.createOrUpdate(req, res, next, accessToken, data).catch(next);
-    },
-  )(req, res, next);
+  return next(new errors.NotFound('Service not supported'));
 };
-
-function getOAuthCallbackUrl(req: Request) {
-  const { service } = req.params;
-  const params = new URLSearchParams(
-    omitBy(pick(req.query, ['context', 'CollectiveId']), isNil) as Record<string, string>,
-  );
-
-  if (params.toString().length > 0) {
-    return `${config.host.website}/api/connected-accounts/${service}/callback?${params.toString()}`;
-  } else {
-    return `${config.host.website}/api/connected-accounts/${service}/callback`;
-  }
-}
 
 function buildGitHubCallbackUrl(context?: string, CollectiveId?: string): string {
   const params = new URLSearchParams(omitBy({ context, CollectiveId }, isNil) as Record<string, string>);
