@@ -1,6 +1,6 @@
 import { GraphQLBoolean, GraphQLInputFieldConfigMap, GraphQLInputObjectType, GraphQLString } from 'graphql';
 import { pick } from 'lodash';
-import moment from 'moment';
+import moment, { Moment } from 'moment';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
@@ -80,7 +80,7 @@ export const GraphQLPaymentMethodInput = new GraphQLInputObjectType({
  */
 export const getLegacyPaymentMethodFromPaymentMethodInput = async (
   pm: Record<string, unknown>,
-): Promise<Record<string, unknown> | { service: string; type: PAYMENT_METHOD_TYPE }> => {
+): Promise<Record<string, unknown> | { service: string; type: PAYMENT_METHOD_TYPE } | null | undefined> => {
   if (!pm) {
     return null;
   } else if (pm.id) {
@@ -93,20 +93,22 @@ export const getLegacyPaymentMethodFromPaymentMethodInput = async (
     const paymentMethod = {
       service: PAYMENT_METHOD_SERVICE.STRIPE,
       type: PAYMENT_METHOD_TYPE.CREDITCARD,
-      name: token.card.last4,
+      name: token.card!.last4,
       save: pm.isSavedForLater,
       token: creditCardInfo.token,
       data: {
         ...pick(creditCardInfo, ['zip']), // Not returned by Stripe
         ...pick(token.card, ['brand', 'country', 'funding', 'fingerprint', 'last4']), // Returned by Stripe
-        name: token.card.name,
-        expMonth: token.card.exp_month,
-        expYear: token.card.exp_year,
+        name: token.card!.name,
+        expMonth: token.card!.exp_month,
+        expYear: token.card!.exp_year,
       },
     };
     if (paymentMethod.data.expYear && paymentMethod.data.expMonth) {
       const { expYear, expMonth } = paymentMethod.data;
-      paymentMethod['expiryDate'] = moment.utc(`${expYear}-${expMonth}`, 'YYYY-MM').endOf('month');
+      (paymentMethod as typeof paymentMethod & { expiryDate?: Moment })['expiryDate'] = moment
+        .utc(`${expYear}-${expMonth}`, 'YYYY-MM')
+        .endOf('month');
     }
     // Internal fallback for card fingerprint
     if (!paymentMethod.data.fingerprint) {

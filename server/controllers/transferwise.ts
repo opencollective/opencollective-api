@@ -135,7 +135,7 @@ export async function payBatch(
       body.expenseIds?.map(id => fetchExpenseWithReference({ id }).then(expense => expense?.id)),
     );
     const expenses = await models.Expense.findAll({
-      where: { id: { [Op.in]: expenseIds } },
+      where: { id: { [Op.in]: expenseIds as number[] } },
       include: [
         { model: models.PayoutMethod, as: 'PayoutMethod', required: true },
         {

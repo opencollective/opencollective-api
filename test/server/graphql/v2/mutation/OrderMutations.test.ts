@@ -3967,6 +3967,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(result.errors[0].message).to.match(/Order must be active to be updated/);
       });
 
+      it('accepts an order referenced by its legacyId', async () => {
+        const result = await graphqlQueryV2(updateOrderMutation, { order: { legacyId: order.id } }, user);
+
+        // The order was found: the error is about its state
+        expect(result.errors![0].message).to.match(/Order must be active to be updated/);
+      });
+
       it('cannot update an order with a payment method they do not own', async () => {
         const result = await graphqlQueryV2(
           updateOrderMutation,

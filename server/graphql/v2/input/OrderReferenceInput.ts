@@ -27,8 +27,8 @@ export type OrderReferenceInputGraphQLType = { id?: string; legacyId?: number };
 
 export const getDatabaseIdFromOrderReference = async (
   input: OrderReferenceInputGraphQLType,
-  { loaders = null }: { loaders?: Loaders } = {},
-): Promise<number | null> => {
+  { loaders = null }: { loaders?: Loaders | null } = {},
+): Promise<number> => {
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Order)) {
     return (
       loaders
@@ -55,9 +55,9 @@ export const fetchOrderWithReference = async (
     loaders = null,
     include = undefined,
     throwIfMissing = true,
-  }: { loaders?: Loaders; include?: Includeable | Includeable[]; throwIfMissing?: boolean } = {},
+  }: { loaders?: Loaders | null; include?: Includeable | Includeable[]; throwIfMissing?: boolean } = {},
 ) => {
-  const loadOrderById = id => {
+  const loadOrderById = (id: number) => {
     return models.Order.findByPk(id, { include });
   };
 
@@ -78,7 +78,7 @@ export const fetchOrderWithReference = async (
 
 export const fetchOrdersWithReferences = async (
   inputs: OrderReferenceInputGraphQLType[],
-  { loaders = null, include }: { loaders?: Loaders; include?: Includeable | Includeable[] },
+  { loaders = null, include }: { loaders?: Loaders | null; include?: Includeable | Includeable[] },
 ) => {
   if (inputs.length === 0) {
     return [];
@@ -95,7 +95,7 @@ export const fetchOrdersWithReferences = async (
   });
 
   // Check if all orders were found
-  const inputHasMatchingOrder = input => {
+  const inputHasMatchingOrder = (input: OrderReferenceInputGraphQLType) => {
     return orders.some(order => {
       if (isEntityPublicId(input.id, EntityShortIdPrefix.Order)) {
         return order.publicId === input.id;
@@ -114,7 +114,7 @@ export const fetchOrdersWithReferences = async (
         .map(input =>
           isEntityPublicId(input.id, EntityShortIdPrefix.Order)
             ? `#${input.id}`
-            : `#${input.legacyId || idDecode(input.id, IDENTIFIER_TYPES.ORDER)}`,
+            : `#${input.legacyId || idDecode(input.id!, IDENTIFIER_TYPES.ORDER)}`,
         )
         .join(', ')})`,
     );

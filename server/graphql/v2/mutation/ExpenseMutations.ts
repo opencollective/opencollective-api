@@ -5,6 +5,7 @@ import express from 'express';
 import {
   GraphQLBoolean,
   GraphQLEnumType,
+  GraphQLFieldConfigMap,
   GraphQLInputObjectType,
   GraphQLInt,
   GraphQLList,
@@ -26,6 +27,7 @@ import { reportErrorToSentry } from '../../../lib/sentry';
 import stripe, { convertToStripeAmount } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication/lib';
 import models, { sequelize } from '../../../models';
+import type Collective from '../../../models/Collective';
 import { CommentType } from '../../../models/Comment';
 import ExpenseModel, { ExpenseLockableFields } from '../../../models/Expense';
 import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
@@ -95,8 +97,8 @@ import { GraphQLExpense } from '../object/Expense';
 import GraphQLStripePaymentIntent from '../object/StripePaymentIntent';
 
 const populatePayoutMethodId = async (
-  payoutMethod: { id?: string | number; legacyId?: number },
-  { loaders = null }: { loaders?: Loaders } = {},
+  payoutMethod: { id?: string | number | null; legacyId?: number },
+  { loaders = null }: { loaders?: Loaders | null } = {},
 ) => {
   if (isEntityPublicId(payoutMethod?.id as string, EntityShortIdPrefix.PayoutMethod)) {
     const id = await (loaders
@@ -112,7 +114,7 @@ const populatePayoutMethodId = async (
   }
 };
 
-const expenseMutations = {
+const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createExpense: {
     type: new GraphQLNonNull(GraphQLExpense),
     description: 'Submit an expense to a collective. Scope: "expenses".',
@@ -150,8 +152,8 @@ const expenseMutations = {
       const fromCollective = await fetchAccountWithReference(args.expense.payee, { throwIfMissing: true });
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
       const host = await collective.getHostCollective({ loaders: req.loaders });
-      const accountsFor2FA = [fromCollective, collective, host].filter(Boolean);
-      await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
+      const accountsFor2FA = [fromCollective, collective, host].filter(Boolean) as Collective[];
+      await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA as Collective[]);
 
       const payoutMethod = args.expense.payoutMethod;
       await populatePayoutMethodId(payoutMethod, { loaders: req.loaders });
@@ -233,7 +235,10 @@ const expenseMutations = {
       // Support deprecated `attachments` field
       const items = args.expense.items || args.expense.attachments;
       const expense = args.expense;
-      const existingExpense = await fetchExpenseWithReference(expense, { loaders: req.loaders, throwIfMissing: true });
+      const existingExpense = (await fetchExpenseWithReference(expense, {
+        loaders: req.loaders,
+        throwIfMissing: true,
+      }))!;
       const requestedPayee =
         isExistingAccountReference(expense.payee) &&
         (await fetchAccountWithReference(expense.payee, { throwIfMissing: false }));
@@ -248,8 +253,8 @@ const expenseMutations = {
         ? groupBy(
             await Promise.all(
               items
-                ?.filter(item => isEntityPublicId(item.id, EntityShortIdPrefix.ExpenseItem))
-                .map(item =>
+                ?.filter((item: { id?: string }) => isEntityPublicId(item.id, EntityShortIdPrefix.ExpenseItem))
+                .map((item: { id?: string }) =>
                   models.ExpenseItem.findOne({ where: { publicId: item.id }, attributes: ['publicId', 'id'] }).then(
                     expenseItem => {
                       if (!expenseItem) {
@@ -264,7 +269,7 @@ const expenseMutations = {
           )
         : {};
 
-      const itemsWithIds = items?.map(item => ({
+      const itemsWithIds = items?.map((item: { id?: string }) => ({
         ...item,
         id: isEntityPublicId(item.id, EntityShortIdPrefix.ExpenseItem)
           ? mapItemPublicIdToId[item.id][0].id
@@ -283,7 +288,7 @@ const expenseMutations = {
       const attachedFiles =
         expense.attachedFiles &&
         (await Promise.all(
-          expense.attachedFiles?.map(async attachedFile => {
+          expense.attachedFiles?.map(async (attachedFile: { id?: string; url: string }) => {
             if (isEntityPublicId(attachedFile.id, EntityShortIdPrefix.ExpenseAttachedFile)) {
               return {
                 id: await req.loaders.ExpenseAttachedFile.idByPublicId.load(attachedFile.id),
@@ -363,7 +368,7 @@ const expenseMutations = {
       checkRemoteUserCanUseExpenses(req);
 
       const expenseId = await getDatabaseIdFromExpenseReference(args.expense);
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         // Need to load the collective/fromCollective because canEditPaidBy checks these
         include: [
           { model: models.Collective, as: 'collective', required: true },
@@ -384,11 +389,11 @@ const expenseMutations = {
         throwIfMissing: true,
       });
 
-      if (expense.collective.id === destinationAccount.id) {
+      if (expense.collective!.id === destinationAccount.id) {
         throw new Unauthorized('The expense is already on this account');
       }
 
-      const currentAccountParentId = expense.collective.ParentCollectiveId ?? expense.collective.id;
+      const currentAccountParentId = expense.collective!.ParentCollectiveId ?? expense.collective!.id;
       const destinationAccountParentId = destinationAccount.ParentCollectiveId ?? destinationAccount.id;
 
       // Check that destination account is within the same Collective
@@ -417,7 +422,7 @@ const expenseMutations = {
     async resolve(_: void, args, req: express.Request): Promise<ExpenseModel> {
       checkRemoteUserCanUseExpenses(req);
 
-      const expense = await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true });
+      const expense = (await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true }))!;
       expense.collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
       if (!(await canEditExpenseAccountingCategory(req, expense, { throw: true }))) {
         throw new Forbidden("You don't have permission to edit the accounting category for this expense");
@@ -454,7 +459,7 @@ const expenseMutations = {
       checkRemoteUserCanUseExpenses(req);
 
       const expenseId = await getDatabaseIdFromExpenseReference(args.expense);
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         // Need to load the collective because canDeleteExpense checks expense.collective.HostCollectiveId
         include: [
           { model: models.Collective, as: 'collective', include: [{ association: 'host' }] },
@@ -471,7 +476,9 @@ const expenseMutations = {
       }
 
       // Check if 2FA is enforced on any of the account remote user is admin of
-      const accountsFor2FA = [expense.fromCollective, expense.collective, expense.collective.host].filter(Boolean);
+      const accountsFor2FA = [expense.fromCollective, expense.collective, expense.collective!.host].filter(
+        Boolean,
+      ) as Collective[];
       await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
 
       // Load items before deleting: they get soft-deleted in `afterDestroy`, and we want them in the activity
@@ -590,13 +597,13 @@ const expenseMutations = {
         checkRemoteUserCanUseExpenses(req);
       }
 
-      let expense = await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true });
+      let expense = (await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true }))!;
       expense.collective = await expense.getCollective();
       expense.collective.host = await expense.collective.getHostCollective({ loaders: req.loaders });
 
       // Enforce 2FA for processing expenses, except for `PAY` action which handles it internally (with rolling limit)
       if (!['PAY', 'SCHEDULE_FOR_PAYMENT'].includes(args.action)) {
-        const accountsFor2FA = [expense.collective.host, expense.collective].filter(Boolean);
+        const accountsFor2FA = [expense.collective.host, expense.collective].filter(Boolean) as Collective[];
         await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
       }
 
@@ -721,29 +728,29 @@ const expenseMutations = {
         throw new ValidationFailed('Collective not found');
       }
 
-      collective = await models.Collective.findByPk(collective.id, {
+      collective = (await models.Collective.findByPk(collective.id, {
         include: [
           { association: 'host', required: false },
           { association: 'parent', required: false },
         ],
-      });
+      }))!;
 
       checkCanReceiveExpense(collective);
       checkCanCreateExpenseForCollective(collective, req);
 
-      const collectiveWithAccounts = await models.Collective.findByPk(collective.id, {
+      const collectiveWithAccounts = (await models.Collective.findByPk(collective.id, {
         include: [
           { association: 'host', required: false },
           { association: 'parent', required: false },
         ],
-      });
+      }))!;
       const fromCollective = await remoteUser.getCollective({ loaders: req.loaders });
       await checkExpenseType(
         expenseData.type,
         fromCollective,
         collectiveWithAccounts,
-        collectiveWithAccounts.parent,
-        collectiveWithAccounts.host,
+        collectiveWithAccounts.parent!,
+        collectiveWithAccounts.host!,
         null,
         remoteUser,
         req,
@@ -841,7 +848,7 @@ const expenseMutations = {
         throw new RateLimitExceeded();
       }
 
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         include: [{ model: models.Collective, as: 'collective' }],
       });
       if (!expense) {
@@ -853,7 +860,7 @@ const expenseMutations = {
       }
 
       const draftKey = expense.data.draftKey;
-      await sendDraftExpenseInvite(req, expense, expense.collective, draftKey);
+      await sendDraftExpenseInvite(req, expense, expense.collective!, draftKey!);
 
       return expense;
     },
@@ -872,7 +879,7 @@ const expenseMutations = {
 
       const expenseId = await getDatabaseIdFromExpenseReference(args.expense);
 
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         include: [
           { model: models.Collective, as: 'collective', required: true },
           { model: models.Collective, as: 'fromCollective', required: true },
@@ -883,8 +890,8 @@ const expenseMutations = {
         throw new NotFound('Expense not found');
       }
 
-      const payee = expense.fromCollective;
-      const payer = expense.collective;
+      const payee = expense.fromCollective!;
+      const payer = expense.collective!;
 
       if (!(await canPayExpense(req, expense))) {
         throw new Forbidden("You don't have permission to pay this expense");
@@ -905,8 +912,8 @@ const expenseMutations = {
             transaction,
             lock: transaction.LOCK.UPDATE,
           });
-          await lockedExpense.update({ data: getData(lockedExpense.data ?? {}) }, { transaction });
-          expense.data = lockedExpense.data;
+          await lockedExpense!.update({ data: getData(lockedExpense!.data ?? {}) }, { transaction });
+          expense.data = lockedExpense!.data;
         });
 
       const cancellableStatuses = [

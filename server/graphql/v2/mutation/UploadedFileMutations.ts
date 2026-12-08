@@ -1,4 +1,5 @@
-import { GraphQLFieldConfig, GraphQLList, GraphQLNonNull, GraphQLObjectType } from 'graphql';
+import type express from 'express';
+import { GraphQLFieldConfig, GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLObjectType } from 'graphql';
 import type { FileUpload } from 'graphql-upload/processRequest.mjs';
 import { difference } from 'lodash';
 
@@ -31,7 +32,7 @@ const GraphQLUploadFileResult = new GraphQLObjectType({
 // and files will be returned directly.
 const MAX_UPLOAD_TIME = 10e3;
 
-const uploadedFileMutations = {
+const uploadedFileMutations: GraphQLFieldConfigMap<void, express.Request> = {
   uploadFile: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLUploadFileResult))),
     // At most 15 files per call

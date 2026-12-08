@@ -2,7 +2,7 @@ import assert from 'assert';
 
 import config from 'config';
 import type express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { pick } from 'lodash';
 
 import activities from '../../../constants/activities';
@@ -288,4 +288,4 @@ export default {
       return collective;
     },
   },
-};
+} satisfies GraphQLFieldConfigMap<void, express.Request>;

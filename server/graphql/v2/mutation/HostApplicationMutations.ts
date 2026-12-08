@@ -1,6 +1,13 @@
 import config from 'config';
 import express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfigMap,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLString,
+} from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
 import { has, isNil, isPlainObject, omit } from 'lodash';
 
@@ -22,6 +29,7 @@ import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { Collective, Op, sequelize } from '../../../models';
 import ConversationModel from '../../../models/Conversation';
 import HostApplication, { HostApplicationStatus } from '../../../models/HostApplication';
+import type User from '../../../models/User';
 import { processInviteMembersInput } from '../../common/members';
 import { checkRemoteUserCanUseAccount, checkRemoteUserCanUseHost, checkScope } from '../../common/scope-check';
 import { Forbidden, NotFound, ValidationFailed } from '../../errors';
@@ -81,7 +89,7 @@ const GraphQLProcessHostApplicationResponse = new GraphQLObjectType({
   }),
 });
 
-const HostApplicationMutations = {
+const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
   applyToHost: {
     type: new GraphQLNonNull(GraphQLAccount),
     description: 'Apply to an host with a collective. Scope: "account".',
@@ -149,13 +157,13 @@ const HostApplicationMutations = {
         throw new Forbidden(`This host policy requires at least ${requiredAdmins} admins for this account.`);
       }
 
-      let validatedRepositoryInfo: ValidatedRepositoryInfo,
+      let validatedRepositoryInfo: ValidatedRepositoryInfo | undefined,
         shouldAutomaticallyApprove = false;
 
       // Trigger Github validation when repository is on github.com
       const repositoryUrl = args.applicationData?.repositoryUrl;
       if (args.applicationData?.useGithubValidation) {
-        const githubHandle = github.getGithubHandleFromUrl(repositoryUrl);
+        const githubHandle = github.getGithubHandleFromUrl(repositoryUrl)!;
         try {
           // For e2e testing, we enable testuser+(admin|member|host)@opencollective.com to create collective without github validation
           const bypassGithubValidation = !isProd && req.remoteUser.email.match(/.*test.*@opencollective.com$/);
@@ -245,12 +253,12 @@ const HostApplicationMutations = {
         customDataUpdate = validateHostApplicationCustomDataUpdate(args.customData);
       }
 
-      let hostApplication: HostApplication;
+      let hostApplication: HostApplication | null | undefined;
       let account, host: Collective;
       if (args.hostApplication) {
         hostApplication = await fetchHostApplicationWithReference(args.hostApplication, { throwIfMissing: true });
-        account = await hostApplication.getCollective();
-        host = await hostApplication.getHost();
+        account = await hostApplication!.getCollective();
+        host = await hostApplication!.getHost();
       } else {
         account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
         host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -261,7 +269,7 @@ const HostApplicationMutations = {
       } else if (!args.hostApplication && account.HostCollectiveId !== host.id) {
         // When using deprecated (account, host) args, collective must currently point to this host
         throw new NotFound(`No application found for ${account.slug} in ${host.slug}`);
-      } else if (args.hostApplication && hostApplication.status !== HostApplicationStatus.PENDING) {
+      } else if (args.hostApplication && hostApplication!.status !== HostApplicationStatus.PENDING) {
         throw new ValidationFailed('This host application is no longer pending');
       } else if (account.approvedAt) {
         throw new ValidationFailed('This collective application has already been approved');
@@ -298,8 +306,8 @@ const HostApplicationMutations = {
 
       // Store the custom data once the action has succeeded. Shallow-merged to preserve the applicant's data.
       if (customDataUpdate) {
-        await hostApplication.reload();
-        await hostApplication.update({ customData: { ...hostApplication.customData, ...customDataUpdate } });
+        await hostApplication!.reload();
+        await hostApplication!.update({ customData: { ...hostApplication!.customData, ...customDataUpdate } });
       }
 
       return { ...result, hostApplication: hostApplication ? await hostApplication.reload() : null };
@@ -410,9 +418,9 @@ const approveApplication = async (host: Collective, collective: Collective, req:
   ]);
 
   const minAdminsPolicy = await getPolicy(host, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
-  if (minAdminsPolicy?.numberOfAdmins > adminCount + adminInvitationCount) {
+  if ((minAdminsPolicy?.numberOfAdmins as number) > adminCount + adminInvitationCount) {
     throw new Forbidden(
-      `Your host policy requires at least ${minAdminsPolicy.numberOfAdmins} admins for this account.`,
+      `Your host policy requires at least ${minAdminsPolicy!.numberOfAdmins} admins for this account.`,
     );
   }
   // Run updates in a transaction to make sure we don't end up approving half accounts if something goes wrong
@@ -455,7 +463,7 @@ const approveApplication = async (host: Collective, collective: Collective, req:
 
     // If collective does not have enough admins, block it from receiving Contributions
     const policy = await getPolicy(host, POLICIES.COLLECTIVE_MINIMUM_ADMINS, { transaction });
-    if (policy?.freeze && policy.numberOfAdmins > adminCount) {
+    if (policy?.freeze && policy.numberOfAdmins! > adminCount) {
       await collective.disableFeature(FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS, { transaction });
     }
 
@@ -494,7 +502,7 @@ const approveApplication = async (host: Collective, collective: Collective, req:
   return collective;
 };
 
-const rejectApplication = async (host, collective, req, reason: string) => {
+const rejectApplication = async (host: Collective, collective: Collective, req: express.Request, reason: string) => {
   if (collective.isActive) {
     throw new Error('This application has already been approved');
   }
@@ -512,7 +520,7 @@ const rejectApplication = async (host, collective, req, reason: string) => {
   const cleanReason = reason && stripHTML(reason).trim();
   await models.Activity.create({
     type: activities.COLLECTIVE_REJECTED,
-    UserId: remoteUser.id,
+    UserId: remoteUser!.id,
     UserTokenId: req.userToken?.id,
     CollectiveId: collective.id,
     HostCollectiveId: host.id,
@@ -520,7 +528,7 @@ const rejectApplication = async (host, collective, req, reason: string) => {
       collective: collective.info,
       host: host.info,
       user: {
-        email: remoteUser.email,
+        email: remoteUser!.email,
       },
       rejectionReason: cleanReason || null,
     },
@@ -531,7 +539,7 @@ const rejectApplication = async (host, collective, req, reason: string) => {
   return collective;
 };
 
-const sendPrivateMessage = async (host, collective, message: string): Promise<void> => {
+const sendPrivateMessage = async (host: Collective, collective: Collective, message: string): Promise<void> => {
   const adminUsers = await collective.getAdminUsers();
   try {
     await emailLib.send(
@@ -553,7 +561,12 @@ const sendPrivateMessage = async (host, collective, message: string): Promise<vo
   }
 };
 
-const sendPublicMessage = async (host, collective, user, message: string): Promise<ConversationModel> => {
+const sendPublicMessage = async (
+  host: Collective,
+  collective: Collective,
+  user: User,
+  message: string,
+): Promise<ConversationModel> => {
   const title = `About your application to ${host.name}`;
   const tags = ['host'];
   return models.Conversation.createWithComment(user, collective, title, message, tags);

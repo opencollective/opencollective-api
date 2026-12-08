@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 
 import { REACTION_EMOJI } from '../../../constants/reaction-emoji';
 import { mustBeLoggedInTo } from '../../../lib/auth';
@@ -34,7 +34,7 @@ const GraphQLEmojiReactionsResponse = new GraphQLObjectType({
   }),
 });
 
-const emojiReactionMutations = {
+const emojiReactionMutations: GraphQLFieldConfigMap<void, express.Request> = {
   addEmojiReaction: {
     type: new GraphQLNonNull(GraphQLEmojiReactionsResponse),
     description: 'Add an emoji reaction. Scope: "conversations", "expenses" or "updates".',
@@ -68,7 +68,7 @@ const emojiReactionMutations = {
         return addReactionToCommentOrUpdate(commentId, req, args.emoji, IDENTIFIER_TYPES.COMMENT);
       } else if (args.update) {
         const updateId = await getDatabaseIdFromUpdateReference(args.update);
-        return addReactionToCommentOrUpdate(updateId, req, args.emoji, IDENTIFIER_TYPES.UPDATE);
+        return addReactionToCommentOrUpdate(updateId!, req, args.emoji, IDENTIFIER_TYPES.UPDATE);
       }
     },
   },
@@ -100,7 +100,7 @@ const emojiReactionMutations = {
         return removeReactionFromCommentOrUpdate(commentId, req, args.emoji, IDENTIFIER_TYPES.COMMENT);
       } else if (args.update) {
         const updateId = await getDatabaseIdFromUpdateReference(args.update);
-        return removeReactionFromCommentOrUpdate(updateId, req, args.emoji, IDENTIFIER_TYPES.UPDATE);
+        return removeReactionFromCommentOrUpdate(updateId!, req, args.emoji, IDENTIFIER_TYPES.UPDATE);
       }
     },
   },
@@ -154,10 +154,10 @@ const addReactionToCommentOrUpdate = async (
   }
 
   if (identifierType === IDENTIFIER_TYPES.COMMENT) {
-    await models.EmojiReaction.addReactionOnComment(req.remoteUser, commentOrUpdateId, emoji);
+    await models.EmojiReaction.addReactionOnComment(req.remoteUser!, commentOrUpdateId, emoji);
     return { comment: commentOrUpdate, update: null };
   } else {
-    await models.EmojiReaction.addReactionOnUpdate(req.remoteUser, commentOrUpdateId, emoji);
+    await models.EmojiReaction.addReactionOnUpdate(req.remoteUser!, commentOrUpdateId, emoji);
     return { update: commentOrUpdate, comment: null };
   }
 };
@@ -174,7 +174,7 @@ const removeReactionFromCommentOrUpdate = async (
   const emojiRemoved = await models.EmojiReaction.destroy({
     where: {
       [idColumn]: commentOrUpdateId,
-      UserId: req.remoteUser.id,
+      UserId: req.remoteUser!.id,
       emoji,
     },
   });
@@ -192,7 +192,7 @@ const removeReactionFromCommentOrUpdate = async (
 
 function getDatabaseIdFromCommentReference(
   comment: { id: string },
-  { loaders = null }: { loaders?: Loaders } = {},
+  { loaders = null }: { loaders?: Loaders | null } = {},
 ): Promise<number> {
   if (isEntityPublicId(comment.id, EntityShortIdPrefix.Comment)) {
     return (

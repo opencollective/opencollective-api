@@ -2,14 +2,14 @@ import { GraphQLEnumType } from 'graphql';
 
 import ACTIVITY, { ActivityClasses } from '../../../constants/activities';
 
-const Activities = Object.keys(ACTIVITY).reduce((values, key) => {
+const Activities = (Object.keys(ACTIVITY) as Array<keyof typeof ACTIVITY>).reduce((values, key) => {
   return {
     ...values,
     [key]: { value: ACTIVITY[key] },
   };
 }, {});
 
-const Classes = Object.keys(ActivityClasses).reduce((values, key) => {
+const Classes = (Object.keys(ActivityClasses) as Array<keyof typeof ActivityClasses>).reduce((values, key) => {
   return {
     ...values,
     [key]: { value: ActivityClasses[key] },

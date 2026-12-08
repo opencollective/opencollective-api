@@ -497,7 +497,7 @@ export const TransactionsCollectionResolver = async (
   }
 
   if (args.expense) {
-    const expense = await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true });
+    const expense = (await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true }))!;
     where.push({ ExpenseId: expense.id });
     const collectives = await req.loaders.Collective.byId.loadMany([expense.CollectiveId, expense.FromCollectiveId]);
     for (const collective of collectives) {

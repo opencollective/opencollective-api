@@ -31,6 +31,9 @@ const VirtualCardRequestQuery = {
       include: ['collective', 'host'],
       throwIfMissing: args.throwIfMissing,
     });
+    if (!virtualCardRequest) {
+      return null;
+    }
 
     if (
       !req.remoteUser?.isAdminOfCollective(virtualCardRequest.collective) &&

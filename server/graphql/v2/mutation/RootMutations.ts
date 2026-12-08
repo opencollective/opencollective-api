@@ -1,5 +1,12 @@
 import express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfigMap,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLString,
+} from 'graphql';
 import { cloneDeep, isNil, omit, pick, uniqBy } from 'lodash';
 import { v4 as uuid } from 'uuid';
 
@@ -120,7 +127,7 @@ export default {
       }
 
       if (args.isTwoFactorAuthEnabled === false) {
-        const user = await account.getUser();
+        const user = (await account.getUser())!;
         await UserTwoFactorMethod.destroy({
           where: {
             UserId: user.id,
@@ -158,14 +165,14 @@ export default {
       const collectiveData = omit(cloneDeep(account.dataValues), ['id', 'publicId']);
       collectiveData.slug = `${collectiveData.slug}-user`;
       collectiveData.createdAt = new Date();
-      let collective;
+      let collective!: Collective;
 
       await sequelize.transaction(async transaction => {
         // Create new USER account in the Collectives table
         collective = await models.Collective.create(collectiveData, { transaction });
 
         // Update the corresponding CollectiveId in Users to this new profile
-        const user = await models.User.findOne({ where: { CollectiveId: account.id }, transaction });
+        const user = (await models.User.findOne({ where: { CollectiveId: account.id }, transaction }))!;
         await user.update({ CollectiveId: collective.id }, { transaction });
 
         // Change the type of the original USER account to Organization
@@ -550,4 +557,4 @@ export default {
       });
     },
   },
-};
+} satisfies GraphQLFieldConfigMap<void, express.Request>;
