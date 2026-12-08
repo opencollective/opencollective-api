@@ -466,6 +466,18 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     await assertCanSeeAllAccounts(req, allAccounts);
   }
 
+  // Seeing a private host does not give access to the orders of all the accounts it hosts
+  if (
+    account?.isPrivate &&
+    (hostContext === 'ALL' || hostContext === 'HOSTED' || !isEmpty(hostedAccounts)) &&
+    !isRemoteUserRoot(req) &&
+    !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, account.id)
+  ) {
+    throw new Forbidden(
+      'You need to be an admin or an accountant of the host to list the orders of its hosted accounts',
+    );
+  }
+
   // Resolve scope for oppositeAccountScope filtering.
   // For fiscal host accounts: scope is all accounts under the host (HostCollectiveId check).
   // For regular accounts: scope is the account + its children (parent/child check).
