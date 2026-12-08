@@ -11,6 +11,7 @@ import { RefundKind } from '../../constants/refund-kind';
 import { TransactionKind } from '../../constants/transaction-kind';
 import { TransactionTypes } from '../../constants/transactions';
 import { purgeCacheForCollective } from '../../lib/cache';
+import { getApprovedHost } from '../../lib/expenses';
 import { refundTransaction as refundTransactionPayment } from '../../lib/payments';
 import { getPolicy } from '../../lib/policies';
 import { getRefundableAmountFromCollectiveInHostCurrency } from '../../lib/refunds';
@@ -121,6 +122,45 @@ const isPayeeCollectiveAdmin = async (req: Express.Request, transaction: Transac
   return req.remoteUser.isAdminOfCollective(payee);
 };
 
+const getApprovedHostId = async (req: Express.Request, collectiveId: number): Promise<number | null> => {
+  const collective = await req.loaders.Collective.byId.load(collectiveId);
+  if (!collective) {
+    return null;
+  }
+
+  const host = await getApprovedHost(collective, {
+    getCollectiveById: id => req.loaders.Collective.byId.load(id),
+    isApproved: id => req.loaders.Collective.isApproved.load(id),
+  });
+
+  return host?.id ?? null;
+};
+
+/**
+ * A refund writes on both accounts of the transaction. It's only possible when the hosts recorded on the
+ * transaction are still the approved hosts of these accounts. Contributors without a host (users, organizations,
+ * card payments) are not checked.
+ */
+const isRecordedHostStillCurrent = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
+  if ((await getApprovedHostId(req, transaction.CollectiveId)) !== transaction.HostCollectiveId) {
+    return false;
+  }
+
+  const relatedTransactions = await req.loaders.Transaction.relatedTransactions.load(transaction);
+  const oppositeTransaction = relatedTransactions.find(
+    t =>
+      t.type === TransactionTypes.DEBIT &&
+      t.kind === transaction.kind &&
+      !t.isDebt &&
+      t.CollectiveId === transaction.FromCollectiveId,
+  );
+  if (oppositeTransaction?.HostCollectiveId) {
+    return (await getApprovedHostId(req, transaction.FromCollectiveId)) === oppositeTransaction.HostCollectiveId;
+  }
+
+  return true;
+};
+
 /**
  * Returns true if the transaction meets at least one condition.
  * Always returns false for unauthenticated requests.
@@ -180,9 +220,9 @@ export const canRefund = async (
     return true;
   }
 
-  // Host admins can refund transactions without time limit
+  // Host admins can refund transactions without time limit, as long as they still host the accounts
   if (await isTransactionHostAdmin(req, transaction)) {
-    return true;
+    return isRecordedHostStillCurrent(req, transaction);
   }
 
   // 1) We only allow the transaction to be refunded by Collective admins if it's within 30 days.
@@ -196,13 +236,12 @@ export const canRefund = async (
       return false;
     }
 
-    // Check host policies
-    const payee = await getPayee(req, transaction);
-    if (!payee.HostCollectiveId) {
+    // Check the policies of the host that received the transaction, which must still host the accounts
+    if (!transaction.HostCollectiveId || !(await isRecordedHostStillCurrent(req, transaction))) {
       return false;
     }
 
-    const host = payee.host || (await req.loaders.Collective.byId.load(payee.HostCollectiveId));
+    const host = await req.loaders.Collective.byId.load(transaction.HostCollectiveId);
     return await getPolicy(host, POLICIES.COLLECTIVE_ADMINS_CAN_REFUND);
   }
 

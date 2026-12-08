@@ -2577,6 +2577,25 @@ describe('server/graphql/common/expenses', () => {
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.false;
     });
 
+    it('only by the current host of the account', async () => {
+      const oldHostAdmin = await fakeUser();
+      const newHostAdmin = await fakeUser();
+      const oldHost = await fakeHost({ admin: oldHostAdmin });
+      const newHost = await fakeHost({ admin: newHostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: oldHost.id });
+      const expense = await fakeExpense({ CollectiveId: collective.id, HostCollectiveId: oldHost.id, status: 'PAID' });
+      await Promise.all([oldHostAdmin, newHostAdmin].map(u => u.populateRoles()));
+      expect(await canMarkAsUnpaid(makeRequest(oldHostAdmin), expense)).to.be.true;
+
+      await collective.update({ HostCollectiveId: newHost.id, approvedAt: new Date() });
+      await expense.reload({ include: [{ association: 'collective' }] });
+      expect(await canMarkAsUnpaid(makeRequest(oldHostAdmin), expense)).to.be.false;
+      expect(await canMarkAsUnpaid(makeRequest(newHostAdmin), expense)).to.be.false;
+      expect(await getApolloErrorCode(canMarkAsUnpaid(makeRequest(oldHostAdmin), expense, { throw: true }))).to.equal(
+        EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+      );
+    });
+
     describe('only with the allowed roles', () => {
       runEachForAllContexts(key => {
         it(key, async () => {

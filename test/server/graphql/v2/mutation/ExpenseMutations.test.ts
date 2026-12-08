@@ -7646,6 +7646,55 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.errors[0].message).to.eq("You don't have permission to mark this expense as unpaid");
       });
 
+      it('Only the current host of the collective can mark its expenses as unpaid', async () => {
+        const formerHostAdmin = await fakeUser();
+        const newHostAdmin = await fakeUser();
+        const rootUser = await fakeUser({ data: { isRoot: true } });
+        const formerHost = await fakeActiveHost({ admin: formerHostAdmin, currency: 'USD' });
+        const newHost = await fakeActiveHost({ admin: newHostAdmin, currency: 'USD' });
+        await formerHost.addUserWithRole(rootUser, 'ADMIN');
+        const testCollective = await fakeCollective({ HostCollectiveId: formerHost.id, currency: 'USD' });
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+        const expense = await fakeExpense({
+          amount: 1000,
+          CollectiveId: testCollective.id,
+          status: 'APPROVED',
+          PayoutMethodId: payoutMethod.id,
+          currency: 'USD',
+        });
+        await fakeTransaction({
+          type: 'CREDIT',
+          CollectiveId: testCollective.id,
+          HostCollectiveId: formerHost.id,
+          amount: expense.amount,
+        });
+        await payExpense(makeRequest(formerHostAdmin), { id: expense.id });
+        await expense.reload();
+        expect(expense.HostCollectiveId).to.eq(formerHost.id);
+
+        // The collective moves to another host
+        await testCollective.changeHost(null);
+        await testCollective.changeHost(newHost.id, newHostAdmin, { shouldAutomaticallyApprove: true });
+        expect(await testCollective.getBalanceWithBlockedFunds()).to.eq(0);
+
+        const mutationParams = { expenseId: expense.id, action: 'MARK_AS_UNPAID' };
+        for (const user of [formerHostAdmin, newHostAdmin]) {
+          const result = await graphqlQueryV2(processExpenseMutation, mutationParams, user);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq("You don't have permission to mark this expense as unpaid");
+        }
+        expect(await testCollective.getBalanceWithBlockedFunds()).to.eq(0);
+        await expense.reload();
+        expect(expense.status).to.eq('PAID');
+
+        // Root users can still do it
+        await (await getOrCreatePlatformAccount()).addUserWithRole(rootUser, 'ADMIN');
+        await rootUser.populateRoles();
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, rootUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.processExpense.status).to.eq('APPROVED');
+      });
+
       describe('Taxes', () => {
         let sandbox: SinonSandbox;
 

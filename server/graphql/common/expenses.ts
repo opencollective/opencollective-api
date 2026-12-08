@@ -58,7 +58,7 @@ import {
 } from '../../lib/currency';
 import { simulateDBEntriesDiff } from '../../lib/data';
 import { getExpenseUrl } from '../../lib/email-urls';
-import { getExpenseHost } from '../../lib/expenses';
+import { getApprovedHost, getExpenseHost } from '../../lib/expenses';
 import { formatAddress } from '../../lib/format-address';
 import { handleExpensePayoutMethodChange } from '../../lib/kyc/expenses/kyc-expenses-check';
 import logger from '../../lib/logger';
@@ -105,6 +105,7 @@ import {
   Unauthorized,
   ValidationFailed,
 } from '../errors';
+import collectiveLoaders from '../loaders/collective';
 import { CurrencyExchangeRateSourceTypeEnum } from '../v2/enum/CurrencyExchangeRateSourceType';
 import { fetchAccountingCategoryWithReference } from '../v2/input/AccountingCategoryInput';
 import { fetchAccountWithReference } from '../v2/input/AccountReferenceInput';
@@ -147,6 +148,32 @@ const loadHostForExpense = async (req: express.Request, expense: Expense): Promi
   });
 
   return expense.host;
+};
+
+/**
+ * Whether the host that paid the expense is still the approved host of its account. Without a recorded host,
+ * `loadHostForExpense` already resolves the current host.
+ */
+const isPaidByCurrentHost = async (req: express.Request, expense: Expense): Promise<boolean> => {
+  if (!expense.HostCollectiveId) {
+    return true;
+  }
+
+  const loadCollectiveById = (id: number): Promise<Collective | null> =>
+    req.loaders ? req.loaders.Collective.byId.load(id) : Collective.findByPk(id);
+
+  expense.collective = expense.collective || (await loadCollectiveById(expense.CollectiveId));
+  if (!expense.collective) {
+    return false;
+  }
+
+  const isApprovedLoader = req.loaders ? req.loaders.Collective.isApproved : collectiveLoaders.isApproved();
+  const currentHost = await getApprovedHost(expense.collective, {
+    getCollectiveById: loadCollectiveById,
+    isApproved: id => isApprovedLoader.load(id),
+  });
+
+  return currentHost?.id === expense.HostCollectiveId;
 };
 
 const isOwner = async (req: express.Request, expense: Expense): Promise<boolean> => {
@@ -1506,7 +1533,22 @@ export const canMarkAsUnpaid: ExpensePermissionEvaluator = async (
     return remoteUserMeetsOneCondition(req, expense, [isPlatformAdmin], options);
   }
 
-  return remoteUserMeetsOneCondition(req, expense, [isHostAdmin], options);
+  if (!(await remoteUserMeetsOneCondition(req, expense, [isHostAdmin], options))) {
+    return false;
+  }
+
+  // Marking as unpaid refunds the account: only its current host can do it for the expenses it paid
+  if (!(await isPaidByCurrentHost(req, expense)) && !(req.remoteUser?.isRoot() && checkScope(req, 'root'))) {
+    if (options?.throw) {
+      throw new Forbidden(
+        'Only the current host of the account can mark this expense as unpaid',
+        EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+      );
+    }
+    return false;
+  }
+
+  return true;
 };
 
 /**
