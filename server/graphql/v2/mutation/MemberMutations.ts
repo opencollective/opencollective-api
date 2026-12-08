@@ -175,7 +175,6 @@ const memberMutations: GraphQLFieldConfigMap<void, express.Request> = {
       let { memberAccount, account } = args;
 
       memberAccount = await fetchAccountWithReference(memberAccount, { throwIfMissing: true });
-      await assertCanSeeAccount(req, memberAccount);
       account = await fetchAccountWithReference(account, { throwIfMissing: true });
 
       if (!req.remoteUser.isAdminOfCollective(account)) {
@@ -225,6 +224,7 @@ const memberMutations: GraphQLFieldConfigMap<void, express.Request> = {
       });
 
       if (!members.length) {
+        await assertCanSeeAccount(req, memberAccount);
         throw new ValidationFailed(`Member ${memberAccount.slug} does not exist in Collective ${account.slug}`);
       }
 

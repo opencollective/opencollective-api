@@ -112,6 +112,23 @@ describe('memberMutations', () => {
       expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
     });
 
+    it('edits a member with a private profile', async () => {
+      const teammate = await fakeUser();
+      await teammate.collective.update({ isPrivate: true });
+      await collective.addUserWithRole(teammate, roles.MEMBER);
+      const result = await utils.graphqlQueryV2(
+        editMemberMutation,
+        {
+          memberAccount: { legacyId: teammate.CollectiveId },
+          account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          role: roles.ACCOUNTANT,
+        },
+        collectiveAdminUser,
+      );
+      expect(result.errors).to.not.exist;
+      expect(result.data.editMember.role).to.equal(roles.ACCOUNTANT);
+    });
+
     it('names an account that is not a member when the admin can see it', async () => {
       const organization = await fakeOrganization();
       const privateOrganization = await fakeOrganization({ isPrivate: true, admin: collectiveAdminUser });
