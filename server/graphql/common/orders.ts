@@ -9,6 +9,7 @@ import roles, { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { getBalanceAccountingCategoryIdForImportRow } from '../../lib/accounting/categorization/balance-accounts';
 import { purgeCacheForCollective } from '../../lib/cache';
 import { roundCentsAmount } from '../../lib/currency';
+import { getApprovedHost } from '../../lib/expenses';
 import { calcFee, executeOrder } from '../../lib/payments';
 import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../lib/sanitize-html';
@@ -338,14 +339,23 @@ export const isOrderAccessibleForPrivateCollective = async (req: express.Request
     return true;
   }
 
-  // When the contributor profile is private too, the admins/accountants of its host or parent can see its orders
+  // When the contributor profile is private too, the admins/accountants of its parent or of the host that approved
+  // it can see its orders
   const fromCollective = await req.loaders.Collective.byId.load(order.FromCollectiveId);
-  return (
-    Boolean(fromCollective?.isPrivate) &&
-    [fromCollective.HostCollectiveId, fromCollective.ParentCollectiveId].some(
-      id => id && req.remoteUser.hasRole(MemberRolesForPrivateAccounts, id),
-    )
-  );
+  if (!fromCollective?.isPrivate) {
+    return false;
+  } else if (
+    fromCollective.ParentCollectiveId &&
+    req.remoteUser.hasRole(MemberRolesForPrivateAccounts, fromCollective.ParentCollectiveId)
+  ) {
+    return true;
+  }
+
+  const host = await getApprovedHost(fromCollective, {
+    getCollectiveById: id => req.loaders.Collective.byId.load(id),
+    isApproved: id => req.loaders.Collective.isApproved.load(id),
+  });
+  return Boolean(host && req.remoteUser.hasRole(MemberRolesForPrivateAccounts, host.id));
 };
 
 /**

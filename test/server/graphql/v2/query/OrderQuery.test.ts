@@ -297,6 +297,27 @@ describe('server/graphql/v2/query/OrderQuery', () => {
       expect(result.data.order.legacyId).to.equal(orderFromPrivateContributor.id);
     });
 
+    it('cannot be read by the admins of a host that has not approved the private contributor', async () => {
+      const pendingHostAdmin = await fakeUser();
+      const pendingHost = await fakePrivateHost({ admin: pendingHostAdmin });
+      const applicant = await fakeCollective({
+        isPrivate: true,
+        HostCollectiveId: pendingHost.id,
+        approvedAt: null,
+        isActive: false,
+      });
+      const privateOrg = await fakePrivateOrganization();
+      const order = await fakeOrder({ CollectiveId: privateOrg.id, FromCollectiveId: applicant.id });
+
+      expectForbidden(await fetchPrivateRecipientOrder(order.id, pendingHostAdmin));
+
+      // Once approved, the host is in charge of the contributor
+      await applicant.update({ approvedAt: new Date(), isActive: true });
+      const result = await fetchPrivateRecipientOrder(order.id, pendingHostAdmin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.order.legacyId).to.equal(order.id);
+    });
+
     it('does not change who can read orders sent to public accounts', async () => {
       for (const user of [null, unrelatedUser]) {
         const result = await fetchPrivateRecipientOrder(order.id, user);
