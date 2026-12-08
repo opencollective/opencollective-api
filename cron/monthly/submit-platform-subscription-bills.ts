@@ -14,12 +14,12 @@ import logger from '../../server/lib/logger';
 import { notify } from '../../server/lib/notifications/email';
 import { reportErrorToSentry } from '../../server/lib/sentry';
 import { parseToBoolean } from '../../server/lib/utils';
-import models, { Collective, Op, PlatformSubscription } from '../../server/models';
+import models, { Collective, Op, PlatformSubscription, sequelize } from '../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../server/models/PayoutMethod';
 import { Billing, BillingPeriod } from '../../server/models/PlatformSubscription';
 import { runCronJob } from '../utils';
 
-const json2csv = (data, opts = undefined) => new Parser(opts).parse(data);
+const json2csv = (data: object[], opts = undefined) => new Parser(opts).parse(data);
 
 const today = moment.utc();
 
@@ -63,7 +63,7 @@ async function hasTransactionsInBillingPeriod(organization: Collective, billingP
       [Op.or]: [{ CollectiveId: hostIds }, { HostCollectiveId: hostIds }],
       createdAt: {
         [Op.gte]: PlatformSubscription.periodStartDate(billingRange),
-        [Op.lte]: PlatformSubscription.periodEndDate(billingRange),
+        [Op.lte]: PlatformSubscription.periodEndDate(billingRange)!, // The billing period range always has a finite end
       },
     },
   });
@@ -243,15 +243,17 @@ export async function run(
         console.debug(`PayoutMethod: ${payoutMethod.id} - ${payoutMethod.type}`);
         console.debug(`Items:\n${json2csv(items)}\n`);
       } else {
-        // Create the Expense
-        const expense = await models.Expense.create(expenseData);
-        // Create Expense Items
-        items = items.map(i => ({
-          ...i,
-          ExpenseId: expense.id,
-          CreatedByUserId: PlatformConstants.PlatformUserId,
-        }));
-        await models.ExpenseItem.bulkCreate(items);
+        // Create the Expense and its items atomically: an Expense without items would not be billed again
+        const expense = await sequelize.transaction(async transaction => {
+          const createdExpense = await models.Expense.create(expenseData, { transaction });
+          items = items.map(i => ({
+            ...i,
+            ExpenseId: createdExpense.id,
+            CreatedByUserId: PlatformConstants.PlatformUserId,
+          }));
+          await models.ExpenseItem.bulkCreate(items, { transaction });
+          return createdExpense;
+        });
 
         const platformUser = await models.User.findByPk(PlatformConstants.PlatformUserId);
         const newExpenseActivity = await expense.createActivity(activityType.COLLECTIVE_EXPENSE_CREATED, platformUser, {

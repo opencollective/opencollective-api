@@ -15,7 +15,6 @@ import {
   EndUserAgreement,
   GoCardlessRequisitionStatus,
   Institution,
-  Integration,
   IntegrationRetrieve,
   Requisition,
 } from './types';
@@ -142,7 +141,7 @@ const clearGoCardlessLinkSession = async (requisitionId: string): Promise<void> 
 export const getGoCardlessInstitutions = async (
   country: (typeof supportedCountries)[number],
   options: { forceRefresh?: boolean } = {},
-): Promise<Integration[]> => {
+): Promise<Institution[]> => {
   const { forceRefresh = false } = options;
   const cacheKey = `gocardless:institutions:${country}`;
   const cacheDuration = 24 * 60 * 60; // 24 hours
