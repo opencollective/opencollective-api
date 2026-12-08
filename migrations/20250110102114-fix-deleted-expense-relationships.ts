@@ -4,7 +4,11 @@ import logger from '../server/lib/logger';
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(
+    queryInterface: import('sequelize').QueryInterface & {
+      sequelize: { QueryTypes: typeof import('sequelize').QueryTypes };
+    },
+  ) {
     const [deletedComments] = await queryInterface.sequelize.query(`
       UPDATE "Comments"
       SET "deletedAt" = e."deletedAt"

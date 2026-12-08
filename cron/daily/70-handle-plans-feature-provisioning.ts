@@ -34,7 +34,7 @@ const processNewSubscriptions = async () => {
   const processedIds: number[] = [];
   for (const subscription of pendingSubscriptions) {
     try {
-      const collective = subscription.collective;
+      const collective = subscription.collective!;
       logger.info(`Processing subscription ${subscription.id} for collective ${collective.slug}`);
 
       await sequelize.transaction(async transaction => {
@@ -90,7 +90,7 @@ const processEndedSubscriptions = async () => {
 
   for (const endedSubscription of endedSubscriptions) {
     try {
-      const collective = endedSubscription.collective;
+      const collective = endedSubscription.collective!;
 
       // Check if there's a newer subscription for this collective
       await sequelize.transaction(async transaction => {

@@ -19,7 +19,7 @@ import PayoutMethod, { PayoutMethodTypes } from '../../server/models/PayoutMetho
 import { Billing, BillingPeriod } from '../../server/models/PlatformSubscription';
 import { runCronJob } from '../utils';
 
-const json2csv = (data, opts = undefined) => new Parser(opts).parse(data);
+const json2csv = (data: object[], opts = undefined) => new Parser(opts).parse(data);
 
 const today = moment.utc();
 
@@ -63,7 +63,7 @@ async function hasTransactionsInBillingPeriod(organization: Collective, billingP
       [Op.or]: [{ CollectiveId: hostIds }, { HostCollectiveId: hostIds }],
       createdAt: {
         [Op.gte]: PlatformSubscription.periodStartDate(billingRange),
-        [Op.lte]: PlatformSubscription.periodEndDate(billingRange),
+        [Op.lte]: PlatformSubscription.periodEndDate(billingRange)!, // The billing period range always has a finite end
       },
     },
   });
