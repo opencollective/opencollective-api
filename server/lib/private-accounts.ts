@@ -31,6 +31,17 @@ export async function canSeeAllPrivateAccounts(req: Request, accounts: Collectiv
 }
 
 /**
+ * Returns true when the remote user is allowed to see everything hosted by the given account, like the figures
+ * aggregated from all its hosted accounts. For a private host, that's only its admins and accountants: the admins of
+ * a hosted collective can see the host, but not the other accounts it hosts.
+ */
+export function canSeeAllHostedAccounts(req: Request, host: Collective): boolean {
+  return (
+    !host.isPrivate || isRemoteUserRoot(req) || Boolean(req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id))
+  );
+}
+
+/**
  * Returns true when the remote user is allowed to see the given transaction. Follows the rule of the transactions
  * collection: either none of the accounts of the transaction (collective, fromCollective, host) is private, or the
  * remote user is one of them or has a privileged role on one of them. People who can see all the private accounts of

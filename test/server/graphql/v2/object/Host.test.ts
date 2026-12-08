@@ -9,7 +9,7 @@ import { PlatformSubscriptionTiers, PlatformSubscriptionTierTypes } from '../../
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import SQLQueries from '../../../../../server/lib/queries';
-import models, { HostApplication, PlatformSubscription, User } from '../../../../../server/models';
+import models, { HostApplication, PlatformSubscription, sequelize, User } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { BillingMonth } from '../../../../../server/models/PlatformSubscription';
 import VirtualCard, { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
@@ -1224,6 +1224,100 @@ describe('server/graphql/v2/object/Host', () => {
         expect(sumNodes(timeSeries.data.host.hostMetricsTimeSeries.totalReceived.nodes)).to.eq(6789);
         expect(sumNodes(timeSeries.data.host.hostMetricsTimeSeries.totalMoneyManaged.nodes)).to.eq(6789);
       }
+    });
+
+    describe('figures aggregated from all the hosted accounts', () => {
+      const yearlyBudgetManagedQuery = gql`
+        query HostYearlyBudgetManaged($slug: String!) {
+          host(slug: $slug) {
+            id
+            stats {
+              yearlyBudgetManaged {
+                valueInCents
+              }
+            }
+          }
+        }
+      `;
+
+      const tagStatsQuery = gql`
+        query HostTagStats($host: AccountReferenceInput!) {
+          expenseTagStats(host: $host, limit: 100) {
+            nodes {
+              tag
+            }
+          }
+          tagStats(host: $host, limit: 100) {
+            nodes {
+              tag
+            }
+          }
+        }
+      `;
+
+      const getTags = result => ({
+        expenses: result.data.expenseTagStats.nodes.map(node => node.tag),
+        accounts: result.data.tagStats.nodes.map(node => node.tag),
+      });
+
+      before(async () => {
+        await fixture.privateCollective2.update({ tags: ['private account tag'] });
+        await fixture.publicCollective.update({ tags: ['public account tag'] });
+        await fakeExpense({ CollectiveId: fixture.privateCollective2.id, tags: ['private expense tag'] });
+        await fakeExpense({ CollectiveId: fixture.publicCollective.id, tags: ['public expense tag'] });
+        await sequelize.query(`REFRESH MATERIALIZED VIEW "ExpenseTagStats"`);
+        await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTagStats"`);
+      });
+
+      it('gives the yearly budget managed by a private host to its admins and accountants, and to root users', async () => {
+        for (const user of [fixture.privateHostAdmin, fixture.privateHostAccountant, fixture.rootAdmin]) {
+          const result = await graphqlQueryV2(yearlyBudgetManagedQuery, { slug: fixture.privateHost.slug }, user);
+          expect(result.errors).to.not.exist;
+          expect(result.data.host.stats.yearlyBudgetManaged.valueInCents).to.be.a('number');
+        }
+      });
+
+      it('does not give the yearly budget managed by a private host to the admins of its hosted accounts', async () => {
+        for (const user of [fixture.privateCollectiveAdmin, fixture.privateCollectiveAccountant]) {
+          const result = await graphqlQueryV2(yearlyBudgetManagedQuery, { slug: fixture.privateHost.slug }, user);
+          expect(result.errors).to.have.length(1);
+          expect(result.errors[0].message).to.eq(forbiddenMessage);
+        }
+      });
+
+      it('gives the yearly budget managed by a public host to everyone', async () => {
+        for (const user of [null, fixture.randomUser]) {
+          const result = await graphqlQueryV2(yearlyBudgetManagedQuery, { slug: fixture.publicHost.slug }, user);
+          expect(result.errors).to.not.exist;
+          expect(result.data.host.stats.yearlyBudgetManaged.valueInCents).to.be.a('number');
+        }
+      });
+
+      it('gives the tags used on a private host to its admins and accountants, and to root users', async () => {
+        for (const user of [fixture.privateHostAdmin, fixture.privateHostAccountant, fixture.rootAdmin]) {
+          const result = await graphqlQueryV2(tagStatsQuery, { host: { slug: fixture.privateHost.slug } }, user);
+          expect(result.errors).to.not.exist;
+          expect(getTags(result).expenses).to.include('private expense tag');
+          expect(getTags(result).accounts).to.include('private account tag');
+        }
+      });
+
+      it('does not give the tags used on a private host to the admins of its hosted accounts', async () => {
+        for (const user of [fixture.privateCollectiveAdmin, fixture.privateCollectiveAccountant]) {
+          const result = await graphqlQueryV2(tagStatsQuery, { host: { slug: fixture.privateHost.slug } }, user);
+          expect(result.errors).to.not.exist;
+          expect(getTags(result)).to.deep.eq({ expenses: [], accounts: [] });
+        }
+      });
+
+      it('gives the tags used on a public host to everyone', async () => {
+        for (const user of [null, fixture.randomUser]) {
+          const result = await graphqlQueryV2(tagStatsQuery, { host: { slug: fixture.publicHost.slug } }, user);
+          expect(result.errors).to.not.exist;
+          expect(getTags(result).expenses).to.include('public expense tag');
+          expect(getTags(result).accounts).to.include('public account tag');
+        }
+      });
     });
   });
 

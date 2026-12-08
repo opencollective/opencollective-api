@@ -2,7 +2,7 @@ import express from 'express';
 import { GraphQLError, GraphQLInt, GraphQLNonNull, GraphQLString } from 'graphql';
 import { pick } from 'lodash';
 
-import { assertCanSeeAccount } from '../../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeeAllHostedAccounts } from '../../../../lib/private-accounts';
 import { getExpenseTagFrequencies } from '../../../../lib/sql-search';
 import { CostTier } from '../../../cost/extensions';
 import { GraphQLTagStatsCollection } from '../../collection/TagStatsCollection';
@@ -53,6 +53,11 @@ const ExpenseTagStatsCollectionQuery = {
     } else if (args.host) {
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
       await assertCanSeeAccount(req, host);
+      // The tags of a host are aggregated from all its hosted accounts
+      if (!canSeeAllHostedAccounts(req, host)) {
+        return { nodes: [], limit: args.limit, offset: args.offset };
+      }
+
       hostCollectiveId = host.id;
     } else if (args.account) {
       const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });

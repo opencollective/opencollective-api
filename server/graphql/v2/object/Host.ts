@@ -1,5 +1,6 @@
 import assert from 'assert';
 
+import type { Request } from 'express';
 import {
   GraphQLBoolean,
   GraphQLFloat,
@@ -27,6 +28,7 @@ import {
   HostedCollectivesMembership,
 } from '../../../lib/metrics/sources';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
+import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
 import sequelize from '../../../lib/sequelize';
 import { buildSearchConditions } from '../../../lib/sql-search';
@@ -124,8 +126,8 @@ const getTimeUnit = (numberOfDays: number) => {
 };
 
 /** The financial stats of a private host are only available to its admins and accountants */
-const assertCanSeeHostStats = (req: Express.Request, host: Collective): void => {
-  if (host.isPrivate && !isRemoteUserRoot(req) && !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id)) {
+const assertCanSeeHostStats = (req: Request, host: Collective): void => {
+  if (!canSeeAllHostedAccounts(req, host)) {
     throw new Forbidden(
       'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
     );
