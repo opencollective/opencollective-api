@@ -366,6 +366,14 @@ describe('GraphQL Armor Protection Tests', () => {
       expectOneStructuralLimitsReport('maxDepth', 'reject');
     });
 
+    it('should reject queries that are too deep on GraphQL V1', async () => {
+      const query = `{ Collective(slug: "test") { ${buildDeepQuery('parentCollective', 22)} } }`;
+      const response = await request(app).post('/graphql/v1').send({ query }).expect(400);
+
+      expectValidationError(response, 'Query depth limit of 20 exceeded, found 24.');
+      expectOneStructuralLimitsReport('maxDepth', 'reject');
+    });
+
     it('should report all exceeded limits in a single Sentry report', async () => {
       const query = `{ account(slug: "test") { ${buildDeepQuery('childrenAccounts.nodes', 11)} ${Array(150)
         .fill(0)
