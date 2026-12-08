@@ -46,7 +46,7 @@ import {
 } from '../../common/scope-check';
 import { getTimeSeriesListSize } from '../../cost/argument-costs';
 import { CostTier } from '../../cost/extensions';
-import { Unauthorized, ValidationFailed } from '../../errors';
+import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAgreementCollection } from '../collection/AgreementCollection';
 import { GraphQLHostApplicationCollection } from '../collection/HostApplicationCollection';
@@ -120,6 +120,15 @@ const getTimeUnit = (numberOfDays: number) => {
     return 'MONTH'; // Up to 3 years
   } else {
     return 'YEAR';
+  }
+};
+
+/** The financial stats of a private host are only available to its admins and accountants */
+const assertCanSeeHostStats = (req: Express.Request, host: Collective): void => {
+  if (host.isPrivate && !isRemoteUserRoot(req) && !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id)) {
+    throw new Forbidden(
+      'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
+    );
   }
 };
 
@@ -387,7 +396,8 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
             defaultValue: 'ALL',
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
           let collectiveIds: number[] | undefined;
 
           const allHostedCollectiveIds = (await host.getHostedCollectives({ attributes: ['id'], raw: true })).map(
@@ -429,7 +439,8 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
             description: 'The end date of the time series',
           },
         },
-        async resolve(host) {
+        async resolve(host, _, req) {
+          assertCanSeeHostStats(req, host);
           // getHostMetrics is a stub that ignores the account and date arguments (see the model)
           const metrics = await host.getHostMetrics();
           const toAmount = (value: number) => ({ value, currency: host.currency });
@@ -459,7 +470,8 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
               'The time unit of the time series (such as MONTH, YEAR, WEEK etc). If no value is provided this is calculated using the dateFrom and dateTo values.',
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
           const dateFrom = args.dateFrom ? moment(args.dateFrom) : null;
           const dateTo = args.dateTo ? moment(args.dateTo) : null;
           const timeUnit = args.timeUnit || getTimeUnit(getNumberOfDays(dateFrom, dateTo, host) || 1);
