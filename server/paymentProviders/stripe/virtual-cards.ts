@@ -358,6 +358,15 @@ export const processUpdatedTransaction = async (event: Stripe.Event) => {
   }
 };
 
+/** Cards created from the Stripe dashboard may have no spending limit */
+export const getSpendingLimitFromStripeCard = (stripeCard: Stripe.Issuing.Card) => {
+  const spendingLimit = stripeCard.spending_controls?.spending_limits?.[0];
+  return {
+    spendingLimitAmount: spendingLimit ? convertFromStripeAmount(stripeCard.currency, spendingLimit.amount) : null,
+    spendingLimitInterval: spendingLimit ? spendingLimit.interval.toUpperCase() : null,
+  };
+};
+
 const createCard = (
   stripeCard: Stripe.Issuing.Card,
   name: string,
@@ -381,11 +390,7 @@ const createCard = (
     UserId: userId,
     VirtualCardRequestId,
     provider: VirtualCardProviders.STRIPE,
-    spendingLimitAmount: convertFromStripeAmount(
-      stripeCard.currency,
-      stripeCard['spending_controls']['spending_limits'][0]['amount'],
-    ),
-    spendingLimitInterval: stripeCard['spending_controls']['spending_limits'][0]['interval'].toUpperCase(),
+    ...getSpendingLimitFromStripeCard(stripeCard),
     currency: stripeCard.currency.toUpperCase() as SupportedCurrency,
   };
 
@@ -403,11 +408,7 @@ export const processCardUpdate = async (event: Stripe.Event) => {
 
   await virtualCard.update({
     data: omit(stripeCard, ['number', 'cvc', 'exp_year', 'exp_month']),
-    spendingLimitAmount: convertFromStripeAmount(
-      stripeCard.currency,
-      stripeCard['spending_controls']['spending_limits'][0]['amount'],
-    ),
-    spendingLimitInterval: stripeCard['spending_controls']['spending_limits'][0]['interval'].toUpperCase(),
+    ...getSpendingLimitFromStripeCard(stripeCard),
   });
 
   return virtualCard;
