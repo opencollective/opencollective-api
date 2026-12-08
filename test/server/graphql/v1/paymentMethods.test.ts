@@ -5,7 +5,7 @@ import { CollectiveType } from '../../../../server/constants/collectives';
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import roles from '../../../../server/constants/roles';
-import models from '../../../../server/models';
+import models, { Collective, PaymentMethod, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -46,7 +46,7 @@ const paymentMethodFromTransactionsQuery = gqlV1 /* GraphQL */ `
   }
 `;
 
-let host, admin, collective;
+let host, admin: User, collective: Collective;
 
 describe('server/graphql/v1/paymentMethods', () => {
   beforeEach(async () => {
@@ -108,10 +108,14 @@ describe('server/graphql/v1/paymentMethods', () => {
 });
 
 describe('server/graphql/v1/paymentMethods privacy', () => {
-  let owner, stranger, destA, destB, paymentMethod, orderA, orderB;
+  let owner: User, stranger: User, destA, destB, paymentMethod: PaymentMethod, orderA, orderB;
+
+  // Each test gets its own accounts and payment methods, so they can share one clean database
+  before(async () => {
+    await utils.resetTestDB();
+  });
 
   beforeEach(async () => {
-    await utils.resetTestDB();
     owner = await fakeUser();
     stranger = await fakeUser();
     destA = await fakeCollective();

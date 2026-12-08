@@ -19,8 +19,10 @@ import roles from '../../../constants/roles';
 import { TransactionKind } from '../../../constants/transaction-kind';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
 import { generateDescription } from '../../../lib/transactions';
+import type Expense from '../../../models/Expense';
+import type { OrderTax } from '../../../models/Order';
 import PaymentMethod from '../../../models/PaymentMethod';
-import Transaction from '../../../models/Transaction';
+import Transaction, { type TransactionData } from '../../../models/Transaction';
 import type User from '../../../models/User';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as TransactionLib from '../../common/transactions';
@@ -45,7 +47,7 @@ const { EXPENSE, PLATFORM_TIP, APPLICATION_FEE, HOST_FEE_SHARE } = TransactionKi
  */
 async function getPaymentMethodForTransaction(transaction: Transaction, req: Request): Promise<PaymentMethod | null> {
   if (transaction.PaymentMethodId) {
-    let result = await req.loaders.PaymentMethod.byId.load(transaction.PaymentMethodId);
+    let result: PaymentMethod | null = await req.loaders.PaymentMethod.byId.load(transaction.PaymentMethodId);
     // NOTE: we're curently sometime soft-deleting paymentMethods instead of archiving them
     // For the time being, we'll need to fetch them with paranoid=false
     if (!result) {
@@ -62,12 +64,17 @@ async function getPaymentMethodForTransaction(transaction: Transaction, req: Req
  * accounts involved in a transaction. Host admins and accountants are allowed, matching the
  * behaviour of `Order.fromAccount`.
  */
-const canSeeTransactionCounterpartyPrivateDetails = (remoteUser: User, hostCollectiveId: number): boolean => {
+const canSeeTransactionCounterpartyPrivateDetails = (
+  remoteUser: User | undefined,
+  hostCollectiveId: number,
+): boolean => {
   if (!remoteUser || !hostCollectiveId) {
     return false;
   }
   return remoteUser.isAdmin(hostCollectiveId) || remoteUser.hasRole(roles.ACCOUNTANT, hostCollectiveId);
 };
+
+type NetAmountArgs = { fetchHostFee?: boolean; fetchPaymentProcessorFee?: boolean; fetchTax?: boolean };
 
 const GraphQLTransactionPermissions = new GraphQLObjectType({
   name: 'TransactionPermissions',
@@ -76,7 +83,7 @@ const GraphQLTransactionPermissions = new GraphQLObjectType({
     id: {
       type: new GraphQLNonNull(GraphQLString),
       // Same identifier as `Transaction.id`, so that it can be passed back to `TransactionReferenceInput`
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return transaction.uuid;
       },
     },
@@ -307,6 +314,8 @@ const transactionFieldsDefinition = () => ({
   },
   relatedTransactions: {
     type: new GraphQLNonNull(new GraphQLList(GraphQLTransaction)),
+    // The transactions of the same group (fees, tips, refunds...)
+    extensions: { cost: { listSize: 20 } },
     args: {
       kind: {
         type: new GraphQLList(GraphQLTransactionKind),
@@ -324,13 +333,13 @@ const transactionFieldsDefinition = () => ({
   },
   invoiceTemplate: {
     type: GraphQLString,
-    async resolve(transaction) {
-      return transaction.data?.invoiceTemplate;
+    async resolve(transaction: Transaction) {
+      return (transaction.data as (TransactionData & { invoiceTemplate?: string }) | null)?.invoiceTemplate;
     },
   },
 });
 
-export const GraphQLTransaction = new GraphQLInterfaceType({
+export const GraphQLTransaction: GraphQLInterfaceType = new GraphQLInterfaceType({
   name: 'Transaction',
   description: 'Transaction interface shared by all kind of transactions (Debit, Credit)',
   fields: transactionFieldsDefinition,
@@ -341,19 +350,19 @@ export const TransactionFields = () => {
     ...transactionFieldsDefinition(),
     id: {
       type: new GraphQLNonNull(GraphQLString),
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return transaction.uuid;
       },
     },
     legacyId: {
       type: new GraphQLNonNull(GraphQLInt),
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return transaction.id;
       },
     },
     group: {
       type: new GraphQLNonNull(GraphQLString),
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return transaction.TransactionGroup;
       },
     },
@@ -371,19 +380,19 @@ export const TransactionFields = () => {
           description: 'Wether to generate the full description when using dynamic.',
         },
       },
-      resolve(transaction, args, req) {
+      resolve(transaction: Transaction, args: { dynamic?: boolean; full?: boolean }, req: Request) {
         return args.dynamic ? generateDescription(transaction, { req, full: args.full }) : transaction.description;
       },
     },
     amount: {
       type: new GraphQLNonNull(GraphQLAmount),
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return { value: transaction.amount, currency: transaction.currency };
       },
     },
     amountInHostCurrency: {
       type: new GraphQLNonNull(GraphQLAmount),
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return { value: transaction.amountInHostCurrency, currency: transaction.hostCurrency };
       },
     },
@@ -412,7 +421,7 @@ export const TransactionFields = () => {
           description: 'Fetch TAX transaction for retro-compatiblity.',
         },
       },
-      async resolve(transaction, args, req) {
+      async resolve(transaction: Transaction, args: NetAmountArgs, req: Request) {
         let { netAmountInCollectiveCurrency, hostFeeInHostCurrency, paymentProcessorFeeInHostCurrency, taxAmount } =
           transaction;
         if (args.fetchHostFee && !hostFeeInHostCurrency) {
@@ -458,7 +467,7 @@ export const TransactionFields = () => {
           description: 'Fetch TAX transaction for retro-compatiblity.',
         },
       },
-      async resolve(transaction, args, req) {
+      async resolve(transaction: Transaction, args: NetAmountArgs, req: Request) {
         let { netAmountInHostCurrency, hostFeeInHostCurrency, paymentProcessorFeeInHostCurrency, taxAmount } =
           transaction;
         if (args.fetchHostFee && !hostFeeInHostCurrency) {
@@ -487,7 +496,7 @@ export const TransactionFields = () => {
     },
     netAmountInPayeeCurrency: {
       type: GraphQLAmount,
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         const transfer = transaction.data?.transfer;
         if (transaction.kind === EXPENSE && transaction.type === 'CREDIT' && transfer) {
           return { value: transfer.targetValue * 100 || 0, currency: transfer.targetCurrency };
@@ -503,7 +512,7 @@ export const TransactionFields = () => {
           description: 'Fetch TAX transaction for retro-compatiblity.',
         },
       },
-      async resolve(transaction, args, req) {
+      async resolve(transaction: Transaction, args: { fetchTax?: boolean }, req: Request) {
         let taxAmount = transaction.taxAmount;
         if (args.fetchTax && !taxAmount) {
           taxAmount = await req.loaders.Transaction.taxAmountForTransaction.load(transaction);
@@ -517,16 +526,18 @@ export const TransactionFields = () => {
     taxInfo: {
       type: GraphQLTaxInfo,
       description: 'If a tax is set, this field will contain more info about the tax',
-      resolve(transaction, _, req) {
-        const tax = transaction.data?.tax;
+      resolve(transaction: Transaction, _: unknown, req: Request) {
+        // Order taxes only have `percentage`, expense taxes have `rate` (see `lib/transactions.ts`)
+        const tax: { id?: OrderTax['id']; idNumber?: string; percentage?: number; rate?: number } | undefined =
+          transaction.data?.tax;
         if (!tax) {
           return null;
         } else {
           return {
             id: tax.id,
             type: tax.id,
-            percentage: Math.round(tax.percentage ?? tax.rate * 100), // Does not support float
-            rate: tax.rate ?? round(tax.percentage / 100, 2),
+            percentage: Math.round(tax.percentage ?? tax.rate! * 100), // Does not support float
+            rate: tax.rate ?? round(tax.percentage! / 100, 2),
             hasTaxIdNumber: Boolean(tax.idNumber),
             idNumber: () => {
               const collectiveId = transaction.paymentMethodProviderCollectiveId();
@@ -543,7 +554,7 @@ export const TransactionFields = () => {
     },
     platformFee: {
       type: new GraphQLNonNull(GraphQLAmount),
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return {
           value: transaction.platformFeeInHostCurrency || 0,
           currency: transaction.hostCurrency,
@@ -559,7 +570,7 @@ export const TransactionFields = () => {
           description: 'Fetch HOST_FEE transaction for retro-compatiblity.',
         },
       },
-      async resolve(transaction, args, req) {
+      async resolve(transaction: Transaction, args: { fetchHostFee?: boolean }, req: Request) {
         let hostFeeInHostCurrency = transaction.hostFeeInHostCurrency;
         if (args.fetchHostFee && !hostFeeInHostCurrency) {
           hostFeeInHostCurrency = await req.loaders.Transaction.hostFeeAmountForTransaction.load(transaction);
@@ -575,7 +586,7 @@ export const TransactionFields = () => {
       /**
        * @param {import("../../../models/Transaction").TransactionInterface} transaction
        */
-      async resolve(transaction, _, req) {
+      async resolve(transaction: Transaction, _: unknown, req: Request) {
         if (!req.remoteUser?.isAdmin(transaction.HostCollectiveId)) {
           return null;
         }
@@ -586,7 +597,7 @@ export const TransactionFields = () => {
         }
 
         if (pm.service === PAYMENT_METHOD_SERVICE.STRIPE) {
-          const stripePaymentIntentId = get(transaction, 'data.charge.payment_intent');
+          const stripePaymentIntentId = get(transaction, 'data.charge.payment_intent') as string;
           if (!stripePaymentIntentId) {
             return null;
           }
@@ -609,7 +620,7 @@ export const TransactionFields = () => {
         },
       },
       description: 'Payment Processor Fee (usually in host currency)',
-      async resolve(transaction, args, req) {
+      async resolve(transaction: Transaction, args: { fetchPaymentProcessorFee?: boolean }, req: Request) {
         let paymentProcessorFeeInHostCurrency = transaction.paymentProcessorFeeInHostCurrency;
         if (args.fetchPaymentProcessorFee && !paymentProcessorFeeInHostCurrency) {
           paymentProcessorFeeInHostCurrency =
@@ -623,7 +634,7 @@ export const TransactionFields = () => {
     },
     host: {
       type: GraphQLAccount,
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         if (transaction.HostCollectiveId) {
           return req.loaders.Collective.byId.load(transaction.HostCollectiveId);
         } else {
@@ -634,7 +645,7 @@ export const TransactionFields = () => {
     account: {
       type: GraphQLAccount,
       description: 'The account on the main side of the transaction (CREDIT -> recipient, DEBIT -> sender)',
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         if (canSeeTransactionCounterpartyPrivateDetails(req.remoteUser, transaction.HostCollectiveId)) {
           allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, transaction.CollectiveId);
           allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_LOCATION, transaction.CollectiveId);
@@ -646,7 +657,7 @@ export const TransactionFields = () => {
     oppositeAccount: {
       type: GraphQLAccount,
       description: 'The account on the opposite side of the transaction (CREDIT -> sender, DEBIT -> recipient)',
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         if (canSeeTransactionCounterpartyPrivateDetails(req.remoteUser, transaction.HostCollectiveId)) {
           allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, transaction.FromCollectiveId);
           allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_LOCATION, transaction.FromCollectiveId);
@@ -657,20 +668,20 @@ export const TransactionFields = () => {
     },
     updatedAt: {
       type: GraphQLDateTime,
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         // Transactions are immutable right?
         return transaction.createdAt;
       },
     },
     clearedAt: {
       type: GraphQLDateTime,
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return transaction.clearedAt || transaction.createdAt;
       },
     },
     expense: {
       type: GraphQLExpense,
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         if (transaction.ExpenseId) {
           return req.loaders.Expense.byId.load(transaction.ExpenseId);
         } else {
@@ -681,7 +692,7 @@ export const TransactionFields = () => {
     order: {
       type: GraphQLOrder,
       /** @param {import('../../../models/Transaction').TransactionInterface} transaction */
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         if (transaction.OrderId) {
           return transaction.Order || req.loaders.Order.byId.load(transaction.OrderId);
         } else {
@@ -691,7 +702,7 @@ export const TransactionFields = () => {
     },
     isRefunded: {
       type: GraphQLBoolean,
-      resolve(transaction) {
+      resolve(transaction: Transaction) {
         return transaction.isRefund !== true && transaction.RefundTransactionId !== null;
       },
     },
@@ -699,7 +710,7 @@ export const TransactionFields = () => {
       type: GraphQLAccountingCategory,
       description:
         'The balance/clearing accounting category the funds moved through, inherited from the related order or expense (only visible to host admins and accountants)',
-      async resolve(transaction, _, req) {
+      async resolve(transaction: Transaction, _: unknown, req: Request) {
         if (!req.remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], transaction.HostCollectiveId)) {
           return null;
         }
@@ -722,13 +733,13 @@ export const TransactionFields = () => {
     },
     paymentMethod: {
       type: GraphQLPaymentMethod,
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         return getPaymentMethodForTransaction(transaction, req);
       },
     },
     payoutMethod: {
       type: GraphQLPayoutMethod,
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         if (transaction.PayoutMethodId) {
           return req.loaders.PayoutMethod.byId.load(transaction.PayoutMethodId);
         } else {
@@ -739,14 +750,14 @@ export const TransactionFields = () => {
     permissions: {
       type: new GraphQLNonNull(GraphQLTransactionPermissions),
       description: 'The permissions given to current logged in user for this transaction',
-      async resolve(transaction) {
+      async resolve(transaction: Transaction) {
         return transaction; // Individual fields are set by TransactionPermissions's resolvers
       },
     },
     giftCardEmitterAccount: {
       type: GraphQLAccount,
       description: 'Account that emitted the gift card used for this transaction (if any)',
-      async resolve(transaction, _, req) {
+      async resolve(transaction: Transaction, _: unknown, req: Request) {
         return transaction.UsingGiftCardFromCollectiveId
           ? await req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId)
           : null;
@@ -754,7 +765,7 @@ export const TransactionFields = () => {
     },
     isOrderRejected: {
       type: new GraphQLNonNull(GraphQLBoolean),
-      async resolve(transaction, _, req) {
+      async resolve(transaction: Transaction, _: unknown, req: Request) {
         if (transaction.OrderId) {
           const order = await req.loaders.Order.byId.load(transaction.OrderId);
           return order?.status === orderStatus.REJECTED;
@@ -765,7 +776,7 @@ export const TransactionFields = () => {
     },
     refundTransaction: {
       type: GraphQLTransaction,
-      resolve(transaction, _, req) {
+      resolve(transaction: Transaction, _: unknown, req: Request) {
         if (transaction.RefundTransactionId) {
           return req.loaders.Transaction.byId.load(transaction.RefundTransactionId);
         } else {
@@ -776,7 +787,7 @@ export const TransactionFields = () => {
     oppositeTransaction: {
       type: GraphQLTransaction,
       description: 'The opposite transaction (CREDIT -> DEBIT, DEBIT -> CREDIT)',
-      async resolve(transaction, _, req) {
+      async resolve(transaction: Transaction, _: unknown, req: Request) {
         const relatedTransactions = await req.loaders.Transaction.relatedTransactions.load(transaction);
         return relatedTransactions.find(
           t => t.kind === transaction.kind && t.isDebt === transaction.isDebt && t.type !== transaction.type,
@@ -785,16 +796,18 @@ export const TransactionFields = () => {
     },
     relatedTransactions: {
       type: new GraphQLNonNull(new GraphQLList(GraphQLTransaction)),
+      // The transactions of the same group (fees, tips, refunds...)
+      extensions: { cost: { listSize: 20 } },
       args: {
         kind: {
           type: new GraphQLList(GraphQLTransactionKind),
           description: 'Filter by kind',
         },
       },
-      async resolve(transaction, args, req) {
+      async resolve(transaction: Transaction, args: { kind?: TransactionKind[] }, req: Request) {
         const relatedTransactions = await req.loaders.Transaction.relatedTransactions.load(transaction);
         if (args.kind) {
-          return relatedTransactions.filter(t => args.kind.includes(t.kind));
+          return relatedTransactions.filter(t => args.kind!.includes(t.kind));
         } else {
           return relatedTransactions;
         }
@@ -803,7 +816,7 @@ export const TransactionFields = () => {
     merchantId: {
       type: GraphQLString,
       description: 'Merchant ID related to the Transaction (Stripe, PayPal, Wise, Privacy)',
-      async resolve(transaction, _, req) {
+      async resolve(transaction: Transaction & { expense?: Expense }, _: unknown, req: Request) {
         const allowedRoles = [roles.ACCOUNTANT, roles.ADMIN];
         if (!req.remoteUser || !req.remoteUser.hasRole(allowedRoles, transaction.HostCollectiveId)) {
           return;
@@ -858,7 +871,7 @@ export const TransactionFields = () => {
     },
     balanceInHostCurrency: {
       type: GraphQLAmount,
-      async resolve(transaction, _, req) {
+      async resolve(transaction: Transaction, _: unknown, req: Request) {
         const result = await req.loaders.Transaction.balanceById.load(transaction.id);
         if (!isNil(result?.balance)) {
           return { value: result.balance, currency: transaction.hostCurrency };

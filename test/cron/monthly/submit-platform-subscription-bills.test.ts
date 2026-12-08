@@ -10,7 +10,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import { PlatformSubscriptionTiers } from '../../../server/constants/plans';
 import PlatformConstants from '../../../server/constants/platform';
 import emailLib from '../../../server/lib/email';
-import models, { PlatformSubscription } from '../../../server/models';
+import models, { PlatformSubscription, User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
   fakeCollective,
@@ -31,7 +31,7 @@ describe('submit-platform-subscription-bills', () => {
     tipsOffOrg,
     sandbox,
     emailSendMessageSpy,
-    platformUser,
+    platformUser: User,
     calculateUtilizationStub;
 
   before(async () => {
@@ -391,5 +391,29 @@ describe('submit-platform-subscription-bills', () => {
       where: { CollectiveId: linkedHost.id, type: expenseTypes.PLATFORM_BILLING },
     });
     expect(linkedHostExpenses).to.have.length(0);
+  });
+
+  it('does not keep a bill whose items could not be saved, and submits it on the next run', async () => {
+    const org = await fakeCollective({ type: CollectiveType.ORGANIZATION, isActive: true });
+    await org.addUserWithRole(await fakeUser(), roles.ADMIN);
+    await PlatformSubscription.createSubscription(
+      org,
+      moment(date).subtract(2, 'month').toDate(),
+      PlatformSubscriptionTiers[2],
+      platformUser,
+    );
+    calculateUtilizationStub.withArgs(org.id).resolves({ activeCollectives: 0, expensesPaid: 0 });
+    const findBills = () =>
+      models.Expense.findAll({ where: { CollectiveId: org.id, type: expenseTypes.PLATFORM_BILLING } });
+
+    const bulkCreateStub = sandbox.stub(models.ExpenseItem, 'bulkCreate').rejects(new Error('Cannot save items'));
+    await run(date);
+    bulkCreateStub.restore();
+    expect(await findBills()).to.have.length(0);
+
+    await run(date);
+    const bills = await findBills();
+    expect(bills).to.have.length(1);
+    expect(await models.ExpenseItem.count({ where: { ExpenseId: bills[0].id } })).to.equal(1);
   });
 });

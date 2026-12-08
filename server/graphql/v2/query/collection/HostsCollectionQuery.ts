@@ -6,7 +6,7 @@ import { GraphQLHostCollection } from '../../collection/HostCollection';
 import { ORDER_BY_PSEUDO_FIELDS } from '../../enum/OrderByFieldType';
 import { CollectionArgs } from '../../interface/Collection';
 
-import { CommonAccountsCollectionQueryArgs } from './AccountsCollectionQuery';
+import { type CommonAccountsCollectionArgs, CommonAccountsCollectionQueryArgs } from './AccountsCollectionQuery';
 
 const HostsCollectionQuery = {
   type: GraphQLHostCollection,
@@ -22,7 +22,7 @@ const HostsCollectionQuery = {
       deprecationReason: '2020-06-30: Please use tag (singular)',
     },
   },
-  async resolve(_, args, req: Request) {
+  async resolve(_: void, args: CommonAccountsCollectionArgs & { currency?: string; tags?: string[] }, req: Request) {
     const searchParams = {
       orderBy: { field: ORDER_BY_PSEUDO_FIELDS.HOST_RANK, direction: 'DESC' },
       isHost: true,

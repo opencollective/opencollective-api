@@ -1,5 +1,5 @@
 import config from 'config';
-import { get, pick, truncate } from 'lodash';
+import { get, isNil, pick, truncate } from 'lodash';
 import moment from 'moment';
 
 import { SupportedCurrency } from '../../constants/currencies';
@@ -23,6 +23,7 @@ import models, { Collective } from '../../models';
 import Order from '../../models/Order';
 import PaymentMethod from '../../models/PaymentMethod';
 import PaypalPlan from '../../models/PaypalPlan';
+import Subscription from '../../models/Subscription';
 import Tier from '../../models/Tier';
 import Transaction from '../../models/Transaction';
 import User from '../../models/User';
@@ -51,8 +52,8 @@ enum PayPalSubscriptionStatus {
 
 export const cancelPaypalSubscription = async (
   order: Order,
-  reason = undefined,
-  host: Collective = undefined,
+  reason: string | undefined = undefined,
+  host: Collective | null | undefined = undefined,
 ): Promise<void> => {
   const collective = order.collective || (await order.getCollective());
   const hostCollective = host || (await collective.getHostCollective());
@@ -73,7 +74,7 @@ export const cancelPaypalSubscription = async (
       return;
     }
 
-    logger.error(`PayPal cancel subscription error: ${e.message}`);
+    logger.error(`PayPal cancel subscription error: ${(e as Error).message}`);
     throw e;
   }
 };
@@ -132,7 +133,7 @@ const createPaypalPaymentMethodForSubscription = async (
   user: User,
   paypalSubscriptionId: string,
 ): Promise<PaymentMethod> => {
-  const hostCollective = await order.collective.getHostCollective();
+  const hostCollective = await order.collective!.getHostCollective();
   return models.PaymentMethod.create({
     service: PAYMENT_METHOD_SERVICE.PAYPAL,
     type: PAYMENT_METHOD_TYPE.SUBSCRIPTION,
@@ -153,7 +154,7 @@ type PaypalProductCategory = 'MERCHANDISE' | 'MEMBERSHIP_CLUBS_AND_ORGANIZATIONS
 /**
  * See https://developer.paypal.com/docs/api/catalog-products/v1/#products-create-response
  */
-export const getProductTypeAndCategory = (tier: Tier): [PaypalProductType, PaypalProductCategory?] => {
+export const getProductTypeAndCategory = (tier: Tier | null): [PaypalProductType, PaypalProductCategory?] => {
   switch (tier?.type) {
     case TierType.TICKET:
       return ['DIGITAL'];
@@ -172,7 +173,7 @@ export const getProductTypeAndCategory = (tier: Tier): [PaypalProductType, Paypa
  * PayPal crashes if imageUrl is from http://localhost, which can happen when developing with
  * a local images service.
  */
-const getImageUrlForPaypal = collective => {
+const getImageUrlForPaypal = (collective: Collective) => {
   if (config.host.images.startsWith('http://localhost')) {
     return 'https://images.opencollective.com/opencollective/logo/256.png';
   } else {
@@ -180,7 +181,7 @@ const getImageUrlForPaypal = collective => {
   }
 };
 
-async function createPaypalProduct(host, collective, tier) {
+async function createPaypalProduct(host: Collective, collective: Collective, tier: Tier | null) {
   const [type, category] = getProductTypeAndCategory(tier);
 
   return paypalRequest(
@@ -199,7 +200,15 @@ async function createPaypalProduct(host, collective, tier) {
   );
 }
 
-async function createPaypalPlan(host, collective, productId, interval, amount, currency, tier) {
+async function createPaypalPlan(
+  host: Collective,
+  collective: Collective,
+  productId: string,
+  interval: INTERVALS,
+  amount: number,
+  currency: SupportedCurrency,
+  tier: Tier | null,
+) {
   const description = models.Order.generateDescription(collective, amount, interval, tier);
   return paypalRequest(
     `billing/plans`,
@@ -244,7 +253,7 @@ export async function getOrCreatePlan(
   interval: INTERVALS,
   amount: number,
   currency: SupportedCurrency,
-  tier: Tier = null,
+  tier: Tier | null = null,
 ): Promise<PaypalPlan> {
   if (!host) {
     throw new Error('A fiscal host is required to create a PayPal plan');
@@ -262,7 +271,7 @@ export async function getOrCreatePlan(
   });
 
   if (product) {
-    const plans = product['plans'];
+    const plans = (product as typeof product & { plans: PaypalPlan[] })['plans'];
     if (plans[0]) {
       // If we found a product and a plan matching these parameters, we can directly return them
       logger.debug(`PayPal: Returning existing plan ${plans[0].id}`);
@@ -283,7 +292,15 @@ export async function getOrCreatePlan(
     // If neither the plan or the product exist, we create both in one go
     logger.debug(`PayPal: Creating a new plan`);
     const paypalProduct = await createPaypalProduct(host, collective, tier);
-    const paypalPlan = await createPaypalPlan(host, collective, paypalProduct.id, interval, amount, currency, tier);
+    const paypalPlan = await createPaypalPlan(
+      host,
+      collective,
+      <string>paypalProduct.id,
+      interval,
+      amount,
+      currency,
+      tier,
+    );
     return models.PaypalPlan.create(
       {
         id: <string>paypalPlan.id,
@@ -306,8 +323,9 @@ export async function getOrCreatePlan(
 }
 
 export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMethod: PaymentMethod): Promise<Order> => {
-  const hostCollective = await order.collective.getHostCollective();
-  const existingSubscription = order.SubscriptionId && (await order.getSubscription());
+  const hostCollective = await order.collective!.getHostCollective();
+  const existingSubscription = (order.SubscriptionId && (await order.getSubscription())) as
+    Subscription | null | undefined;
   const paypalSubscriptionId = paymentMethod.token;
   const initialSubscriptionParams = pick(existingSubscription?.dataValues, [
     'isManagedExternally',
@@ -315,7 +333,8 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     'paypalSubscriptionId',
   ]);
 
-  // TODO handle case where a payment arrives on a cancelled subscription
+  // A late payment on the replaced subscription is not matched by the PayPal webhook. The daily PayPal ledger sync
+  // finds its order through `SubscriptionHistories`.
   // TODO refactor payment method to PayPal<>Subscription
   // Prepare the subscription in DB, cancel the existing one if necessary
   try {
@@ -341,14 +360,14 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     }
   } catch (e) {
     logger.error(`[PayPal] Error while creating subscription: ${e}`);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
 
     // Restore the initial subscription
     if (existingSubscription) {
       await existingSubscription.update(initialSubscriptionParams);
     }
 
-    const error = new Error('Failed to configure PayPal subscription');
+    const error: Error & { rootException?: unknown } = new Error('Failed to configure PayPal subscription');
     error['rootException'] = e;
     throw error;
   }
@@ -361,8 +380,14 @@ export const setupPaypalSubscriptionForOrder = async (order: Order, paymentMetho
     }
   } catch (e) {
     logger.error(`[PayPal] Error while activating subscription: ${e}`);
-    reportErrorToSentry(e);
-    const error = new Error('Failed to activate PayPal subscription');
+    reportErrorToSentry(e as Error);
+
+    // Restore the initial subscription, as the new PayPal subscription was never activated
+    if (existingSubscription) {
+      await existingSubscription.update(initialSubscriptionParams);
+    }
+
+    const error: Error & { rootException?: unknown } = new Error('Failed to activate PayPal subscription');
     error['rootException'] = e;
     order.update({ status: ORDER_STATUS.ERROR });
 
@@ -401,7 +426,7 @@ export const setPaypalSubscriptionOrderId = async (
       { shouldReportErrors: false },
     );
   } catch (e) {
-    reportErrorToSentry(e, { extra: { paypalSubscriptionId, customId } });
+    reportErrorToSentry(e as Error, { extra: { paypalSubscriptionId, customId } });
   }
 };
 
@@ -414,10 +439,9 @@ export const updateSubscriptionWithPaypal = async (
   return setupPaypalSubscriptionForOrder(order, paymentMethod);
 };
 
-const createSubscription = async (order: Order, paypalSubscriptionId) => {
+const createSubscription = async (order: Order, paypalSubscriptionId: string) => {
   return order.createSubscription({
     paypalSubscriptionId,
-    amount: order.totalAmount,
     currency: order.currency,
     interval: order.interval,
     isActive: false, // Will be activated when the payment hits
@@ -428,18 +452,19 @@ const createSubscription = async (order: Order, paypalSubscriptionId) => {
   });
 };
 
-export const fetchPaypalSubscription = async (hostCollective, subscriptionId): Promise<PayPalSubscription> => {
-  return paypalRequest(
-    `billing/subscriptions/${subscriptionId}`,
-    null,
-    hostCollective,
-    'GET',
-  ) as Promise<PayPalSubscription>;
+export const fetchPaypalSubscription = async (
+  hostCollective,
+  subscriptionId: string,
+  { shouldReportErrors = true } = {},
+): Promise<PayPalSubscription> => {
+  return paypalRequest(`billing/subscriptions/${subscriptionId}`, null, hostCollective, 'GET', {
+    shouldReportErrors,
+  }) as Promise<PayPalSubscription>;
 };
 
 export const fetchPaypalTransactionsForSubscription = async (
-  host,
-  subscriptionId,
+  host: Collective,
+  subscriptionId: string,
 ): Promise<SubscriptionTransactions> => {
   const urlParams = new URLSearchParams();
   urlParams.append('start_time', moment('2020-01-01').toISOString());
@@ -455,11 +480,19 @@ export const fetchPaypalTransactionsForSubscription = async (
 const verifySubscription = async (order: Order, paypalSubscription: PayPalSubscription) => {
   if (paypalSubscription.status !== 'APPROVED') {
     throw new Error('Subscription must be approved to be activated');
+  } else if (paypalSubscription.plan_overridden) {
+    // Overridden plan attributes (e.g. pricing) mean PayPal would not charge `plan.amount`
+    throw new Error('PayPal subscriptions with a customized plan are not supported');
+  } else if (!isNil(paypalSubscription.quantity) && Number(paypalSubscription.quantity) !== 1) {
+    // A missing quantity defaults to 1 on PayPal's side; anything else (including "" or a non-numeric value) is rejected
+    throw new Error('PayPal subscription quantity must be 1');
   }
 
+  // The plan is created for the tier the contributor is moving to, which stays pending until PayPal charges it
+  // (see `server/lib/order-tier-change.ts`).
   // If the tier has been deleted, let's make sure we switch to a plan that matches the order
-  let tierId = order.TierId;
-  if (tierId && !order.Tier) {
+  let tierId: number | null | undefined = order.data?.pendingTierChange?.TierId ?? order.TierId;
+  if (tierId && order.Tier?.id !== tierId) {
     const tier = await models.Tier.findByPk(tierId);
     if (!tier) {
       tierId = null;
@@ -497,7 +530,7 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
   },
 
   async processOrder(order: Order): Promise<void> {
-    await setupPaypalSubscriptionForOrder(order, order.paymentMethod);
+    await setupPaypalSubscriptionForOrder(order, order.paymentMethod!);
   },
 
   async refundTransaction(transaction, user, reason, refundKind: RefundKind) {
@@ -552,7 +585,10 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
       );
     } catch (e) {
       // Subscription might already be cancelled, let's confirm that
-      if (e?.metadata?.error?.details?.[0]?.issue === 'SUBSCRIPTION_STATUS_INVALID') {
+      if (
+        (e as { metadata?: { error?: { details?: Array<{ issue?: string }> } } })?.metadata?.error?.details?.[0]
+          ?.issue === 'SUBSCRIPTION_STATUS_INVALID'
+      ) {
         let subscriptionFromApi;
         try {
           subscriptionFromApi = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
@@ -561,7 +597,7 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
               PayPalSubscriptionStatus.SUSPENDED,
               PayPalSubscriptionStatus.CANCELLED,
               PayPalSubscriptionStatus.EXPIRED,
-            ].includes(subscriptionFromApi.status)
+            ].includes(subscriptionFromApi.status as PayPalSubscriptionStatus)
           ) {
             return;
           } else {
@@ -571,14 +607,14 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
             });
           }
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             feature: FEATURE.PAYPAL_DONATIONS,
             extra: { subscriptionId: subscription.id, reason },
           });
         }
       } else {
         logger.error(`[PayPal] Error while pausing subscription: ${e}`);
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           feature: FEATURE.PAYPAL_DONATIONS,
           extra: { subscriptionId: subscription.id, reason },
         });
@@ -604,7 +640,7 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
       throw new Error('Subscription not found');
     }
 
-    const host = await order.collective.getHostCollective();
+    const host = await order.collective!.getHostCollective();
     if (!host) {
       throw new Error('Host not found');
     }
@@ -620,14 +656,19 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
 
       return { resumed: true, shouldCancel: false };
     } catch (e) {
-      if (e?.metadata?.error?.details?.[0]?.issue === 'SUBSCRIPTION_STATUS_INVALID') {
+      if (
+        (e as { metadata?: { error?: { details?: Array<{ issue?: string }> } } })?.metadata?.error?.details?.[0]
+          ?.issue === 'SUBSCRIPTION_STATUS_INVALID'
+      ) {
         let subscriptionFromApi;
         try {
           subscriptionFromApi = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
           if (subscriptionFromApi.status === PayPalSubscriptionStatus.ACTIVE) {
             return { resumed: true, shouldCancel: false }; // Already resumed
           } else if (
-            [PayPalSubscriptionStatus.CANCELLED, PayPalSubscriptionStatus.EXPIRED].includes(subscriptionFromApi.status)
+            [PayPalSubscriptionStatus.CANCELLED, PayPalSubscriptionStatus.EXPIRED].includes(
+              subscriptionFromApi.status as PayPalSubscriptionStatus,
+            )
           ) {
             return { resumed: false, shouldCancel: true };
           } else {
@@ -638,13 +679,13 @@ const PaymentMethodServicePayPalSubscription: PaymentMethodServiceWithExternalRe
             return { resumed: false, shouldCancel: false };
           }
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             feature: FEATURE.PAYPAL_DONATIONS,
             extra: { subscriptionId: subscription.id, reason },
           });
         }
       } else {
-        reportErrorToSentry(e, {
+        reportErrorToSentry(e as Error, {
           feature: FEATURE.PAYPAL_DONATIONS,
           extra: { subscriptionId: subscription.id, reason },
         });

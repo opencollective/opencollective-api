@@ -68,6 +68,27 @@ describe('server/graphql/v2/object/AccountStats', () => {
     });
   });
 
+  describe('balance', () => {
+    it('rejects withBlockedFunds together with dateTo with a typed error', async () => {
+      const query = gql`
+        query Account($slug: String!) {
+          account(slug: $slug) {
+            id
+            stats {
+              balance(withBlockedFunds: true, dateTo: "2026-01-01T00:00:00Z") {
+                valueInCents
+              }
+            }
+          }
+        }
+      `;
+      const result = await graphqlQueryV2(query, { slug: collective.slug });
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.equal('withBlockedFunds cannot be used together with dateTo');
+      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
+    });
+  });
+
   describe('contributionsAmount', () => {
     it('should return contributionsAmount for recurring vs. one-time donations', async () => {
       const result = await graphqlQueryV2(accountQuery, { slug: collective.slug, includeChildren: false });
@@ -110,6 +131,46 @@ describe('server/graphql/v2/object/AccountStats', () => {
 
       expect(contributionsAmount).to.containSubset([{ label: 'one-time', amount: { value: 1100 } }]);
       expect(contributionsAmount).to.containSubset([{ label: 'recurring', amount: { value: 500 } }]);
+    });
+  });
+
+  describe('contributionsAmountTimeSeries', () => {
+    const timeSeriesQuery = gql`
+      query ContributionsTimeSeries($slug: String!, $dateFrom: DateTime, $dateTo: DateTime) {
+        account(slug: $slug) {
+          id
+          stats {
+            contributionsAmountTimeSeries(dateFrom: $dateFrom, dateTo: $dateTo, timeUnit: YEAR) {
+              timeUnit
+              nodes {
+                label
+                amount {
+                  value
+                }
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    it('returns all contributions when no dates are given', async () => {
+      const result = await graphqlQueryV2(timeSeriesQuery, { slug: collective.slug });
+      expect(result.errors).to.not.exist;
+      const timeSeries = result.data.account.stats.contributionsAmountTimeSeries;
+      expect(timeSeries.nodes).to.have.length(2);
+      expect(timeSeries.nodes).to.containSubset([{ label: 'one-time', amount: { value: 1000 } }]);
+      expect(timeSeries.nodes).to.containSubset([{ label: 'recurring', amount: { value: 500 } }]);
+    });
+
+    it('filters on the given dates', async () => {
+      const result = await graphqlQueryV2(timeSeriesQuery, {
+        slug: collective.slug,
+        dateFrom: moment().add(1, 'day').toISOString(),
+        dateTo: moment().add(2, 'day').toISOString(),
+      });
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.stats.contributionsAmountTimeSeries.nodes).to.have.length(0);
     });
   });
 

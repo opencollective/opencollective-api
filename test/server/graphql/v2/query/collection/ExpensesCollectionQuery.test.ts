@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { differenceBy, times } from 'lodash';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../../../server/constants/activities';
 import { CollectiveType } from '../../../../../../server/constants/collectives';
@@ -14,11 +14,12 @@ import {
 } from '../../../../../../server/constants/tax-form';
 import * as libcurrency from '../../../../../../server/lib/currency';
 import { KYCProviderName } from '../../../../../../server/lib/kyc/providers';
-import models from '../../../../../../server/models';
+import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
+import models, { Expense, sequelize, User } from '../../../../../../server/models';
 import { CommentMainRole } from '../../../../../../server/models/Comment';
 import { KYCVerificationStatus } from '../../../../../../server/models/KYCVerification';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../../server/models/LegalDocument';
-import { PayoutMethodTypes } from '../../../../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -192,10 +193,27 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       result = await graphqlQueryV2(expensesQuery, { ...queryParams, status: 'REJECTED' });
       expect(result.data.expenses.totalCount).to.eq(1);
     });
+
+    it('returns a typed error (not reported to Sentry) when READY_TO_PAY is combined with other statuses', async () => {
+      const queryParams = { account: { legacyId: collective.id }, status: ['READY_TO_PAY', 'PENDING'] };
+      const result = await graphqlQueryV2(expensesQuery, queryParams);
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.eq('READY_TO_PAY cannot be combined with other statuses');
+      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    });
+  });
+
+  describe('Invalid input', () => {
+    it('returns a typed error (not reported to Sentry) when the account reference is empty', async () => {
+      const result = await graphqlQueryV2(expensesQuery, { host: {} });
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.eq('Please provide an id or a slug');
+      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    });
   });
 
   describe('Filter by accounts', async () => {
-    let expenses;
+    let expenses: Expense[];
 
     const expenseQuery = gql`
       query Expenses(
@@ -233,6 +251,13 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.expenses.nodes.length).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenses[0].id);
+    });
+
+    it('with createdByAccount, returns nothing for a profile without a user', async () => {
+      const userlessProfile = await fakeCollective({ type: CollectiveType.USER, HostCollectiveId: null });
+      const result = await graphqlQueryV2(expenseQuery, { createdByAccount: { legacyId: userlessProfile.id } });
+      expect(result.errors).to.not.exist;
+      expect(result.data.expenses.nodes).to.have.length(0);
     });
 
     describe('with account', () => {
@@ -287,11 +312,11 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     let privateCollective;
     let privateCollective2;
     let publicCollective;
-    let submitterUser;
-    let privateHostAdminUser;
-    let privateCollectiveAdminUser;
+    let submitterUser: User;
+    let privateHostAdminUser: User;
+    let privateCollectiveAdminUser: User;
     let privateCollective2AdminUser;
-    let randomUser;
+    let randomUser: User;
 
     before(async () => {
       privateHostAdminUser = await fakeUser();
@@ -931,7 +956,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Ready to Pay filter', () => {
-    let expensesReadyToPay, otherPayoutMethod, host;
+    let expensesReadyToPay: [Expense, Expense, Expense, Expense], otherPayoutMethod: PayoutMethod, host;
 
     before(async () => {
       host = await fakeHostWithRequiredLegalDocument();
@@ -1066,7 +1091,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const v3Collective = await fakeCollective({
         HostCollectiveId: host.id,
         currency: 'USD',
-        settings: { budget: { version: 'v3' } },
+        data: { budgetVersion: 'v3' },
       });
       const fromCollective = await fakeCollective();
       await fakeTransaction(
@@ -1563,7 +1588,16 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Activity filter', () => {
-    let user1, user2, user3, expenseCreator, collective, expense1, expense2, expense3, expense4, expense5;
+    let user1: User,
+      user2: User,
+      user3: User,
+      expenseCreator,
+      collective,
+      expense1: Expense,
+      expense2: Expense,
+      expense3: Expense,
+      expense4: Expense,
+      expense5: Expense;
 
     before(async () => {
       user1 = await fakeUser();
@@ -1740,6 +1774,29 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(result.data.expenses.totalCount).to.be.at.least(5);
     });
 
+    it('Counts an expense once even when it has several matching activities', async () => {
+      const user = await fakeUser();
+      const otherCollective = await fakeCollective({ currency: 'USD' });
+      const expense = await fakeExpense({
+        CollectiveId: otherCollective.id,
+        amount: 100000,
+        currency: 'USD',
+        status: 'PENDING',
+      });
+      for (let i = 0; i < 3; i++) {
+        await fakeActivity({ ExpenseId: expense.id, UserId: user.id, type: ActivityTypes.COLLECTIVE_EXPENSE_UPDATED });
+      }
+
+      const result = await graphqlQueryV2(expensesQuery, {
+        account: { legacyId: otherCollective.id },
+        activity: { individual: { legacyId: user.CollectiveId }, type: ['COLLECTIVE_EXPENSE_UPDATED'] },
+      });
+      expect(result.errors).to.not.exist;
+      expect(result.data.expenses.nodes.map(e => e.legacyId)).to.deep.eq([expense.id]);
+      expect(result.data.expenses.totalCount).to.eq(1);
+      expect(result.data.expenses.totalAmount.amount.valueInCents).to.eq(100000);
+    });
+
     describe('Error checks', () => {
       it('Throws error when individual account is not found', async () => {
         const queryParams = {
@@ -1799,7 +1856,8 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Search Expenses', () => {
-    let hostAdminUser, ownerUser, expenseOne, expenseTwo;
+    let hostAdminUser: User, ownerUser: User, randomUser: User, expenseOne: Expense, expenseTwo: Expense;
+    let collective, host;
 
     before(async () => {
       await resetTestDB();
@@ -1807,9 +1865,10 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       // Create data
       ownerUser = await fakeUser();
       hostAdminUser = await fakeUser();
+      randomUser = await fakeUser();
       const collectiveAdminUser = await fakeUser();
-      const host = await fakeCollective({ admin: hostAdminUser.collective });
-      const collective = await fakeCollective({ admin: collectiveAdminUser.collective, HostCollectiveId: host.id });
+      host = await fakeCollective({ admin: hostAdminUser.collective });
+      collective = await fakeCollective({ admin: collectiveAdminUser.collective, HostCollectiveId: host.id });
       expenseOne = await fakeExpense({
         FromCollectiveId: ownerUser.collective.id,
         CollectiveId: collective.id,
@@ -1825,26 +1884,26 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     });
 
     it('searches in description', async () => {
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
     });
 
     it('searches in tags', async () => {
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'payout' });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'payout' }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseTwo.id);
     });
 
     it('searches in payee name', async () => {
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: ownerUser.collective.name });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: ownerUser.collective.name }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
     });
 
     it('searches in payee slug', async () => {
       const slug = hostAdminUser.collective.slug;
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: slug });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: slug }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseTwo.id);
     });
@@ -1865,7 +1924,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         data: { transfer: { id: adjacentTransferId } },
       });
 
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: bigTransferId });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: bigTransferId }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(bigExpense.id);
     });
@@ -1879,9 +1938,54 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         data: { transfer: { id: transferId } },
       });
 
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: String(transferId) });
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: String(transferId) }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(legacyExpense.id);
+    });
+
+    describe('platform-wide search', () => {
+      const expectLoginRequired = result => {
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.eq('Unauthorized');
+        expect(result.errors[0].message).to.eq(
+          'You must be logged in to search expenses across all accounts. Pass `account` or `host` to search the expenses of specific accounts.',
+        );
+      };
+
+      it('requires unauthenticated users to pass an account scope', async () => {
+        expectLoginRequired(await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' }));
+        expectLoginRequired(await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective', status: ['PAID'] }));
+      });
+
+      it('allows logged-in users to search across all accounts', async () => {
+        const result = await graphqlQueryV2(expensesQuery, { searchTerm: 'OpenCollective' }, randomUser);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.totalCount).to.eq(1);
+        expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
+      });
+
+      it('allows unauthenticated users to search the expenses of an account, a payee or a host', async () => {
+        const scopes = [
+          { account: { legacyId: collective.id } },
+          { fromAccount: { legacyId: ownerUser.collective.id } },
+          { host: { legacyId: host.id } },
+        ];
+        for (const scope of scopes) {
+          const result = await graphqlQueryV2(expensesQuery, { ...scope, searchTerm: 'OpenCollective' });
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expenses.totalCount).to.eq(1);
+          expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
+        }
+      });
+
+      it('still allows unauthenticated users to list expenses across all accounts without a search term', async () => {
+        const result = await graphqlQueryV2(expensesQuery, {});
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.totalCount).to.be.gte(2);
+      });
     });
   });
 
@@ -1971,11 +2075,11 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       hostedCollective,
       hostedCollectiveChild,
       platformTipsAccount,
-      expenseOnHost,
-      expenseOnHostChild,
-      expenseOnHostedCollective,
-      expenseOnHostedCollectiveChild,
-      expenseOnPlatformTips;
+      expenseOnHost: Expense,
+      expenseOnHostChild: Expense,
+      expenseOnHostedCollective: Expense,
+      expenseOnHostedCollectiveChild: Expense,
+      expenseOnPlatformTips: Expense;
 
     before(async () => {
       // Create a host account with money management
@@ -2281,10 +2385,10 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       hostedPayee,
       hostedPayeeChild,
       payer,
-      expensePayeeHost,
-      expensePayeeHostChild,
-      expensePayeeHosted,
-      expensePayeeHostedChild;
+      expensePayeeHost: Expense,
+      expensePayeeHostChild: Expense,
+      expensePayeeHosted: Expense,
+      expensePayeeHostedChild: Expense;
 
     before(async () => {
       host = await fakeActiveHost();
@@ -2415,8 +2519,11 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       }
     `;
 
-    let approver, payer, rejecter, inviter, collective, host;
-    let expenseApprovedByApprover, expensePaidByPayer, expenseRejectedByRejecter, expenseInvitedByInviter;
+    let approver: User, payer: User, rejecter: User, inviter: User, collective, host;
+    let expenseApprovedByApprover: Expense,
+      expensePaidByPayer: Expense,
+      expenseRejectedByRejecter: Expense,
+      expenseInvitedByInviter: Expense;
 
     before(async () => {
       approver = await fakeUser();
@@ -2653,5 +2760,322 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(ids).to.not.include(expenseOnHold.id);
       expect(ids).to.not.include(expenseApproved.id);
     });
+  });
+});
+
+describe('server/graphql/v2/collection/ExpenseCollection - searchTerm', () => {
+  const searchQuery = gql`
+    query SearchExpenses(
+      $host: AccountReferenceInput
+      $account: AccountReferenceInput
+      $status: [ExpenseStatusFilter]
+      $hostContext: HostContext
+      $tag: [String]
+      $searchTerm: String
+    ) {
+      expenses(
+        host: $host
+        account: $account
+        status: $status
+        hostContext: $hostContext
+        tag: $tag
+        searchTerm: $searchTerm
+        limit: 100
+      ) {
+        totalCount
+        nodes {
+          legacyId
+        }
+      }
+    }
+  `;
+
+  // Number of expenses a host must have paid for its searches to use the search arms
+  const MIN_HOST_EXPENSES = 5000;
+
+  let sandbox: SinonSandbox, hostAdmin: User, randomUser: User, host, collective, payee: User, submitter: User;
+  let fromPayee: Expense, fromSubmitter: Expense, mentioningSubmitterEmail: Expense, onOtherHost: Expense;
+
+  /**
+   * Runs the search with the search arms, then with the regular conditions, and expects the same expenses from both.
+   * - `withSearchArms: false` is for searches that never use the search arms.
+   * - `withMinScope: true` keeps the minimum number of expenses of the host, which the fixtures do not reach.
+   */
+  const expectSearchResults = async (
+    variables,
+    expectedExpenses,
+    { withSearchArms = true, withMinScope = false, remoteUser = hostAdmin } = {},
+  ) => {
+    const expectedIds = expectedExpenses.map(expense => expense.id).sort();
+    const search = async () => {
+      const result = await graphqlQueryV2(searchQuery, variables, remoteUser);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.expenses.totalCount).to.eq(expectedIds.length);
+      expect(result.data.expenses.nodes.map(node => node.legacyId).sort()).to.deep.eq(expectedIds);
+    };
+
+    const originalBuildSearchArms = SqlSearchLib.buildSearchArms;
+    const buildSearchArms = sandbox
+      .stub(SqlSearchLib, 'buildSearchArms')
+      .callsFake((searchTerm, options) =>
+        originalBuildSearchArms(searchTerm, withMinScope ? options : { ...options, minScope: undefined }),
+      );
+    await search();
+    if (withSearchArms) {
+      expect(await buildSearchArms.lastCall.returnValue).to.exist;
+    } else {
+      expect(buildSearchArms.called && (await buildSearchArms.lastCall.returnValue)).to.not.be.ok;
+    }
+
+    buildSearchArms.restore();
+    const withoutSearchArms = sandbox.stub(SqlSearchLib, 'buildSearchArms').resolves(null);
+    await search();
+    withoutSearchArms.restore();
+  };
+
+  before(async () => {
+    await resetTestDB();
+    hostAdmin = await fakeUser();
+    randomUser = await fakeUser();
+    host = await fakeActiveHost({ admin: hostAdmin });
+    collective = await fakeCollective({
+      HostCollectiveId: host.id,
+      name: 'Search Recipient',
+      slug: 'search-recipient',
+    });
+    payee = await fakeUser(
+      { email: 'quentin.payee@example.com' },
+      { name: "Quentin O'Search", slug: 'quentin-search' },
+    );
+    submitter = await fakeUser(
+      { email: 'zoltan.submitter@example.com' },
+      { name: 'Zoltan Submitter', slug: 'zoltan-submitter' },
+    );
+    const vendor = await fakeOrganization({ name: 'Wonderful Vendor', slug: 'wonderful-vendor' });
+    const otherUser = await fakeUser(null, { name: 'Someone Else', slug: 'someone-else' });
+    const otherHost = await fakeActiveHost();
+    const collectiveOnOtherHost = await fakeCollective({ HostCollectiveId: otherHost.id });
+
+    // Submitted by the payee, not paid yet: the expense does not reference the host
+    fromPayee = await fakeExpense({
+      UserId: payee.id,
+      FromCollectiveId: payee.CollectiveId,
+      CollectiveId: collective.id,
+      status: ExpenseStatuses.APPROVED,
+      amount: 98765432,
+      description: 'Flight to the conference',
+      tags: ['travel'],
+    });
+    // Submitted by someone for a vendor, paid by the host
+    fromSubmitter = await fakeExpense({
+      UserId: submitter.id,
+      FromCollectiveId: vendor.id,
+      CollectiveId: collective.id,
+      HostCollectiveId: host.id,
+      status: ExpenseStatuses.PAID,
+      amount: 4500,
+      description: 'Invoice on behalf of quentin',
+      tags: ['hosting'],
+      reference: 'REF2026X',
+      data: { transfer: { id: 40500021 }, transaction_id: 'PAYPALTX42' }, // eslint-disable-line camelcase
+    });
+    mentioningSubmitterEmail = await fakeExpense({
+      UserId: otherUser.id,
+      FromCollectiveId: otherUser.CollectiveId,
+      CollectiveId: collective.id,
+      status: ExpenseStatuses.PENDING,
+      amount: 700,
+      description: 'Refund for zoltan.submitter@example.com',
+      tags: ['refund'],
+      data: { transactionId: 'CARDTX42', batchGroup: { id: 'BATCH42' } },
+    });
+    onOtherHost = await fakeExpense({
+      UserId: payee.id,
+      FromCollectiveId: payee.CollectiveId,
+      CollectiveId: collectiveOnOtherHost.id,
+      status: ExpenseStatuses.APPROVED,
+      amount: 98765432,
+      description: 'Flight to the conference',
+      tags: ['travel'],
+    });
+    const deletedExpense = await fakeExpense({
+      UserId: payee.id,
+      FromCollectiveId: payee.CollectiveId,
+      CollectiveId: collective.id,
+      status: ExpenseStatuses.APPROVED,
+      description: 'Flight to the conference',
+    });
+    await deletedExpense.destroy();
+
+    await hostAdmin.populateRoles({ force: true });
+  });
+
+  beforeEach(() => {
+    sandbox = createSandbox();
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
+  const hostScope = () => ({ host: { legacyId: host.id } });
+
+  it('searches the name and slug of the payee, of the collective and of the submitter', async () => {
+    await expectSearchResults({ ...hostScope(), searchTerm: 'quentin' }, [fromPayee, fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: "Quentin O'Search" }, [fromPayee]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'quentin-search' }, [fromPayee]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'wonderful vendor' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'zoltan' }, [fromSubmitter, mentioningSubmitterEmail]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'Zoltan Submitter' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'zoltan-submitter' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'search recipient' }, [
+      fromPayee,
+      fromSubmitter,
+      mentioningSubmitterEmail,
+    ]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'search-recipient' }, [
+      fromPayee,
+      fromSubmitter,
+      mentioningSubmitterEmail,
+    ]);
+  });
+
+  it('searches the description, the tags and the structured data', async () => {
+    await expectSearchResults({ ...hostScope(), searchTerm: 'to the conference' }, [fromPayee]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'hosting' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'HOSTING' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'host' }, []); // Tags are matched exactly
+    await expectSearchResults({ ...hostScope(), searchTerm: 'REF2026X' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'PAYPALTX42' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'CARDTX42' }, [mentioningSubmitterEmail]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'BATCH42' }, [mentioningSubmitterEmail]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'BATCH4' }, []); // Structured data is matched exactly
+    await expectSearchResults({ ...hostScope(), searchTerm: 'no expense matches this' }, []);
+  });
+
+  it('searches the email of the submitter for host admins only', async () => {
+    const searchTerm = submitter.email;
+    await expectSearchResults({ ...hostScope(), searchTerm }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'nobody@example.com' }, []);
+    // For other users, an email is a text like any other
+    await expectSearchResults({ ...hostScope(), searchTerm }, [mentioningSubmitterEmail], { remoteUser: randomUser });
+    await expectSearchResults({ ...hostScope(), searchTerm }, [mentioningSubmitterEmail], { remoteUser: null });
+  });
+
+  it('searches exact slugs', async () => {
+    await expectSearchResults({ ...hostScope(), searchTerm: '@quentin-search' }, [fromPayee]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '@zoltan-submitter' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '@wonderful-vendor' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '@search-recipient' }, [
+      fromPayee,
+      fromSubmitter,
+      mentioningSubmitterEmail,
+    ]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '@quentin' }, []);
+  });
+
+  it('searches amounts, IDs and structured data by number', async () => {
+    await expectSearchResults({ ...hostScope(), searchTerm: '987654.32' }, [fromPayee]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '45' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '45.00' }, [fromSubmitter]);
+    // A Wise transfer ID, which does not fit in an integer column as an amount in cents
+    await expectSearchResults({ ...hostScope(), searchTerm: '40500021' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '0040500021' }, [fromSubmitter]);
+    // Too large for an ID and for an amount
+    await expectSearchResults({ ...hostScope(), searchTerm: '99999999999' }, []);
+
+    const withKnownId = await fakeExpense({ id: 987654321, CollectiveId: collective.id, status: 'APPROVED' });
+    await expectSearchResults({ ...hostScope(), searchTerm: '987654321' }, [withKnownId]);
+    await expectSearchResults({ ...hostScope(), searchTerm: '#987654321' }, [withKnownId], { withSearchArms: false });
+    await withKnownId.destroy();
+  });
+
+  it('uses the regular conditions for public IDs', async () => {
+    const options = { withSearchArms: false };
+    await expectSearchResults({ ...hostScope(), searchTerm: fromPayee.publicId }, [fromPayee], options);
+    await expectSearchResults({ ...hostScope(), searchTerm: payee.collective.publicId }, [fromPayee], options);
+    await expectSearchResults({ ...hostScope(), searchTerm: submitter.collective.publicId }, [fromSubmitter], options);
+    await expectSearchResults({ ...hostScope(), searchTerm: submitter.publicId }, [fromSubmitter], options);
+  });
+
+  it('applies the other conditions of the query to the matches', async () => {
+    await expectSearchResults({ ...hostScope(), status: ['PAID'], searchTerm: 'quentin' }, [fromSubmitter]);
+    await expectSearchResults({ ...hostScope(), status: ['PAID', 'PENDING'], searchTerm: 'zoltan' }, [
+      fromSubmitter,
+      mentioningSubmitterEmail,
+    ]);
+    await expectSearchResults({ ...hostScope(), hostContext: 'HOSTED', searchTerm: 'quentin' }, [
+      fromPayee,
+      fromSubmitter,
+    ]);
+    // Draft expenses are not listed for unauthenticated users
+    const draft = await fakeExpense({ CollectiveId: collective.id, status: 'DRAFT', description: 'Draft for quentin' });
+    await expectSearchResults({ ...hostScope(), searchTerm: 'quentin' }, [fromPayee, fromSubmitter, draft]);
+    await expectSearchResults({ ...hostScope(), searchTerm: 'quentin' }, [fromPayee, fromSubmitter], {
+      remoteUser: null,
+    });
+    await draft.destroy();
+  });
+
+  it('uses the regular conditions when the search is not in all the expenses of a host', async () => {
+    const options = { withSearchArms: false };
+    const searchTerm = 'quentin';
+    await expectSearchResults({ searchTerm: "Quentin O'Search" }, [fromPayee, onOtherHost], options);
+    await expectSearchResults(
+      { account: { legacyId: collective.id }, searchTerm },
+      [fromPayee, fromSubmitter],
+      options,
+    );
+    await expectSearchResults(
+      { ...hostScope(), account: { legacyId: collective.id }, searchTerm },
+      [fromPayee, fromSubmitter],
+      options,
+    );
+    await expectSearchResults({ ...hostScope(), status: ['APPROVED'], searchTerm }, [fromPayee], options);
+    await expectSearchResults({ ...hostScope(), tag: ['travel'], searchTerm }, [fromPayee], options);
+    await expectSearchResults({ ...hostScope(), tag: null, searchTerm }, [], options);
+    await expectSearchResults({ ...hostScope(), hostContext: 'INTERNAL', searchTerm }, [], options);
+  });
+
+  it('uses the regular conditions until the host has paid enough expenses', async () => {
+    const options = { withMinScope: true };
+    const searchTerm = 'quentin';
+    const addPaidExpenses = async (count: number, status = 'PAID') => {
+      await sequelize.query(
+        `
+        INSERT INTO "Expenses" ("UserId", "FromCollectiveId", "CollectiveId", "HostCollectiveId", "status", "currency", "amount", "description", "legacyPayoutMethod", "incurredAt", "createdAt", "updatedAt")
+        SELECT :UserId, :FromCollectiveId, :CollectiveId, :HostCollectiveId, :status, 'USD', 1000, 'Generated expense', 'other', NOW(), NOW(), NOW()
+        FROM generate_series(1, :count)
+        `,
+        {
+          replacements: {
+            UserId: hostAdmin.id,
+            FromCollectiveId: hostAdmin.CollectiveId,
+            CollectiveId: collective.id,
+            HostCollectiveId: host.id,
+            status,
+            count,
+          },
+        },
+      );
+    };
+
+    // `fromSubmitter` is the only expense paid by the host so far
+    await expectSearchResults({ ...hostScope(), searchTerm }, [fromPayee, fromSubmitter], {
+      ...options,
+      withSearchArms: false,
+    });
+
+    // Draft and spam expenses do not count
+    await addPaidExpenses(MIN_HOST_EXPENSES - 2);
+    await addPaidExpenses(5, 'SPAM');
+    await expectSearchResults({ ...hostScope(), searchTerm }, [fromPayee, fromSubmitter], {
+      ...options,
+      withSearchArms: false,
+    });
+
+    await addPaidExpenses(1);
+    await expectSearchResults({ ...hostScope(), searchTerm }, [fromPayee, fromSubmitter], options);
   });
 });

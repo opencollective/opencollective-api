@@ -1,4 +1,5 @@
-import { GraphQLNonNull } from 'graphql';
+import type express from 'express';
+import { GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 
 import { checkFeatureAccess, FEATURE } from '../../../lib/allowed-features';
 import { getKYCProvider } from '../../../lib/kyc';
@@ -15,7 +16,7 @@ import {
 } from '../input/RequestKYCVerificationInput';
 import { GraphQLKYCVerification } from '../object/KYCVerification';
 
-const KYCMutations = {
+const KYCMutations: GraphQLFieldConfigMap<void, express.Request> = {
   requestKYCVerification: {
     type: new GraphQLNonNull(GraphQLKYCVerification),
     description: 'Requests an account to be verified using a KYC provider',
@@ -136,7 +137,7 @@ const KYCMutations = {
         throw new Forbidden();
       }
 
-      await checkFeatureAccess(kycVerification.requestedByCollective, FEATURE.KYC);
+      await checkFeatureAccess(kycVerification.requestedByCollective!, FEATURE.KYC);
 
       return await kycVerification.revoke(req.remoteUser.id, req.userToken?.id);
     },

@@ -10,7 +10,7 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../server/constants/transactions';
 import { createRefundTransaction } from '../../../server/lib/payments';
 import { getHostPlatformTipsAccount, getTaxesSummary } from '../../../server/lib/transactions';
-import type { Transaction } from '../../../server/models';
+import type { Collective, Expense, Transaction } from '../../../server/models';
 import models, { sequelize } from '../../../server/models';
 import { ExpenseType } from '../../../server/models/Expense';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
@@ -33,9 +33,8 @@ import * as utils from '../../utils';
 
 type HostFeeResult = { transaction: Partial<Transaction>; hostFeeTransaction: Transaction };
 
-/** `newPlatformTipsLedger` is an internal settings flag that is not part of the `Settings` type. */
-const withNewPlatformTipsLedger = (): Parameters<typeof fakeHost>[0]['settings'] =>
-  ({ newPlatformTipsLedger: true }) as Parameters<typeof fakeHost>[0]['settings'];
+/** `newPlatformTipsLedger` is an internal flag stored in `data`. */
+const withNewPlatformTipsLedger = () => ({ newPlatformTipsLedger: true });
 
 describe('cron/monthly/host-settlement', () => {
   const lastMonth = moment.utc().subtract(1, 'month').startOf('month');
@@ -46,9 +45,9 @@ describe('cron/monthly/host-settlement', () => {
     newHost,
     migratedHost,
     smallMigratedHost,
-    smallMigratedHostDebtTransactions,
+    smallMigratedHostDebtTransactions: Transaction[],
     anomalyHost,
-    anomalyHostDebtTransactions,
+    anomalyHostDebtTransactions: Transaction[],
     eurCollective,
     gphHostSettlementExpense,
     eurHostSettlementExpense,
@@ -331,9 +330,8 @@ describe('cron/monthly/host-settlement', () => {
       currency: 'USD',
       plan: 'grow-plan-2021',
       hostFeePercent: 10,
-      data: { plan: { hostFeeSharePercent: 50 } },
       // Migration date falls within the billing period being settled.
-      settings: { automaticBillingMigration: lastMonth.toDate() } as Parameters<typeof fakeHost>[0]['settings'],
+      data: { plan: { hostFeeSharePercent: 50 }, automaticBillingMigration: lastMonth.toDate() },
       admin: migratedHostAdmin,
     });
     await fakeConnectedAccount({ CollectiveId: migratedHost.id, service: 'transferwise' });
@@ -362,7 +360,7 @@ describe('cron/monthly/host-settlement', () => {
     smallMigratedHost = await fakeHost({
       name: 'small-migrated-host',
       currency: 'USD',
-      settings: { automaticBillingMigration: lastMonth.toDate() } as Parameters<typeof fakeHost>[0]['settings'],
+      data: { automaticBillingMigration: lastMonth.toDate() },
     });
     await fakePlatformSubscription({ CollectiveId: smallMigratedHost.id });
     const smallMigratedCollective = await fakeCollective({
@@ -673,7 +671,7 @@ describe('cron/monthly/host-settlement', () => {
   });
 
   describe('NEW_PLATFORM_TIPS_LEDGER host', () => {
-    let newLedgerHost, platformTipsAccount, platformTipCredit, settlementExpense;
+    let newLedgerHost, platformTipsAccount: Collective | null, platformTipCredit: Transaction | null, settlementExpense;
 
     before(async () => {
       await utils.resetTestDB();
@@ -702,7 +700,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: newLedgerHost.id, service: 'transferwise' });
 
@@ -822,7 +820,12 @@ describe('cron/monthly/host-settlement', () => {
     // refunded. The refund pair carries a fresh OWED settlement (see createRefundTransaction), and
     // this month's run must deduct it from the Platform Tips invoice so the host is billed only the
     // net (held tip A minus refunded tip B).
-    let deductionHost, negativeNetHost, platformTipsAccount, heldTipCredit, refundTipDebit, negativeNetRefundDebit;
+    let deductionHost,
+      negativeNetHost,
+      platformTipsAccount: Collective | null,
+      heldTipCredit: Transaction,
+      refundTipDebit: Transaction | null,
+      negativeNetRefundDebit: Transaction | null;
 
     before(async () => {
       await utils.resetTestDB();
@@ -850,7 +853,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: deductionHost.id, service: 'transferwise' });
       // hostFeePercent 0 keeps the settlement to tips only (no Platform Share item)
@@ -865,7 +868,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: negativeNetHost.id, service: 'transferwise' });
       const negativeNetCollective = await fakeCollective({
@@ -1079,7 +1082,7 @@ describe('cron/monthly/host-settlement', () => {
     // Tips collected while the flag was on must still be invoiced and released after the host
     // opts out mid-month — otherwise their settlements stay OWED forever and the vendor slice is
     // never emptied.
-    let optedOutHost, platformTipsAccount, platformTipCredit;
+    let optedOutHost, platformTipsAccount: Collective | null, platformTipCredit: Transaction | null;
 
     before(async () => {
       await utils.resetTestDB();
@@ -1107,7 +1110,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: optedOutHost.id, service: 'transferwise' });
       const collective = await fakeCollective({
@@ -1145,7 +1148,7 @@ describe('cron/monthly/host-settlement', () => {
       expect(platformTipCredit, 'PLATFORM_TIP credit should be held on the vendor').to.exist;
 
       // ...then opt out before the settlement cron runs
-      await optedOutHost.update({ settings: { ...optedOutHost.settings, newPlatformTipsLedger: false } });
+      await optedOutHost.update({ data: { ...optedOutHost.data, newPlatformTipsLedger: false } });
 
       await invoicePlatformFees();
     });
@@ -1177,7 +1180,11 @@ describe('cron/monthly/host-settlement', () => {
     // (against the platform-tips account), so the legacy deduction is no longer netted into the same
     // expense: it stays on the host's legacy bundle and, with no offsetting legacy tips, rolls
     // forward (stays OWED) while the new-flow tip is billed in full against platform-tips.
-    let mixedHost, platformTipsAccount, legacyRefundDebit, legacyOriginalDebtCredit, heldTipCredit;
+    let mixedHost,
+      platformTipsAccount: Collective | null,
+      legacyRefundDebit: Transaction,
+      legacyOriginalDebtCredit: Transaction,
+      heldTipCredit: Transaction | null;
 
     before(async () => {
       await utils.resetTestDB();
@@ -1205,7 +1212,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: mixedHost.id, service: 'transferwise' });
       const collective = await fakeCollective({ HostCollectiveId: mixedHost.id, currency: 'USD', hostFeePercent: 0 });
@@ -1322,7 +1329,7 @@ describe('cron/monthly/host-settlement', () => {
     // is recorded as 300€ directly — no EUR->USD->EUR round trip. The host is therefore billed
     // exactly what it collected, and the platform-tips account balance for the host nets to zero once
     // the tip is released at settlement.
-    let eurLedgerHost, platformTipsAccount, platformTipCredit, settlementExpense;
+    let eurLedgerHost, platformTipsAccount: Collective | null, platformTipCredit, settlementExpense: Expense;
     const TIP_EUR = 300e2;
 
     before(async () => {
@@ -1351,7 +1358,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'EUR',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: eurLedgerHost.id, service: 'transferwise' });
 
@@ -1446,7 +1453,7 @@ describe('cron/monthly/host-settlement', () => {
     // Regression: when the run is skipped (here because totalAmountChargedInUsd < MIN_AMOUNT_USD),
     // no settlement expense may be created and the source PLATFORM_TIP TransactionSettlement rows must
     // stay OWED, so they are simply retried on a later run rather than billed below the threshold.
-    let belowThresholdHost, platformTipsAccount, platformTipCredit;
+    let belowThresholdHost, platformTipsAccount: Collective | null, platformTipCredit: Transaction | null;
     const SMALL_TIP = 300; // $3, well under the $10 minimum
 
     const platformTipsExpenses = () =>
@@ -1484,7 +1491,7 @@ describe('cron/monthly/host-settlement', () => {
         currency: 'USD',
         plan: 'grow-plan-2021',
         admin: hostAdmin,
-        settings: withNewPlatformTipsLedger(),
+        data: withNewPlatformTipsLedger(),
       });
       await fakeConnectedAccount({ CollectiveId: belowThresholdHost.id, service: 'transferwise' });
 
@@ -1540,7 +1547,7 @@ describe('cron/monthly/host-settlement', () => {
   });
 
   describe('settlement guards', () => {
-    let ociHost, ociTipDebtCredit, softDeletedTsHost, fixedFeeOnlyHost;
+    let ociHost, ociTipDebtCredit: Transaction, softDeletedTsHost, fixedFeeOnlyHost;
 
     before(async () => {
       await utils.resetTestDB();
@@ -1667,6 +1674,144 @@ describe('cron/monthly/host-settlement', () => {
       expect(items.map(i => i.description)).to.deep.equal(['Fixed Fee per Hosted Collective']);
       const attachedFiles = await models.ExpenseAttachedFile.findAll({ where: { ExpenseId: expenses[0].id } });
       expect(attachedFiles, 'no CSV attachment without transactions').to.have.length(0);
+    });
+  });
+
+  describe('last Platform Share write-off for migrated hosts below the threshold', () => {
+    const cronModulePath = Object.keys(require.cache).find(path => path.endsWith('/cron/monthly/host-settlement.ts'));
+
+    /**
+     * `DRY` is read when the cron module is loaded, so a dry run needs a fresh copy of the module
+     * loaded with `DRY` set. The cached copy is put back afterwards for the other tests.
+     */
+    const runDry = async () => {
+      const cachedModule = require.cache[cronModulePath];
+      const previousDry = process.env.DRY;
+      delete require.cache[cronModulePath];
+      process.env.DRY = '1';
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports, n/no-missing-require -- the resolver does not see .ts files; mocha loads it through Babel
+        const { run } = require('../../../cron/monthly/host-settlement');
+        await run();
+      } finally {
+        if (previousDry === undefined) {
+          delete process.env.DRY;
+        } else {
+          process.env.DRY = previousDry;
+        }
+        require.cache[cronModulePath] = cachedModule;
+      }
+    };
+
+    const createHostFeeShareDebt = async (host, collective, TransactionGroup: string) => {
+      const contribution = await fakeTransaction({
+        type: 'CREDIT',
+        kind: TransactionKind.CONTRIBUTION,
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        currency: 'USD',
+        hostCurrency: 'USD',
+        amount: 100,
+        hostFeeInHostCurrency: -10,
+        createdAt: lastMonth.toDate(),
+        data: { hostFeeSharePercent: 15 },
+        TransactionGroup,
+      });
+      const { transaction, hostFeeTransaction } = (await models.Transaction.createHostFeeTransactions(
+        contribution,
+      )) as HostFeeResult;
+      await models.Transaction.createHostFeeShareTransactions({ transaction, hostFeeTransaction });
+      return contribution;
+    };
+
+    const getSettlementStatus = async (TransactionGroup: string, kind: TransactionKind) => {
+      const settlement = await models.TransactionSettlement.findOne({ where: { TransactionGroup, kind } });
+      return settlement.status;
+    };
+
+    let host, owedContribution: Transaction, invoicedContribution: Transaction;
+
+    beforeEach(async () => {
+      await utils.resetTestDB();
+      const user = await fakeUser({ id: PlatformConstants.PlatformUserId }, { slug: 'ofitech-admin' });
+      const oc = await fakeHost({
+        id: PlatformConstants.PlatformCollectiveId,
+        slug: randStr('platform-'),
+        CreatedByUserId: user.id,
+      });
+      await fakeConnectedAccount({ CollectiveId: oc.id, service: 'stripe' });
+      await fakePayoutMethod({
+        CollectiveId: oc.id,
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+        data: { details: {}, type: 'IBAN', accountHolderName: 'OpenCollective Inc.', currency: 'USD' },
+      });
+      await sequelize.query(`ALTER SEQUENCE "Groups_id_seq" RESTART WITH 4000`);
+      await sequelize.query(`ALTER SEQUENCE "Users_id_seq" RESTART WITH 90`);
+
+      host = await fakeHost({
+        name: 'small-migrated-host',
+        currency: 'USD',
+        data: { automaticBillingMigration: lastMonth.toDate() },
+      });
+      await fakePlatformSubscription({ CollectiveId: host.id });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+
+      // A Platform Share debt that is still owed: the one the write-off is about.
+      owedContribution = await createHostFeeShareDebt(host, collective, fakeUUID('00000041'));
+
+      // A Platform Share debt that was already invoiced, in a contribution whose legacy platform tip
+      // debt is still owed. The tip debt brings this group into the settlement run.
+      invoicedContribution = await createHostFeeShareDebt(host, collective, fakeUUID('00000042'));
+      await models.TransactionSettlement.update(
+        { status: TransactionSettlementStatus.INVOICED },
+        {
+          where: { TransactionGroup: invoicedContribution.TransactionGroup, kind: TransactionKind.HOST_FEE_SHARE_DEBT },
+        },
+      );
+      const tipDebt = await fakeTransaction({
+        type: 'CREDIT',
+        kind: TransactionKind.PLATFORM_TIP_DEBT,
+        FromCollectiveId: PlatformConstants.PlatformCollectiveId,
+        CollectiveId: host.id,
+        HostCollectiveId: host.id,
+        amount: 100,
+        amountInHostCurrency: 100,
+        currency: 'USD',
+        hostCurrency: 'USD',
+        isDebt: true,
+        createdAt: lastMonth.toDate(),
+        TransactionGroup: invoicedContribution.TransactionGroup,
+      });
+      await models.TransactionSettlement.createForTransaction(tipDebt);
+    });
+
+    after(async () => {
+      await utils.resetTestDB();
+    });
+
+    it('does not write off anything on a dry run', async () => {
+      await runDry();
+
+      expect(await host.getExpenses()).to.have.length(0);
+      const { HOST_FEE_SHARE_DEBT, PLATFORM_TIP_DEBT } = TransactionKind;
+      expect(await getSettlementStatus(owedContribution.TransactionGroup, HOST_FEE_SHARE_DEBT)).to.equal('OWED');
+      expect(await getSettlementStatus(invoicedContribution.TransactionGroup, HOST_FEE_SHARE_DEBT)).to.equal(
+        'INVOICED',
+      );
+      expect(await getSettlementStatus(invoicedContribution.TransactionGroup, PLATFORM_TIP_DEBT)).to.equal('OWED');
+    });
+
+    it('only writes off Platform Share debts that are still owed', async () => {
+      await invoicePlatformFees();
+
+      expect(await host.getExpenses()).to.have.length(0);
+      const { HOST_FEE_SHARE_DEBT, PLATFORM_TIP_DEBT } = TransactionKind;
+      expect(await getSettlementStatus(owedContribution.TransactionGroup, HOST_FEE_SHARE_DEBT)).to.equal('SETTLED');
+      expect(
+        await getSettlementStatus(invoicedContribution.TransactionGroup, HOST_FEE_SHARE_DEBT),
+        'an invoiced debt must wait for its expense to be paid',
+      ).to.equal('INVOICED');
+      expect(await getSettlementStatus(invoicedContribution.TransactionGroup, PLATFORM_TIP_DEBT)).to.equal('OWED');
     });
   });
 });

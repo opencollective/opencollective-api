@@ -12,6 +12,8 @@ import {
 import { GraphQLDateTime } from 'graphql-scalars';
 import { isNil } from 'lodash';
 
+import { getMetricsListSize } from '../../../../graphql/cost/argument-costs';
+import { CostTier, PARENT_LIMIT } from '../../../../graphql/cost/extensions';
 import { queryMetrics } from '../..';
 import type {
   Dimension,
@@ -60,7 +62,7 @@ type SourceFieldOptions<P> = {
   bindFromParent?: Record<string, ParentBinding<P>>;
 };
 
-export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFieldConfig<P, unknown> {
+export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFieldConfig<P, Express.Request> {
   const { source, schemaPrefix, description, bindFromParent = {} } = options;
 
   // dimensions that are not exposed as input, passed from resolver
@@ -94,6 +96,8 @@ export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFiel
   return {
     type: new GraphQLNonNull(resultType),
     description,
+    // Aggregates across a whole host. The number of rows depends on `input`.
+    extensions: { cost: { weight: CostTier.Report, listSize: getMetricsListSize(METRICS_LIMIT_CAP) } },
     args: {
       input: { type: new GraphQLNonNull(mainInput) },
     },
@@ -301,7 +305,11 @@ function buildResultType(prefix: string, resultTypeName: string, rowType: GraphQ
         resolve: (r: { bucket?: string }) => (r.bucket ? r.bucket.toUpperCase() : null),
       },
       groupBy: { type: new GraphQLList(new GraphQLNonNull(GraphQLString)) },
-      rows: { type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(rowType))) },
+      // Counted by the `listSize` of the source field
+      rows: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(rowType))),
+        extensions: { cost: { listSize: PARENT_LIMIT } },
+      },
     }),
   });
 }

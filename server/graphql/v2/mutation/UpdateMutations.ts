@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLString } from 'graphql';
 
 import { createUpdate, deleteUpdate, editUpdate, publishUpdate, unpublishUpdate } from '../../common/update';
 import { GraphQLUpdateAudienceType } from '../enum';
@@ -7,7 +7,7 @@ import { GraphQLUpdateCreateInput } from '../input/UpdateCreateInput';
 import { GraphQLUpdateUpdateInput } from '../input/UpdateUpdateInput';
 import GraphQLUpdate from '../object/Update';
 
-const updateMutations = {
+const updateMutations: GraphQLFieldConfigMap<void, Request> = {
   createUpdate: {
     type: new GraphQLNonNull(GraphQLUpdate),
     description: 'Create update. Scope: "updates".',

@@ -11,7 +11,7 @@ enum ActivityTypes {
   CONNECTED_ACCOUNT_ERROR = 'connected_account.error', // Not used yet
   CONNECTED_ACCOUNT_REMOVED = 'connected_account.removed',
   // Collective creation & applications
-  COLLECTIVE_CREATED_GITHUB = 'collective.created.github', // Not used since 2020-03-17 (`createCollectiveFromGithub` is only used in e2e tests)
+  COLLECTIVE_CREATED_GITHUB = 'collective.created.github', // Not created since 2020-03-17, kept for existing activities
   COLLECTIVE_APPLY = 'collective.apply',
   COLLECTIVE_APPROVED = 'collective.approved',
   COLLECTIVE_REJECTED = 'collective.rejected',
@@ -24,6 +24,7 @@ enum ActivityTypes {
   COLLECTIVE_CONVERTED_TO_ORGANIZATION = 'collective.convertedToOrganization',
   ORGANIZATION_COLLECTIVE_CREATED = 'organization.collective.created',
   ORGANIZATION_CONVERTED_TO_COLLECTIVE = 'organization.convertedToCollective',
+  ORGANIZATION_CONVERTED_TO_VENDOR = 'organization.convertedToVendor',
   // Freezing collectives
   COLLECTIVE_FROZEN = 'collective.frozen',
   COLLECTIVE_UNFROZEN = 'collective.unfrozen',
@@ -109,6 +110,7 @@ enum ActivityTypes {
   CONTRIBUTION_REJECTED = 'contribution.rejected',
   CONTRIBUTION_REFUNDED = 'contribution.refunded',
   CONTRIBUTOR_REMOVED_BY_HOST = 'contributor.removed.by.host',
+  CONTRIBUTOR_INFO_REQUESTED = 'contributor.info.requested',
   SUBSCRIPTION_ACTIVATED = 'subscription.activated',
   SUBSCRIPTION_CANCELED = 'subscription.canceled',
   SUBSCRIPTION_PAUSED = 'subscription.paused',
@@ -227,6 +229,7 @@ export const TransactionalActivities = [
   ActivityTypes.ORDER_PENDING_CRYPTO,
   ActivityTypes.ORDER_PROCESSED,
   ActivityTypes.CONTRIBUTION_REFUNDED,
+  ActivityTypes.CONTRIBUTOR_INFO_REQUESTED,
   ActivityTypes.PAYMENT_CREDITCARD_EXPIRING,
   ActivityTypes.PAYMENT_CREDITCARD_CONFIRMATION,
   ActivityTypes.PAYMENT_FAILED,
@@ -272,6 +275,7 @@ export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
     ActivityTypes.COLLECTIVE_ARCHIVED,
     ActivityTypes.COLLECTIVE_UNHOSTED,
     ActivityTypes.ORGANIZATION_COLLECTIVE_CREATED,
+    ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
     ActivityTypes.DEACTIVATED_COLLECTIVE_AS_HOST, // deprecated
     ActivityTypes.ACTIVATED_COLLECTIVE_AS_HOST, // deprecated
     ActivityTypes.ACTIVATED_MONEY_MANAGEMENT,

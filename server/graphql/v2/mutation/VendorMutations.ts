@@ -1,8 +1,9 @@
 import assert from 'assert';
 
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import type express from 'express';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 import slugify from 'limax';
-import { differenceBy, isEmpty, isEqual, isUndefined, omit, pick, uniq } from 'lodash';
+import { isEmpty, isEqual, isUndefined, omit, pick, uniq } from 'lodash';
 import { v4 as uuid } from 'uuid';
 
 import ActivityTypes from '../../../constants/activities';
@@ -10,10 +11,11 @@ import { CollectiveType } from '../../../constants/collectives';
 import { getDiffBetweenInstances } from '../../../lib/data';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
+import { assertCanConvertOrganizationToVendor, convertOrganizationToVendor } from '../../../lib/vendors';
 import models, { Activity, Collective, LegalDocument, Op, sequelize } from '../../../models';
 import { ExpenseStatus } from '../../../models/Expense';
-import { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
-import { checkRemoteUserCanUseHost } from '../../common/scope-check';
+import PayoutMethod, { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
+import { checkRemoteUserCanUseHost, isRemoteUserRoot } from '../../common/scope-check';
 import { BadRequest, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
@@ -27,7 +29,7 @@ import { GraphQLVendor } from '../object/Vendor';
 
 export const VENDOR_INFO_FIELDS = ['contact', 'taxFormUrl', 'taxFormRequired', 'taxType', 'taxId', 'notes'];
 
-const vendorMutations = {
+const vendorMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createVendor: {
     type: new GraphQLNonNull(GraphQLVendor),
     description: 'Create a new vendor for given host',
@@ -47,6 +49,9 @@ const vendorMutations = {
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
       if (!req.remoteUser.isAdminOfCollective(host)) {
         throw new Unauthorized("You're not authorized to create a vendor for this host");
+      }
+      if (!host.hasMoneyManagement) {
+        throw new ValidationFailed('Vendors must be created under a fiscal host');
       }
 
       const { vendorInfo, useVendorPolicy } = args.vendor;
@@ -95,6 +100,9 @@ const vendorMutations = {
       // Validate now to avoid uploading images if the collective is invalid
       const vendor = models.Collective.build(vendorData);
       await vendor.validate();
+
+      // Validate before making any change: links to the tax forms bucket can't be set manually
+      LegalDocument.assertManualDocumentLinkIsAllowed(vendorInfo?.taxFormUrl);
 
       // Enforce 2FA before making any changes
       if (args.vendor.payoutMethod) {
@@ -195,6 +203,8 @@ const vendorMutations = {
         throw new Unauthorized("You're not authorized to set a vendor visbility for this account");
       }
 
+      LegalDocument.assertManualDocumentLinkIsAllowed(vendorInfo?.taxFormUrl);
+
       // Enforce 2FA before making any changes
       if (args.vendor.payoutMethod) {
         await twoFactorAuthLib.enforceForAccount(req, host);
@@ -214,7 +224,7 @@ const vendorMutations = {
                 publicProfile: args.vendor.hasPublicProfile ?? false,
               }),
             })
-          : vendor.settings;
+          : { ...vendor.settings }; // Copy, so that the tax ID set below is detected as a change by Sequelize
       const vendorData = {
         image,
         backgroundImage,
@@ -233,11 +243,14 @@ const vendorMutations = {
 
       if (vendorInfo?.taxType) {
         assert(vendorInfo.taxId, new BadRequest('taxId is required when taxType is provided'));
-        // Store Tax id in settings, to be consistent with other types of collectives
-        vendorData.settings[vendorInfo.taxType] = {
-          number: vendorInfo.taxId,
-          type: 'OWN',
-        };
+        // Store Tax id in settings, to be consistent with other types of collectives. Only for the tax types that
+        // settings know about (as in `createVendor`): `taxType` is free text, and must not name a settings key.
+        if (['EIN', 'VAT', 'GST'].includes(vendorInfo.taxType)) {
+          vendorData.settings[vendorInfo.taxType] = {
+            number: vendorInfo.taxId,
+            type: 'OWN',
+          };
+        }
       } else if (vendorInfo?.taxType === null) {
         vendorData.data.vendorInfo = { ...vendorData.data.vendorInfo, taxId: null, taxType: null };
         vendorData.settings = omit(vendorData.settings, ['VAT', 'GST', 'EIN']);
@@ -273,7 +286,7 @@ const vendorMutations = {
       }
 
       if (args.vendor.payoutMethod) {
-        let payoutMethod;
+        let payoutMethod: PayoutMethod | null | undefined;
 
         // Validate currency arguments
         if (
@@ -346,20 +359,20 @@ const vendorMutations = {
               const existingPayoutMethods = await vendor.getPayoutMethods({ where: { isSaved: true }, transaction });
               await Promise.all(
                 existingPayoutMethods
-                  .filter(pm => pm.id !== payoutMethod.id)
+                  .filter(pm => pm.id !== payoutMethod!.id)
                   .map(pm => pm.update({ isSaved: false }, { transaction })),
               );
-              await payoutMethod.update({ isSaved: true }, { transaction });
+              await payoutMethod!.update({ isSaved: true }, { transaction });
             });
           } else if (await payoutMethod.canBeEdited()) {
             await sequelize.transaction(async transaction => {
               const existingPayoutMethods = await vendor.getPayoutMethods({ where: { isSaved: true }, transaction });
               await Promise.all(
                 existingPayoutMethods
-                  .filter(pm => pm.id !== payoutMethod.id)
+                  .filter(pm => pm.id !== payoutMethod!.id)
                   .map(pm => pm.update({ isSaved: false }, { transaction })),
               );
-              payoutMethod = await payoutMethod.update(
+              payoutMethod = await payoutMethod!.update(
                 { name: updatedName, currency: updatedCurrency, data: updatedData, isSaved: true },
                 { transaction },
               );
@@ -372,7 +385,7 @@ const vendorMutations = {
               return models.PayoutMethod.create(
                 {
                   name: updatedName,
-                  type: payoutMethod.type,
+                  type: payoutMethod!.type,
                   currency: updatedCurrency,
                   data: updatedData,
                   isSaved: true,
@@ -459,50 +472,17 @@ const vendorMutations = {
         loaders: req.loaders,
         throwIfMissing: true,
       });
-      assert(organization.type === CollectiveType.ORGANIZATION, new ValidationFailed('Account is not an Organization'));
-      assert(!organization.HostCollectiveId, new ValidationFailed('Organization is hosted by another collective'));
-
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
-      assert(
-        req.remoteUser.isAdminOfCollective(host),
-        new Unauthorized("You're not authorized to convert this organization"),
-      );
 
-      const transactions = await models.Transaction.findAll({
-        where: {
-          FromCollectiveId: organization.id,
-        },
+      const isRoot = isRemoteUserRoot(req);
+      await assertCanConvertOrganizationToVendor(organization, host, { remoteUser: req.remoteUser, isRoot });
+      await twoFactorAuthLib.enforceForAccount(req, host, { alwaysAskForToken: true });
+
+      return convertOrganizationToVendor(organization, host, {
+        remoteUser: req.remoteUser,
+        isRoot,
+        userTokenId: req.userToken?.id,
       });
-      assert(
-        transactions.every(t => t.HostCollectiveId === host.id),
-        new ValidationFailed('Cannot convert an organization with transactions to another fiscal-host'),
-      );
-
-      const hostAdmins = await host.getAdminUsers();
-      const organizationAdmins = await organization.getAdminUsers();
-      const alienAdmins = differenceBy(organizationAdmins, hostAdmins, 'id');
-      assert(
-        alienAdmins.length === 0,
-        new ValidationFailed(`Cannot convert an organization with admins that are not admins of the new host`),
-      );
-
-      const vendorData = {
-        type: CollectiveType.VENDOR,
-        slug: `${host.id}-${organization.slug}-${uuid().substr(0, 8)}`,
-        CreatedByUserId: req.remoteUser.id,
-        isActive: false,
-        ParentCollectiveId: host.id,
-        data: organization.data || {},
-      };
-      vendorData.data['originalOrganizationProps'] = pick(organization.toJSON(), Object.keys(vendorData));
-
-      await organization.update(vendorData);
-      await Promise.all([
-        models.Member.destroy({ where: { CollectiveId: organization.id } }),
-        models.MemberInvitation.destroy({ where: { CollectiveId: organization.id } }),
-      ]);
-
-      return organization;
     },
   },
 };

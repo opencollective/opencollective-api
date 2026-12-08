@@ -68,7 +68,7 @@ export const cleanupExpiredExports = async (isDryRun = false) => {
     } catch (error) {
       logger.error(`Error cleaning up export request ${exportRequest.id}:`, error);
       await transaction.rollback();
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
       // Continue with other exports even if one fails
     }
   }

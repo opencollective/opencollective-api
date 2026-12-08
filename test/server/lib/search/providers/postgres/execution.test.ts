@@ -65,7 +65,7 @@ describe('server/lib/search/providers/postgres/execution', () => {
           try {
             await runWithSearchBudget({ deadline: Date.now() + 5000 }, async () => 'ran');
           } catch (error) {
-            expect(error.message).to.match(/Invalid search.postgres.maxConcurrentQueries/);
+            expect((error as Error).message).to.match(/Invalid search.postgres.maxConcurrentQueries/);
             return;
           }
 

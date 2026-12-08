@@ -40,8 +40,8 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Query.transactions': 'entry-gate', // TransactionsCollectionResolver checks account privacy
   'Query.orders': 'entry-gate', // OrdersCollectionResolver checks account privacy
   'Query.expenses': 'entry-gate', // ExpensesCollectionQueryResolver checks account privacy
-  // OpenSearch backend: #8734, tracked separately. PostgreSQL backend: private Accounts and the rows they own are
-  // excluded in SQL, even for root, and `account`/`host` scopes are gated (see docs/private-organizations.md)
+  // Private Accounts and the rows they own are excluded in SQL, even for root, and `account`/`host` scopes are gated
+  // (see docs/private-organizations.md)
   'Query.search': 'skipped',
   'Query.update': 'entry-gate',
   'Query.conversation': 'entry-gate',
@@ -114,6 +114,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   // ---- Mutations that return Account types - mutations are out of scope for the read-path audit ----
   'Mutation.createCollective': 'skipped',
   'Mutation.createIncognitoProfile': 'skipped',
+  'Mutation.createIndividual': 'skipped',
   'Mutation.createEvent': 'skipped',
   'Mutation.createFund': 'skipped',
   'Mutation.createProject': 'skipped',
@@ -135,6 +136,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Mutation.removeHost': 'skipped',
   'Mutation.setChangelogViewDate': 'skipped',
   'Mutation.setNewsletterOptIn': 'skipped',
+  'Mutation.requestEmailChange': 'skipped',
   'Mutation.startResumeOrdersProcess': 'skipped',
   'Mutation.createOrganization': 'skipped',
   'Mutation.editOrganizationMoneyManagementAndHosting': 'skipped',
@@ -299,11 +301,6 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Order.fromAccount': 'entry-gate',
   'Order.toAccount': 'parent-gate',
   'Order.createdByAccount': 'parent-gate',
-
-  // ---- PaymentIntent ----
-  'PaymentIntent.payer': 'entry-gate',
-  'PaymentIntent.payee': 'entry-gate',
-  'PaymentIntent.host': 'parent-gate',
 
   // ---- Transaction interface ----
   'Transaction.host': 'parent-gate',

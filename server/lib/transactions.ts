@@ -1,14 +1,16 @@
 import assert from 'assert';
 
+import express from 'express';
 import { get, groupBy, memoize, round, set, sumBy, truncate, uniq } from 'lodash';
 import moment from 'moment';
-import { Order, Transaction as SequelizeTransaction } from 'sequelize';
+import { FindOptions, Includeable, Order, Transaction as SequelizeTransaction } from 'sequelize';
 import Stripe from 'stripe';
 
 import { CollectiveType } from '../constants/collectives';
 import { SupportedCurrency } from '../constants/currencies';
 import ExpenseType from '../constants/expense-type';
 import { PAYMENT_METHOD_SERVICE } from '../constants/paymentMethods';
+import { POSTGRES_LOCK_NAMESPACES } from '../constants/postgres-locks';
 import TierType from '../constants/tiers';
 import { TransactionKind } from '../constants/transaction-kind';
 import { TransactionTypes } from '../constants/transactions';
@@ -33,7 +35,7 @@ const { CHARGE } = ExpenseType;
  * Export transactions as CSV
  * @param {*} transactions
  */
-export function exportTransactions(transactions, attributes?) {
+export function exportTransactions(transactions: Transaction[], attributes?: string[]) {
   attributes = attributes || [
     'id',
     'createdAt',
@@ -60,13 +62,13 @@ export function exportTransactions(transactions, attributes?) {
  * @param {*} limit
  */
 export function getTransactions(
-  collectiveids,
+  collectiveids: number[],
   startDate = new Date('2015-01-01'),
   endDate = new Date(),
-  options,
+  options?: { where?: Record<string, unknown>; limit?: number; include?: Includeable | Includeable[] },
 ): Promise<Transaction[]> {
-  const where = options.where || {};
-  const query = {
+  const where = options!.where || {};
+  const query: FindOptions = {
     where: {
       ...where,
       CollectiveId: { [Op.in]: collectiveids },
@@ -74,11 +76,11 @@ export function getTransactions(
     },
     order: [['createdAt', 'DESC']] as Order,
   };
-  if (options.limit) {
-    query['limit'] = options.limit;
+  if (options!.limit) {
+    query['limit'] = options!.limit;
   }
-  if (options.include) {
-    query['include'] = options.include;
+  if (options!.include) {
+    query['include'] = options!.include;
   }
   return models.Transaction.findAll(query);
 }
@@ -130,18 +132,23 @@ export const computeExpenseAmounts = async (
   expenseToHostFxRate: number,
   fees: FEES_IN_HOST_CURRENCY,
 ) => {
-  const fxRates = { expenseToHost: expenseToHostFxRate, collectiveToHost: undefined, expenseToCollective: undefined };
+  const fxRates: {
+    expenseToHost: number;
+    collectiveToHost: number | undefined;
+    expenseToCollective: number | undefined;
+    expenseToPayoutMethod?: number;
+  } = { expenseToHost: expenseToHostFxRate, collectiveToHost: undefined, expenseToCollective: undefined };
   if (expense.data?.expenseToPayoutMethodExchangeRate) {
-    fxRates['expenseToPayoutMethod'] = expense.data.expenseToPayoutMethodExchangeRate;
+    fxRates['expenseToPayoutMethod'] = expense.data.expenseToPayoutMethodExchangeRate as number;
   }
 
   // Adapt all FX rates based on what we received from the provider
-  if (expense.collective.currency === hostCurrency) {
+  if (expense.collective!.currency === hostCurrency) {
     // Either the host has the same currency as its collective and we can record everything directly
     // We only support multi-currency expenses for this case
     fxRates.collectiveToHost = 1;
     fxRates.expenseToCollective = expenseToHostFxRate;
-  } else if (expense.currency === expense.collective.currency) {
+  } else if (expense.currency === expense.collective!.currency) {
     // Or the expense has the same currency as its collective and we need to convert it to the host currency
     fxRates.collectiveToHost = expenseToHostFxRate;
     fxRates.expenseToCollective = 1;
@@ -158,46 +165,50 @@ export const computeExpenseAmounts = async (
     );
   }
 
-  // Compute the amounts in the proper currency
+  // Compute the amounts in the proper currency. `taxAmount` is null without taxes, which multiplies as 0.
+  // Callers are expected to provide all the fees.
   const taxAmount = computeExpenseTaxes(expense);
   return {
     fxRates,
     amount: {
       inHostCurrency: roundCentsAmount(expense.amount * fxRates.expenseToHost, hostCurrency),
-      inCollectiveCurrency: roundCentsAmount(expense.amount * fxRates.expenseToCollective, expense.collective.currency),
+      inCollectiveCurrency: roundCentsAmount(
+        expense.amount * fxRates.expenseToCollective,
+        expense.collective!.currency,
+      ),
       inExpenseCurrency: expense.amount,
     },
     tax: {
       inExpenseCurrency: taxAmount,
-      inHostCurrency: roundCentsAmount(taxAmount * fxRates.expenseToHost, hostCurrency),
-      inCollectiveCurrency: roundCentsAmount(taxAmount * fxRates.expenseToCollective, expense.collective.currency),
+      inHostCurrency: roundCentsAmount(taxAmount! * fxRates.expenseToHost, hostCurrency),
+      inCollectiveCurrency: roundCentsAmount(taxAmount! * fxRates.expenseToCollective, expense.collective!.currency),
     },
     paymentProcessorFee: {
-      inHostCurrency: fees.paymentProcessorFeeInHostCurrency,
+      inHostCurrency: fees.paymentProcessorFeeInHostCurrency!,
       inCollectiveCurrency: roundCentsAmount(
-        fees.paymentProcessorFeeInHostCurrency / fxRates.collectiveToHost,
-        expense.collective.currency,
+        fees.paymentProcessorFeeInHostCurrency! / fxRates.collectiveToHost,
+        expense.collective!.currency,
       ),
       inExpenseCurrency: roundCentsAmount(
-        fees.paymentProcessorFeeInHostCurrency / fxRates.expenseToHost,
+        fees.paymentProcessorFeeInHostCurrency! / fxRates.expenseToHost,
         expense.currency,
       ),
     },
     hostFee: {
-      inHostCurrency: fees.hostFeeInHostCurrency,
+      inHostCurrency: fees.hostFeeInHostCurrency!,
       inCollectiveCurrency: roundCentsAmount(
-        fees.hostFeeInHostCurrency / fxRates.collectiveToHost,
-        expense.collective.currency,
+        fees.hostFeeInHostCurrency! / fxRates.collectiveToHost,
+        expense.collective!.currency,
       ),
-      inExpenseCurrency: roundCentsAmount(fees.hostFeeInHostCurrency / fxRates.expenseToHost, expense.currency),
+      inExpenseCurrency: roundCentsAmount(fees.hostFeeInHostCurrency! / fxRates.expenseToHost, expense.currency),
     },
     platformFee: {
-      inHostCurrency: fees.platformFeeInHostCurrency,
+      inHostCurrency: fees.platformFeeInHostCurrency!,
       inCollectiveCurrency: roundCentsAmount(
-        fees.platformFeeInHostCurrency / fxRates.collectiveToHost,
-        expense.collective.currency,
+        fees.platformFeeInHostCurrency! / fxRates.collectiveToHost,
+        expense.collective!.currency,
       ),
-      inExpenseCurrency: roundCentsAmount(fees.platformFeeInHostCurrency / fxRates.expenseToHost, expense.currency),
+      inExpenseCurrency: roundCentsAmount(fees.platformFeeInHostCurrency! / fxRates.expenseToHost, expense.currency),
     },
   };
 };
@@ -209,15 +220,14 @@ export async function createTransactionsFromPaidStripeExpense(
   { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction } = {},
 ) {
   const paymentMethod = await expense.getPaymentMethod({ transaction: sequelizeTransaction });
-  const payee =
-    expense.fromCollective ||
-    (await Collective.findByPk(expense.FromCollectiveId, { transaction: sequelizeTransaction }));
+  const payee = (expense.fromCollective ||
+    (await Collective.findByPk(expense.FromCollectiveId, { transaction: sequelizeTransaction })))!;
 
   // host in this context is the host of the collective getting paid for the expense.
   // expense.HostCollectiveId -> host of the collective paying the expense.
   // expense.fromCollectiveId.HostCollectiveId -> host of the payee (receiving the expense money).
-  const payeeHost =
-    payee.host || (await Collective.findByPk(payee.HostCollectiveId, { transaction: sequelizeTransaction }));
+  const payeeHost = (payee.host ||
+    (await Collective.findByPk(payee.HostCollectiveId, { transaction: sequelizeTransaction })))!;
 
   const balanceTransactionCurrency = balanceTransaction.currency?.toUpperCase() as SupportedCurrency;
   const balanceTransactionToPayeeCurrencyRate = await getFxRate(balanceTransactionCurrency, payee.currency, new Date());
@@ -275,12 +285,14 @@ export async function createTransactionsFromPaidExpense(
   /** Set this to a different value if the expense was paid in a currency that differs form the host's */
   expenseToHostFxRateConfig: number | 'auto',
   /** Will be stored in transaction.data */
-  transactionData: TransactionData & { clearedAt?: Date } = null,
+  transactionData: (TransactionData & { clearedAt?: Date }) | null = null,
   { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction } = {},
 ) {
   fees = { ...DEFAULT_FEES, ...fees };
   if (!expense.collective) {
-    expense.collective = await models.Collective.findByPk(expense.CollectiveId, { transaction: sequelizeTransaction });
+    expense.collective = (await models.Collective.findByPk(expense.CollectiveId, {
+      transaction: sequelizeTransaction,
+    }))!;
   }
 
   // Use the supplied FX rate or fetch a new one for the time of payment
@@ -315,9 +327,9 @@ export async function createTransactionsFromPaidExpense(
     amountInHostCurrency: -processedAmounts.amount.inHostCurrency - processedAmounts.tax.inHostCurrency,
     hostCurrency: host.currency,
     hostCurrencyFxRate: processedAmounts.fxRates.collectiveToHost,
-    paymentProcessorFeeInHostCurrency: toNegative(paymentProcessorFeeInHostCurrency),
-    hostFeeInHostCurrency: toNegative(hostFeeInHostCurrency),
-    platformFeeInHostCurrency: toNegative(platformFeeInHostCurrency),
+    paymentProcessorFeeInHostCurrency: toNegative(paymentProcessorFeeInHostCurrency!),
+    hostFeeInHostCurrency: toNegative(hostFeeInHostCurrency!),
+    platformFeeInHostCurrency: toNegative(platformFeeInHostCurrency!),
     ExpenseId: expense.id,
     type: DEBIT,
     kind: EXPENSE,
@@ -358,13 +370,13 @@ export async function createTransactionsForManuallyPaidExpense(
   paymentProcessorFeeInHostCurrency: number,
   totalAmountPaidInHostCurrency: number,
   /** Will be stored in transaction.data */
-  transactionData: TransactionData & { clearedAt?: Date } = {},
+  transactionData: (TransactionData & { clearedAt?: Date }) | null = {},
 ) {
   assert(paymentProcessorFeeInHostCurrency >= 0, 'Payment processor fee must be positive');
   assert(totalAmountPaidInHostCurrency > 0, 'Total amount paid must be positive');
 
   if (!expense.collective) {
-    expense.collective = await models.Collective.findByPk(expense.CollectiveId);
+    expense.collective = (await models.Collective.findByPk(expense.CollectiveId))!;
   }
 
   // Values are already adjusted to negative DEBIT values
@@ -384,7 +396,8 @@ export async function createTransactionsForManuallyPaidExpense(
   };
 
   if (isCoveredByPayee) {
-    set(transactionData, 'feesPayer', 'PAYEE');
+    // A `null` value is left untouched by `set`
+    set(transactionData!, 'feesPayer', 'PAYEE');
     // Not necessary to adjust amounts since the host admin already passes the net amount as the base argument
   }
 
@@ -466,7 +479,10 @@ const kindStrings = {
   PREPAID_PAYMENT_METHOD: `Prepaid Payment Method`,
 };
 
-export async function generateDescription(transaction, { req = null, full = false } = {}) {
+export async function generateDescription(
+  transaction: Transaction,
+  { req = null, full = false }: { req?: express.Request | null; full?: boolean } = {},
+): Promise<string> {
   let baseString = 'Transaction',
     debtString = '',
     tierString = '',
@@ -485,14 +501,14 @@ export async function generateDescription(transaction, { req = null, full = fals
   }
 
   let order, expense, subscription;
-  let tier: Tier;
+  let tier: Tier | null | undefined;
 
   if (transaction.OrderId) {
     order = await (req ? req.loaders.Order.byId.load(transaction.OrderId) : models.Order.findByPk(transaction.OrderId));
   }
 
-  if (kindStrings[transaction.kind]) {
-    baseString = kindStrings[transaction.kind];
+  if (kindStrings[transaction.kind as keyof typeof kindStrings]) {
+    baseString = kindStrings[transaction.kind as keyof typeof kindStrings];
   }
 
   if (transaction.kind === CONTRIBUTION) {
@@ -536,12 +552,12 @@ export async function generateDescription(transaction, { req = null, full = fals
     }
   }
 
-  const account = await (req
+  const account = (await (req
     ? req.loaders.Collective.byId.load(transaction.CollectiveId)
-    : models.Collective.findByPk(order.CollectiveId));
-  const oppositeAccount = await (req
+    : models.Collective.findByPk(order!.CollectiveId)))!;
+  const oppositeAccount = (await (req
     ? req.loaders.Collective.byId.load(transaction.FromCollectiveId)
-    : models.Collective.findByPk(order.FromCollectiveId));
+    : models.Collective.findByPk(order!.FromCollectiveId)))!;
 
   if (transaction.isDebt) {
     debtString = ' owed';
@@ -602,8 +618,8 @@ export const getTaxesSummary = (
   }
 
   // A helper to get the tax amount in host currency from legacy transactions
-  const getLegacyTaxAmountInHostCurrency = transaction =>
-    transaction.taxAmount * (transaction.hostCurrencyRate || 1) || 0;
+  const getLegacyTaxAmountInHostCurrency = (transaction: Transaction) =>
+    transaction.taxAmount! * ((transaction as Transaction & { hostCurrencyRate?: number }).hostCurrencyRate || 1) || 0;
 
   // Group transactions by tax id
   const groupedLegacyTransactions = groupBy(legacyTransactionsWithTaxes, 'data.tax.id');
@@ -638,14 +654,17 @@ export const getTaxesSummary = (
  * Returns the Vendor account associated with a given tax. This function is memoized as
  * the tax vendor will not change during the lifetime of the server.
  */
-export const getTaxVendor = memoize(async (taxId): Promise<Collective> => {
+export const getTaxVendor = memoize(async (taxId?: string): Promise<Collective> => {
   const vendorByTaxId = {
     VAT: 'eu-vat-tax-vendor',
     GST: 'nz-gst-tax-vendor',
     OTHER: 'other-tax-vendor',
   };
 
-  return Collective.findBySlug(vendorByTaxId[taxId] || vendorByTaxId['OTHER']);
+  // `findBySlug` throws when the account is missing
+  return Collective.findBySlug(
+    vendorByTaxId[taxId as keyof typeof vendorByTaxId] || vendorByTaxId['OTHER'],
+  ) as Promise<Collective>;
 });
 
 /**
@@ -654,10 +673,6 @@ export const getTaxVendor = memoize(async (taxId): Promise<Collective> => {
  * the only PLATFORM child of the host.
  */
 export const PLATFORM_TIPS_ACCOUNT_DATA_FLAG = 'isPlatformTipsAccount';
-
-// Namespace for the per-host advisory lock that serializes first-time platform-tips account creation
-// (pg_advisory_xact_lock takes two int4 keys: this namespace + the host id). Arbitrary but stable.
-const PLATFORM_TIPS_ACCOUNT_LOCK_NAMESPACE = 20260513;
 
 /**
  * Returns the per-host platform-tips account for a host, or null if it has not been created yet.
@@ -697,7 +712,7 @@ export const getOrCreateHostPlatformTipsAccount = async (
   // xact-scoped; the only caller without one (the backfill script) is single-threaded.
   if (transaction) {
     await sequelize.query('SELECT pg_advisory_xact_lock(:namespace, :hostId)', {
-      replacements: { namespace: PLATFORM_TIPS_ACCOUNT_LOCK_NAMESPACE, hostId: host.id },
+      replacements: { namespace: POSTGRES_LOCK_NAMESPACES.PLATFORM_TIPS_ACCOUNT_CREATION, hostId: host.id },
       transaction,
     });
     const afterLock = await getHostPlatformTipsAccount(host, { transaction });
@@ -744,6 +759,9 @@ export const getPaymentProcessorFeeVendor = memoize(
       OTHER: 'other-payment-processor-vendor',
     };
 
-    return Collective.findBySlug(vendorSlugs[service] || vendorSlugs['OTHER']);
+    // `findBySlug` throws when the account is missing
+    return Collective.findBySlug(
+      vendorSlugs[service as keyof typeof vendorSlugs] || vendorSlugs['OTHER'],
+    ) as Promise<Collective>;
   },
 );

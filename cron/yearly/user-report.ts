@@ -70,7 +70,7 @@ type YearlyReportData = {
     totalDonations: Record<string, number>;
     totalDonationsString: string;
   };
-  fees: { stripe: Record<string, number>; opencollective: Record<string, number> };
+  fees: { stripe?: Record<string, number>; opencollective?: Record<string, number> };
   hosts: Record<string, YearlyHostInfo>;
   year: number;
   collective?: unknown;
@@ -88,7 +88,7 @@ const year = startDate.getFullYear();
 
 console.log('startDate', startDate, 'endDate', endDate);
 
-let platformStats,
+let platformStats: Awaited<ReturnType<typeof getPlatformStats>> | undefined,
   totalUsersProcessed = 0,
   totalUsersSkipped = 0;
 
@@ -176,7 +176,7 @@ const processCollective = (collective: Collective) => {
           currency: row.hostCurrency,
         };
 
-        hosts[row.hostSlug].collectivesBySlug[row.slug] = collectivesBySlug[row.slug];
+        hosts[row.hostSlug].collectivesBySlug![row.slug] = collectivesBySlug[row.slug];
 
         if (typeof totalDonations[row.hostCurrency] === 'undefined') {
           totalDonations[row.hostCurrency] = 0;
@@ -187,9 +187,9 @@ const processCollective = (collective: Collective) => {
         _.set(hosts, ['opencollective', 'totalFees', row.hostCurrency], 0);
 
         totalDonations[row.hostCurrency] += Number(row.amountInHostCurrency);
-        hosts[row.hostSlug]['totalFees'][row.hostCurrency] += Number(row.hostFeeInHostCurrency);
-        hosts['opencollective']['totalFees'][row.hostCurrency] += Number(row.platformFeeInHostCurrency);
-        hosts['stripe']['totalFees'][row.hostCurrency] += Number(row.paymentProcessorFeeInHostCurrency);
+        hosts[row.hostSlug]['totalFees']![row.hostCurrency] += Number(row.hostFeeInHostCurrency);
+        hosts['opencollective']['totalFees']![row.hostCurrency] += Number(row.platformFeeInHostCurrency);
+        hosts['stripe']['totalFees']![row.hostCurrency] += Number(row.paymentProcessorFeeInHostCurrency);
       });
 
       for (const hostSlug in hosts) {
@@ -200,7 +200,7 @@ const processCollective = (collective: Collective) => {
           hosts[hostSlug].collectives = hosts[hostSlug].collectives || [];
           hosts[hostSlug].collectives.push(hosts[hostSlug].collectivesBySlug[collectiveSlug]);
         }
-        hosts[hostSlug].collectives.sort((a, b) => {
+        hosts[hostSlug].collectives!.sort((a, b) => {
           if (a.totalDonations > b.totalDonations) {
             return -1;
           } else {
@@ -232,7 +232,7 @@ const processCollective = (collective: Collective) => {
       return getUsers(collective).then(users => {
         data.collective = collective.info;
         data.platformStats = platformStats;
-        data.recipients = users.map(u => u.email);
+        data.recipients = users!.map(u => u.email);
         if (data.recipients.length > 1) {
           console.log('>>> recipients for ', collective.type.toLowerCase(), collective.slug, ':', data.recipients);
         }
@@ -332,7 +332,7 @@ const getUsers = (collective: Collective) => {
 
 const init = () => {
   const startTime = new Date();
-  let hosts;
+  let hosts: Awaited<ReturnType<typeof getHosts>>;
   return getPlatformStats()
     .then(stats => (platformStats = stats))
     .then(() => getHosts())

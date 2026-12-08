@@ -26,8 +26,8 @@ export function diffDBEntries<T extends Model>(
   idField = 'id',
 ): DBEntriesDiff<T> {
   const toRemove = differenceBy(oldEntries, newEntriesData, idField);
-  const toCreate = [];
-  const toUpdate = [];
+  const toCreate: Record<string, unknown>[] = [];
+  const toUpdate: Record<string, unknown>[] = [];
   newEntriesData.forEach(entry => {
     if (!entry[idField]) {
       toCreate.push(entry);
@@ -42,7 +42,11 @@ export function diffDBEntries<T extends Model>(
         throw new Error(
           "One of the entity you're trying to update doesn't exist or has changes. Please refresh the page.",
         );
-      } else if (!diffedFields.every(field => isEqual(existingEntry[field], entry[field]))) {
+      } else if (
+        !diffedFields.every(field =>
+          isEqual((existingEntry as unknown as Record<string, unknown>)[field], entry[field]),
+        )
+      ) {
         toUpdate.push(entry);
       }
     }
@@ -76,10 +80,12 @@ export function richDiffDBEntries<BaseModel extends Model, CreateOrUpdateAttribu
   const toCreate: CreateOrUpdateAttributes[] = [];
   const toUpdate: Array<{ model: BaseModel; newValues: CreateOrUpdateAttributes }> = [];
   newEntriesData.forEach(entry => {
-    if (isNil(entry[idField])) {
+    if (isNil((entry as Record<string, unknown>)[idField])) {
       toCreate.push(entry);
     } else {
-      const existingEntry = oldEntries.find(oldEntry => oldEntry.get(idField) === entry[idField]);
+      const existingEntry = oldEntries.find(
+        oldEntry => oldEntry.get(idField) === (entry as Record<string, unknown>)[idField],
+      );
       // We throw here to protect against security issues where users would try
       // to update an entry that doesn't exist in `oldEntries`. Example: trying
       // to update an existing member that's part of another collective.
@@ -90,7 +96,11 @@ export function richDiffDBEntries<BaseModel extends Model, CreateOrUpdateAttribu
           "One of the entity you're trying to update doesn't exist or has changes. Please refresh the page.",
         );
       } else if (
-        !diffedFields.every(field => isUndefined(entry[field]) || isEqual(existingEntry[field as string], entry[field]))
+        !diffedFields.every(
+          field =>
+            isUndefined(entry[field]) ||
+            isEqual((existingEntry as unknown as Record<string, unknown>)[field as string], entry[field]),
+        )
       ) {
         toUpdate.push({ model: existingEntry, newValues: entry });
       }
@@ -125,6 +135,8 @@ export function simulateDBEntriesDiff<T extends Model>(
   ];
 }
 
+type SequelizeErrorLike = { name?: string; errors: { path: string }[] };
+
 /**
  * Returns true if the error is a Sequelize UniqueConstraintError.
  *
@@ -132,22 +144,22 @@ export function simulateDBEntriesDiff<T extends Model>(
  * @param {string | string[]} fields: the field(s) on which the unique constraint was violated. If non provided, will return true if any unique constraint was violated.
  * @returns
  */
-export const isUniqueConstraintError = (error, fields = undefined) => {
-  if (!error || error.name !== 'SequelizeUniqueConstraintError') {
+export const isUniqueConstraintError = (error: unknown, fields: string | string[] | undefined = undefined) => {
+  if (!error || (error as SequelizeErrorLike).name !== 'SequelizeUniqueConstraintError') {
     return false;
   } else if (!fields) {
     return true;
   } else {
-    return error.errors.every(e => fields.includes(e.path));
+    return (error as SequelizeErrorLike).errors.every(e => fields.includes(e.path));
   }
 };
 
-const keysDeep = (obj: object, prefix?: string) =>
+const keysDeep = (obj: object, prefix?: string): string[] =>
   flatten(
     Object.keys(obj).map(key => {
       const path = [prefix, key].filter(x => x !== undefined).join('.');
       if (isPlainObject(get(obj, key))) {
-        return flatten(keysDeep(obj[key], path));
+        return flatten(keysDeep((obj as Record<string, object>)[key], path));
       } else {
         return path;
       }

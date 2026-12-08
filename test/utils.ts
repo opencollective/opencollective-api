@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import config from 'config';
 import debug from 'debug';
 import { Request } from 'express';
-import { graphql } from 'graphql';
+import { ExecutionResult, graphql, GraphQLSchema } from 'graphql';
 import Upload from 'graphql-upload/Upload.mjs';
 import { cloneDeep, get, groupBy, isArray, omit, values } from 'lodash';
 import { markdownTable } from 'markdown-table';
@@ -27,7 +27,7 @@ import logger from '../server/lib/logger';
 /* Server code being used */
 import stripe, { convertToStripeAmount } from '../server/lib/stripe';
 import { formatCurrency } from '../server/lib/utils';
-import models, { sequelize, UserToken } from '../server/models';
+import models, { PersonalToken, sequelize, User, UserToken } from '../server/models';
 
 /* Test data */
 import jsonData from './mocks/data';
@@ -48,27 +48,117 @@ export const resetCaches = async () => {
   await sessionCache.clear();
 };
 
-export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) => {
-  const resetFn = async () => {
-    // Using a manual query rather than `await sequelize.truncate({ cascade: true,  restartIdentity: true });`
-    // for performance reasons: https://github.com/sequelize/sequelize/issues/15865
-    const tableNames = values(sequelize.models).map(m => `"${m.tableName}"`);
-    if (groupedTruncate) {
-      await sequelize.query(`TRUNCATE TABLE ${tableNames.join(', ')} RESTART IDENTITY CASCADE`);
-    } else {
-      // It was noted that using this syntax could avoid deadlocks
-      for (const tableName of tableNames) {
-        await sequelize.query(`TRUNCATE TABLE ${tableName} RESTART IDENTITY CASCADE`);
-      }
+/** Materialized views refreshed by `resetTestDB`, in dependency order */
+const MATERIALIZED_VIEWS_TO_RESET = [
+  'TransactionBalances',
+  'CollectiveBalanceCheckpoint', // depends on TransactionBalances
+  'CollectiveOrderStats',
+  'CollectiveTagStats',
+  'ExpenseTagStats',
+  'CollectiveTransactionStats',
+  'HostedCollectivesDailyFinancialActivity',
+];
+
+let hasDoneFullReset = false;
+
+const getModelTableNames = (): string[] => values(sequelize.models).map(m => m.tableName);
+
+/**
+ * The historical reset: truncate all the tables and refresh all the materialized views. Slow (~1-2s with fsync
+ * on, as `TRUNCATE` creates new files for every table, index and toast table), so we only run it once per process.
+ */
+const fullResetTestDB = async ({ groupedTruncate }: { groupedTruncate: boolean }) => {
+  // Using a manual query rather than `await sequelize.truncate({ cascade: true,  restartIdentity: true });`
+  // for performance reasons: https://github.com/sequelize/sequelize/issues/15865
+  const tableNames = getModelTableNames().map(name => `"${name}"`);
+  if (groupedTruncate) {
+    await sequelize.query(`TRUNCATE TABLE ${tableNames.join(', ')} RESTART IDENTITY CASCADE`);
+  } else {
+    // It was noted that using this syntax could avoid deadlocks
+    for (const tableName of tableNames) {
+      await sequelize.query(`TRUNCATE TABLE ${tableName} RESTART IDENTITY CASCADE`);
     }
-    // TODO: Do we really want to refresh all materialized views? That sounds expensive
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "TransactionBalances"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveOrderStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTagStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "ExpenseTagStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTransactionStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "HostedCollectivesDailyFinancialActivity"`);
+  }
+  for (const view of MATERIALIZED_VIEWS_TO_RESET) {
+    await sequelize.query(`REFRESH MATERIALIZED VIEW "${view}"`);
+  }
+};
+
+/**
+ * Brings the DB to the same state as `fullResetTestDB` (all model tables empty, their identity sequences restarted,
+ * materialized views consistent with the empty tables) in a single round trip, only touching what changed:
+ * - only the non-empty tables get truncated, in a single statement. Truncating every table is what makes the full
+ *   reset slow; truncating a handful is cheap. We don't use `DELETE`: it leaves free space that later inserts can
+ *   reuse, so rows would stop coming back in insertion order and break snapshots of queries without `ORDER BY`.
+ * - sequences that were used get restarted with `setval`.
+ * - materialized views get refreshed only if they're not empty: their sources are all model tables, and they
+ *   return no rows when these are empty.
+ */
+const incrementalResetTestDB = async () => {
+  const tablesArray = `ARRAY[${getModelTableNames()
+    .map(name => `'${name}'`)
+    .join(', ')}]::text[]`;
+  const viewsArray = `ARRAY[${MATERIALIZED_VIEWS_TO_RESET.map(name => `'${name}'`).join(', ')}]::text[]`;
+  await sequelize.query(`
+    DO $$
+    DECLARE
+      tbl text;
+      seq record;
+      has_rows boolean;
+      to_truncate text[] := '{}';
+    BEGIN
+      FOREACH tbl IN ARRAY ${tablesArray} LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_rows;
+        IF has_rows THEN
+          to_truncate := to_truncate || format('%I', tbl);
+        END IF;
+      END LOOP;
+
+      IF array_length(to_truncate, 1) > 0 THEN
+        EXECUTE format('TRUNCATE TABLE %s RESTART IDENTITY CASCADE', array_to_string(to_truncate, ', '));
+      END IF;
+
+      FOR seq IN
+        SELECT s.schemaname, s.sequencename, s.start_value
+        FROM pg_sequences s
+        INNER JOIN pg_class seq_class ON seq_class.relname = s.sequencename
+        INNER JOIN pg_namespace ns ON ns.oid = seq_class.relnamespace AND ns.nspname = s.schemaname
+        INNER JOIN pg_depend dep ON dep.objid = seq_class.oid AND dep.classid = 'pg_class'::regclass AND dep.deptype IN ('a', 'i')
+        INNER JOIN pg_class tbl_class ON tbl_class.oid = dep.refobjid
+        WHERE s.schemaname = current_schema()
+        AND tbl_class.relname = ANY(${tablesArray})
+        AND s.last_value IS NOT NULL
+      LOOP
+        PERFORM setval(format('%I.%I', seq.schemaname, seq.sequencename), seq.start_value, false);
+      END LOOP;
+
+      FOREACH tbl IN ARRAY ${viewsArray} LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_rows;
+        IF has_rows THEN
+          EXECUTE format('REFRESH MATERIALIZED VIEW %I', tbl);
+        END IF;
+      END LOOP;
+    END
+    $$;
+  `);
+};
+
+/**
+ * Empties all the tables, restarts their identity sequences (snapshots rely on IDs starting at 1) and resets the
+ * materialized views. The first call in a process does a full `TRUNCATE`; the next ones only clean what changed.
+ *
+ * @param groupedTruncate - when falling back on the full truncate, whether to truncate all tables in a single statement
+ */
+export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) => {
+  let isRetry = false;
+  const resetFn = async () => {
+    if (!hasDoneFullReset || isRetry || process.env.TEST_DB_FULL_RESET) {
+      // Nothing else runs on the first reset of the process, so there's no deadlock risk in grouping the truncate
+      await fullResetTestDB({ groupedTruncate: groupedTruncate || !hasDoneFullReset });
+      hasDoneFullReset = true;
+    } else {
+      await incrementalResetTestDB();
+    }
   };
 
   let t = 1;
@@ -84,7 +174,10 @@ export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) 
       console.error(
         `Error while resetting the DB for connection ${JSON.stringify(config.database)}. Error: ${JSON.stringify(e)}\nRetrying...`,
       );
-      await sleep(1000 * t);
+      // Retry the incremental reset once (e.g. after a deadlock with a query left running by the previous test),
+      // then fall back on the full reset
+      isRetry = t >= 2;
+      await sleep(100 * t);
       t++;
     }
   }
@@ -115,13 +208,22 @@ export const stringify = json => {
     .replace(/\n|>>>>+/g, '');
 };
 
+/**
+ * GraphQL responses are not typed in API tests: callers read `result.data` freely.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type GraphQLTestResult = ExecutionResult<any>;
+
+/** The JWT payload of a test request; tests usually only set the fields they need */
+type TestJwtPayload = Partial<NonNullable<Request['jwtPayload']>>;
+
 export const makeRequest = (
-  remoteUser = undefined,
-  query = undefined,
-  jwtPayload = undefined,
-  headers = {},
-  userToken = undefined,
-  personalToken = undefined,
+  remoteUser?: User | null,
+  query?: string,
+  jwtPayload?: TestJwtPayload | null,
+  headers: Record<string, string> | null = {},
+  userToken?: UserToken | null,
+  personalToken?: PersonalToken | null,
 ) => {
   // Build `req` first so `generateLoaders(req)` can close over the same object; loaders such as
   // `canSeePrivateAccount` call `req.loaders.Collective.byId` when they run.
@@ -256,7 +358,7 @@ type EmailMatcher = {
  * A specialization of `waitForCondition` that waits for an email
  */
 export const waitForEmail = async (
-  emailSpy: sinon.Spy,
+  emailSpy: sinon.SinonSpy,
   matchers: EmailMatcher | EmailMatcher[],
   {
     timeout = 10000,
@@ -313,15 +415,15 @@ export const waitForEmail = async (
  * @param {object} schema - Schema to which queries and mutations will be served against. Schema v1 by default.
  */
 export const graphqlQuery = async (
-  query,
-  variables = null,
-  remoteUser = null,
-  schema = schemaV1,
-  jwtPayload = null,
-  headers = null,
-  userToken = null,
-  personalToken = null,
-) => {
+  query: string,
+  variables: Record<string, unknown> | null = null,
+  remoteUser: User | null = null,
+  schema: GraphQLSchema = schemaV1,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> | null = null,
+  userToken: UserToken | null = null,
+  personalToken: PersonalToken | null = null,
+): Promise<GraphQLTestResult> => {
   const prepare = () => {
     if (remoteUser) {
       remoteUser.rolesByCollectiveId = null; // force refetching the roles
@@ -355,13 +457,13 @@ export const graphqlQuery = async (
  * @param {object} remoteUser - The user to add to the context. It is not required.
  */
 export async function graphqlQueryV2(
-  query,
-  variables,
-  remoteUser = null,
-  jwtPayload = null,
-  headers = {},
-  userToken = undefined,
-  personalToken = undefined,
+  query: string,
+  variables?: Record<string, unknown> | null,
+  remoteUser: User | null = null,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> = {},
+  userToken?: UserToken | null,
+  personalToken?: PersonalToken | null,
 ) {
   return graphqlQuery(query, variables, remoteUser, schemaV2, jwtPayload, headers, userToken, personalToken);
 }
@@ -373,11 +475,11 @@ export async function graphqlQueryV2(
  * @param {object} userToken - The user token to add to the context.
  */
 export async function oAuthGraphqlQueryV2(
-  query,
-  variables,
-  userToken: UserToken = null,
-  jwtPayload = null,
-  headers = {},
+  query: string,
+  variables: Record<string, unknown> | null | undefined,
+  userToken: UserToken | null = null,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> = {},
 ) {
   return graphqlQuery(query, variables, userToken?.user, schemaV2, jwtPayload, headers, userToken);
 }
@@ -388,7 +490,13 @@ export async function oAuthGraphqlQueryV2(
  * @param {object} variables - Variables to use in the queries and mutations. Example: { id: 1 }
  * @param {object} personalToken - The personal token to add to the context.
  */
-export async function personalTokenGraphqlQueryV2(query, variables, personalToken, jwtPayload = null, headers = {}) {
+export async function personalTokenGraphqlQueryV2(
+  query: string,
+  variables: Record<string, unknown> | null | undefined,
+  personalToken: PersonalToken,
+  jwtPayload: TestJwtPayload | null = null,
+  headers: Record<string, string> = {},
+) {
   return graphqlQuery(query, variables, personalToken.user, schemaV2, jwtPayload, headers, null, personalToken);
 }
 
@@ -667,7 +775,7 @@ export const nockFixerRates = ratesConfig => {
     .get(/.*/)
     .query(({ base, symbols }: { base: string; symbols: string }) => {
       const splitSymbols = symbols.split(',');
-      if (splitSymbols.every(symbol => Boolean(ratesConfig[base][symbol]))) {
+      if (splitSymbols.every(symbol => Boolean(ratesConfig[base]?.[symbol]))) {
         logger.debug(`Fixer: Returning mock value for ${base} -> ${symbols}`);
         return true;
       } else {

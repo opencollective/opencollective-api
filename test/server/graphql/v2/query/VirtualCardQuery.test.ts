@@ -2,7 +2,14 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import { fakeActiveHost, fakeCollective, fakeUser, fakeVirtualCard } from '../../../../test-helpers/fake-data';
+import { User, VirtualCard } from '../../../../../server/models';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeExpense,
+  fakeUser,
+  fakeVirtualCard,
+} from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const virtualCardQuery = gql`
@@ -16,7 +23,7 @@ const virtualCardQuery = gql`
 `;
 
 describe('server/graphql/v2/query/VirtualCardQuery', () => {
-  let hostAdminUser, host, collective, virtualCard;
+  let hostAdminUser: User, host, collective, virtualCard: VirtualCard;
 
   before(async () => {
     await resetTestDB();
@@ -77,5 +84,35 @@ describe('server/graphql/v2/query/VirtualCardQuery', () => {
 
     expect(result.errors).to.not.exist;
     expect(result.data.virtualCard).to.be.null;
+  });
+
+  it('treats an empty reference as a missing card', async () => {
+    const missing = await graphqlQueryV2(virtualCardQuery, { virtualCard: {}, throwIfMissing: true }, hostAdminUser);
+    expect(missing.errors![0].message).to.equal('Virtual Card Not Found');
+
+    const optional = await graphqlQueryV2(virtualCardQuery, { virtualCard: {}, throwIfMissing: false }, hostAdminUser);
+    expect(optional.errors).to.not.exist;
+    expect(optional.data.virtualCard).to.be.null;
+  });
+
+  it('has no remaining limit when the card has no spending limit', async () => {
+    const unlimited = await fakeVirtualCard({
+      CollectiveId: collective.id,
+      HostCollectiveId: host.id,
+      spendingLimitAmount: null,
+      spendingLimitInterval: null,
+    });
+    await fakeExpense({ VirtualCardId: unlimited.id, status: 'PAID', amount: 1000 });
+    const query = gql`
+      query UnlimitedVirtualCard($id: String!) {
+        virtualCard(virtualCard: { id: $id }) {
+          remainingLimit
+        }
+      }
+    `;
+
+    const result = await graphqlQueryV2(query, { id: unlimited.id }, hostAdminUser);
+    expect(result.errors).to.not.exist;
+    expect(result.data.virtualCard.remainingLimit).to.be.null;
   });
 });

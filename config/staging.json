@@ -14,9 +14,6 @@
       }
     }
   },
-  "opensearch": {
-    "indexesPrefix": "staging"
-  },
   "host": {
     "api": "https://api-staging.opencollective.com",
     "frontend": "https://frontend-staging.opencollective.com",
@@ -71,5 +68,17 @@
     "rpName": "[Staging] Open Collective",
     "rpId": "staging.opencollective.com",
     "expectedOrigins": ["https://staging.opencollective.com"]
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg"
+      },
+      "workersSecret": "public-workers"
+    }
   }
 }

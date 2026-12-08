@@ -1,7 +1,7 @@
 import config from 'config';
 import debugLib from 'debug';
 import express from 'express';
-import { pick, toLower, toString } from 'lodash';
+import { compact, pick, toLower, toString } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
@@ -46,7 +46,7 @@ export const getUserStats = async (user: User, interval?: string): Promise<Fraud
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     { replacements: { userId: user.id, interval }, type: QueryTypes.SELECT, raw: true, plain: true },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 export const getEmailStats = async (email: string, interval?: string): Promise<FraudStats> => {
@@ -59,7 +59,7 @@ export const getEmailStats = async (email: string, interval?: string): Promise<F
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     { replacements: { email, interval }, type: QueryTypes.SELECT, raw: true, plain: true },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 export const getIpStats = async (ip: string, interval?: string): Promise<FraudStats> => {
@@ -71,7 +71,7 @@ export const getIpStats = async (ip: string, interval?: string): Promise<FraudSt
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     { replacements: { ip, interval }, type: QueryTypes.SELECT, raw: true, plain: true },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 export const getCreditCardStats = async (
@@ -81,7 +81,7 @@ export const getCreditCardStats = async (
     expMonth,
     country,
     fingerprint,
-  }: { name: string; expYear: number; expMonth: number; country: string; fingerprint: string },
+  }: { name?: string; expYear: number; expMonth: number; country?: string; fingerprint?: string },
   interval?: string,
 ): Promise<FraudStats> => {
   return sequelize.query(
@@ -94,25 +94,33 @@ export const getCreditCardStats = async (
     ${
       fingerprint
         ? `AND pm."data"#>>'{fingerprint}' = :fingerprint`
-        : `AND pm."name" = :name AND pm."data"->>'expYear' = :expYear AND pm."data"->>'expMonth' = :expMonth AND pm."data"->>'country' = :country`
+        : `AND pm."name" = :name AND pm."data"->>'expYear' = :expYear AND pm."data"->>'expMonth' = :expMonth AND pm."data"->>'country' IS NOT DISTINCT FROM :country`
     }
     ${ifStr(Boolean(interval), 'AND o."createdAt" >= NOW() - INTERVAL :interval')}
     `,
     {
-      replacements: { name, expYear: toString(expYear), expMonth: toString(expMonth), country, interval, fingerprint },
+      // Sequelize throws on undefined replacements, and validateStat would count that throw as a fraud failure.
+      // A null country still matches past countryless cards (IS NOT DISTINCT FROM), so repeated attempts are counted.
+      replacements: {
+        name: name ?? null,
+        expYear: toString(expYear),
+        expMonth: toString(expMonth),
+        country: country ?? null,
+        interval,
+        fingerprint,
+      },
       type: QueryTypes.SELECT,
       raw: true,
       plain: true,
     },
-  );
+  ) as Promise<FraudStats>; // An aggregate without GROUP BY always returns one row
 };
 
 const makeStatLimitChecker =
-  (statFn: (...any) => Promise<FraudStats>, args: Parameters<typeof statFn>) =>
+  <Args extends unknown[]>(statFn: (...args: [...Args, string]) => Promise<FraudStats>, args: [...Args]) =>
   async (limitParams: [string, number, number, number]) => {
     const [interval, ...limits] = limitParams;
-    args.push(interval);
-    const stat = await statFn(...args);
+    const stat = await statFn(...args, interval);
     const statArray = [stat.numberOfOrders, stat.errorRate, stat.paymentMethodRate];
     const fail = limits.every((limit, index) => limit <= statArray[index]);
     debug(`Checking ${statArray.join()} below threshold ${limitParams.join()}: ${fail ? 'FAIL' : 'PASS'}`);
@@ -122,20 +130,20 @@ const makeStatLimitChecker =
   };
 
 type ValidateStatOptions = {
-  onFail?: (error?: Error) => Promise<void>;
+  onFail?: (error: Error) => Promise<void>;
   preCheck?: () => Promise<void>;
   assetParams?: { type: AssetType; fingerprint: string };
 };
 
-export const validateStat = async (
-  statFn: (...any) => Promise<FraudStats>,
-  args: Parameters<typeof statFn>,
+export const validateStat = async <Args extends unknown[]>(
+  statFn: (...args: [...Args, string]) => Promise<FraudStats>,
+  args: [...Args],
   limitParamsString: string,
   errorMessage: string,
   options: ValidateStatOptions = {},
 ) => {
   if (ENFORCE_SUSPENDED_ASSET && (options.assetParams || options.preCheck)) {
-    const preCheck = options.preCheck?.() || SuspendedAsset.assertAssetIsNotSuspended(options.assetParams);
+    const preCheck = options.preCheck?.() || SuspendedAsset.assertAssetIsNotSuspended(options.assetParams!);
     await preCheck;
   }
   const assertLimit = makeStatLimitChecker(statFn, args);
@@ -144,7 +152,7 @@ export const validateStat = async (
     await Promise.all(limitParams.map(assertLimit));
   } catch (e) {
     // eslint-disable-next-line custom-errors/no-unthrown-errors -- We throw the error conditionally
-    const error = new ValidationFailed(`${errorMessage}: ${e.message}`, null, { args, limitParams });
+    const error = new ValidationFailed(`${errorMessage}: ${(e as Error).message}`, null, { args, limitParams });
     logger.warn(error.message);
     const onFail =
       options.onFail?.(error) ||
@@ -180,20 +188,21 @@ export const checkUser = (user: User) => {
 };
 
 export const checkCreditCard = async (paymentMethod: {
-  name: string;
+  name?: string;
   type: string;
-  data?: { expYear: number; expMonth: number; brand?: string; fingerprint?: string };
+  data?: { expYear: number; expMonth: number; country?: string; brand?: string; fingerprint?: string };
 }) => {
   const { name, data } = paymentMethod;
   const assetParams = {
     type: AssetType.CREDIT_CARD,
     fingerprint:
-      data.fingerprint || [name, ...Object.values(pick(data, ['brand', 'expMonth', 'expYear', 'funding']))].join('-'),
+      data!.fingerprint ||
+      compact([name, ...Object.values(pick(data!, ['brand', 'expMonth', 'expYear', 'funding']))]).join('-'),
   };
 
   return validateStat(
     getCreditCardStats,
-    [{ name, ...data }],
+    [{ name, ...data! }],
     config.fraud.order.card,
     `Fraud: Credit Card ${assetParams.fingerprint} failed fraud protection`,
     { assetParams },
@@ -227,8 +236,8 @@ export const orderFraudProtection = async (
     paymentMethod?: {
       type: PAYMENT_METHOD_TYPE;
       service: PAYMENT_METHOD_SERVICE;
-      name: string;
-      data?: { expYear: number; expMonth: number; brand?: string; fingerprint?: string };
+      name?: string;
+      data?: { expYear: number; expMonth: number; country?: string; brand?: string; fingerprint?: string };
     };
   },
 ) => {

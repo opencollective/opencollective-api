@@ -1,5 +1,12 @@
 import express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfigMap,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLString,
+} from 'graphql';
 import { cloneDeep, isNil, omit, pick, uniqBy } from 'lodash';
 import { v4 as uuid } from 'uuid';
 
@@ -56,6 +63,8 @@ const GraphQLBanAccountResponse = new GraphQLObjectType({
     },
     accounts: {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLAccount))),
+      // The banned account and the accounts banned with it
+      extensions: { cost: { listSize: 100 } },
       description: 'The accounts impacted by the mutation',
     },
   }),
@@ -118,7 +127,7 @@ export default {
       }
 
       if (args.isTwoFactorAuthEnabled === false) {
-        const user = await account.getUser();
+        const user = (await account.getUser())!;
         await UserTwoFactorMethod.destroy({
           where: {
             UserId: user.id,
@@ -156,14 +165,14 @@ export default {
       const collectiveData = omit(cloneDeep(account.dataValues), ['id', 'publicId']);
       collectiveData.slug = `${collectiveData.slug}-user`;
       collectiveData.createdAt = new Date();
-      let collective;
+      let collective!: Collective;
 
       await sequelize.transaction(async transaction => {
         // Create new USER account in the Collectives table
         collective = await models.Collective.create(collectiveData, { transaction });
 
         // Update the corresponding CollectiveId in Users to this new profile
-        const user = await models.User.findOne({ where: { CollectiveId: account.id }, transaction });
+        const user = (await models.User.findOne({ where: { CollectiveId: account.id }, transaction }))!;
         await user.update({ CollectiveId: collective.id }, { transaction });
 
         // Change the type of the original USER account to Organization
@@ -337,6 +346,8 @@ export default {
   },
   moveExpenses: {
     type: new GraphQLNonNull(new GraphQLList(GraphQLExpense)),
+    // One per moved expense
+    extensions: { cost: { listSize: 100 } },
     description: '[Root only] A mutation to move expenses from one account to another',
     args: {
       expenses: {
@@ -464,7 +475,7 @@ export default {
       }
       const hostCurrency = host.currency;
 
-      const balance = await fromAccount.getBalance();
+      const balance = await fromAccount.getBalance({ currency: hostCurrency });
       let transferAmount: number;
       if (args.amount) {
         transferAmount = getValueInCentsFromAmountInput(args.amount, {
@@ -546,4 +557,4 @@ export default {
       });
     },
   },
-};
+} satisfies GraphQLFieldConfigMap<void, express.Request>;

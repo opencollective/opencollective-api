@@ -11,7 +11,6 @@ import ExpenseTagStatsCollectionQuery from './collection/ExpenseTagStatsCollecti
 import ExportRequestsCollectionQuery from './collection/ExportRequestsCollectionQuery';
 import HostsCollectionQuery from './collection/HostsCollectionQuery';
 import getOrdersCollectionQuery from './collection/OrdersCollectionQuery';
-import PaymentIntentCollectionQuery from './collection/PaymentIntentCollectionQuery';
 import TagStatsCollectionQuery from './collection/TagStatsCollectionQuery';
 import TransactionsCollectionQuery from './collection/TransactionsCollectionQuery';
 import UpdatesCollectionQuery from './collection/UpdatesCollectionQuery';
@@ -32,7 +31,7 @@ import MemberInvitationsQuery from './MemberInvitationsQuery';
 import OffPlatformTransactionsInstitutionsQuery from './OffPlatformTransactionsInstitutionsQuery';
 import OrderQuery from './OrderQuery';
 import OrganizationQuery from './OrganizationQuery';
-import PaymentIntentQuery from './PaymentIntentQuery';
+import PaymentMethodQuery from './PaymentMethodQuery';
 import PaypalPlanQuery from './PaypalPlanQuery';
 import PersonalTokenQuery from './PersonalTokenQuery';
 import platformSubscriptionTiers from './PlatformSubscriptionTiers';
@@ -86,7 +85,7 @@ const query = {
   offPlatformTransactionsInstitutions: OffPlatformTransactionsInstitutionsQuery,
   loggedInAccount: {
     type: GraphQLIndividual,
-    resolve(_, args, req: express.Request): Promise<Collective | null> {
+    resolve(_: void, args: unknown, req: express.Request): Promise<Collective | null> | null {
       if (!req.remoteUser) {
         return null;
       } else {
@@ -96,7 +95,7 @@ const query = {
   },
   me: {
     type: GraphQLIndividual,
-    resolve(_, args, req: express.Request): Promise<Collective | null> {
+    resolve(_: void, args: unknown, req: express.Request): Promise<Collective | null> | null {
       if (!req.remoteUser) {
         return null;
       } else {
@@ -104,8 +103,7 @@ const query = {
       }
     },
   },
-  paymentIntent: PaymentIntentQuery,
-  paymentIntents: PaymentIntentCollectionQuery,
+  paymentMethod: PaymentMethodQuery,
   platformSubscriptionTiers,
 };
 

@@ -5,6 +5,7 @@ import sinon from 'sinon';
 
 import logger from '../../server/lib/logger';
 import { MiddlewareTimingTracker, withTiming } from '../../server/lib/middleware-timing';
+import type { User } from '../../server/models';
 import { makeRequest } from '../utils';
 
 describe('middleware-timing', () => {
@@ -61,7 +62,7 @@ describe('middleware-timing', () => {
     it('should include user info in slow middleware logs', () => {
       tracker['threshold'] = 10;
       const mockUser = { id: 123, email: 'test@example.com' };
-      const mockReqWithUser = makeRequest(mockUser);
+      const mockReqWithUser = makeRequest(mockUser as User);
       const logSpy = sinon.spy(logger, 'warn');
       const trackerWithUser = new MiddlewareTimingTracker(mockReqWithUser as unknown as Express.Request);
 

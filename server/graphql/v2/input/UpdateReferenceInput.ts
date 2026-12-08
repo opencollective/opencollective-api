@@ -23,7 +23,7 @@ type UpdateReferenceInputGraphQLType = { id?: string; legacyId?: number };
 
 export const getDatabaseIdFromUpdateReference = async (
   input: UpdateReferenceInputGraphQLType,
-  { loaders = null }: { loaders?: Loaders } = {},
+  { loaders = null }: { loaders?: Loaders | null } = {},
 ): Promise<number | null> => {
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Update)) {
     return (
@@ -51,7 +51,7 @@ export const getDatabaseIdFromUpdateReference = async (
 // ts-unused-exports:disable-next-line
 export const fetchUpdateWithReference = async (
   input: UpdateReferenceInputGraphQLType,
-  { loaders = null, throwIfMissing = false }: { loaders?: Loaders; throwIfMissing?: boolean } = {},
+  { loaders = null, throwIfMissing = false }: { loaders?: Loaders | null; throwIfMissing?: boolean } = {},
 ): Promise<Update | null> => {
   let update: Update | null = null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Update)) {

@@ -26,12 +26,9 @@ interface AllowedContentType {
   tables?: boolean;
 }
 
-interface SanitizeOptions {
-  allowedTags: string[];
-  allowedAttributes: Record<string, unknown>;
-  allowedIframeHostnames: string[];
-  transformTags: Record<string, unknown>;
-}
+type SanitizeOptions = Required<
+  Pick<LibSanitize.IOptions, 'allowedTags' | 'allowedAttributes' | 'allowedIframeHostnames' | 'transformTags'>
+>;
 
 export const parseServiceLink = (videoLink: string) => {
   const youtubeId = parseYouTubeVideoId(videoLink);
@@ -49,11 +46,11 @@ export const parseServiceLink = (videoLink: string) => {
 
 export const YOUTUBE_IFRAME_REFERRER_POLICY = 'strict-origin-when-cross-origin';
 
-const transformIframe = (_, attribs) => {
+const transformIframe: LibSanitize.Transformer = (_, attribs) => {
   const { service } = parseServiceLink(attribs.src);
 
   if (!service) {
-    return {}; // Strip unsupported iframes
+    return {} as LibSanitize.Tag; // Strip unsupported iframes (sanitize-html drops tags without a `tagName`)
   } else if (service === 'youtube') {
     return {
       tagName: 'iframe',
@@ -68,10 +65,10 @@ const transformIframe = (_, attribs) => {
 };
 
 export const buildSanitizerOptions = (allowedContent: AllowedContentType = {}): SanitizeOptions => {
-  const allowedTags = []; // Nothing allowed by default
-  const allowedAttributes = { '*': ['dir'] }; // Always allow dir attribute to support RTL languages
-  const allowedIframeHostnames = [];
-  const transformTags = {
+  const allowedTags: string[] = []; // Nothing allowed by default
+  const allowedAttributes: Record<string, LibSanitize.AllowedAttribute[]> = { '*': ['dir'] }; // Always allow dir attribute to support RTL languages
+  const allowedIframeHostnames: string[] = [];
+  const transformTags: Record<string, string | LibSanitize.Transformer> = {
     a: function (_, attribs) {
       return {
         tagName: 'a',
@@ -112,7 +109,7 @@ export const buildSanitizerOptions = (allowedContent: AllowedContentType = {}): 
         if (isValidUploadedImage(attribs.src, { ignoreInNonProductionEnv: false })) {
           return { tagName, attribs };
         } else {
-          return {};
+          return {} as LibSanitize.Tag; // Strip the image
         }
       };
     }
@@ -246,17 +243,6 @@ export function sanitizeHostApplicationMessage<T extends string | null | undefin
 }
 
 /**
- * A safer version of `stripHTML` that returns an empty string if the input contains invalid HTML.
- */
-export const stripHTMLOrEmpty = (content: string): string => {
-  try {
-    return sanitizeHTML(content, optsStripAll);
-  } catch {
-    return '';
-  }
-};
-
-/**
  * An helper to generate a summary for an HTML content. A summary is defined as a single
  * line content truncated to a max length, with tags like code blocks removed. It still
  * allows the use of bold, italic and other single-line format options.
@@ -351,13 +337,11 @@ const isTrustedLinkUrl = (url: string): boolean => {
     /^(.+\.)?xwiki\.com$/,
     /^(.+\.)?platform6\.coop$/,
     /^(.+\.)?ferrous-systems\.com$/,
-    /^(.+\.)?compassionate-revolution\.net$/,
     /^(.+\.)?e-nable\.org$/,
     /^(.+\.)?womenwhocode\.com$/,
     /^(.+\.)?codeforscience\.org$/,
     /^(.+\.)?allforclimate\.earth$/,
     /^(.+\.)?permaculture\.org\.uk$/,
-    /^(.+\.)?fission\.codes$/,
     /^(.+\.)?schumacherinstitute\.org\.uk$/,
     /^(.+\.)?numfocus\.org$/,
     /^(.+\.)?piratpartiet\.se$/,

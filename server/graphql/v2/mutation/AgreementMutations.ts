@@ -1,5 +1,5 @@
 import express from 'express';
-import { GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime, GraphQLNonEmptyString } from 'graphql-scalars';
 import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
 import type { FileUpload } from 'graphql-upload/processRequest.mjs';
@@ -132,10 +132,10 @@ export default {
     async resolve(_: void, args, req: express.Request): Promise<AgreementModel> {
       checkRemoteUserCanUseHost(req);
 
-      const agreement = await fetchAgreementWithReference(args.agreement, {
+      const agreement = (await fetchAgreementWithReference(args.agreement, {
         throwIfMissing: true,
         loaders: req.loaders,
-      });
+      }))!;
       const host = await agreement.getHost();
 
       if (!req.remoteUser.isAdminOfCollective(host)) {
@@ -190,10 +190,10 @@ export default {
     async resolve(_: void, args, req: express.Request): Promise<AgreementModel> {
       checkRemoteUserCanUseHost(req);
 
-      const agreement = await fetchAgreementWithReference(args.agreement, {
+      const agreement = (await fetchAgreementWithReference(args.agreement, {
         throwIfMissing: true,
         loaders: req.loaders,
-      });
+      }))!;
       const host = await agreement.getHost();
 
       if (!req.remoteUser.isAdminOfCollective(host)) {
@@ -224,4 +224,4 @@ export default {
       return agreement;
     },
   },
-};
+} satisfies GraphQLFieldConfigMap<void, express.Request>;

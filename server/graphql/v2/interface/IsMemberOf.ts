@@ -1,8 +1,10 @@
 import type { Request } from 'express';
 import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { cloneDeep, invert, isEmpty, isNil, isUndefined } from 'lodash';
+import type { OrderItem, ProjectionAlias } from 'sequelize';
 
 import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
+import type MemberRoles from '../../../constants/roles';
 import { MemberRolesForPrivateAccounts } from '../../../constants/roles';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
@@ -10,11 +12,16 @@ import { buildSearchConditions } from '../../../lib/sql-search';
 import models, { type Collective, type Member, Op, sequelize } from '../../../models';
 import { checkScope, isRemoteUserRoot } from '../../common/scope-check';
 import { ValidationFailed } from '../../errors';
+import { getMemberIsActiveSQLCondition } from '../../loaders/members';
 import { GraphQLMemberOfCollection } from '../collection/MemberCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType } from '../enum/AccountType';
 import { GraphQLHostFeeStructure } from '../enum/HostFeeStructure';
 import { GraphQLMemberRole } from '../enum/MemberRole';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLOrderByInput, ORDER_BY_PSEUDO_FIELDS } from '../input/OrderByInput';
 import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
 
@@ -24,6 +31,7 @@ type MemberWhereOptions = {
   role?: { [Op.in]: string[] };
   TierId?: number | { [Op.is]: null };
   [Op.or]?: unknown[];
+  [Op.and]?: unknown[];
 };
 
 type CollectiveWhereOptions = {
@@ -91,8 +99,34 @@ export const IsMemberOfFields = {
         type: GraphQLTierReferenceInput,
         description: 'Filter members by tier',
       },
+      isActive: {
+        type: GraphQLBoolean,
+        description:
+          'Only return active (true) or inactive (false) memberships, as defined by `Member.isActive`: memberships of a monthly or yearly tier need a recent contribution.',
+      },
     },
-    async resolve(collective: Collective, args, req: Request) {
+    async resolve(
+      collective: Collective,
+      args: {
+        limit: number;
+        offset: number;
+        role?: MemberRoles[];
+        accountType?: (keyof typeof AccountTypeToModelMapping)[];
+        account?: AccountReferenceInput;
+        isHostAccount?: boolean;
+        isApproved?: boolean;
+        isArchived?: boolean;
+        isFrozen?: boolean;
+        includeIncognito?: boolean;
+        searchTerm?: string;
+        hostFeesStructure?: HOST_FEE_STRUCTURE;
+        orderBy: { field: ORDER_BY_PSEUDO_FIELDS; direction: 'ASC' | 'DESC' };
+        orderByRoles?: boolean;
+        tier?: { id?: string; legacyId?: number } | null;
+        isActive?: boolean;
+      },
+      req: Request,
+    ) {
       // Check Pagination arguments
       if (isNil(args.limit) || args.limit < 0) {
         args.limit = 100;
@@ -101,7 +135,7 @@ export const IsMemberOfFields = {
         args.offset = 0;
       }
       if (args.limit > 1000 && !isRemoteUserRoot(req)) {
-        throw new Error('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
+        throw new ValidationFailed('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
       }
 
       const where: MemberWhereOptions = {
@@ -161,7 +195,7 @@ export const IsMemberOfFields = {
 
       if (!isUndefined(args.tier)) {
         if (args.tier) {
-          const tier = await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true });
+          const tier = (await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true }))!;
           // The tier belongs to the account the membership is on, not to the account whose memberships are listed:
           // we can only assert it when the query is scoped to a single account.
           if (scopedAccount && tier.CollectiveId !== scopedAccount.id) {
@@ -190,12 +224,17 @@ export const IsMemberOfFields = {
         where[Op.or] = searchTermConditions;
       }
 
+      if (!isNil(args.isActive)) {
+        const isActiveCondition = getMemberIsActiveSQLCondition('Member');
+        where[Op.and] = [sequelize.literal(args.isActive ? isActiveCondition : `NOT ${isActiveCondition}`)];
+      }
+
       if (!isEmpty(collectiveDataConditions)) {
         collectiveConditions.data = { [Op.and]: collectiveDataConditions };
       }
 
-      const order = [];
-      const collectiveAttributesInclude = [];
+      const order: OrderItem[] = [];
+      const collectiveAttributesInclude: ProjectionAlias[] = [];
       if (args.orderByRoles && args.role) {
         order.push(...args.role.map(r => sequelize.literal(`role='${r}' DESC`)));
       }
@@ -203,6 +242,9 @@ export const IsMemberOfFields = {
         const { field, direction } = args.orderBy;
         if (field === ORDER_BY_PSEUDO_FIELDS.MEMBER_COUNT) {
           order.push([sequelize.literal('"collective.memberCount"'), 'DESC']);
+          // Only uses columns of the `members__collective_id_role` partial index, so Postgres counts with an
+          // index-only scan. `MemberCollectiveId` is required by the model, so no need to filter out NULLs (doing
+          // so would force a heap fetch for every backer of every listed account).
           collectiveAttributesInclude.push([
             sequelize.literal(`(
                     SELECT COUNT(*)
@@ -210,7 +252,6 @@ export const IsMemberOfFields = {
                     WHERE
                         "collective->members"."CollectiveId" = collective.id
                         AND "collective->members".role = 'BACKER'
-                        AND "collective->members"."MemberCollectiveId" IS NOT NULL
                         AND "collective->members"."deletedAt" IS NULL
                 )`),
             'memberCount',
@@ -300,7 +341,7 @@ export const IsMemberOfFields = {
           }).then(results =>
             results.map((m: Member & { type?: string }) => ({
               role: m.role,
-              type: invert(AccountTypeToModelMapping)[m.type],
+              type: invert(AccountTypeToModelMapping)[m.type!],
             })),
           ),
       };

@@ -3,7 +3,7 @@ import gql from 'fake-tag';
 
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import { CommentType } from '../../../../../server/models/Comment';
 import type { HostApplicationCustomData } from '../../../../../server/models/HostApplication';
 import { HostApplicationStatus } from '../../../../../server/models/HostApplication';
@@ -98,7 +98,7 @@ const tokenClients = [
 ];
 
 describe('server/graphql/v2/query/HostApplication scope', () => {
-  let hostAdmin, collectiveAdmin, stranger, host, collective, application, applicationRef;
+  let hostAdmin: User, collectiveAdmin: User, stranger: User, host, collective, application, applicationRef;
 
   before(async () => {
     await resetTestDB();

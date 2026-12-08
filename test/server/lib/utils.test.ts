@@ -45,6 +45,7 @@ describe('server/lib/utils', () => {
         Authorization: 'Authorization',
         AUTHORIZATION: 'Authorization',
         'Personal-Token': 'Authorization',
+        'oc-secret': 'secret',
         variables: {
           password: 'password',
           newPassword: 'newPassword',
@@ -59,6 +60,7 @@ describe('server/lib/utils', () => {
       Authorization: '[REDACTED]',
       AUTHORIZATION: '[REDACTED]',
       'Personal-Token': '[REDACTED]',
+      'oc-secret': '[REDACTED]',
       variables: {
         currentPassword: '[REDACTED]',
         newPassword: '[REDACTED]',

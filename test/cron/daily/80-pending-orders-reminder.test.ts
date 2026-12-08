@@ -5,7 +5,7 @@ import { run } from '../../../cron/daily/80-pending-orders-reminder';
 import ActivityTypes from '../../../server/constants/activities';
 import OrderStatuses from '../../../server/constants/order-status';
 import emailLib from '../../../server/lib/email';
-import models from '../../../server/models';
+import models, { User } from '../../../server/models';
 import { fakeCollective, fakeOrder, fakeUser } from '../../test-helpers/fake-data';
 import { resetTestDB, waitForCondition } from '../../utils';
 
@@ -14,7 +14,7 @@ const REMINDER_DAYS = 4;
 describe('cron/daily/80-pending-orders-reminder', () => {
   let sandbox: SinonSandbox;
   let sendMessageSpy: SinonSpy;
-  let host, collective, admin;
+  let host, collective, admin: User;
 
   before(() => {
     // Pin the cron reference date so the "createdAt 4 days ago" window is deterministic.

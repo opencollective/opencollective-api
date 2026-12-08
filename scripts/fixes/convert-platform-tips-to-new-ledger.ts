@@ -123,7 +123,7 @@ export const convertPlatformTipsToNewLedger = async ({
   }
   if (!host.hasNewPlatformTipsLedger()) {
     logger.warn(
-      `Host "${HOST_SLUG}" does not have settings.newPlatformTipsLedger enabled. ` +
+      `Host "${HOST_SLUG}" does not have data.newPlatformTipsLedger enabled. ` +
         `This script will still convert historical tips, but new tips will keep using the legacy flow until the flag is set.`,
     );
   }

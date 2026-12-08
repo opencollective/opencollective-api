@@ -3,10 +3,17 @@ import config from 'config';
 import nodemailer, { SMTPTransportOptions } from 'nodemailer';
 import sinon, { stub } from 'sinon';
 
-import emailLib from '../../../server/lib/email';
+import emailLib, { getTemplateAttributes } from '../../../server/lib/email';
+import { REDACTED } from '../../../server/lib/redact-secrets';
+import * as SentryLib from '../../../server/lib/sentry';
+import models from '../../../server/models';
 import * as utils from '../../utils';
 
 const emailData = utils.data('emailData');
+
+type SendMailTransport = {
+  sendMail: (options: object, callback: (err: Error | null, info?: object) => void) => void;
+};
 
 describe('server/lib/email', () => {
   describe('Sending emails', () => {
@@ -31,7 +38,7 @@ describe('server/lib/email', () => {
 
     // stub the transport
     beforeEach(done => {
-      stub(nm, 'sendMail').callsFake((object, cb) => {
+      stub<SendMailTransport, 'sendMail'>(nm, 'sendMail').callsFake((object, cb) => {
         cb(null, object);
       });
       done();
@@ -89,6 +96,84 @@ describe('server/lib/email', () => {
         'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
         'List-Unsubscribe':
           '<http://localhost:3000/email/unsubscribe/user1%40opencollective.com/enmarchebe/order.processed/fbb17fc67d353d6a23b83d40deeac07c08a546361faa19b0c8d72fdc71ead9cf7c323d4dfd1a5b969c3de973fea142be177455cf70291faa7bc53676e782a55d>',
+      });
+    });
+
+    describe('notification active check', () => {
+      let isActiveStub: sinon.SinonStub;
+      const data = { loginLink: 'http://localhost:3000/signin/xxx', user: { id: 42 }, collective: { id: 43 } };
+
+      beforeEach(() => {
+        isActiveStub = stub(models.Notification, 'isActive').resolves(false);
+      });
+
+      afterEach(() => {
+        isActiveStub.restore();
+      });
+
+      it('does not send the email when the notification is not active for data.user', async () => {
+        await emailLib.send('user.new.token', 'user@example.com', data, { sendEvenIfNotProduction: true });
+        expect(isActiveStub.calledOnce).to.be.true;
+        expect(isActiveStub.firstCall.args[0]).to.equal('user.new.token');
+        expect(isActiveStub.firstCall.args[1]).to.deep.equal({ id: 42 });
+        expect(nm.sendMail.called).to.be.false;
+      });
+
+      it('skips the check with skipNotificationActiveCheck', async () => {
+        await emailLib.send('user.new.token', 'user@example.com', data, {
+          sendEvenIfNotProduction: true,
+          skipNotificationActiveCheck: true,
+        });
+        expect(isActiveStub.called).to.be.false;
+        expect(nm.sendMail.calledOnce).to.be.true;
+      });
+    });
+
+    describe('error reports', () => {
+      const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6ImxvZ2luIn0.c2lnbmF0dXJl';
+      const loginLink = `http://localhost:3000/signin/${jwt}?next=/`;
+      let reportErrorToSentryStub: sinon.SinonStub;
+
+      beforeEach(() => {
+        reportErrorToSentryStub = stub(SentryLib, 'reportErrorToSentry');
+      });
+
+      afterEach(() => {
+        reportErrorToSentryStub.restore();
+      });
+
+      it('redacts secrets from the rendered email and the error when the mailer fails', async () => {
+        const mailerError = new Error(`Message rejected: ${loginLink}`);
+        nm.sendMail.restore();
+        stub<SendMailTransport, 'sendMail'>(nm, 'sendMail').callsFake((object, cb) => cb(mailerError));
+
+        const sendPromise = emailLib.send(
+          'user.new.token',
+          'user@example.com',
+          { loginLink },
+          { sendEvenIfNotProduction: true },
+        );
+
+        // Callers still get the original error
+        await expect(sendPromise).to.be.rejectedWith(mailerError);
+        expect(reportErrorToSentryStub.calledOnce).to.be.true;
+        const [reportedError, { extra }] = reportErrorToSentryStub.firstCall.args;
+        expect(reportedError).to.be.instanceOf(Error);
+        expect(reportedError.message).to.equal(`Message rejected: http://localhost:3000/signin/${REDACTED}?next=/`);
+        expect(reportedError.stack).to.not.contain(jwt);
+        expect(extra.html).to.contain(`/signin/${REDACTED}`);
+        expect(JSON.stringify(extra)).to.not.contain(jwt);
+      });
+
+      it('redacts secrets from the template data when the email cannot be generated', async () => {
+        await emailLib.send('not.a.template', 'user@example.com', { loginLink, clientIP: '1.2.3.4' });
+
+        expect(reportErrorToSentryStub.calledOnce).to.be.true;
+        const { extra } = reportErrorToSentryStub.firstCall.args[1];
+        expect(extra.template).to.equal('not.a.template');
+        expect(extra.data.loginLink).to.equal(REDACTED);
+        expect(extra.data.clientIP).to.equal('1.2.3.4');
+        expect(JSON.stringify(extra)).to.not.contain(jwt);
       });
     });
   });
@@ -150,6 +235,17 @@ describe('server/lib/email', () => {
       expect(result.html).to.matchSnapshot();
       expect(result.text).to.matchSnapshot();
       expect(result.html).to.match(/class="btn blue"[^>]*style="/);
+    });
+
+    it('names the paying collective first in the expense invitation subject for a payee without host', () => {
+      const result = emailLib.render('collective.expense.invite.drafted', {
+        collective: { name: 'Paying Collective', type: 'COLLECTIVE' },
+        fromCollective: { name: 'Paying Collective', type: 'COLLECTIVE' },
+        payee: { name: 'Payee Org', type: 'ORGANIZATION' },
+      });
+      expect(getTemplateAttributes(result.html).subject).to.eq(
+        'Paying Collective wants to send funds to Payee Org on Open Collective',
+      );
     });
 
     it('rejects unknown templates and inherited object properties', () => {

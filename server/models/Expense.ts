@@ -1,6 +1,6 @@
 import { TaxType } from '@opencollective/taxes';
 import { get, isEmpty, pick, sumBy, uniq } from 'lodash';
-import { isMoment } from 'moment';
+import { isMoment, Moment } from 'moment';
 import {
   BelongsToGetAssociationMixin,
   BelongsToSetAssociationMixin,
@@ -22,7 +22,6 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymen
 import roles from '../constants/roles';
 import { reduceArrayToCurrency } from '../lib/currency';
 import logger from '../lib/logger';
-import { deletePaymentIntentForSource, syncPaymentIntentFromExpense } from '../lib/payment-intents/sync';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import SQLQueries from '../lib/queries';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../lib/sanitize-html';
@@ -167,6 +166,7 @@ class Expense extends ModelWithPublicId<
   // @deprecated Some parts of the code rely on this legacy user field, populated by getSubmitterUser
   declare public user?: User;
   declare public PayoutMethod?: PayoutMethod;
+  declare public payoutMethod?: PayoutMethod;
   declare public PaymentMethod?: PaymentMethod;
   declare public virtualCard?: VirtualCard;
   declare public items?: ExpenseItem[];
@@ -181,6 +181,7 @@ class Expense extends ModelWithPublicId<
   declare getCollective: BelongsToGetAssociationMixin<Collective>;
   declare getItems: HasManyGetAssociationsMixin<ExpenseItem>;
   declare getPayoutMethod: BelongsToGetAssociationMixin<PayoutMethod>;
+  declare getHost: BelongsToGetAssociationMixin<Collective>;
   declare getPaymentMethod: BelongsToGetAssociationMixin<PaymentMethod>;
   declare getRecurringExpense: BelongsToGetAssociationMixin<RecurringExpense>;
   declare getTransactions: HasManyGetAssociationsMixin<Transaction>;
@@ -201,6 +202,7 @@ class Expense extends ModelWithPublicId<
    * @param {object} user: the user who triggered the activity. Leave blank for system activities.
    */
   createActivity = async function (
+    this: Expense,
     type: ActivityTypes,
     user: User | { id: number } | null = null,
     data:
@@ -211,15 +213,16 @@ class Expense extends ModelWithPublicId<
       | null = {},
   ) {
     const submittedByUser = await this.getSubmitterUser();
-    const submittedByUserCollective = await Collective.findByPk(submittedByUser.CollectiveId);
+    const submittedByUserCollective = await Collective.findByPk(submittedByUser!.CollectiveId);
     const fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId));
     if (!this.collective) {
       this.collective = await this.getCollective();
     }
     const host = await this.collective.getHostCollective(); // may be null
     const payoutMethod = await this.getPayoutMethod();
-    const items: Array<{ url?: string } & Record<string, unknown>> =
-      this.items || this.data?.items || (await this.getItems());
+    const items: Array<{ url?: string } & Record<string, unknown>> = (this.items ||
+      this.data?.items ||
+      (await this.getItems())) as Array<{ url?: string } & Record<string, unknown>>;
 
     let transaction;
     if (data?.ledgerTransaction) {
@@ -231,7 +234,7 @@ class Expense extends ModelWithPublicId<
       });
     }
 
-    const protectedUrls = {};
+    const protectedUrls: Record<string, string | undefined> = {};
     for (const item of items || []) {
       if (!item.url) {
         continue;
@@ -261,6 +264,7 @@ class Expense extends ModelWithPublicId<
         ...pick(data, [
           'isManualPayout',
           'error',
+          'errorRetrievalFailed',
           'payee',
           'draftKey',
           'inviteUrl',
@@ -280,9 +284,10 @@ class Expense extends ModelWithPublicId<
         ]),
         host: get(host, 'minimal'),
         collective: { ...this.collective.minimal, isActive: this.collective.isActive },
-        user: submittedByUserCollective.minimal,
-        fromCollective: fromCollective.minimal,
-        expense: this.info,
+        user: submittedByUserCollective!.minimal,
+        fromCollective: fromCollective!.minimal,
+        // `this.info.grossAmount` relies on `this.items`, which most callers don't load: use the items resolved above
+        expense: { ...this.info, grossAmount: Expense.computeTotalAmountForExpense(items || [], []) },
         transaction: transaction?.info,
         amountInHostCurrency: Math.abs(transaction?.info?.amountInHostCurrency),
         payoutMethod: payoutMethod && pick(payoutMethod.dataValues, ['id', 'type', 'data']),
@@ -302,15 +307,15 @@ class Expense extends ModelWithPublicId<
     });
   };
 
-  getSubmitterUser = async function () {
+  getSubmitterUser = async function (this: Expense) {
     if (!this.user) {
       this.user = await User.findByPk(this.UserId);
     }
     return this.user;
   };
 
-  setAndSavePaymentMethodIfMissing = async function () {
-    let paymentMethod = await this.getPaymentMethod();
+  setAndSavePaymentMethodIfMissing = async function (this: Expense) {
+    let paymentMethod: PaymentMethod | null | undefined = await this.getPaymentMethod();
     if (!paymentMethod) {
       paymentMethod = await this.fetchPaymentMethod();
       if (paymentMethod) {
@@ -321,7 +326,7 @@ class Expense extends ModelWithPublicId<
     return this;
   };
 
-  fetchPaymentMethod = async function () {
+  fetchPaymentMethod = async function (this: Expense) {
     const collective = this.collective || (await this.getCollective());
     const host = (await this.getHost()) || (await collective.getHostCollective());
 
@@ -343,13 +348,22 @@ class Expense extends ModelWithPublicId<
     }
   };
 
-  markAsPaid = async function ({
-    user = null,
-    isManualPayout = false,
-    skipActivity = false,
-    paidAt = new Date() as Date,
-    activityData = {},
-  } = {}) {
+  markAsPaid = async function (
+    this: Expense,
+    {
+      user = null,
+      isManualPayout = false,
+      skipActivity = false,
+      paidAt = new Date() as Date,
+      activityData = {},
+    }: {
+      user?: User | null;
+      isManualPayout?: boolean;
+      skipActivity?: boolean;
+      paidAt?: Date;
+      activityData?: Record<string, unknown>;
+    } = {},
+  ) {
     const collective = this.collective || (await this.getCollective());
     const lastEditedById = user?.id || this.lastEditedById;
 
@@ -370,7 +384,7 @@ class Expense extends ModelWithPublicId<
       await this.createContributorMember();
     } catch (e) {
       // Don't crash if member can't be added as a contributor
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
       logger.error(`Error when trying to add MEMBER in setPaid for expense ${this.id}: ${e}`);
     }
 
@@ -383,7 +397,7 @@ class Expense extends ModelWithPublicId<
   /**
    * Register the payee as a `CONTRIBUTOR` member if it's a USER
    */
-  createContributorMember = async function () {
+  createContributorMember = async function (this: Expense) {
     // This will return `null` if the payee is not a user
     const fromUser = await User.findOne({ where: { CollectiveId: this.FromCollectiveId } });
     if (!fromUser) {
@@ -399,19 +413,19 @@ class Expense extends ModelWithPublicId<
     });
   };
 
-  setProcessing = function (lastEditedById) {
+  setProcessing = function (this: Expense, lastEditedById: number) {
     this.status = ExpenseStatus.PROCESSING;
     this.lastEditedById = lastEditedById;
     return this.save();
   };
 
-  setError = function (lastEditedById) {
+  setError = function (this: Expense, lastEditedById: number) {
     this.status = ExpenseStatus.ERROR;
     this.lastEditedById = lastEditedById;
     return this.save();
   };
 
-  verify = async function (remoteUser) {
+  verify = async function (this: Expense, remoteUser: User) {
     if (this.status !== ExpenseStatus.UNVERIFIED) {
       throw new Error(`Expense needs to be UNVERIFIED in order to be verified.`);
     }
@@ -432,7 +446,7 @@ class Expense extends ModelWithPublicId<
       const fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId));
       await this.updateTaxFormStatus(host, fromCollective, remoteUser);
     } catch (e) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
       logger.error('An error happened when updating the tax form status', e);
     }
   };
@@ -443,7 +457,13 @@ class Expense extends ModelWithPublicId<
    *
    * @returns the LegalDocument, or null if none required
    */
-  updateTaxFormStatus = async function (host: Collective, payee: Collective, user: User, { UserTokenId = null } = {}) {
+  updateTaxFormStatus = async function (
+    this: Expense,
+    host: Collective | null,
+    payee: Collective,
+    user: User,
+    { UserTokenId = null }: { UserTokenId?: number | null } = {},
+  ) {
     if (!host) {
       return null;
     }
@@ -471,7 +491,7 @@ class Expense extends ModelWithPublicId<
   /**
    * Returns the PayoutMethod.type based on the legacy `payoutMethod`
    */
-  getPayoutMethodTypeFromLegacy = function () {
+  getPayoutMethodTypeFromLegacy = function (this: Expense) {
     return Expense.getPayoutMethodTypeFromLegacy(this.legacyPayoutMethod);
   };
 
@@ -539,13 +559,15 @@ class Expense extends ModelWithPublicId<
       ...submitters.map(submitter => submitter.CollectiveId),
     ];
     const collectives = await Collective.findAll({ where: { id: uniq(collectiveIds) } });
-    const collectivesById = new Map(collectives.map(collective => [collective.id, collective]));
+    const collectivesById = new Map<number | null | undefined, Collective>(
+      collectives.map(collective => [collective.id, collective]),
+    );
 
     // Same host as `createActivity`: the expense collective's host while the collective is active
     const getHostId = (collective?: Collective): number | null =>
       (collective?.isActive && collective.HostCollectiveId) || null;
     const missingHostIds = uniq(expenses.map(expense => getHostId(collectivesById.get(expense.CollectiveId)))).filter(
-      hostId => hostId && !collectivesById.has(hostId),
+      (hostId): hostId is number => Boolean(hostId && !collectivesById.has(hostId)),
     );
     if (missingHostIds.length) {
       const hosts = await Collective.findAll({ where: { id: missingHostIds } });
@@ -588,7 +610,12 @@ class Expense extends ModelWithPublicId<
    * @param {*} since
    * @param {*} until
    */
-  static getTotalExpensesFromUserIdInBaseCurrency = async function (userId, baseCurrency, since, until = new Date()) {
+  static getTotalExpensesFromUserIdInBaseCurrency = async function (
+    userId: number,
+    baseCurrency: SupportedCurrency,
+    since: Date,
+    until = new Date(),
+  ) {
     const userExpenses = await Expense.findAll({
       attributes: ['currency', 'amount', 'status', 'updatedAt'],
       where: {
@@ -600,12 +627,12 @@ class Expense extends ModelWithPublicId<
     });
     const arr = [];
     for (const expense of userExpenses) {
-      const entry = {
+      const entry: { currency: SupportedCurrency; amount: number; date?: Date } = {
         currency: expense.currency,
         amount: expense.amount,
       };
       if (expense.status === ExpenseStatus.PAID) {
-        entry['date'] = expense.updatedAt;
+        entry.date = expense.updatedAt;
       }
 
       if (expense.status !== ExpenseStatus.REJECTED) {
@@ -634,7 +661,7 @@ class Expense extends ModelWithPublicId<
   };
 
   // TODO: can be deprecated and replaced by getCollectiveExpensesTags
-  static getMostPopularExpenseTagsForCollective = async function (collectiveId, limit = 100) {
+  static getMostPopularExpenseTagsForCollective = async function (collectiveId: number, limit = 100) {
     return sequelize.query(
       `
       SELECT UNNEST(tags) AS id, UNNEST(tags) AS tag, COUNT(id)
@@ -654,15 +681,25 @@ class Expense extends ModelWithPublicId<
   };
 
   static getCollectiveExpensesTags = async function (
-    collective,
-    { dateFrom = null, dateTo = null, limit = 100, includeChildren = false } = {},
+    collective: Collective,
+    {
+      dateFrom = null,
+      dateTo = null,
+      limit = 100,
+      includeChildren = false,
+    }: {
+      dateFrom?: Moment | Date | null;
+      dateTo?: Moment | Date | null;
+      limit?: number;
+      includeChildren?: boolean;
+    } = {},
   ): Promise<Array<{ label: string; count: number; amount: number; currency: SupportedCurrency }>> {
     const noTag = 'no tag';
     const collectiveIds = [collective.id];
     if (includeChildren) {
       const collectiveChildrenIds = await collective
         .getChildren({ attributes: ['id'] })
-        .then(children => children.map(child => child.id));
+        .then((children: Collective[]) => children.map(child => child.id));
       collectiveIds.push(...collectiveChildrenIds);
     }
 
@@ -721,16 +758,20 @@ class Expense extends ModelWithPublicId<
   };
 
   static getCollectiveExpensesTagsTimeSeries = async function (
-    collective,
-    timeUnit,
-    { dateFrom = null, dateTo = null, includeChildren = false } = {},
+    collective: Collective,
+    timeUnit: string,
+    {
+      dateFrom = null,
+      dateTo = null,
+      includeChildren = false,
+    }: { dateFrom?: Moment | Date | null; dateTo?: Moment | Date | null; includeChildren?: boolean } = {},
   ) {
     const noTag = 'no tag';
     const collectiveIds = [collective.id];
     if (includeChildren) {
       const collectiveChildrenIds = await collective
         .getChildren({ attributes: ['id'] })
-        .then(children => children.map(child => child.id));
+        .then((children: Collective[]) => children.map(child => child.id));
       collectiveIds.push(...collectiveChildrenIds);
     }
 
@@ -816,7 +857,7 @@ class Expense extends ModelWithPublicId<
     return expenses.filter(expense => expense?.Transactions?.some(t => t.isRefund) === false);
   };
 
-  static verifyUserExpenses = async function (user) {
+  static verifyUserExpenses = async function (user: User) {
     const expenses = await Expense.findAll({
       where: {
         UserId: user.id,
@@ -883,7 +924,7 @@ Expense.init(
       type: DataTypes.JSONB,
       allowNull: true,
       validate: {
-        isValidLocation(value) {
+        isValidLocation(value: Location | null) {
           if (!value) {
             return true;
           }
@@ -1122,18 +1163,6 @@ Expense.init(
     paranoid: true,
     tableName: 'Expenses',
     hooks: {
-      async afterCreate(expense: Expense, options) {
-        await syncPaymentIntentFromExpense(expense, options.transaction);
-      },
-      async afterUpdate(expense: Expense, options) {
-        if (expense.changed('status')) {
-          // PAID is finalized by the ledger hook in Transaction.createDoubleEntry
-          if (expense.status === ExpenseStatus.PAID) {
-            return;
-          }
-          await syncPaymentIntentFromExpense(expense, options.transaction);
-        }
-      },
       async afterDestroy(expense: Expense, options) {
         // Not considering ExpensesAttachedFiles because they don't support soft delete (they should)
         const promises = [
@@ -1157,7 +1186,6 @@ Expense.init(
         }
 
         await Promise.all(promises);
-        await deletePaymentIntentForSource({ expense }, options.transaction);
       },
     },
   },

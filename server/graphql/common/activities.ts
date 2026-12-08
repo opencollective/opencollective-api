@@ -2,12 +2,17 @@ import type Express from 'express';
 import { pick } from 'lodash';
 
 import ActivityTypes from '../../constants/activities';
-import { Activity } from '../../models';
+import MemberRoles from '../../constants/roles';
+import { Activity, Expense } from '../../models';
 import { CommentType } from '../../models/Comment';
 
 import * as ExpenseLib from './expenses';
 
-const canSeeExpenseCommentActivity = async (req: Express.Request, activity, expense): Promise<boolean> => {
+const canSeeExpenseCommentActivity = async (
+  req: Express.Request,
+  activity: Partial<Activity>,
+  expense: Expense,
+): Promise<boolean> => {
   const commentType = activity.data?.comment?.type;
   if (commentType === CommentType.PRIVATE_NOTE) {
     return (
@@ -19,11 +24,21 @@ const canSeeExpenseCommentActivity = async (req: Express.Request, activity, expe
   return ExpenseLib.canComment(req, expense);
 };
 
+type ProviderEvent = {
+  event_type?: string;
+  data?: { current_state?: string; resource?: { refund_amount?: unknown; refund_currency?: unknown } };
+};
+
 /**
  * Errors are persisted with provider-specific shapes (PayPal PayoutError, Wise errors, stringified dumps).
  * Only these fields are ever returned to clients.
  */
-const sanitizeErrorData = (error): { name?: string; message?: string; details?: { issue: string }[] } => {
+const sanitizeErrorData = (error: {
+  name?: unknown;
+  message?: unknown;
+  details?: unknown;
+  payout_errors_details?: unknown;
+}): { name?: string; message?: string; details?: { issue: string }[] } => {
   const sanitized: { name?: string; message?: string; details?: { issue: string }[] } = {};
   if (typeof error?.name === 'string') {
     sanitized.name = error.name;
@@ -45,12 +60,63 @@ const sanitizeErrorData = (error): { name?: string; message?: string; details?: 
   return sanitized;
 };
 
-export const sanitizeActivityData = async (req: Express.Request, activity): Promise<Partial<Activity['data']>> => {
-  const toPick = [];
+const getWiseTransferStateMessage = (state: string | undefined): string | undefined => {
+  switch (state) {
+    case 'cancelled':
+      return 'Wise transfer cancelled';
+    case 'funds_refunded':
+      return 'Wise transfer refunded';
+    case 'bounced_back':
+      return 'Wise transfer bounced back';
+  }
+};
+
+const getEventErrorMessage = (event: ProviderEvent): string | undefined => {
+  if (event.event_type === 'transfers#refund') {
+    const refundAmount = event.data?.resource?.refund_amount;
+    const refundCurrency = event.data?.resource?.refund_currency;
+    return typeof refundAmount === 'number' && typeof refundCurrency === 'string'
+      ? `Wise transfer refunded ${refundAmount} ${refundCurrency}`
+      : 'Wise transfer refunded';
+  } else if (event.event_type === 'transfers#state-change') {
+    return getWiseTransferStateMessage(event.data?.current_state) ?? 'Wise transfer failed';
+  }
+};
+
+/**
+ * Provider webhooks (Wise) persist an `event` rather than an `error` when reporting a failure.
+ * Derive a human-readable summary from it, building a fresh object so that provider ids
+ * (`resource.id`, `account_id`, `profile_id`, `subscription_id`) never reach clients
+ * (see opencollective/opencollective#8323).
+ */
+const deriveErrorSummaryFromEvent = (event: ProviderEvent): { name?: string; message?: string } | undefined => {
+  if (!event || typeof event !== 'object') {
+    return undefined;
+  }
+
+  const name = typeof event.event_type === 'string' ? event.event_type : undefined;
+  const message = getEventErrorMessage(event);
+  if (!name && !message) {
+    return undefined;
+  }
+
+  return { ...(name && { name }), ...(message && { message }) };
+};
+
+export const sanitizeActivityData = async (
+  req: Express.Request,
+  activity: Pick<Activity, 'type'> & Partial<Activity>,
+): Promise<Partial<Activity['data']>> => {
+  const toPick: string[] = [];
   if ([ActivityTypes.FISCAL_HOST_NOTE_SET, ActivityTypes.FISCAL_HOST_NOTE_REMOVED].includes(activity.type)) {
     if (activity.HostCollectiveId && req.remoteUser?.isAdmin(activity.HostCollectiveId)) {
       toPick.push('note');
       toPick.push('noteType');
+    }
+  } else if (activity.type === ActivityTypes.CONTRIBUTOR_INFO_REQUESTED) {
+    // Manual requests from host admins: only their host sees what was requested
+    if (activity.HostCollectiveId && req.remoteUser?.isAdmin(activity.HostCollectiveId)) {
+      toPick.push('isManual', 'message', 'hosts');
     }
   } else if (activity.type === ActivityTypes.COLLECTIVE_EXPENSE_PAID) {
     toPick.push('isManualPayout');
@@ -102,7 +168,7 @@ export const sanitizeActivityData = async (req: Express.Request, activity): Prom
     [ActivityTypes.COLLECTIVE_EXPENSE_ERROR, ActivityTypes.COLLECTIVE_EXPENSE_PAYMENT_ERROR].includes(activity.type)
   ) {
     if (activity.CollectiveId) {
-      const collective = await req.loaders.Collective.byId.load(activity.CollectiveId);
+      const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
       if (req.remoteUser?.isAdmin(collective.HostCollectiveId)) {
         toPick.push('error');
       }
@@ -139,7 +205,7 @@ export const sanitizeActivityData = async (req: Express.Request, activity): Prom
     toPick.push('member.role');
     toPick.push('invitation.role');
   } else if (activity.type === ActivityTypes.COLLECTIVE_EDITED) {
-    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId);
+    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
     if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
       toPick.push('previousData');
       toPick.push('newData');
@@ -149,14 +215,21 @@ export const sanitizeActivityData = async (req: Express.Request, activity): Prom
     if (expense && (await canSeeExpenseCommentActivity(req, activity, expense))) {
       toPick.push('comment.id', 'comment.html', 'comment.type', 'comment.publicId');
     }
-  } else if (activity.type === ActivityTypes.COLLECTIVE_UPDATE_PUBLISHED && !activity.data.update.isPrivate) {
+  } else if (activity.type === ActivityTypes.COLLECTIVE_UPDATE_PUBLISHED && !activity.data!.update.isPrivate) {
     toPick.push('update.title', 'update.html');
   } else if (activity.type === ActivityTypes.ACCOUNTING_CATEGORIES_EDITED) {
     toPick.push('added', 'removed', 'edited');
   } else if (activity.type === ActivityTypes.ADDED_FUNDS_EDITED) {
-    toPick.push('previousData', 'newData');
+    // The diff can contain private order fields (memo, fees, accounting category, tax...), only visible
+    // to host admins and accountants (same as `Order.memo`)
+    if (
+      activity.HostCollectiveId &&
+      req.remoteUser?.hasRole([MemberRoles.ADMIN, MemberRoles.ACCOUNTANT], activity.HostCollectiveId)
+    ) {
+      toPick.push('previousData', 'newData');
+    }
   } else if ([ActivityTypes.VENDOR_EDITED, ActivityTypes.VENDOR_CREATED].includes(activity.type)) {
-    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId);
+    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
     if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
       toPick.push('vendor');
       toPick.push('previousData');
@@ -169,12 +242,12 @@ export const sanitizeActivityData = async (req: Express.Request, activity): Prom
       ActivityTypes.MANUAL_PAYMENT_PROVIDER_ARCHIVED,
     ].includes(activity.type)
   ) {
-    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId);
+    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
     if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
       toPick.push('manualPaymentProvider');
     }
   } else if (activity.type === ActivityTypes.MANUAL_PAYMENT_PROVIDER_UPDATED) {
-    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId);
+    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
     if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
       toPick.push('previousData');
       toPick.push('newData');
@@ -192,8 +265,8 @@ export const sanitizeActivityData = async (req: Express.Request, activity): Prom
     ].includes(activity.type)
   ) {
     const [collective, fromCollective] = await req.loaders.Collective.byId.loadMany([
-      activity.CollectiveId,
-      activity.FromCollectiveId,
+      activity.CollectiveId!,
+      activity.FromCollectiveId!,
     ]);
     if (
       req.remoteUser?.isAdminOfCollectiveOrHost(collective) ||
@@ -204,14 +277,21 @@ export const sanitizeActivityData = async (req: Express.Request, activity): Prom
       toPick.push('paymentProcessorUrl');
     }
   } else if (activity.type === ActivityTypes.COLLECTIVE_EXPENSE_INVITE_DECLINED) {
-    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId);
+    const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
     if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
       toPick.push('message');
     }
   }
   const data = pick(activity.data, toPick);
-  if ('error' in data) {
+  if (data.error) {
     data.error = sanitizeErrorData(data.error);
+  } else if (activity.type === ActivityTypes.COLLECTIVE_EXPENSE_ERROR) {
+    // Webhook-written rows have no `error`, so the thread would otherwise always read "An unknown
+    // error occurred". The derived summary holds no provider payload, so it is safe for every viewer.
+    const summary = deriveErrorSummaryFromEvent(activity.data?.event);
+    if (summary) {
+      data.error = summary;
+    }
   }
   return data;
 };

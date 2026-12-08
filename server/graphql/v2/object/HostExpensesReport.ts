@@ -6,7 +6,7 @@ import { getTimeSeriesFields } from '../interface/TimeSeries';
 import { GraphQLAccountingCategory } from './AccountingCategory';
 import { GraphQLAmount } from './Amount';
 
-const GraphQLHostExpensesReportNodes = new GraphQLObjectType({
+const GraphQLHostExpensesReportNodes: GraphQLObjectType = new GraphQLObjectType({
   name: 'HostExpensesReportNode',
   fields: () => ({
     date: { type: new GraphQLNonNull(GraphQLDateTime) },
@@ -36,13 +36,15 @@ const GraphQLHostExpensesReportNodes = new GraphQLObjectType({
   }),
 });
 
-export const GraphQLHostExpensesReports = new GraphQLObjectType({
+export const GraphQLHostExpensesReports: GraphQLObjectType = new GraphQLObjectType({
   name: 'HostExpensesReports',
   description: 'EXPERIMENTAL (this may change or be deleted): Host expenses report',
   fields: () => ({
     ...getTimeSeriesFields(),
     nodes: {
       type: new GraphQLList(new GraphQLNonNull(GraphQLHostExpensesReportNodes)),
+      // Not paginated: one per time unit in the date range
+      extensions: { cost: { listSize: 100 } },
     },
   }),
 });

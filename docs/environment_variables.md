@@ -5,12 +5,8 @@
 | PORT                                          | .port                                                  | Application port                                                                   |
 | OC_ENV                                        | .env                                                   | Application Environment variable                                                   |
 | ENABLE_SERVICE_SERVER                         | .services.server                                       | Enable server service                                                              |
-| ENABLE_SERVICE_SEARCH_SYNC                    | .services.searchSync                                   | Enable search sync service                                                         |
 | MAILPIT_CLIENT                                | .mailpit.client                                        | Mailpit client configuration                                                       |
-| OPENSEARCH_URL                                | .opensearch.url                                        | OpenSearch URL                                                                     |
-| OPENSEARCH_MAX_SYNC_DELAY                     | .opensearch.maxSyncDelay                               | Maximum sync delay for OpenSearch                                                  |
-| OPENSEARCH_INDEXES_PREFIX                     | .opensearch.indexesPrefix                              | Prefix for OpenSearch indexes                                                      |
-| SEARCH_POSTGRES_ENABLED                       | .search.postgres.enabled                               | PostgreSQL search kill switch (`false`: `backend: POSTGRES` fails). Default `true` |
+| SEARCH_POSTGRES_ENABLED                       | .search.postgres.enabled                               | Search kill switch (`false`: every search fails). Default `true`                   |
 | SEARCH_POSTGRES_CONCURRENCY_PER_REQUEST       | .search.postgres.concurrencyPerRequest                 | PostgreSQL search: entity queries run in parallel per request. Default `2`         |
 | SEARCH_POSTGRES_MAX_CONCURRENT_QUERIES        | .search.postgres.maxConcurrentQueries                  | PostgreSQL search: concurrent search statements per API process. Default `8`       |
 | SEARCH_POSTGRES_WORK_MEM                      | .search.postgres.workMem                               | PostgreSQL search: transaction-local `work_mem`. Default `32MB`                    |
@@ -40,6 +36,13 @@
 | REDIS_SESSION_URL                             | .redis.serverUrlSession                                | Redis session URL                                                                  |
 | API_KEY                                       | .keys.opencollective.apiKey                            | The API KEY                                                                        |
 | PDF_SERVICE_API_KEY                           | .keys.opencollective.pdfApiKey                         | The API KEY                                                                        |
+| FRONTEND_OC_SECRET                            | .keys.opencollective.serviceSecrets.frontend           | The `OC_SECRET` of the frontend, sent as `oc-secret`                               |
+| VERCEL_FRONTEND_OC_SECRET                     | .keys.opencollective.serviceSecrets.frontend-vercel    | The `OC_SECRET` of the frontend on Vercel                                          |
+| IMAGES_OC_SECRET                              | .keys.opencollective.serviceSecrets.images             | The `OC_SECRET` of the images service                                              |
+| REST_OC_SECRET                                | .keys.opencollective.serviceSecrets.rest               | The `OC_SECRET` of the REST service                                                |
+| PDF_OC_SECRET                                 | .keys.opencollective.serviceSecrets.pdf                | The `OC_SECRET` of the PDF service                                                 |
+| CONTRIBUTORS_SVG_OC_SECRET                    | .keys.opencollective.serviceSecrets.contributors-svg   | The `OC_SECRET` of contributors-svg                                                |
+| WORKERS_OC_SECRET                             | .keys.opencollective.workersSecret                     | The `OC_SECRET` of the Cloudflare workers (opencollective.com/api)                 |
 | SESSION_SECRET                                | .keys.opencollective.sessionSecret                     | Session secret                                                                     |
 | JWT_SECRET                                    | .keys.opencollective.jwtSecret                         | JWT secret                                                                         |
 | EMAIL_UNSUBSCRIBE_SECRET                      | .keys.opencollective.emailUnsubscribeSecret            | Email unsubscribe secret                                                           |

@@ -93,6 +93,7 @@ export type W8BenTaxFormValues = ({
   taxpayerIdentificationNumberTypeUS?: 'SSN' | 'ITIN';
   taxpayerIdentificationNumberUS?: string;
   taxpayerIdentificationNumberForeign?: string;
+  ftinNotLegallyRequired?: boolean;
   dateOfBirth?: string;
   countryOfCitizenship?: string;
   residenceAddress?: {
@@ -155,6 +156,7 @@ export type W8BenETaxFormValues = ((({
   hasCapacityToSign?: boolean;
   certifyStatus?: boolean;
   taxpayerIdentificationNumberForeign?: string;
+  ftinNotLegallyRequired?: boolean;
   taxpayerIdentificationNumberUS?: string;
   giin?: string;
   reference?: string;
@@ -284,12 +286,16 @@ export const getIsUSEntityFromFormData = (
 export const getStandardizedDataFromOCLegalDocumentData = (
   data: W8BenETaxFormValues | W8BenTaxFormValues | W9TaxFormValues,
 ): TaxFormCSVRow => {
-  const formatAddress2FromStructured = (structured: {
-    address2?: string;
-    city?: string;
-    zone?: string;
-    postalCode?: string;
-  }) => [structured?.address2, structured?.city, structured?.zone, structured?.postalCode].filter(Boolean).join(', ');
+  const formatAddress2FromStructured = (
+    structured:
+      | {
+          address2?: string;
+          city?: string;
+          zone?: string;
+          postalCode?: string;
+        }
+      | undefined,
+  ) => [structured?.address2, structured?.city, structured?.zone, structured?.postalCode].filter(Boolean).join(', ');
   const common = {
     [TaxFormCSVColumns.RECIPIENT_NAME]: `${data?.signer?.firstName} ${data?.signer?.lastName}`.trim(),
     [TaxFormCSVColumns.TYPE]: data?.formType,
@@ -314,7 +320,7 @@ export const getStandardizedDataFromOCLegalDocumentData = (
       [TaxFormCSVColumns.STATUS]: data.submitterType,
       [TaxFormCSVColumns.TAX_ID_TYPE]:
         (data.taxpayerIdentificationNumberForeign && 'Foreign') || data.taxpayerIdentificationNumberTypeUS,
-      [TaxFormCSVColumns.TAX_ID]: data.taxpayerIdentificationNumberUS || data.taxpayerIdentificationNumberForeign,
+      [TaxFormCSVColumns.TAX_ID]: data.taxpayerIdentificationNumberForeign || data.taxpayerIdentificationNumberUS,
       [TaxFormCSVColumns.RECIPIENT_ADDRESS_1]: data.residenceAddress?.structured?.address1,
       [TaxFormCSVColumns.RECIPIENT_ADDRESS_2]: formatAddress2FromStructured(data.residenceAddress?.structured),
       [TaxFormCSVColumns.RECIPIENT_COUNTRY]: data.residenceAddress?.country,

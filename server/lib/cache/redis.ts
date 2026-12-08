@@ -2,6 +2,10 @@ import debug from 'debug';
 
 import { createRedisClient, RedisInstanceType } from '../redis';
 
+/** Cached values are arbitrary JSON: `get` keeps returning what `JSON.parse` returns, as before */
+export type CacheGetOptions = { unserialize?: typeof JSON.parse };
+export type CacheSetOptions = { serialize?: (value: unknown) => string };
+
 /**
  * Increments a counter and returns its new value. The expiry is only set when the key has none, so it runs from the
  * first increment (fixed window), and a key can never be left without one. A single script, so concurrent increments
@@ -13,6 +17,17 @@ const INCREMENT_SCRIPT = `
     redis.call('EXPIRE', KEYS[1], ARGV[2])
   end
   return count
+`;
+
+/**
+ * Increments a counter, only if it still exists (so an expired counter is never recreated). The key keeps its expiry.
+ * Returns whether the key exists and the new value, as a pair: a missing key must not be mistaken for a count of 0.
+ */
+const INCREMENT_IF_EXISTS_SCRIPT = `
+  if redis.call('EXISTS', KEYS[1]) == 0 then
+    return {0, 0}
+  end
+  return {1, redis.call('INCRBY', KEYS[1], ARGV[1])}
 `;
 
 /**
@@ -38,7 +53,7 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
   return {
     clear: async () => redisClient?.flushAll(),
     delete: async (key: string | string[]) => redisClient?.del(key),
-    get: async (key, { unserialize = JSON.parse } = {}) => {
+    get: async (key: string, { unserialize = JSON.parse }: CacheGetOptions = {}) => {
       const value = (await redisClient?.get(key)) as string;
       if (value) {
         try {
@@ -50,11 +65,16 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
         return undefined;
       }
     },
-    has: async key => {
+    has: async (key: string) => {
       const value = await redisClient?.get(key);
       return value !== null;
     },
-    set: async (key, value, expirationInSeconds, { serialize = JSON.stringify } = {}) => {
+    set: async (
+      key: string,
+      value: unknown,
+      expirationInSeconds?: number,
+      { serialize = JSON.stringify }: CacheSetOptions = {},
+    ) => {
       if (value !== undefined) {
         if (expirationInSeconds) {
           return redisClient?.set(key, serialize(value), { EX: expirationInSeconds });
@@ -63,7 +83,7 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
         }
       }
     },
-    keys: async pattern => {
+    keys: async (pattern: string) => {
       const keys = await redisClient?.keys(pattern);
       return keys || [];
     },
@@ -71,6 +91,13 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
       if (redisClient) {
         const args = [String(amount), String(expirationInSeconds)];
         return Number(await redisClient.eval(INCREMENT_SCRIPT, { keys: [key], arguments: args }));
+      }
+    },
+    incrementIfExists: async (key: string, amount: number): Promise<number | undefined> => {
+      if (redisClient) {
+        const args = { keys: [key], arguments: [String(amount)] };
+        const [exists, count] = (await redisClient.eval(INCREMENT_IF_EXISTS_SCRIPT, args)) as [number, number];
+        return exists ? Number(count) : undefined;
       }
     },
     decrement: async (key: string, amount: number): Promise<number | undefined> => {

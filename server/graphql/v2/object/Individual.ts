@@ -39,7 +39,7 @@ import { GraphQLHost } from './Host';
 import { GraphQLKYCStatus } from './KYCStatus';
 import { UserTwoFactorMethod as UserTwoFactorMethodObject } from './UserTwoFactorMethod';
 
-export const GraphQLIndividual = new GraphQLObjectType({
+export const GraphQLIndividual: GraphQLObjectType = new GraphQLObjectType({
   name: 'Individual',
   description: 'This represents an Individual account',
   interfaces: () => [GraphQLAccount],
@@ -55,6 +55,8 @@ export const GraphQLIndividual = new GraphQLObjectType({
         type: GraphQLString,
         description: 'Email for the account. For authenticated user: scope: "email".',
         async resolve(userCollective, args, req: Request) {
+          // Incognito profiles have no email of their own. Dashboards deduplicate them to the primary
+          // profile, so the incognito account itself always stays hidden here.
           if (!req.remoteUser || userCollective.isIncognito || !checkScope(req, 'email')) {
             return null;
           } else if (await req.loaders.Collective.canSeePrivateProfileInfo.load(userCollective.id)) {
@@ -103,7 +105,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
         type: GraphQLBoolean,
         async resolve(account: Collective, _, req) {
           const user = await req.loaders.User.byCollectiveId.load(account.id);
-          if (req.remoteUser?.id === user.id) {
+          if (user && req.remoteUser?.id === user.id) {
             return Boolean(account.data?.requiresProfileCompletion);
           }
         },
@@ -135,7 +137,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             - Users can see their own address
             - Hosts can see the address of users submitting expenses to their collectives
         `,
-        async resolve(individual, _, req) {
+        async resolve(individual: Collective & { address?: string }, _, req) {
           const canSeeLocation =
             (await individual.isHost()) ||
             (checkScope(req, 'account') &&
@@ -146,7 +148,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             return null;
           }
 
-          let location;
+          let location: { country?: string; address?: string } | null | undefined;
           // For incognito profiles, we retrieve the location from the main user profile
           if (individual.isIncognito) {
             if (!checkScope(req, 'incognito')) {
@@ -172,7 +174,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
         type: GraphQLBoolean,
         async resolve(collective, args, req) {
           const user = await req.loaders.User.byCollectiveId.load(collective.id);
-          if (req.remoteUser?.id === user.id) {
+          if (user && req.remoteUser?.id === user.id) {
             return twoFactorAuthLib.userHasTwoFactorAuthEnabled(user);
           }
         },
@@ -205,7 +207,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
         type: GraphQLBoolean,
         async resolve(collective, args, req) {
           const user = await req.loaders.User.byCollectiveId.load(collective.id);
-          if (req.remoteUser?.id !== user.id) {
+          if (!user || req.remoteUser?.id !== user.id) {
             return null;
           }
           return hasSeenLatestChangelogEntry(user);
@@ -223,8 +225,11 @@ export const GraphQLIndividual = new GraphQLObjectType({
           requireSessionToken(req);
 
           const user = await req.loaders.User.byCollectiveId.load(collective.id);
+          if (!user) {
+            return { nodes: [], totalCount: 0, limit, offset };
+          }
 
-          const query = { where: { UserId: user.id } };
+          const query: { where: { UserId: number }; limit?: number; offset?: number } = { where: { UserId: user.id } };
 
           if (limit) {
             query['limit'] = limit;
@@ -237,6 +242,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
           const nodes = result.rows.map(row => {
             return {
               id: row.id,
+              publicId: row.publicId,
               account: collective,
               application: row.application,
               expiresAt: row.accessTokenExpiresAt,
@@ -287,6 +293,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
       },
       twoFactorMethods: {
         type: new GraphQLList(UserTwoFactorMethodObject),
+        extensions: { cost: { listSize: 10 } },
         description: 'User two factor methods',
         async resolve(collective, _, req) {
           if (!req.remoteUser?.isAdminOfCollective(collective) || !checkScope(req, 'account')) {
@@ -302,6 +309,8 @@ export const GraphQLIndividual = new GraphQLObjectType({
       },
       contributorProfiles: {
         type: new GraphQLNonNull(new GraphQLList(GraphQLContributorProfile)),
+        // The accounts administered by the user
+        extensions: { cost: { listSize: 50 } },
         args: {
           forAccount: {
             type: new GraphQLNonNull(GraphQLAccountReferenceInput),
@@ -354,8 +363,8 @@ export const GraphQLIndividual = new GraphQLObjectType({
 
           const contributorProfiles = [{ account: userCollective, forAccount }];
           memberships.forEach(membership => {
-            contributorProfiles.push({ account: membership.collective, forAccount });
-            membership.collective.children?.forEach(children => {
+            contributorProfiles.push({ account: membership.collective!, forAccount });
+            membership.collective!.children?.forEach(children => {
               contributorProfiles.push({ account: children, forAccount });
             });
           });

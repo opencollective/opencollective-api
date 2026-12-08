@@ -2,6 +2,7 @@ import express from 'express';
 import { GraphQLNonNull, GraphQLString } from 'graphql';
 import { isEqual, isUndefined, omit, pick } from 'lodash';
 
+import type { SupportedCurrency } from '../../../constants/currencies';
 import ExpenseStatuses from '../../../constants/expense-status';
 import {
   handleKycPayoutMethodEdited,
@@ -15,7 +16,11 @@ import models, { Op, PayoutMethod } from '../../../models';
 import PayoutMethodModel, { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
 import { checkRemoteUserCanUseExpenses } from '../../common/scope-check';
 import { Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../errors';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLPayoutMethodInput } from '../input/PayoutMethodInput';
 import { fetchPayoutMethodWithReference } from '../input/PayoutMethodReferenceInput';
 import GraphQLPayoutMethod from '../object/PayoutMethod';
@@ -70,7 +75,7 @@ const createPayoutMethodExpenseActivities = async (
       }
     }
   } catch (e) {
-    reportErrorToSentry(e, { extra: { payoutMethodId: oldSnapshot.id } });
+    reportErrorToSentry(e as Error, { extra: { payoutMethodId: oldSnapshot.id } });
   }
 };
 
@@ -79,6 +84,24 @@ const toPayoutMethodSnapshot = (payoutMethod: PayoutMethodModel): PayoutMethodSn
   ...pick(payoutMethod, ['id', 'type', 'name', 'isSaved', 'currency']),
   data: payoutMethod.getFilteredData() as Record<string, unknown>,
 });
+
+type PayoutMethodInputFields = {
+  id?: string;
+  publicId?: string;
+  legacyId?: number;
+  name?: string;
+  type?: PayoutMethodTypes;
+  data?: Record<string, unknown> & { currency?: SupportedCurrency };
+  isSaved?: boolean;
+  currency?: SupportedCurrency;
+};
+
+type CreatePayoutMethodArgs = {
+  payoutMethod: PayoutMethodInputFields & { type: PayoutMethodTypes };
+  account: AccountReferenceInput;
+};
+
+type EditPayoutMethodArgs = { payoutMethod: PayoutMethodInputFields };
 
 const payoutMethodMutations = {
   createPayoutMethod: {
@@ -94,7 +117,7 @@ const payoutMethodMutations = {
         description: 'Account where the payout method will be associated',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<PayoutMethodModel> {
+    async resolve(_: void, args: CreatePayoutMethodArgs, req: express.Request): Promise<PayoutMethodModel> {
       checkRemoteUserCanUseExpenses(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -138,7 +161,7 @@ const payoutMethodMutations = {
         type: new GraphQLNonNull(GraphQLString),
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<PayoutMethodModel> {
+    async resolve(_: void, args: { payoutMethodId: string }, req: express.Request): Promise<PayoutMethodModel> {
       checkRemoteUserCanUseExpenses(req);
 
       const payoutMethod = await fetchPayoutMethodWithReference({ id: args.payoutMethodId });
@@ -191,7 +214,7 @@ const payoutMethodMutations = {
         description: 'Payout Method reference',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<PayoutMethodModel> {
+    async resolve(_: void, args: EditPayoutMethodArgs, req: express.Request): Promise<PayoutMethodModel> {
       checkRemoteUserCanUseExpenses(req);
 
       const payoutMethod = await fetchPayoutMethodWithReference(args.payoutMethod);
@@ -255,7 +278,11 @@ const payoutMethodMutations = {
         try {
           await handleKycPayoutMethodEdited(oldPayoutMethodDataValues, updatedPayoutMethod);
         } catch (e) {
-          reportErrorToSentry(e, { req, user: req.remoteUser, extra: { payoutMethodId: updatedPayoutMethod.id } });
+          reportErrorToSentry(e as Error, {
+            req,
+            user: req.remoteUser,
+            extra: { payoutMethodId: updatedPayoutMethod.id },
+          });
         }
         // Surface the edit in related expense threads (best-effort, no email, after the response).
         // Skip when nothing actually changed (e.g. saving without edits).
@@ -291,7 +318,7 @@ const payoutMethodMutations = {
         try {
           await handleKycPayoutMethodReplaced(payoutMethod, newPayoutMethod);
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             req,
             user: req.remoteUser,
             extra: { oldPayoutMethodId: payoutMethod.id, newPayoutMethodId: newPayoutMethod.id },

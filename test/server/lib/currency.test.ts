@@ -4,11 +4,13 @@ import moment from 'moment';
 import nock from 'nock';
 import sinon from 'sinon';
 
-import { SupportedCurrency } from '../../../server/constants/currencies';
+import { SUPPORTED_CURRENCIES, SupportedCurrency } from '../../../server/constants/currencies';
+import cache from '../../../server/lib/cache';
 import * as CurrencyLib from '../../../server/lib/currency';
 import * as SentryLib from '../../../server/lib/sentry';
+import models from '../../../server/models';
 import { fakeCurrencyExchangeRate } from '../../test-helpers/fake-data';
-import { resetTestDB } from '../../utils';
+import { resetCaches, resetTestDB } from '../../utils';
 
 describe('server/lib/currency', () => {
   let sandbox;
@@ -90,6 +92,12 @@ describe('server/lib/currency', () => {
       expect(result2.EUR).to.be.closeTo(0.5, 1e-9);
     });
 
+    it('converts from an unsupported currency to a supported one', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'BTC', rate: 2 });
+      const result = await CurrencyLib.getRatesFromDb('BTC' as SupportedCurrency, ['USD']);
+      expect(result).to.deep.equal({ USD: 0.5 });
+    });
+
     it('rejects storing a rate between two currencies other than USD', async () => {
       await expect(fakeCurrencyExchangeRate({ from: 'EUR', to: 'NZD' })).to.be.rejectedWith(
         'Only rates from or to USD are stored',
@@ -163,12 +171,13 @@ describe('server/lib/currency', () => {
       nock('https://data.fixer.io')
         .get('/latest')
         .query(true)
+        .twice() // The shared USD request, then the request for the pair
         .reply(200, { success: false, error: { code: 201, info: 'You have supplied an invalid Source Currency.' } });
 
       const rates = await CurrencyLib.fetchFxRates('USD', ['EUR']);
 
       expect(rates).to.deep.eq({ EUR: 0.9 });
-      expect(reportMessage.calledOnce).to.be.true;
+      expect(reportMessage.calledTwice).to.be.true;
       const [message, params] = reportMessage.firstCall.args;
       expect(message).to.eq('FX Rate query issue: You have supplied an invalid Source Currency.');
       expect(params.severity).to.eq('warning');
@@ -211,9 +220,193 @@ describe('server/lib/currency', () => {
     });
   });
 
+  describe('fetchFxRates requests to Fixer', () => {
+    let requests: URL[];
+
+    const nockFixer = (path: string | RegExp, reply: (url: URL) => [number, object], times = 1) =>
+      nock('https://data.fixer.io')
+        .get(path)
+        .query(true)
+        .times(times)
+        .reply((uri: string | { url: string }) => {
+          const url = new URL(typeof uri === 'string' ? uri : uri.url, 'https://data.fixer.io');
+          requests.push(url);
+          return reply(url);
+        });
+
+    const usdRates = { USD: 1, EUR: 0.8, NZD: 1.6, GBP: 0.5 };
+    const replyWithUsdRates = (url: URL): [number, object] => [
+      200,
+      { base: url.searchParams.get('base'), rates: usdRates },
+    ];
+
+    beforeEach(async () => {
+      requests = [];
+      await resetTestDB();
+      await resetCaches();
+      sandbox.stub(config, 'fixer').value({ accessKey: 'fixer-key', disableMock: true });
+    });
+
+    afterEach(() => nock.cleanAll());
+
+    it('serves past dates from the DB without calling Fixer', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T10:00:00.000Z' });
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'NZD', rate: 1.6, createdAt: '2022-03-01T10:00:00.000Z' });
+      nockFixer(/.*/, replyWithUsdRates, 10);
+
+      // Bare date: the rate recorded during that day. Full timestamp: the latest rate before it.
+      const day = await CurrencyLib.fetchFxRates('EUR', ['NZD'], '2022-03-01');
+      expect(day.NZD).to.be.closeTo(2, 1e-9);
+      const timestamp = await CurrencyLib.fetchFxRates('USD', ['EUR', 'NZD'], '2022-03-02T08:00:00.000Z');
+      expect(timestamp).to.deep.eq({ EUR: 0.8, NZD: 1.6 });
+      expect(requests).to.have.length(0);
+    });
+
+    it('caches past rates read from the DB', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T10:00:00.000Z' });
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'NZD', rate: 1.6, createdAt: '2022-03-01T10:00:00.000Z' });
+      const getMany = sandbox.spy(models.UsdExchangeRate, 'getMany');
+
+      expect(await CurrencyLib.getFxRate('EUR', 'NZD', '2022-03-01')).to.be.closeTo(2, 1e-9);
+      expect(await CurrencyLib.getFxRate('EUR', 'NZD', '2022-03-01')).to.be.closeTo(2, 1e-9);
+      expect(getMany.callCount).to.eq(1);
+    });
+
+    it('falls back to the Fixer historical rates when the DB has no rate for the date', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T10:00:00.000Z' });
+      nockFixer('/2019-01-01', url => [200, { base: url.searchParams.get('base'), rates: { NZD: 1.5 } }]);
+
+      const rates = await CurrencyLib.fetchFxRates('EUR', ['NZD'], '2019-01-01');
+
+      expect(rates).to.deep.eq({ NZD: 1.5 });
+      expect(requests).to.have.length(1);
+      expect(requests[0].searchParams.get('base')).to.eq('EUR');
+    });
+
+    it('falls back to the Fixer historical rates when the stored rates are stale', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T10:00:00.000Z' });
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'NZD', rate: 1.6, createdAt: '2022-03-01T10:00:00.000Z' });
+      nockFixer('/2022-03-10', url => [200, { base: url.searchParams.get('base'), rates: { NZD: 1.9 } }]);
+
+      const rates = await CurrencyLib.fetchFxRates('EUR', ['NZD'], '2022-03-10');
+
+      expect(rates).to.deep.eq({ NZD: 1.9 });
+      expect(requests).to.have.length(1);
+    });
+
+    it('falls back to the Fixer historical rates when the daily job missed the requested day', async () => {
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.8, createdAt: '2022-03-01T05:04:00.000Z' });
+      await fakeCurrencyExchangeRate({ from: 'USD', to: 'NZD', rate: 1.6, createdAt: '2022-03-01T05:04:00.000Z' });
+      nockFixer('/2022-03-02', url => [200, { base: url.searchParams.get('base'), rates: { NZD: 1.9 } }]);
+
+      const rates = await CurrencyLib.fetchFxRates('EUR', ['NZD'], '2022-03-02');
+
+      expect(rates).to.deep.eq({ NZD: 1.9 });
+      expect(requests).to.have.length(1);
+    });
+
+    it('makes one request when a lookup misses the cache while the USD request is in flight', async () => {
+      nockFixer('/latest', replyWithUsdRates, 5);
+      // Hold the second lookup between its cache reads until the first one is done, so it saw the cache empty
+      let failureMarkerReads = 0;
+      const get = cache.get;
+      sandbox.stub(cache, 'get').callsFake(async (key: string) => {
+        if (key === 'fx-latest-usd-rates-failed' && ++failureMarkerReads === 2) {
+          await first;
+        }
+        return get(key);
+      });
+
+      const first = CurrencyLib.fetchFxRates('EUR', ['NZD']);
+      await Promise.all([first, CurrencyLib.fetchFxRates('GBP', ['EUR'])]);
+
+      expect(requests).to.have.length(1);
+    });
+
+    it('makes one request for the latest rates of different base currencies', async () => {
+      nockFixer('/latest', replyWithUsdRates, 5);
+
+      const eurToNzd = await CurrencyLib.fetchFxRates('EUR', ['NZD', 'GBP']);
+      const gbpToEur = await CurrencyLib.fetchFxRates('GBP', ['EUR'], 'latest');
+      const usdToEur = await CurrencyLib.fetchFxRates('USD', ['EUR'], moment().format('YYYY-MM-DD'));
+
+      expect(eurToNzd.NZD).to.be.closeTo(2, 1e-9);
+      expect(eurToNzd.GBP).to.be.closeTo(0.625, 1e-9);
+      expect(gbpToEur.EUR).to.be.closeTo(1.6, 1e-9);
+      expect(usdToEur).to.deep.eq({ EUR: 0.8 });
+      expect(requests).to.have.length(1);
+      expect(requests[0].searchParams.get('base')).to.eq('USD');
+      expect(requests[0].searchParams.get('symbols').split(',')).to.have.length(SUPPORTED_CURRENCIES.length);
+    });
+
+    it('makes one request for concurrent latest lookups', async () => {
+      nockFixer('/latest', replyWithUsdRates, 5);
+
+      const results = await Promise.all([
+        CurrencyLib.getFxRates('EUR', ['USD']),
+        CurrencyLib.getFxRates('GBP', ['NZD']),
+        CurrencyLib.getFxRates('NZD', ['EUR']),
+        CurrencyLib.getFxRates('USD', ['GBP']),
+      ]);
+
+      expect(results.map(r => Object.values(r)[0])).to.deep.eq([1.25, 3.2, 0.5, 0.5]);
+      expect(requests).to.have.length(1);
+    });
+
+    it('falls back to the request for the pair when the USD request fails', async () => {
+      sandbox.stub(SentryLib, 'reportMessageToSentry');
+      nockFixer(
+        '/latest',
+        url =>
+          url.searchParams.get('base') === 'USD'
+            ? [200, { success: false, error: { code: 106, info: 'No results' } }]
+            : [200, { base: 'EUR', rates: { NZD: 2 } }],
+        2,
+      );
+
+      const rates = await CurrencyLib.fetchFxRates('EUR', ['NZD']);
+
+      expect(rates).to.deep.eq({ NZD: 2 });
+      expect(requests.map(r => r.searchParams.get('base'))).to.deep.eq(['USD', 'EUR']);
+    });
+
+    it('skips the USD request for a while after it failed', async () => {
+      sandbox.stub(SentryLib, 'reportMessageToSentry');
+      nockFixer(
+        '/latest',
+        url =>
+          url.searchParams.get('base') === 'USD'
+            ? [200, { success: false, error: { code: 104, info: 'Usage limit reached' } }]
+            : [200, { base: 'EUR', rates: url.searchParams.get('symbols') === 'NZD' ? { NZD: 2 } : { GBP: 0.6 } }],
+        5,
+      );
+
+      expect(await CurrencyLib.fetchFxRates('EUR', ['NZD'])).to.deep.eq({ NZD: 2 });
+      expect(await CurrencyLib.fetchFxRates('EUR', ['GBP'])).to.deep.eq({ GBP: 0.6 });
+      expect(requests.map(r => r.searchParams.get('base'))).to.deep.eq(['USD', 'EUR', 'EUR']);
+    });
+
+    it('falls back to the request for the pair when the USD rates miss a currency', async () => {
+      nockFixer(
+        '/latest',
+        url =>
+          url.searchParams.get('base') === 'USD'
+            ? [200, { base: 'USD', rates: { EUR: 0.8 } }]
+            : [200, { base: 'GBP', rates: { EUR: 1.6 } }],
+        2,
+      );
+
+      const rates = await CurrencyLib.fetchFxRates('GBP', ['EUR']);
+
+      expect(rates).to.deep.eq({ EUR: 1.6 });
+      expect(requests).to.have.length(2);
+    });
+  });
+
   describe('fetchFxRates without DB fallback', () => {
     beforeEach(async () => {
       await resetTestDB();
+      await resetCaches();
       await fakeCurrencyExchangeRate({ from: 'USD', to: 'EUR', rate: 0.9 });
       sandbox.stub(config, 'fixer').value({ accessKey: 'fixer-key', disableMock: true });
     });
@@ -224,7 +417,7 @@ describe('server/lib/currency', () => {
       nock('https://data.fixer.io')
         .get('/latest')
         .query(true)
-        .twice()
+        .times(4) // Two lookups, each with the shared USD request then the request for the pair
         .reply(200, { success: false, error: { code: 201, info: 'You have supplied an invalid Source Currency.' } });
 
       await expect(CurrencyLib.fetchFxRates('USD', ['EUR'], 'latest', { fallbackToDb: false })).to.be.rejectedWith(

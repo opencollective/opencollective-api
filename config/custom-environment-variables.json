@@ -3,7 +3,6 @@
   "env": "OC_ENV",
   "services": {
     "server": "ENABLE_SERVICE_SERVER",
-    "searchSync": "ENABLE_SERVICE_SEARCH_SYNC",
     "exports": "ENABLE_SERVICE_EXPORTS"
   },
   "mailpit": {
@@ -20,11 +19,6 @@
       "typoSimilarityThreshold": "SEARCH_POSTGRES_TYPO_SIMILARITY_THRESHOLD",
       "maxCountedMatches": "SEARCH_POSTGRES_MAX_COUNTED_MATCHES"
     }
-  },
-  "opensearch": {
-    "url": "OPENSEARCH_URL",
-    "maxSyncDelay": "OPENSEARCH_MAX_SYNC_DELAY",
-    "indexesPrefix": "OPENSEARCH_INDEXES_PREFIX"
   },
   "exports": {
     "concurrency": "EXPORTS_CONCURRENCY"
@@ -51,6 +45,13 @@
     "readOnly": "DATABASE_READ_ONLY"
   },
   "graphql": {
+    "cost": {
+      "max": "GRAPHQL_COST_MAX",
+      "reject": "GRAPHQL_COST_REJECT",
+      "maxLimit": {
+        "reject": "GRAPHQL_COST_MAX_LIMIT_REJECT"
+      }
+    },
     "apollo": {
       "key": "APOLLO_KEY",
       "graphRef": "APOLLO_GRAPH_REF"
@@ -64,7 +65,10 @@
       "detailed": "GRAPHQL_ERROR_DETAILED"
     },
     "resolverTimeDebugWarning": "GRAPHQL_RESOLVER_TIME_DEBUG",
-    "rejectOnMaxComplexity": "GRAPHQL_REJECT_ON_MAX_COMPLEXITY"
+    "rejectOnMaxComplexity": "GRAPHQL_REJECT_ON_MAX_COMPLEXITY",
+    "structuralLimits": {
+      "reject": "GRAPHQL_STRUCTURAL_LIMITS_REJECT"
+    }
   },
   "memcache": {
     "servers": "MEMCACHE_SERVERS",
@@ -83,7 +87,16 @@
       "jwtSecret": "JWT_SECRET",
       "emailUnsubscribeSecret": "EMAIL_UNSUBSCRIBE_SECRET",
       "hashidSalt": "HASHID_SALT",
-      "pdfApiKey": "PDF_SERVICE_API_KEY"
+      "pdfApiKey": "PDF_SERVICE_API_KEY",
+      "serviceSecrets": {
+        "frontend": "FRONTEND_OC_SECRET",
+        "frontend-vercel": "VERCEL_FRONTEND_OC_SECRET",
+        "images": "IMAGES_OC_SECRET",
+        "rest": "REST_OC_SECRET",
+        "pdf": "PDF_OC_SECRET",
+        "contributors-svg": "CONTRIBUTORS_SVG_OC_SECRET"
+      },
+      "workersSecret": "WORKERS_OC_SECRET"
     }
   },
   "log": {
@@ -300,6 +313,7 @@
     "newPricing": "NEW_PRICING"
   },
   "settlement": {
-    "minimumAmountInUSD": "SETTLEMENT_MINIMUM_AMOUNT_IN_USD"
+    "minimumAmountInUSD": "SETTLEMENT_MINIMUM_AMOUNT_IN_USD",
+    "maximumStripeAmountInUSD": "SETTLEMENT_MAXIMUM_STRIPE_AMOUNT_IN_USD"
   }
 }

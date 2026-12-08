@@ -16,7 +16,7 @@ import { runCronJob } from '../utils';
 
 async function processExpense(expense: Expense) {
   logger.info(`Processing expense #${expense.id}...`);
-  const host = expense.host || (await expense.collective.getHostCollective());
+  const host = expense.host || (await expense.collective!.getHostCollective());
   if (!host) {
     throw new Error(`Could not find the host embursing the expense #${expense.id}.`);
   }
@@ -24,10 +24,10 @@ async function processExpense(expense: Expense) {
   if (!connectedAccount) {
     throw new Error(`Host #${host.id} is not connected to Transferwise.`);
   }
-  const transfer = await transferwiseLib.getTransfer(connectedAccount, expense.data.transfer.id);
+  const transfer = await transferwiseLib.getTransfer(connectedAccount, expense.data.transfer!.id);
   if (
     (expense.status === status.PROCESSING && transfer.status === 'outgoing_payment_sent') ||
-    transfer.status === 'funds_refunded'
+    ['funds_refunded', 'cancelled'].includes(transfer.status)
   ) {
     logger.info(`Wise: Transfer updated.`, transfer);
     await handleTransferStateChange({

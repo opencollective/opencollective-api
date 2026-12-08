@@ -1,6 +1,8 @@
+import type express from 'express';
 import { GraphQLInterfaceType, GraphQLNonNull } from 'graphql';
 
 import { Collective, PlatformSubscription } from '../../../models';
+import type { BillingPeriod } from '../../../models/PlatformSubscription';
 import { checkRemoteUserCanUseAccount, isRemoteUserRoot } from '../../common/scope-check';
 import { GraphQLHostPlan } from '../object/HostPlan';
 import {
@@ -13,7 +15,7 @@ export const AccountWithPlatformSubscriptionFields = {
   platformSubscription: {
     type: GraphQLPlatformSubscription,
     description: 'Returns the current platform subscription',
-    async resolve(host: Collective, _, req: Express.Request) {
+    async resolve(host: Collective, _: unknown, req: express.Request) {
       if (!req.remoteUser) {
         return null;
       }
@@ -33,7 +35,7 @@ export const AccountWithPlatformSubscriptionFields = {
         type: GraphQLPlatformBillingPeriodInput,
       },
     },
-    async resolve(host, args, req) {
+    async resolve(host: Collective, args: { billingPeriod?: BillingPeriod }, req: express.Request) {
       if (!req.remoteUser) {
         return null;
       }
@@ -55,7 +57,7 @@ export const AccountWithPlatformSubscriptionFields = {
   },
   legacyPlan: {
     type: new GraphQLNonNull(GraphQLHostPlan),
-    resolve(account) {
+    resolve(account: Collective) {
       return account.getLegacyPlan();
     },
   },

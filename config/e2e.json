@@ -2,10 +2,19 @@
   "database": {
     "url": "postgres://opencollective@127.0.0.1:5432/opencollective_e2e"
   },
-  "services": {
-    "searchSync": false
-  },
   "mailpit": {
     "client": true
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg"
+      },
+      "workersSecret": "public-workers"
+    }
   }
 }

@@ -1,0 +1,82 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`server/graphql/cost weights matches the snapshot of every weighted field and its tier 1`] = `
+"Account.communityStats: Query
+Account.expensesTags: Aggregate
+Account.transactionReports: Report
+Account.transactions: Query to Aggregate (arguments)
+AccountStats.activeRecurringContributions: Query
+AccountStats.activeRecurringContributionsBreakdown: Query
+AccountStats.activeRecurringContributionsV2: Query
+AccountStats.amountPledgedTimeSeries: Aggregate
+AccountStats.balance: Query to Aggregate (arguments)
+AccountStats.balanceTimeSeries: Aggregate
+AccountStats.balanceWithBlockedFunds: Query
+AccountStats.consolidatedBalance: Aggregate
+AccountStats.contributionsAmount: Aggregate
+AccountStats.contributionsAmountTimeSeries: Aggregate
+AccountStats.contributionsCount: Query
+AccountStats.contributorsCount: Query
+AccountStats.expensesTags: Aggregate
+AccountStats.expensesTagsTimeSeries: Aggregate
+AccountStats.managedAmount: Aggregate
+AccountStats.monthlySpending: Aggregate
+AccountStats.totalAmountReceived: Query to Aggregate (arguments)
+AccountStats.totalAmountReceivedTimeSeries: Query
+AccountStats.totalAmountSpent: Query to Aggregate (arguments)
+AccountStats.totalAmountSpentTimeSeries: Query
+AccountStats.totalNetAmountReceived: Query to Aggregate (arguments)
+AccountStats.totalNetAmountReceivedTimeSeries: Query
+AccountStats.totalPaidExpenses: Aggregate
+AccountStats.yearlyBudget: Query
+AccountStats.yearlyBudgetManaged: Report
+AccountWithHost.summary: Query
+CommunityStats.pendingContributorInfoRequest: Query
+CommunityStats.transactionSummary: Query
+CommunityStats.transactionSummaryTimeSeries: Query
+Expense.comments: Default
+Host.contributionStats: Report
+Host.expenseStats: Report
+Host.hostContributionsReport: Report
+Host.hostExpensesReport: Report
+Host.hostStats: Query
+Host.hostTransactionsReports: Report
+Host.offPlatformTransactionsStats: Aggregate
+Host.potentialVendors: Report
+HostMetricsNamespace.hostedCollectivesFinancialActivity: Report
+HostMetricsNamespace.hostedCollectivesHosting: Report
+HostMetricsNamespace.hostedCollectivesMembership: Report
+HostMetricsNamespace.hostedCollectivesTransactionSizes: Report
+HostMetricsTimeSeries.hostFeeShare: Report
+HostMetricsTimeSeries.hostFees: Report
+HostMetricsTimeSeries.totalMoneyManaged: Report
+HostMetricsTimeSeries.totalReceived: Report
+HostMetricsTimeSeries.totalSpent: Report
+HostStats.balance: Report
+HostStats.totalAmountReceived: Aggregate to Report (arguments)
+HostStats.totalAmountSpent: Aggregate to Report (arguments)
+Organization.canBeVendorOf: Aggregate
+Organization.contributionStats: Report
+Organization.expenseStats: Report
+Organization.offPlatformTransactionsStats: Aggregate
+Organization.potentialVendors: Report
+Query.accounts: Query to Aggregate (arguments)
+Query.expenseTagStats: Aggregate
+Query.expenses: Query to Aggregate (arguments)
+Query.orders: Query to Aggregate (arguments)
+Query.tagStats: Query to Report (arguments)
+Query.transactions: Query to Aggregate (arguments)
+SearchResults.accounts: Report
+SearchResults.comments: Report
+SearchResults.expenses: Report
+SearchResults.hostApplications: Report
+SearchResults.orders: Report
+SearchResults.tiers: Report
+SearchResults.transactions: Report
+SearchResults.updates: Report
+TierStats.recurringAmount: Query
+TierStats.totalAmountReceived: Query
+TransactionsImport.stats: Query
+Update.audienceStats: Default to Report (arguments)
+VirtualCard.remainingLimit: Query"
+`;

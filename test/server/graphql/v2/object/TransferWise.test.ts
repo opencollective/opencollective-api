@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import transferwise from '../../../../../server/paymentProviders/transferwise';
 import { fakeActiveHost, fakeConnectedAccount, fakeUser } from '../../../../test-helpers/fake-data';
@@ -22,7 +22,7 @@ const transferWiseQuery = gql`
 `;
 
 describe('server/graphql/v2/object/TransferWise', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(resetTestDB);
   beforeEach(() => {
@@ -78,6 +78,89 @@ describe('server/graphql/v2/object/TransferWise', () => {
         { valueInCents: 10000, currency: 'USD' },
         { valueInCents: 4250, currency: 'EUR' },
       ]);
+    });
+  });
+
+  describe('Account.transferwise', () => {
+    const hasWiseQuery = gql`
+      query HostWise($slug: String!) {
+        host(slug: $slug) {
+          id
+          transferwise {
+            id
+          }
+        }
+      }
+    `;
+
+    it('is null when the host has no Wise account connected', async () => {
+      const host = await fakeActiveHost();
+      await fakeConnectedAccount({ CollectiveId: host.id, service: 'stripe' });
+      const result = await graphqlQueryV2(hasWiseQuery, { slug: host.slug });
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.transferwise).to.be.null;
+    });
+
+    it('is null when the Wise account was deleted', async () => {
+      const host = await fakeActiveHost();
+      const connectedAccount = await fakeConnectedAccount({ CollectiveId: host.id, service: 'transferwise' });
+      await connectedAccount.destroy();
+      const result = await graphqlQueryV2(hasWiseQuery, { slug: host.slug });
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.transferwise).to.be.null;
+    });
+
+    it('is set when the host has a Wise account connected', async () => {
+      const { host } = await setupHostWithWise();
+      const result = await graphqlQueryV2(hasWiseQuery, { slug: host.slug });
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.transferwise).to.exist;
+    });
+  });
+
+  describe('availableCurrencies', () => {
+    const availableCurrenciesQuery = gql`
+      query HostWiseCurrencies($slug: String!) {
+        host(slug: $slug) {
+          id
+          first: transferwise {
+            availableCurrencies
+          }
+          second: transferwise {
+            availableCurrencies
+          }
+          third: transferwise {
+            all: availableCurrencies(ignoreBlockedCurrencies: false)
+          }
+        }
+      }
+    `;
+
+    it('fetches the currencies once per host and flag in a request', async () => {
+      const { host } = await setupHostWithWise();
+      const currencies = [{ code: 'EUR', minInvoiceAmount: 1 }];
+      const allCurrencies = [...currencies, { code: 'BRL', minInvoiceAmount: 1 }];
+      const getAvailableCurrencies = sandbox
+        .stub(transferwise, 'getAvailableCurrencies')
+        .callsFake(async (_host, ignoreBlockedCurrencies) => (ignoreBlockedCurrencies ? currencies : allCurrencies));
+
+      const result = await graphqlQueryV2(availableCurrenciesQuery, { slug: host.slug });
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.first.availableCurrencies).to.eql(currencies);
+      expect(result.data.host.second.availableCurrencies).to.eql(currencies);
+      expect(result.data.host.third.all).to.eql(allCurrencies);
+      expect(getAvailableCurrencies.callCount).to.eq(2);
+      expect(getAvailableCurrencies.firstCall.args[0].id).to.eq(host.id);
+      expect(getAvailableCurrencies.getCalls().map(call => call.args[1])).to.have.members([true, false]);
+    });
+
+    it('returns an empty list when Wise fails', async () => {
+      const { host } = await setupHostWithWise();
+      sandbox.stub(transferwise, 'getAvailableCurrencies').rejects(new Error('Wise is down'));
+      const result = await graphqlQueryV2(availableCurrenciesQuery, { slug: host.slug });
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.first.availableCurrencies).to.eql([]);
+      expect(result.data.host.third.all).to.eql([]);
     });
   });
 });

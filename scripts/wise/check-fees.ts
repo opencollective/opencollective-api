@@ -33,7 +33,7 @@ program.command('check <since> <until> [hosts]').action(async (since, until, hos
     hosts = hosts ? hosts.split(',') : ['opensource', 'europe', 'opencollective'];
     console.log(`Checking fees for expenses created between ${since} and ${until} for hosts ${hosts.join(', ')}...`);
   } catch (e) {
-    console.error(e.message);
+    console.error((e as Error).message);
     await sequelize.close();
     return;
   }
@@ -106,7 +106,7 @@ program.command('check <since> <until> [hosts]').action(async (since, until, hos
           console.log(`\t✅ Expense #${expense.id} for ${expense.collective.slug}`);
         }
       } catch (e) {
-        console.log(`\t❌ Expense #${expense.id} for ${expense.collective.slug} failed check: ${e.message}`);
+        console.log(`\t❌ Expense #${expense.id} for ${expense.collective.slug} failed check: ${(e as Error).message}`);
       }
     }
   }
@@ -255,7 +255,7 @@ program.command('fix [hosts]').action(async hosts => {
 
         console.log(`\t✅ Expense #${expense.id} for ${expense.collective.slug}`);
       } catch (e) {
-        console.log(`\t❌ Expense #${expense.id} for ${expense.collective.slug} failed fix: ${e.message}`);
+        console.log(`\t❌ Expense #${expense.id} for ${expense.collective.slug} failed fix: ${(e as Error).message}`);
       }
     }
   }
@@ -375,7 +375,7 @@ program.command('refund [hosts]').action(async hosts => {
           console.log(`\tNo refund needed for ${collective.slug} difference is positive: ${totalDiff} ${currency}`);
         }
       } catch (e) {
-        console.error(`Error calculating total diff for ${collective.slug}: ${e.message}`);
+        console.error(`Error calculating total diff for ${collective.slug}: ${(e as Error).message}`);
         continue;
       }
     }

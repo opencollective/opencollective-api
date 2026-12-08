@@ -1,14 +1,14 @@
 /**
  * Comments adapter for PostgreSQL search.
  *
- * Coverage (same as OpenSearch): the HTML body as plain text (`oc_search_html_to_text`), and identifiers.
+ * Coverage: the HTML body as plain text (`oc_search_html_to_text`), and identifiers.
  *
  * Comments are restricted rows: only root and administrators can find them (no access, e.g. unauthenticated: nothing
  * to search, no query). Every arm applies, before matching, counting and ranking:
  * - eligibility (even for root): live Comment, its Account neither deleted nor private, a live commented entity
  *   (Expense, Conversation, Update, Order or Host Application, in the order `canSeeComment` resolves them) whose
  *   Account is neither deleted nor private, and only private notes on Orders (the only type allowed there).
- * - the OpenSearch row permission: administrators of the effective host see every Comment; administrators of the
+ * - the row permission: administrators of the effective host see every Comment; administrators of the
  *   Comment's Account, its parent or its author see `COMMENT`s (never private notes).
  * - the commented entity's visibility (live, see `getParentVisibility`): e.g. Comments on drafts and private Updates
  *   are only found by the Update's administrators, private notes on Expenses only by the Expense's host
@@ -73,7 +73,7 @@ const isActivelyHostedBy = (column: RawBuilder<unknown>, ids: RawBuilder<unknown
   sql<boolean>`${column} IN (SELECT c.id FROM "Collectives" c WHERE c."HostCollectiveId" = ANY(${ids}) AND c."isActive" = TRUE AND c."deletedAt" IS NULL)`;
 
 /**
- * The effective host of the Comment is one of `ids` (same as OpenSearch): the Expense's host (or the active host of
+ * The effective host of the Comment is one of `ids`: the Expense's host (or the active host of
  * its Account when it has none), the Host Application's host, otherwise the active host of the Comment's Account.
  */
 const isHostedBy = (ids: RawBuilder<unknown>): RawBuilder<boolean> =>
@@ -116,7 +116,7 @@ const getParentEligibility = (): RawBuilder<boolean> => {
 };
 
 /**
- * Row permission of OpenSearch: host administrators see every Comment, administrators of the Comment's Account, its
+ * Row permission: host administrators see every Comment, administrators of the Comment's Account, its
  * parent or its author see `COMMENT`s.
  */
 const getRowPermission = (ids: RawBuilder<unknown>): RawBuilder<boolean> =>
@@ -242,6 +242,9 @@ const getScopeConditions = ({ scope }: CommentsContext): RawBuilder<unknown>[] =
   return conditions;
 };
 
+/** The join builder passed to `leftJoinLateral` callbacks */
+type LateralJoin = { onTrue: () => unknown };
+
 /** Looks up the live commented entity of each Comment by primary key (`LIMIT 1`: never flattened into a scan) */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- generic over the arm's query builder
 const joinParents = (query: any) =>
@@ -250,31 +253,31 @@ const joinParents = (query: any) =>
       sql`(SELECT e.id, e."CollectiveId" AS collective_id, e."FromCollectiveId" AS from_collective_id, e."HostCollectiveId" AS host_id FROM "Expenses" e WHERE e.id = "Comments"."ExpenseId" AND e."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_expense',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT cv.id, cv."CollectiveId" AS collective_id FROM "Conversations" cv WHERE cv.id = "Comments"."ConversationId" AND cv."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_conversation',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT u.id, u."CollectiveId" AS collective_id, u."isPrivate" AS is_private, u."publishedAt" AS published_at FROM "Updates" u WHERE u.id = "Comments"."UpdateId" AND u."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_update',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT o.id, o."CollectiveId" AS collective_id FROM "Orders" o WHERE o.id = "Comments"."OrderId" AND o."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_order',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     )
     .leftJoinLateral(
       sql`(SELECT ha.id, ha."CollectiveId" AS collective_id, ha."HostCollectiveId" AS host_id FROM "HostApplications" ha WHERE ha.id = "Comments"."HostApplicationId" AND ha."deletedAt" IS NULL LIMIT 1)`.as(
         'parent_application',
       ),
-      join => join.onTrue(),
+      (join: LateralJoin) => join.onTrue(),
     );
 
 export const CommentsAdapter: PostgresSearchAdapter<SearchEntity.COMMENTS> = {

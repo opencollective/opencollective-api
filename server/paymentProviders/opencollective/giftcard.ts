@@ -30,7 +30,7 @@ async function getBalance(paymentMethod: PaymentMethod): Promise<{ amount: numbe
   if (!isProvider('opencollective.giftcard', paymentMethod)) {
     throw new Error(`Expected opencollective.giftcard but got ${paymentMethod.service}.${paymentMethod.type}`);
   }
-  let query: Parameters<typeof models.Transaction.findAll>[0]['where'] = {
+  let query: NonNullable<Parameters<typeof models.Transaction.findAll>[0]>['where'] = {
     PaymentMethodId: paymentMethod.id,
     kind: { [Op.ne]: TransactionKind.PAYMENT_PROCESSOR_COVER },
     type: 'DEBIT',
@@ -75,7 +75,7 @@ async function getBalance(paymentMethod: PaymentMethod): Promise<{ amount: numbe
  * @return {models.Transaction} the double entry generated transactions.
  */
 async function processOrder(order: Order): Promise<Transaction> {
-  const paymentMethod = await models.PaymentMethod.findByPk(order.paymentMethod.id);
+  const paymentMethod = (await models.PaymentMethod.findByPk(order.paymentMethod!.id))!;
   // check if payment Method has expired
   if (!paymentMethod.expiryDate || moment(paymentMethod.expiryDate) < moment()) {
     throw new Error('Payment method has already expired');

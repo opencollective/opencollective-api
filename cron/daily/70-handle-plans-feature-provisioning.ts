@@ -34,7 +34,7 @@ const processNewSubscriptions = async () => {
   const processedIds: number[] = [];
   for (const subscription of pendingSubscriptions) {
     try {
-      const collective = subscription.collective;
+      const collective = subscription.collective!;
       logger.info(`Processing subscription ${subscription.id} for collective ${collective.slug}`);
 
       await sequelize.transaction(async transaction => {
@@ -58,8 +58,8 @@ const processNewSubscriptions = async () => {
       processedIds.push(subscription.id);
       logger.info(`Successfully provisioned subscription ${subscription.id}`);
     } catch (error) {
-      logger.error(`Error provisioning platform subscription ${subscription.id}: ${error.message}`);
-      reportErrorToSentry(error, {
+      logger.error(`Error provisioning platform subscription ${subscription.id}: ${(error as Error).message}`);
+      reportErrorToSentry(error as Error, {
         severity: 'error',
         extra: {
           subscriptionId: subscription.id,
@@ -90,7 +90,7 @@ const processEndedSubscriptions = async () => {
 
   for (const endedSubscription of endedSubscriptions) {
     try {
-      const collective = endedSubscription.collective;
+      const collective = endedSubscription.collective!;
 
       // Check if there's a newer subscription for this collective
       await sequelize.transaction(async transaction => {
@@ -111,8 +111,8 @@ const processEndedSubscriptions = async () => {
         }
       });
     } catch (error) {
-      logger.error(`Error deprovisioning subscription ${endedSubscription.id}: ${error.message}`);
-      reportErrorToSentry(error, {
+      logger.error(`Error deprovisioning subscription ${endedSubscription.id}: ${(error as Error).message}`);
+      reportErrorToSentry(error as Error, {
         severity: 'error',
         extra: {
           subscriptionId: endedSubscription.id,

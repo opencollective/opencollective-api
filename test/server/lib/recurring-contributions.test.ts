@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import { createSandbox, useFakeTimers } from 'sinon';
+import { createSandbox, SinonSandbox, useFakeTimers } from 'sinon';
 
 import activities from '../../../server/constants/activities';
 import { SupportedCurrency } from '../../../server/constants/currencies';
@@ -21,11 +21,12 @@ import {
   ordersWithPendingCharges,
   processOrderWithSubscription,
 } from '../../../server/lib/recurring-contributions';
-import type { Order, Subscription } from '../../../server/models';
+import type { Order, Subscription, Tier, User } from '../../../server/models';
 import models, { sequelize } from '../../../server/models';
 import collective from '../../../server/paymentProviders/opencollective/collective';
 import { randEmail } from '../../stores';
 import { fakeCollective, fakeOrder, fakePaymentMethod, fakeTransaction } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
 type OrderFixture = Partial<Omit<Order, 'Subscription'>> & {
@@ -257,7 +258,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#handleRetryStatus', () => {
-    let sandbox, sendSpy;
+    let sandbox: SinonSandbox, sendSpy;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -294,7 +295,7 @@ describe('server/lib/recurring-contributions', () => {
         order.createdByUser.email,
         {
           lastAttempt: false,
-          subscriptionsLink: `${config.host.website}/dashboard/${order.fromCollective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
+          subscriptionsLink: `${config.host.website}/dashboard/me/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
         },
         {
           from: `"${order.collective.name}" <no-reply@opencollective.com>`,
@@ -316,7 +317,7 @@ describe('server/lib/recurring-contributions', () => {
         order.createdByUser.email,
         {
           lastAttempt: true,
-          subscriptionsLink: `${config.host.website}/dashboard/${order.fromCollective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
+          subscriptionsLink: `${config.host.website}/dashboard/me/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
         },
         {
           from: `"${order.collective.name}" <no-reply@opencollective.com>`,
@@ -326,7 +327,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#processOrderWithSubscription', () => {
-    let sandbox, sendSpy, processOrderStub;
+    let sandbox: SinonSandbox, sendSpy, processOrderStub;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -365,8 +366,15 @@ describe('server/lib/recurring-contributions', () => {
     describe('payment outcome metrics', () => {
       let metricsCountStub;
 
-      beforeEach(async () => {
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
         await utils.resetTestDB();
+      });
+
+      // Let the background work (activities, emails) finish so that it doesn't leak into the next test
+      afterEach(waitForBackgroundQueries);
+
+      beforeEach(async () => {
         sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
         metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
       });
@@ -433,9 +441,13 @@ describe('server/lib/recurring-contributions', () => {
     });
 
     describe('Update dates after processing an order @database', () => {
-      beforeEach(async () => {
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
         await utils.resetTestDB();
       });
+
+      // Let the background work (activities, emails) finish so that it doesn't leak into the next test
+      afterEach(waitForBackgroundQueries);
 
       it('should update dates after successfully processing async order monthly ', async () => {
         // Given an order with a subscription
@@ -529,6 +541,56 @@ describe('server/lib/recurring-contributions', () => {
         const lockedRead = findByPkSpy.getCalls().find(call => call.args[0] === order.id && call.args[1]?.lock);
         expect(lockedRead, 'order read with a row lock').to.exist;
         expect(lockedRead.args[1].transaction).to.exist;
+      });
+
+      describe('keeps a pause that happened while the order was being charged', () => {
+        // e.g. a host pausing contributions with `updateOrdersSubscriptionStatus` running concurrently
+        const pauseConcurrently = (order: Order) =>
+          models.Order.update(
+            { status: status.PAUSED, data: { ...order.data, needsAsyncPause: true } },
+            { where: { id: order.id } },
+          );
+
+        const previousError = { error: { message: 'Previous error' }, latestError: 'Previous error' };
+
+        it('when the charge fails', async () => {
+          const { order } = await createOrderWithSubscription('month', '2018-01-27');
+          await order.update({ status: status.ERROR, data: { ...order.data, ...previousError } });
+          processOrderStub.callsFake(async () => {
+            await pauseConcurrently(order);
+            throw new Error('Your card was declined.');
+          });
+
+          const entry = await processOrderWithSubscription(order, { dryRun: false });
+
+          expect(entry.status).to.equal('failure');
+          await order.reload();
+          expect(order.status).to.equal(status.PAUSED);
+          expect(order.data.needsAsyncPause).to.be.true;
+          expect(order.data).to.deep.include({
+            error: { message: 'Your card was declined.' },
+            latestError: 'Your card was declined.',
+          });
+        });
+
+        it('when the charge succeeds', async () => {
+          const { order } = await createOrderWithSubscription('month', '2018-01-27');
+          await order.update({ status: status.ERROR, data: { ...order.data, ...previousError } });
+          const transaction = await fakeTransaction({ OrderId: order.id });
+          processOrderStub.callsFake(async () => {
+            await pauseConcurrently(order);
+            return transaction;
+          });
+
+          const entry = await processOrderWithSubscription(order, { dryRun: false });
+
+          expect(entry.status).to.equal('success');
+          await order.reload();
+          expect(order.status).to.equal(status.PAUSED);
+          expect(order.data.needsAsyncPause).to.be.true;
+          expect(order.data).to.not.have.property('error');
+          expect(order.data).to.not.have.property('latestError');
+        });
       });
 
       it('should update dates after successfully processing yearly', async () => {
@@ -648,7 +710,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#ordersWithPendingCharges @database', () => {
-    let user, collective, tier;
+    let user: User, collective, tier: Tier;
 
     beforeEach(async () => {
       await utils.resetTestDB();
@@ -765,6 +827,38 @@ describe('server/lib/recurring-contributions', () => {
       // Then only the ACTIVE order should be returned (PROCESSING is awaiting async confirmation)
       expect(rows.length).to.equal(1);
       expect(rows[0].id).to.equal(activeOrder.id);
+    });
+
+    it('should return orders whose subscription was deactivated then activated again', async () => {
+      // Given a due subscription that was deactivated (e.g. Stripe fraud review opened) then activated (review approved)
+      const payment = { amount: 1000, currency: 'USD' as SupportedCurrency, interval: 'month' as const };
+      const subscription = await models.Subscription.create({
+        ...payment,
+        isActive: true,
+        activatedAt: new Date('2018-01-29'),
+        nextChargeDate: new Date('2018-01-29'),
+      });
+      const order = await models.Order.create({
+        CreatedByUserId: user.id,
+        FromCollectiveId: user.CollectiveId,
+        CollectiveId: collective.id,
+        TierId: tier.id,
+        SubscriptionId: subscription.id,
+        totalAmount: payment.amount,
+        currency: payment.currency,
+        interval: payment.interval,
+        status: status.ACTIVE,
+      });
+      await subscription.deactivate();
+      await subscription.activate();
+
+      // When the orders with pending charges are listed
+      const { rows } = await ordersWithPendingCharges();
+
+      // Then the reactivated subscription is charged again
+      await subscription.reload();
+      expect(subscription.deactivatedAt).to.be.null;
+      expect(rows.map(o => o.id)).to.deep.equal([order.id]);
     });
 
     it('should exclude orders in CANCELLED and PAUSED status', async () => {

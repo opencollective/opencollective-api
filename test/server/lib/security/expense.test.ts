@@ -7,7 +7,7 @@ import { Service } from '../../../../server/constants/connected-account';
 import OrderStatuses from '../../../../server/constants/order-status';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { checkExpense, checkExpensesBatch } from '../../../../server/lib/security/expense';
-import models from '../../../../server/models';
+import models, { Expense } from '../../../../server/models';
 import LegalDocument, {
   LEGAL_DOCUMENT_REQUEST_STATUS,
   LEGAL_DOCUMENT_SERVICE,
@@ -77,7 +77,7 @@ describe('lib/security/expense', () => {
   });
 
   describe('checkExpense() and checkExpenses()', () => {
-    let expense;
+    let expense: Expense;
     before(async () => {
       const ip = '192.168.0.27';
       const [user] = await multiple(fakeUser, 2, { data: { lastSignInRequest: { ip } }, updatedAt: new Date() });
@@ -325,6 +325,74 @@ describe('lib/security/expense', () => {
       expect(findBalanceCheck(usdChecks)).to.be.undefined;
       expect(findBalanceCheck(eurChecks)).to.be.undefined;
     });
+
+    it('counts all the payments in this collective, across payout methods', async () => {
+      const user = await fakeUser();
+      const collective = await fakeCollective();
+      const [payoutMethodA, payoutMethodB] = await multiple(fakePayoutMethod, 2, {
+        type: PayoutMethodTypes.PAYPAL,
+        data: { email: `${randStr('paypal-')}@example.com` },
+        CollectiveId: user.CollectiveId,
+      });
+      const expenseData = {
+        UserId: user.id,
+        FromCollectiveId: user.CollectiveId,
+        CollectiveId: collective.id,
+        status: 'PAID' as const,
+      };
+
+      // The stats are grouped by payout method, so this gives two rows for the same collective
+      await multiple(fakeExpense, 3, { ...expenseData, PayoutMethodId: payoutMethodA.id });
+      await multiple(fakeExpense, 2, { ...expenseData, PayoutMethodId: payoutMethodB.id });
+      const expense = await fakeExpense({ ...expenseData, PayoutMethodId: payoutMethodB.id, status: 'PENDING' });
+
+      const checks = await checkExpense(expense, { req: makeRequest() as any });
+      expect(checks).to.containSubset([
+        {
+          scope: 'USER',
+          message: 'User was successfully paid 5 times by this collective and 5 times on the platform',
+        },
+        {
+          scope: 'PAYOUT_METHOD',
+          message: 'Payout Method was successfully paid 2 times by this collective and 2 times on the platform',
+        },
+      ]);
+    });
+  });
+
+  describe('author membership checks', () => {
+    it('identifies host admins on expenses that are not paid yet', async () => {
+      const host = await fakeHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const hostAdmin = await fakeUser();
+      await host.addUserWithRole(hostAdmin, 'ADMIN');
+
+      for (const status of ['PENDING', 'APPROVED'] as const) {
+        // `Expenses.HostCollectiveId` is only set when the expense gets paid
+        const expense = await fakeExpense({
+          CollectiveId: collective.id,
+          UserId: hostAdmin.id,
+          HostCollectiveId: null,
+          status,
+        });
+        const checks = await checkExpense(expense, { req: makeRequest() as any });
+        expect(checks, status).to.containSubset([
+          { scope: 'USER', level: 'PASS', message: 'User is the admin of this fiscal host' },
+        ]);
+        expect(checks.find(c => c.message === 'User is the admin of this collective')).to.be.undefined;
+      }
+    });
+
+    it('does not identify admins of a host that has not approved the collective yet', async () => {
+      const host = await fakeHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, isActive: false, approvedAt: null });
+      const hostAdmin = await fakeUser();
+      await host.addUserWithRole(hostAdmin, 'ADMIN');
+
+      const expense = await fakeExpense({ CollectiveId: collective.id, UserId: hostAdmin.id, HostCollectiveId: null });
+      const checks = await checkExpense(expense, { req: makeRequest() as any });
+      expect(checks.find(c => c.message === 'User is the admin of this fiscal host')).to.be.undefined;
+    });
   });
 
   describe('legal document checks', () => {
@@ -546,6 +614,96 @@ describe('lib/security/expense', () => {
       });
       const checks = await checkExpense(expense, { req: makeRequest() as any });
       expect(getLegalDocumentChecks(checks)).to.be.empty;
+    });
+
+    it('reports a LOW check when the legal document name only partially matches the payee name', async () => {
+      const payee = await createPayeeWithLocation({
+        legalName: 'Acme Inc Holdings',
+        countryISO: 'FR',
+        city: 'Paris',
+        postalCode: '75001',
+      });
+      await fakeLegalDocument({
+        CollectiveId: payee.id,
+        service: LEGAL_DOCUMENT_SERVICE.OPENCOLLECTIVE,
+        requestStatus: LEGAL_DOCUMENT_REQUEST_STATUS.RECEIVED,
+        data: buildW9LegalDocumentData({
+          businessName: 'Acme Inc',
+          signerFirstName: 'Jane',
+          signerLastName: 'Doe',
+          country: 'FR',
+          city: 'Paris',
+          postalCode: '75001',
+          taxIdNumber: '12-3456789',
+        }),
+      });
+
+      const expense = await createExpenseForPayee(payee);
+      const checks = await checkExpense(expense, { req: makeRequest() as any });
+      const legalDocumentChecks = getLegalDocumentChecks(checks);
+
+      expect(legalDocumentChecks).to.have.length(1);
+      expect(legalDocumentChecks[0]).to.containSubset({
+        scope: 'LEGAL_DOCUMENT',
+        level: 'LOW',
+        message: 'Legal document name partially matches the payee name',
+        details:
+          'The name on the legal document ("Acme Inc") only partially matches the payee name ("Acme Inc Holdings").',
+      });
+    });
+
+    it('reports a LOW check when the legal document name only partially matches the bank account holder name', async () => {
+      const payee = await createPayeeWithLocation({
+        legalName: 'Acme Inc',
+        countryISO: 'FR',
+        city: 'Paris',
+        postalCode: '75001',
+      });
+      await fakeLegalDocument({
+        CollectiveId: payee.id,
+        service: LEGAL_DOCUMENT_SERVICE.OPENCOLLECTIVE,
+        requestStatus: LEGAL_DOCUMENT_REQUEST_STATUS.RECEIVED,
+        data: buildW9LegalDocumentData({
+          businessName: 'Acme Inc',
+          signerFirstName: 'Jane',
+          signerLastName: 'Doe',
+          country: 'FR',
+          city: 'Paris',
+          postalCode: '75001',
+          taxIdNumber: '12-3456789',
+        }),
+      });
+      const payoutMethod = await fakePayoutMethod({
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+        CollectiveId: payee.id,
+        data: {
+          accountHolderName: 'Jane Marie Doe',
+          currency: 'USD',
+          type: 'aba',
+          details: {
+            address: { country: 'FR', city: 'Paris', postCode: '75001', firstLine: '1 Main St', state: 'IDF' },
+          },
+        },
+      });
+
+      const host = await createHost();
+      const collective = await createProcessingCollective(host);
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        FromCollectiveId: payee.id,
+        PayoutMethodId: payoutMethod.id,
+      });
+      const checks = await checkExpense(expense, { req: makeRequest() as any });
+      const legalDocumentChecks = getLegalDocumentChecks(checks);
+
+      expect(legalDocumentChecks).to.have.length(1);
+      expect(legalDocumentChecks[0]).to.containSubset({
+        scope: 'LEGAL_DOCUMENT',
+        level: 'LOW',
+        message: 'Legal document name partially matches the payout method account holder name',
+        details:
+          'The name on the legal document ("Jane Doe") only partially matches the payout method account holder name ("Jane Marie Doe").',
+      });
     });
 
     it('does not flag anything when the legal document matches the payee', async () => {

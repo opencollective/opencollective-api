@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import models from '../../../../../server/models';
+import models, { Tier, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -58,10 +58,10 @@ const HOST_ADMIN_UNAUTHORIZED = 'Only collective admins or host admins can edit 
 const HOST_ADMIN_DELETE_UNAUTHORIZED = 'Only collective admins or host admins can delete tiers for an account';
 
 describe('server/graphql/v2/mutation/TierMutations', () => {
-  let adminUser;
-  let memberUser;
+  let adminUser: User;
+  let memberUser: User;
   let collective;
-  let existingTier;
+  let existingTier: Tier;
 
   before(resetTestDB);
   before(async () => {

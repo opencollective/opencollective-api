@@ -3,7 +3,7 @@ import config from 'config';
 import gql from 'fake-tag';
 import { defaultsDeep, get, omit, pick, round, sumBy } from 'lodash';
 import { generateSecret, generateSync } from 'otplib';
-import type { SinonSpy } from 'sinon';
+import type { SinonSandbox, SinonSpy } from 'sinon';
 import { createSandbox } from 'sinon';
 
 import { expenseStatus, expenseTypes } from '../../../../../server/constants';
@@ -20,8 +20,8 @@ import {
   TwoFactorAuthenticationHeader,
   TwoFactorMethod,
 } from '../../../../../server/lib/two-factor-authentication/lib';
-import models from '../../../../../server/models';
-import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
+import models, { Expense, User } from '../../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { RecurringExpenseIntervals } from '../../../../../server/models/RecurringExpense';
 import UserTwoFactorMethod from '../../../../../server/models/UserTwoFactorMethod';
 import paymentProviders from '../../../../../server/paymentProviders';
@@ -233,7 +233,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
   });
 
   describe('createExpense', () => {
-    let sandbox, emailSendMessageSpy;
+    let sandbox: SinonSandbox, emailSendMessageSpy;
     const getValidExpenseData = () => ({
       description: 'A valid expense',
       type: 'INVOICE',
@@ -677,11 +677,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
         // Trigger all the edits at the same time. This is to ensure that we don't run into concurrency issues
         const allResults = await Promise.all(
-          [
-            [expense.User, null],
-            [collectiveAdmin, category2],
-            [hostAdmin, category3],
-          ].map(([user, accountingCategory]) =>
+          (
+            [
+              [expense.User, null],
+              [collectiveAdmin, category2],
+              [hostAdmin, category3],
+            ] as const
+          ).map(([user, accountingCategory]) =>
             graphqlQueryV2(
               editExpenseMutation,
               {
@@ -729,7 +731,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         for (const [user, accountingCategory] of [
           [expense.User, null],
           [hostAdmin, category3],
-        ]) {
+        ] as const) {
           const result = await graphqlQueryV2(
             editExpenseMutation,
             {
@@ -1337,7 +1339,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
   });
 
   describe('processExpense', () => {
-    let collective, host, collectiveAdmin, hostAdmin;
+    let collective, host, collectiveAdmin: User, hostAdmin: User;
 
     before(async () => {
       await resetTestDB();
@@ -1366,7 +1368,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     });
 
     describe('APPROVE', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -1838,7 +1840,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
       describe('With transferwise', () => {
         const fee = 1.74;
-        let quoteExpense, expense;
+        let quoteExpense, expense: Expense;
         const quote = {
           payOut: 'BANK_TRANSFER',
           paymentOption: {
@@ -2288,8 +2290,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         it('Records a manual payment with an active account', async () => {
           const paymentProcessorFeeInHostCurrency = 100;
           const totalAmountPaidInHostCurrency = 1700;
-          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
           const payeeHost = await fakeHost({ currency: 'NZD', name: 'PayeeHost' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payeeHost.id });
           const payee = await fakeCollective({ name: 'Payee', HostCollectiveId: payeeHost.id });
           const expense = await fakeExpense({
             amount: 100e2,
@@ -2642,7 +2644,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       });
 
       describe('Taxes', () => {
-        let sandbox;
+        let sandbox: SinonSandbox;
 
         beforeEach(() => {
           sandbox = createSandbox();
@@ -2811,7 +2813,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     });
 
     describe('MARK_AS_INCOMPLETE', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -2892,14 +2894,14 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     let collective,
       host,
       collectiveAdmin,
-      hostAdmin,
+      hostAdmin: User,
       sandbox,
-      expense1,
-      expense2,
-      expense3,
-      expense4,
-      user,
-      payoutMethod;
+      expense1: Expense,
+      expense2: Expense,
+      expense3: Expense,
+      expense4: Expense,
+      user: User,
+      payoutMethod: PayoutMethod;
     const quote = {
       payOut: 'BANK_TRANSFER',
       paymentOption: {
@@ -3141,7 +3143,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
   });
 
   describe('draftExpenseAndInviteUser and resendDraftExpenseInvite', () => {
-    let sandbox, collective, expense, user;
+    let sandbox: SinonSandbox, collective, expense: Expense | null, user: User;
 
     const draftExpenseAndInviteUserMutation = gql`
       mutation DraftExpenseAndInviteUser($expense: ExpenseInviteDraftInput!, $account: AccountReferenceInput!) {

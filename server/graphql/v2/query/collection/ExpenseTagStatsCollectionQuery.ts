@@ -4,11 +4,18 @@ import { pick } from 'lodash';
 
 import { assertCanSeeAccount } from '../../../../lib/private-accounts';
 import { getExpenseTagFrequencies } from '../../../../lib/sql-search';
+import { CostTier } from '../../../cost/extensions';
 import { GraphQLTagStatsCollection } from '../../collection/TagStatsCollection';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../../input/AccountReferenceInput';
 
 const ExpenseTagStatsCollectionQuery = {
   type: new GraphQLNonNull(GraphQLTagStatsCollection),
+  // Counts the tags of the expenses of an account, or of all the accounts of a host
+  extensions: { cost: { weight: CostTier.Aggregate } },
   args: {
     tagSearchTerm: {
       type: GraphQLString,
@@ -26,7 +33,17 @@ const ExpenseTagStatsCollectionQuery = {
     limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 10 },
     offset: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 0 },
   },
-  async resolve(_, args, req: express.Request) {
+  async resolve(
+    _: void,
+    args: {
+      tagSearchTerm?: string;
+      host?: AccountReferenceInput;
+      account?: AccountReferenceInput;
+      limit: number;
+      offset: number;
+    },
+    req: express.Request,
+  ) {
     let hostCollectiveId, accountId;
 
     if (!args.account && !args.host) {

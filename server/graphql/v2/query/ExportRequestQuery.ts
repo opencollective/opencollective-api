@@ -25,7 +25,11 @@ const ExportRequestQuery = {
       defaultValue: true,
     },
   },
-  async resolve(_: void, args, req: express.Request): Promise<ExportRequest | null> {
+  async resolve(
+    _: void,
+    args: { exportRequest: Parameters<typeof fetchExportRequestWithReference>[0]; throwIfMissing: boolean },
+    req: express.Request,
+  ): Promise<ExportRequest | null> {
     checkRemoteUserCanUseExportRequests(req);
 
     const exportRequest = await fetchExportRequestWithReference(args.exportRequest, {

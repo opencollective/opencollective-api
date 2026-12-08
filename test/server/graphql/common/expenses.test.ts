@@ -2,14 +2,17 @@ import { expect } from 'chai';
 import type { Request } from 'express';
 import { cloneDeep } from 'lodash';
 import moment from 'moment';
+import nock from 'nock';
 
 import { expenseStatus } from '../../../../server/constants';
 import { CollectiveType } from '../../../../server/constants/collectives';
 import FEATURE from '../../../../server/constants/feature';
 import { EXPENSE_PERMISSION_ERROR_CODES } from '../../../../server/constants/permissions';
 import POLICIES from '../../../../server/constants/policies';
+import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { allowContextPermission, PERMISSION_TYPE } from '../../../../server/graphql/common/context-permissions';
 import {
+  approveExpense,
   canApprove,
   canAttachReceipts,
   canComment,
@@ -40,22 +43,36 @@ import {
   checkHasBalanceToPayExpense,
   getExpenseAmountInDifferentCurrency,
   isAccountHolderNameAndLegalNameMatch,
+  markExpenseAsIncomplete,
+  markExpenseAsSpam,
+  rejectExpense,
+  requestExpenseReApproval,
+  unapproveExpense,
 } from '../../../../server/graphql/common/expenses';
 import { createTransactionsFromPaidExpense } from '../../../../server/lib/transactions';
-import models, { Collective } from '../../../../server/models';
-import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
+import models, { Collective, Expense } from '../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import {
   fakeCollective,
   fakeCurrencyExchangeRate,
+  fakeEvent,
   fakeExpense,
   fakeHost,
   fakePayoutMethod,
   fakePlatformSubscription,
+  fakeProject,
   fakeTransaction,
   fakeUser,
   fakeVendor,
 } from '../../../test-helpers/fake-data';
-import { getApolloErrorCode, getOrCreatePlatformAccount, makeRequest, resetTestDB } from '../../../utils';
+import {
+  getApolloErrorCode,
+  getOrCreatePlatformAccount,
+  makeRequest,
+  nockFixerRates,
+  resetCaches,
+  resetTestDB,
+} from '../../../utils';
 
 describe('server/graphql/common/expenses', () => {
   const contextShape = {
@@ -245,7 +262,7 @@ describe('server/graphql/common/expenses', () => {
           await fn(contexts[key]);
         } catch (e) {
           // Add context information to error message
-          e.message = `Error in context ${key}: ${e.message}`;
+          (e as Error).message = `Error in context ${key}: ${(e as Error).message}`;
           throw e;
         }
       }
@@ -430,6 +447,76 @@ describe('server/graphql/common/expenses', () => {
     });
   });
 
+  describe('canSeeExpensePayoutMethodPrivateDetails: COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS policy', () => {
+    const policyData = { policies: { [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true } };
+
+    /** Creates an account with the policy enabled, and returns a fresh request for its admin */
+    const setup = async (accountValues = {}) => {
+      const host = await fakeHost();
+      const collectiveAdmin = await fakeUser();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, data: policyData, ...accountValues });
+      await collective.addUserWithRole(collectiveAdmin, 'ADMIN');
+      await collectiveAdmin.populateRoles();
+      return { host, collective, collectiveAdmin, getReq: () => makeRequest(collectiveAdmin) };
+    };
+
+    it('lets collective admins see payout details of the expenses managed by the host that approved the account', async () => {
+      const { host, collective, getReq } = await setup();
+      const pendingExpense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        status: expenseStatus.PENDING,
+      });
+      const paidExpense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        status: expenseStatus.PAID,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), pendingExpense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), paidExpense)).to.be.true;
+    });
+
+    it('lets collective admins see payout details of the expenses of projects and events', async () => {
+      const { collective, collectiveAdmin } = await setup();
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
+      const event = await fakeEvent({ ParentCollectiveId: collective.id });
+      const projectExpense = await fakeExpense({ CollectiveId: project.id, status: expenseStatus.PENDING });
+      const eventExpense = await fakeExpense({ CollectiveId: event.id, status: expenseStatus.PENDING });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), projectExpense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), eventExpense)).to.be.true;
+    });
+
+    it('does not apply while the host application is still pending', async () => {
+      const { collective, getReq } = await setup({ isActive: false, approvedAt: null });
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        status: expenseStatus.PENDING,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), expense)).to.be.false;
+    });
+
+    it('does not apply to expenses paid by a previous host', async () => {
+      const { collective, getReq } = await setup();
+      const previousHost = await fakeHost();
+      const previousHostAdmin = await fakeUser();
+      await previousHost.addUserWithRole(previousHostAdmin, 'ADMIN');
+      await previousHostAdmin.populateRoles();
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: previousHost.id,
+        status: expenseStatus.PAID,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), expense)).to.be.false;
+      // The host that paid the expense keeps its access
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(previousHostAdmin), expense)).to.be.true;
+    });
+  });
+
   describe('canSeeExpenseInvoiceInfo', () => {
     it('can see only with the allowed roles', async () => {
       await runForAllContexts(async context => {
@@ -444,6 +531,19 @@ describe('server/graphql/common/expenses', () => {
           limitedHostAdmin: false,
           platformAdmin: ['settlement', 'platformBilling'].includes(context.name),
         });
+      });
+    });
+
+    describe('when the payee account was deleted', () => {
+      it('does not recognise the submitter nor the former payee admins as owners, without crashing', async () => {
+        const submitter = await fakeUser();
+        const payeeAdmin = await fakeUser();
+        const payee = await fakeCollective({ type: CollectiveType.ORGANIZATION, admin: payeeAdmin });
+        const expense = await fakeExpense({ UserId: submitter.id, FromCollectiveId: payee.id });
+        await payee.destroy();
+        const reloadedExpense = await models.Expense.findByPk(expense.id);
+        expect(await canSeeExpenseInvoiceInfo(makeRequest(submitter), reloadedExpense)).to.be.false;
+        expect(await canSeeExpenseInvoiceInfo(makeRequest(payeeAdmin), reloadedExpense)).to.be.false;
       });
     });
   });
@@ -1662,7 +1762,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('enforces EXPENSE_AUTHOR_CANNOT_APPROVE policy', () => {
-      let newExpense;
+      let newExpense: Expense;
       before(async () => {
         const { expense, collective, collectiveAdmin } = contexts.normal;
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
@@ -1933,6 +2033,100 @@ describe('server/graphql/common/expenses', () => {
           EXPENSE_PERMISSION_ERROR_CODES.AUTHOR_CANNOT_APPROVE,
         );
         expect(await canApprove(makeRequest(dualRoleAdmin), expense)).to.be.false;
+      });
+
+      it('applies the host policy to projects and events using the admins of their parent collective', async () => {
+        const host = await fakeHost();
+        await host.setPolicies({
+          [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
+            enabled: true,
+            amountInCents: 0,
+            appliesToHostedCollectives: true,
+            appliesToSingleAdminCollectives: false,
+          },
+        });
+
+        const author = await fakeUser();
+        const otherAdmin = await fakeUser();
+        const parent = await fakeCollective({ HostCollectiveId: host.id, admin: [author, otherAdmin] });
+        await author.populateRoles({ force: true });
+
+        // Projects and events have no admin members of their own: their admins are the ones of the parent
+        const project = await fakeProject({ ParentCollectiveId: parent.id });
+        const event = await fakeEvent({ ParentCollectiveId: parent.id });
+
+        for (const account of [parent, project, event]) {
+          const expense = await fakeExpense({
+            CollectiveId: account.id,
+            FromCollectiveId: author.CollectiveId,
+            UserId: author.id,
+            status: 'PENDING',
+            amount: 10e2,
+          });
+
+          expect(
+            await getApolloErrorCode(canApprove(makeRequest(author), expense, { throw: true })),
+            `${account.type} expense`,
+          ).to.be.equal(EXPENSE_PERMISSION_ERROR_CODES.AUTHOR_CANNOT_APPROVE);
+          expect(await canApprove(makeRequest(author), expense)).to.be.false;
+        }
+      });
+
+      describe('with an expense in another currency', () => {
+        before(async () => {
+          await resetCaches();
+          nockFixerRates({ GBP: { USD: 1.25 }, JPY: { USD: 0.0067 } });
+        });
+
+        after(async () => {
+          nock.cleanAll();
+          await resetCaches();
+        });
+
+        it('compares the policy limit with the expense amount converted to the host currency', async () => {
+          const collectiveAdmin = await fakeUser();
+          const host = await fakeHost({ currency: 'USD' });
+          const collective = await fakeCollective({
+            currency: 'USD',
+            HostCollectiveId: host.id,
+            admin: collectiveAdmin,
+          });
+          await collectiveAdmin.populateRoles({ force: true });
+          await collective.setPolicies({
+            [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true, amountInCents: 1000e2 },
+          } as Parameters<typeof collective.setPolicies>[0]);
+
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+          const createExpense = async (amount: number, currency: string) => {
+            const expense = await fakeExpense({
+              CollectiveId: collective.id,
+              FromCollectiveId: collectiveAdmin.CollectiveId,
+              PayoutMethodId: payoutMethod.id,
+              UserId: collectiveAdmin.id,
+              status: 'PENDING',
+              amount,
+              currency,
+            });
+            expense.collective = collective;
+            return expense;
+          };
+
+          // 900 GBP = 1125 USD, above the 1000 USD limit
+          const gbpExpense = await createExpense(900e2, 'GBP');
+          expect(
+            await getApolloErrorCode(canApprove(makeRequest(collectiveAdmin), gbpExpense, { throw: true })),
+          ).to.equal(EXPENSE_PERMISSION_ERROR_CODES.AUTHOR_CANNOT_APPROVE);
+          expect(await canApprove(makeRequest(collectiveAdmin), gbpExpense)).to.be.false;
+
+          // 1500 JPY = 10 USD, below the 1000 USD limit
+          const jpyExpense = await createExpense(1500e2, 'JPY');
+          expect(await canApprove(makeRequest(collectiveAdmin), jpyExpense)).to.be.true;
+
+          // A failed conversion returns false instead of throwing
+          const failingReq = makeRequest(collectiveAdmin);
+          failingReq.loaders.CurrencyExchangeRate.convert.load = () => Promise.reject(new Error('FX unavailable'));
+          expect(await canApprove(failingReq, jpyExpense)).to.be.false;
+        });
       });
     });
 
@@ -2331,6 +2525,111 @@ describe('server/graphql/common/expenses', () => {
     });
   });
 
+  describe('status transitions with concurrent updates', () => {
+    const loadStaleExpense = async (status: string) => {
+      const { expense } = contexts.normal;
+      await expense.reload(); // Other tests update the row directly, bypassing this instance
+      await expense.update({ status, data: { ...expense.data, isLocked: false } });
+      return models.Expense.findByPk(expense.id);
+    };
+
+    for (const [name, action] of [
+      ['unapproveExpense', unapproveExpense],
+      ['requestExpenseReApproval', requestExpenseReApproval],
+    ] as const) {
+      describe(name, () => {
+        it('does not revert an expense that was paid concurrently', async () => {
+          const staleExpense = await loadStaleExpense('APPROVED');
+          // Simulate a concurrent payment that completed after the expense was loaded
+          await models.Expense.update({ status: 'PAID' }, { where: { id: staleExpense.id } });
+
+          await expect(action(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+            /The status of this expense changed \(PAID\)/,
+          );
+          await contexts.normal.expense.reload();
+          expect(contexts.normal.expense.status).to.eq('PAID');
+        });
+
+        it('does not update an expense that is being paid', async () => {
+          const staleExpense = await loadStaleExpense('APPROVED');
+          // Simulate a concurrent payment that is in progress (see `lockExpense`)
+          await models.Expense.update(
+            { data: { ...staleExpense.data, isLocked: true } },
+            { where: { id: staleExpense.id } },
+          );
+
+          await expect(action(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+            /currently being processed/,
+          );
+          await contexts.normal.expense.reload();
+          expect(contexts.normal.expense.status).to.eq('APPROVED');
+        });
+
+        it('updates the status when there is no concurrent update', async () => {
+          const staleExpense = await loadStaleExpense('APPROVED');
+          const result = await action(contexts.normal.req.hostAdmin, staleExpense);
+          expect(result.status).to.eq('PENDING');
+          await contexts.normal.expense.reload();
+          expect(contexts.normal.expense.status).to.eq('PENDING');
+        });
+      });
+    }
+
+    it('approveExpense does not override a concurrent status change', async () => {
+      const staleExpense = await loadStaleExpense('PENDING');
+      await models.Expense.update({ status: 'REJECTED' }, { where: { id: staleExpense.id } });
+      await expect(approveExpense(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(REJECTED\)/,
+      );
+      await contexts.normal.expense.reload();
+      expect(contexts.normal.expense.status).to.eq('REJECTED');
+    });
+
+    it('is a no-op when a concurrent request already made the same transition', async () => {
+      const staleExpense = await loadStaleExpense('APPROVED');
+      await models.Expense.update({ status: 'PENDING' }, { where: { id: staleExpense.id } });
+      const countActivities = () =>
+        models.Activity.count({ where: { ExpenseId: staleExpense.id, type: 'collective.expense.unapproved' } });
+      const activitiesBefore = await countActivities();
+
+      const result = await unapproveExpense(contexts.normal.req.hostAdmin, staleExpense);
+      expect(result.status).to.eq('PENDING');
+      expect(await countActivities()).to.eq(activitiesBefore);
+    });
+
+    it('markExpenseAsIncomplete does not override a concurrent payment', async () => {
+      const staleExpense = await loadStaleExpense('APPROVED');
+      await models.Expense.update({ status: 'PAID' }, { where: { id: staleExpense.id } });
+      await expect(markExpenseAsIncomplete(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(PAID\)/,
+      );
+      await contexts.normal.expense.reload();
+      expect(contexts.normal.expense.status).to.eq('PAID');
+    });
+
+    it('markExpenseAsSpam does not override a concurrent status change, nor limit the submitter', async () => {
+      const staleExpense = await loadStaleExpense('REJECTED');
+      await models.Expense.update({ status: 'APPROVED' }, { where: { id: staleExpense.id } });
+      await expect(markExpenseAsSpam(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(APPROVED\)/,
+      );
+      await contexts.normal.expense.reload();
+      expect(contexts.normal.expense.status).to.eq('APPROVED');
+      const submitter = await models.User.findByPk(contexts.normal.expense.UserId);
+      expect(submitter.data?.features?.USE_EXPENSES).to.not.eq(false);
+    });
+
+    it('rejectExpense does not override a concurrent status change', async () => {
+      const staleExpense = await loadStaleExpense('PENDING');
+      await models.Expense.update({ status: 'PAID' }, { where: { id: staleExpense.id } });
+      await expect(rejectExpense(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(PAID\)/,
+      );
+      await contexts.normal.expense.reload();
+      expect(contexts.normal.expense.status).to.eq('PAID');
+    });
+  });
+
   describe('canMarkAsUnpaid', () => {
     it('only if paid', async () => {
       const { expense, req } = contexts.normal;
@@ -2346,6 +2645,25 @@ describe('server/graphql/common/expenses', () => {
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.true;
       await expense.update({ status: 'REJECTED' });
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.false;
+    });
+
+    it('only by the current host of the account', async () => {
+      const oldHostAdmin = await fakeUser();
+      const newHostAdmin = await fakeUser();
+      const oldHost = await fakeHost({ admin: oldHostAdmin });
+      const newHost = await fakeHost({ admin: newHostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: oldHost.id });
+      const expense = await fakeExpense({ CollectiveId: collective.id, HostCollectiveId: oldHost.id, status: 'PAID' });
+      await Promise.all([oldHostAdmin, newHostAdmin].map(u => u.populateRoles()));
+      expect(await canMarkAsUnpaid(makeRequest(oldHostAdmin), expense)).to.be.true;
+
+      await collective.update({ HostCollectiveId: newHost.id, approvedAt: new Date() });
+      await expense.reload({ include: [{ association: 'collective' }] });
+      expect(await canMarkAsUnpaid(makeRequest(oldHostAdmin), expense)).to.be.false;
+      expect(await canMarkAsUnpaid(makeRequest(newHostAdmin), expense)).to.be.false;
+      expect(await getApolloErrorCode(canMarkAsUnpaid(makeRequest(oldHostAdmin), expense, { throw: true }))).to.equal(
+        EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+      );
     });
 
     describe('only with the allowed roles', () => {
@@ -2691,7 +3009,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('PayPal', async () => {
-      let expense;
+      let expense: Expense;
 
       before(async () => {
         const payoutMethod = await fakePayoutMethod({ service: 'PAYPAL', type: PayoutMethodTypes.PAYPAL } as Parameters<
@@ -2754,7 +3072,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('Manual', async () => {
-      let expense;
+      let expense: Expense;
 
       before(async () => {
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
@@ -2797,10 +3115,71 @@ describe('server/graphql/common/expenses', () => {
         });
       });
     });
+
+    describe('Paid expenses', () => {
+      it('does not reuse the expense to host FX rate for a currency that is not the host one', async () => {
+        const host = await fakeHost({ currency: 'USD' });
+        const collective = await fakeCollective({ currency: 'USD', HostCollectiveId: host.id });
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+        const expense = await fakeExpense({
+          PayoutMethodId: payoutMethod.id,
+          CollectiveId: collective.id,
+          amount: 1000,
+          currency: 'EUR',
+        });
+        await createTransactionsFromPaidExpense(host, expense, undefined, 1.6);
+        await expense.update({ status: 'PAID' });
+
+        const amount = await getExpenseAmountInDifferentCurrency(expense, 'GBP', makeRequest());
+        expect(amount).to.deep.eq({
+          value: 1100, // Falls back on the mocked 1.1 internal rate, not on the 1.6 EUR->USD rate
+          currency: 'GBP',
+          exchangeRate: {
+            date: amount.exchangeRate.date,
+            fromCurrency: 'EUR',
+            isApproximate: true,
+            source: 'OPENCOLLECTIVE',
+            toCurrency: 'GBP',
+            value: 1.1,
+          },
+        });
+      });
+
+      it('converts the expense to host FX rate with the recorded rate when the account currency is requested', async () => {
+        const host = await fakeHost({ currency: 'USD' });
+        const collective = await fakeCollective({ currency: 'GBP', HostCollectiveId: host.id });
+        const expense = await fakeExpense({
+          CollectiveId: collective.id,
+          amount: 10000,
+          currency: 'EUR',
+          status: 'PAID',
+        });
+        const common = {
+          ExpenseId: expense.id,
+          CollectiveId: collective.id,
+          HostCollectiveId: host.id,
+          kind: TransactionKind.EXPENSE,
+          currency: 'GBP' as const,
+          hostCurrency: 'USD' as const,
+          hostCurrencyFxRate: 1.25, // GBP -> USD
+          data: { expenseToHostFxRate: 1.1 }, // EUR -> USD
+        };
+        await fakeTransaction({ ...common, type: 'DEBIT', amount: -8800, amountInHostCurrency: -11000 });
+        await fakeTransaction({ ...common, type: 'CREDIT', amount: 8800, amountInHostCurrency: 11000 });
+
+        const amount = await getExpenseAmountInDifferentCurrency(expense, 'GBP', makeRequest());
+        expect(amount.value).to.eq(8800);
+        expect(amount.currency).to.eq('GBP');
+        expect(amount.exchangeRate.fromCurrency).to.eq('EUR');
+        expect(amount.exchangeRate.toCurrency).to.eq('GBP');
+        expect(amount.exchangeRate.value).to.be.closeTo(0.88, 0.00001);
+        expect(amount.exchangeRate.isApproximate).to.be.false;
+      });
+    });
   });
 
   describe('checkHasBalanceToPayExpense', () => {
-    let host, collective, payoutMethod;
+    let host, collective, payoutMethod: PayoutMethod;
     before(async () => {
       host = await fakeHost({ currency: 'USD' });
       collective = await fakeCollective({ currency: 'USD', HostCollectiveId: host.id });

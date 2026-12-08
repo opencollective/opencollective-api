@@ -1,22 +1,24 @@
 import config from 'config';
 import { isEmpty, keys, omit, pick } from 'lodash';
 import moment from 'moment';
+import type { Transaction as SequelizeTransaction } from 'sequelize';
 
 import INTERVALS from '../constants/intervals';
 import OrderStatus from '../constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymentMethods';
 import { assertOrderAmountMatchesTier } from '../graphql/common/orders';
 import { BadRequest, Unauthorized, UnexpectedError, ValidationFailed } from '../graphql/errors';
-import { Member, sequelize } from '../models';
+import { sequelize } from '../models';
 import Order from '../models/Order';
 import PaymentMethod from '../models/PaymentMethod';
 import Tier from '../models/Tier';
 import User from '../models/User';
 
 import { roundCentsAmount } from './currency';
+import { doesAmountSatisfyTier, getLastPaidAmount, syncBackerMembershipTier } from './order-tier-change';
 import { findPaymentMethodProvider } from './payments';
 
-const getIsSubscriptionManagedExternally = pm => {
+const getIsSubscriptionManagedExternally = (pm: Parameters<typeof findPaymentMethodProvider>[0]) => {
   const provider = findPaymentMethodProvider(pm);
   return Boolean(provider?.features?.isRecurringManagedExternally);
 };
@@ -43,7 +45,11 @@ const getNextChargeDateForUpdateContribution = (
 
   // We allow re-using the previous next charge date if it's no too old or if the next charge date is in the future (and the new date is supported)
   if (nextChargeIsFuture) {
-    if (isKeepingInterval && (allowReuseOfFutureOffCycleNextChargeDate || previousNextChargeDate.date() === 1)) {
+    // Yearly dates are always kept: re-aligning them to next Jan 1 could charge months before the paid year ends
+    if (
+      isKeepingInterval &&
+      (allowReuseOfFutureOffCycleNextChargeDate || previousNextChargeDate.date() === 1 || newInterval === 'year')
+    ) {
       return [previousNextChargeDate, previousNextPeriodStart];
     }
   } else if (now.diff(previousNextChargeDate, 'days') < maxDiffInDaysToReusePreviousNextChargeDate) {
@@ -61,6 +67,9 @@ const getNextChargeDateForUpdateContribution = (
     return [newDates, newDates];
   } else if (previousNextChargeDate.date() > 15) {
     // Set the next charge date to 2 months time if the subscription was made after 15th of the month.
+    // Counting from `now` is intended: once the previous date can't be reused (for example, a PayPal date
+    // estimated by the webhook), we treat the update like a new contribution started today.
+    // See 'after the 15th of the month => skip next month' in test/server/lib/subscriptions.test.ts.
     const newDates = now.add(2, 'months').startOf('month');
     return [newDates, newDates];
   } else {
@@ -104,9 +113,15 @@ export const updatePaymentMethodForSubscription = async (
       newPaymentMethod.type === PAYMENT_METHOD_TYPE.CREDITCARD &&
       (!newPaymentMethod.data?.stripeAccount || newPaymentMethod.data?.stripeAccount === config.stripe.accountId);
 
-    if (!isPlatformAccountCreditCard && newPaymentMethod.data.stripeAccount !== hostStripeAccount.username) {
+    if (!isPlatformAccountCreditCard && newPaymentMethod.data?.stripeAccount !== hostStripeAccount.username) {
       throw new BadRequest('This payment method is not valid for the order host');
     }
+  }
+
+  // Externally managed payment methods (e.g. PayPal subscriptions) are bound to the order they were approved for:
+  // they must go through their own flow (see `updateSubscriptionWithPaypal`).
+  if (getIsSubscriptionManagedExternally(newPaymentMethod)) {
+    throw new BadRequest('This payment method cannot be used to update a recurring contribution');
   }
 
   // Ensure that this payment method can be used for this order
@@ -117,41 +132,37 @@ export const updatePaymentMethodForSubscription = async (
   const newOrderData = { PaymentMethodId: newPaymentMethod.id, status: newStatus };
 
   // Subscription changes
-  const newSubscriptionData = { isActive: true, deactivatedAt: null };
-  const isNewPaymentMethodManagedExternally = getIsSubscriptionManagedExternally(newPaymentMethod);
+  const newSubscriptionData: Record<string, unknown> = { isActive: true, deactivatedAt: null };
+  // Reset flags for managing the subscription externally
+  newSubscriptionData['isManagedExternally'] = false;
+  newSubscriptionData['paypalSubscriptionId'] = null;
 
-  if (!isNewPaymentMethodManagedExternally) {
-    // Reset flags for managing the subscription externally
-    newSubscriptionData['isManagedExternally'] = false;
-    newSubscriptionData['paypalSubscriptionId'] = null;
+  // Update the next charge dates
+  const previousNextChargeDate = order.Subscription!.nextChargeDate;
+  const previousNextPeriodStart = order.Subscription!.nextPeriodStart;
+  const interval = order.Subscription!.interval;
+  const changedFromExternallyManagedToInternallyManaged = order.Subscription!.isManagedExternally;
+  const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
+    previousNextChargeDate,
+    previousNextPeriodStart,
+    interval,
+    interval,
+    !changedFromExternallyManagedToInternallyManaged,
+  );
 
-    // Update the next charge dates
-    const previousNextChargeDate = order.Subscription.nextChargeDate;
-    const previousNextPeriodStart = order.Subscription.nextPeriodStart;
-    const interval = order.Subscription.interval;
-    const changedFromExternallyManagedToInternallyManaged = order.Subscription.isManagedExternally;
-    const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
-      previousNextChargeDate,
-      previousNextPeriodStart,
-      interval,
-      interval,
-      !changedFromExternallyManagedToInternallyManaged,
-    );
-
-    newSubscriptionData['nextChargeDate'] = nextChargeDate.toDate();
-    newSubscriptionData['nextPeriodStart'] = nextPeriodStart.toDate();
-  }
+  newSubscriptionData['nextChargeDate'] = nextChargeDate.toDate();
+  newSubscriptionData['nextPeriodStart'] = nextPeriodStart.toDate();
 
   // Need to cancel previous subscription
-  if (order.Subscription.isActive) {
-    await order.Subscription.deactivate();
+  if (order.Subscription!.isActive) {
+    await order.Subscription!.deactivate();
   }
 
-  const { order: updatedOrder } = await updateOrderSubscription(order, null, newOrderData, newSubscriptionData, {});
+  const { order: updatedOrder } = await updateOrderSubscription(order, newOrderData, newSubscriptionData);
   return updatedOrder;
 };
 
-const checkSubscriptionDetails = (order, tier: Tier, amountInCents) => {
+const checkSubscriptionDetails = (order: Order, tier: Tier, amountInCents: number) => {
   if (tier && tier.CollectiveId !== order.CollectiveId) {
     throw new ValidationFailed(`This tier (#${tier.id}) doesn't belong to the given Collective #${order.CollectiveId}`);
   }
@@ -188,13 +199,12 @@ type OrderSubscriptionUpdate = {
  */
 export const updateOrderSubscription = async (
   order: Order,
-  member: Member,
   newOrderData: Record<string, unknown>,
-  newSubscriptionData: Record<string, unknown> = undefined,
-  newMemberData: Record<string, unknown> = undefined,
+  newSubscriptionData: Record<string, unknown> | undefined = undefined,
+  { onUpdate }: { onUpdate?: (transaction: SequelizeTransaction) => Promise<void> } = {},
 ): Promise<OrderSubscriptionUpdate> => {
   const previousOrderValues = pick(order.dataValues, keys(newOrderData));
-  const previousSubscriptionValues = pick(order.Subscription.dataValues, keys(newSubscriptionData));
+  const previousSubscriptionValues = pick(order.Subscription!.dataValues, keys(newSubscriptionData));
 
   if (isEmpty(newOrderData) && isEmpty(newSubscriptionData)) {
     return { order, previousOrderValues, previousSubscriptionValues };
@@ -206,24 +216,38 @@ export const updateOrderSubscription = async (
     }
 
     if (!isEmpty(newSubscriptionData)) {
-      order.Subscription = await order.Subscription.update(newSubscriptionData, { transaction });
+      order.Subscription = await order.Subscription!.update(newSubscriptionData, { transaction });
     }
 
-    if (member && !isEmpty(newMemberData)) {
-      member = await member.update(newMemberData, { transaction });
+    if (onUpdate) {
+      await onUpdate(transaction);
     }
 
-    return { order, member, previousOrderValues, previousSubscriptionValues };
+    return { order, previousOrderValues, previousSubscriptionValues };
   });
+};
+
+/**
+ * - `NONE`: the tier is unchanged
+ * - `APPLIED`: the tier changed immediately (the latest charge already pays for it, or no tier)
+ * - `PENDING`: the tier will change once a charge pays for it, see `server/lib/order-tier-change.ts`
+ * - `PENDING_CANCELLED`: a pending tier change was dropped (e.g. the contributor went back to their current tier)
+ */
+type SubscriptionTierChange = 'NONE' | 'APPLIED' | 'PENDING' | 'PENDING_CANCELLED';
+
+type SubscriptionDetailsUpdate = OrderSubscriptionUpdate & {
+  tierChange: SubscriptionTierChange;
+  previousTierId: number | null;
+  requestedTierId: number | null;
 };
 
 export const updateSubscriptionDetails = async (
   order: Order,
   tier: Tier,
-  member: Member,
   amountInCents: number,
   platformTipAmount: number = order.platformTipAmount,
-): Promise<OrderSubscriptionUpdate> => {
+  { remoteUser }: { remoteUser?: User } = {},
+): Promise<SubscriptionDetailsUpdate> => {
   if (platformTipAmount < 0) {
     throw new ValidationFailed('Platform tip amount cannot be negative');
   }
@@ -233,14 +257,20 @@ export const updateSubscriptionDetails = async (
   const netContribution = Math.max(0, amountInCents - (platformTipAmount || 0));
   checkSubscriptionDetails(order, tier, netContribution);
 
-  const newOrderData = {};
-  const newSubscriptionData = {};
-  const newMemberData = {};
+  const newOrderData: {
+    totalAmount?: number;
+    platformTipAmount?: number;
+    taxAmount?: number;
+    interval?: Order['interval'] | INTERVALS.FLEXIBLE;
+    TierId?: number | null;
+    data?: Order['data'];
+  } = {};
+  const newSubscriptionData: { interval?: Order['interval']; nextChargeDate?: Date; nextPeriodStart?: Date } = {};
+  let newData = order.data;
 
   // check if the amount is different from the previous amount
   if (amountInCents !== order.totalAmount) {
     newOrderData['totalAmount'] = amountInCents;
-    newSubscriptionData['amount'] = amountInCents;
   }
 
   if (platformTipAmount !== order.platformTipAmount) {
@@ -271,8 +301,8 @@ export const updateSubscriptionDetails = async (
   ) {
     const prevInterval = order.interval;
     const newInterval = newOrderData['interval'];
-    const previousNextChargeDate = order.Subscription.nextChargeDate;
-    const previousNextPeriodStart = order.Subscription.nextPeriodStart;
+    const previousNextChargeDate = order.Subscription!.nextChargeDate;
+    const previousNextPeriodStart = order.Subscription!.nextPeriodStart;
     const supportsOffCycle = getIsSubscriptionManagedExternally(order.paymentMethod);
     const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
       previousNextChargeDate,
@@ -285,17 +315,53 @@ export const updateSubscriptionDetails = async (
     newSubscriptionData['nextPeriodStart'] = nextPeriodStart.toDate();
   }
 
-  // Update order's Tier
-  const newTierId = tier?.id || null;
-  if (newTierId !== order.TierId) {
-    newOrderData['TierId'] = newTierId;
-    newMemberData['TierId'] = newTierId;
+  // Update order's Tier. The new amount is billed from the next charge, so the tier (and the membership that
+  // lists the contributor under it) only changes now if the latest charge already paid for it.
+  const previousTierId = order.TierId || null;
+  const requestedTierId = tier?.id || null;
+  let tierChange: SubscriptionTierChange = 'NONE';
+  if (requestedTierId === previousTierId) {
+    if (order.data?.pendingTierChange) {
+      newData = omit(newData, ['pendingTierChange']);
+      tierChange = 'PENDING_CANCELLED';
+    }
+  } else if (!tier || doesAmountSatisfyTier(tier, order, await getLastPaidAmount(order))) {
+    newOrderData['TierId'] = requestedTierId;
+    newData = omit(newData, ['pendingTierChange']);
+    tierChange = 'APPLIED';
+  } else if (order.data?.pendingTierChange?.TierId === tier.id) {
+    tierChange = 'PENDING'; // Already pending (e.g. only the amount or tip changed), keep the original request
+  } else {
+    newData = {
+      ...newData,
+      pendingTierChange: {
+        TierId: tier.id,
+        previousTierId,
+        requestedAt: new Date().toISOString(),
+        requestedByUserId: remoteUser?.id ?? null,
+      },
+    };
+    tierChange = 'PENDING';
   }
 
-  if (!isEmpty(newOrderData) && (order.data?.stripePaymentIntent || order.data?.needsConfirmation)) {
-    newOrderData['data'] = omit(order.data, ['stripePaymentIntent', 'needsConfirmation']);
+  if (
+    (!isEmpty(newOrderData) || newData !== order.data) &&
+    (newData?.stripePaymentIntent || newData?.needsConfirmation)
+  ) {
+    newData = omit(newData, ['stripePaymentIntent', 'needsConfirmation']);
+  }
+
+  if (newData !== order.data) {
+    newOrderData['data'] = newData;
   }
 
   // Backup previous values
-  return updateOrderSubscription(order, member, newOrderData, newSubscriptionData, newMemberData);
+  const result = await updateOrderSubscription(order, newOrderData, newSubscriptionData, {
+    onUpdate:
+      tierChange === 'APPLIED'
+        ? transaction => syncBackerMembershipTier(order, previousTierId, requestedTierId, { transaction })
+        : undefined,
+  });
+
+  return { ...result, tierChange, previousTierId, requestedTierId };
 };

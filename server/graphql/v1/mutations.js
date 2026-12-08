@@ -1,35 +1,13 @@
-import config from 'config';
-import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLInt, GraphQLList, GraphQLNonNull } from 'graphql';
 
-import { checkCaptcha, isCaptchaSetup } from '../../lib/check-captcha';
-import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../lib/rate-limit';
-import { reportMessageToSentry } from '../../lib/sentry';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
-import { parseToBoolean } from '../../lib/utils';
-import models from '../../models';
-import { editPublicMessage } from '../common/members';
-import {
-  checkRemoteUserCanUseAccount,
-  checkRemoteUserCanUseOrders,
-  checkRemoteUserCanUseWebhooks,
-} from '../common/scope-check';
-import { createUser } from '../common/user';
-import { NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../errors';
+import { checkCanEditTeam } from '../common/members';
+import { checkRemoteUserCanUseAccount } from '../common/scope-check';
+import { NotFound, Unauthorized } from '../errors';
 
-import { createCollective, createCollectiveFromGithub, editCollective } from './mutations/collectives';
-import { editWebhooks } from './mutations/notifications';
-import * as paymentMethodsMutation from './mutations/paymentMethods';
-import { updateUserEmail } from './mutations/users';
+import { createCollective, editCollective } from './mutations/collectives';
 import { CollectiveInterfaceType } from './CollectiveInterface';
-import {
-  CaptchaInputType,
-  CollectiveInputType,
-  MemberInputType,
-  NotificationInputType,
-  StripeCreditCardDataInputType,
-  UserInputType,
-} from './inputTypes';
-import { MemberType, NotificationType, PaymentMethodType, UserType } from './types';
+import { CollectiveInputType, MemberInputType } from './inputTypes';
 
 const mutations = {
   createCollective: {
@@ -44,17 +22,6 @@ const mutations = {
       return createCollective(_, args, req);
     },
   },
-  createCollectiveFromGithub: {
-    type: CollectiveInterfaceType,
-    deprecationReason: '2022-05-03: This mutation is deprecated and can only be used in test environments.',
-    args: {
-      collective: { type: new GraphQLNonNull(CollectiveInputType) },
-    },
-    // eslint-disable-next-line graphql-mutations/require-scope-check -- deprecated mutation only available in test environments
-    resolve(_, args, req) {
-      return createCollectiveFromGithub(_, args, req);
-    },
-  },
   editCollective: {
     type: CollectiveInterfaceType,
     args: {
@@ -65,119 +32,6 @@ const mutations = {
         signedOutMessage: 'You need to be logged in to edit a collective',
       });
       return editCollective(_, args, req);
-    },
-  },
-  createUser: {
-    description: 'Create a user with an optional organization.',
-    type: new GraphQLObjectType({
-      name: 'CreateUserResult',
-      fields: {
-        user: { type: UserType },
-        organization: { type: CollectiveInterfaceType },
-      },
-    }),
-    args: {
-      user: {
-        type: new GraphQLNonNull(UserInputType),
-        description: 'The user info',
-      },
-      organization: {
-        type: CollectiveInputType,
-        description: 'An optional organization to create alongside the user',
-      },
-      redirect: {
-        type: GraphQLString,
-        description: 'The redirect URL for the login email sent to the user',
-        defaultValue: '/',
-      },
-      websiteUrl: {
-        type: GraphQLString,
-        description: 'The website URL originating the request',
-      },
-      throwIfExists: {
-        type: GraphQLBoolean,
-        description: 'If set to false, will act like just like a Sign In and returns the user',
-        defaultValue: true,
-      },
-      sendSignInLink: {
-        type: GraphQLBoolean,
-        description: 'If true, a signIn link will be sent to the user',
-        defaultValue: true,
-      },
-      captcha: {
-        type: CaptchaInputType,
-        description: 'Captcha verification data',
-      },
-    },
-    // eslint-disable-next-line graphql-mutations/require-scope-check -- public mutation for account creation, no token scope required
-    async resolve(_, args, req) {
-      const { remoteUser } = req;
-      const rateLimitKey = remoteUser ? `user_create_${remoteUser.id}` : `user_create_ip_${req.ip}`;
-      const rateLimit = new RateLimit(rateLimitKey, config.limits.userSignUpPerHour, ONE_HOUR_IN_SECONDS, true);
-      if (!(await rateLimit.registerCall())) {
-        throw new RateLimitExceeded();
-      }
-
-      if (args.captcha) {
-        await checkCaptcha(args.captcha, req.ip);
-      } else if (!remoteUser && isCaptchaSetup()) {
-        throw new ValidationFailed('Captcha is required');
-      } else {
-        reportMessageToSentry('CreateUser request without captcha', {
-          severity: 'warning',
-          extra: { args },
-        });
-      }
-
-      // An explicitly provided `null` overrides the GraphQL default, so normalize it to the documented default.
-      const throwIfExists = args.throwIfExists ?? true;
-
-      // Cypress E2E helpers lazily create fixture users through this mutation with
-      // `throwIfExists: false`. Keep that convenience in E2E/development stacks only:
-      // in staging/production it would let an anonymous caller act on an existing account.
-      // Unit tests do not set `E2E_TEST`, so they still exercise the production behavior.
-      const allowLegacyUserAdoption =
-        !['staging', 'production'].includes(config.env) &&
-        (parseToBoolean(process.env.E2E_TEST) || config.env === 'development');
-
-      // `throwIfExists: false` (get-or-create) is only allowed for the authenticated owner of the email.
-      // Otherwise, an anonymous caller could act on behalf of an existing account.
-      if (throwIfExists === false && !allowLegacyUserAdoption && args.user.email) {
-        const existingUser = await models.User.findOne({ where: { email: args.user.email.toLowerCase().trim() } });
-        if (existingUser && existingUser.id !== remoteUser?.id) {
-          throw new ValidationFailed(
-            'It looks like that email already exists, please sign in instead',
-            'EMAIL_ALREADY_EXISTS',
-          );
-        }
-      }
-
-      return createUser(args.user, {
-        organizationData: args.organization,
-        sendSignInLink: args.sendSignInLink,
-        throwIfExists,
-        redirect: args.redirect,
-        websiteUrl: args.websiteUrl,
-        creationRequest: {
-          ip: req.ip,
-          userAgent: req.header('user-agent'),
-        },
-      });
-    },
-  },
-  updateUserEmail: {
-    type: UserType,
-    description: 'Update the email address for logged in user',
-    args: {
-      email: {
-        type: new GraphQLNonNull(GraphQLString),
-        description: 'The new email address for user',
-      },
-    },
-    resolve: async (_, { email }, req) => {
-      checkRemoteUserCanUseAccount(req);
-      await twoFactorAuthLib.validateRequest(req, { alwaysAskForToken: true });
-      return updateUserEmail(req.remoteUser, email);
     },
   },
   editCoreContributors: {
@@ -196,6 +50,7 @@ const mutations = {
       } else if (!req.remoteUser || !req.remoteUser.isAdminOfCollective(collective)) {
         throw new Unauthorized();
       } else {
+        await checkCanEditTeam(collective, req);
         await twoFactorAuthLib.enforceForAccount(req, collective, { onlyAskOnLogin: true });
 
         await collective.editMembers(args.members, {
@@ -204,50 +59,6 @@ const mutations = {
         });
         return collective;
       }
-    },
-  },
-  editPublicMessage: {
-    type: new GraphQLList(MemberType),
-    description: 'A mutation to edit the public message of all matching members.',
-    deprecationReason: '2021-01-27: Please use editPublicMessage from GraphQLV2',
-    args: {
-      FromCollectiveId: { type: new GraphQLNonNull(GraphQLInt) },
-      CollectiveId: { type: new GraphQLNonNull(GraphQLInt) },
-      message: { type: GraphQLString },
-    },
-    resolve: editPublicMessage,
-  },
-  replaceCreditCard: {
-    type: PaymentMethodType,
-    description: 'Replace a payment method',
-    args: {
-      id: { type: new GraphQLNonNull(GraphQLInt) },
-      CollectiveId: { type: new GraphQLNonNull(GraphQLInt) },
-      name: { type: new GraphQLNonNull(GraphQLString) },
-      token: { type: new GraphQLNonNull(GraphQLString) },
-      data: { type: new GraphQLNonNull(StripeCreditCardDataInputType) },
-    },
-    resolve: async (_, args, req) => {
-      checkRemoteUserCanUseOrders(req);
-      return paymentMethodsMutation.replaceCreditCard(args, req);
-    },
-  },
-  editWebhooks: {
-    type: new GraphQLList(NotificationType),
-    description: 'Edits (by replacing) the admin-level webhooks for a collective.',
-    args: {
-      collectiveId: {
-        type: new GraphQLNonNull(GraphQLInt),
-        description: 'ID of the collective whose webhooks are edited.',
-      },
-      notifications: {
-        type: new GraphQLList(NotificationInputType),
-        description: 'New notifications for the collective.',
-      },
-    },
-    resolve(_, args, req) {
-      checkRemoteUserCanUseWebhooks(req);
-      return editWebhooks(args, req);
     },
   },
 };

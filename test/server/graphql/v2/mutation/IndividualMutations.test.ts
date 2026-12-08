@@ -4,13 +4,15 @@ import config from 'config';
 import gql from 'fake-tag';
 import jwt from 'jsonwebtoken';
 import { generateSecret } from 'otplib';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import request from 'supertest';
 
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import roles from '../../../../../server/constants/roles';
 import { idDecode, idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
+import RateLimit from '../../../../../server/lib/rate-limit';
 import models from '../../../../../server/models';
 import {
   fakeApplication,
@@ -25,7 +27,7 @@ import { graphqlQueryV2 } from '../../../../utils';
 
 describe('server/graphql/v2/mutation/IndividualMutations', () => {
   describe('setPassword', () => {
-    let sandbox, expressApp;
+    let sandbox: SinonSandbox, expressApp;
 
     before(async () => {
       sandbox = createSandbox();
@@ -372,6 +374,279 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
     });
   });
 
+  describe('requestEmailChange', () => {
+    let sandbox: SinonSandbox, sendEmailStub;
+
+    before(() => {
+      sandbox = createSandbox();
+    });
+
+    beforeEach(() => {
+      sendEmailStub = sandbox.stub(emailLib, 'send').resolves();
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    const requestEmailChangeMutation = gql`
+      mutation RequestEmailChange($email: EmailAddress!) {
+        requestEmailChange(email: $email) {
+          id
+          slug
+          email
+          emailWaitingForValidation
+        }
+      }
+    `;
+
+    const confirmEmailMutation = gql`
+      mutation ConfirmEmail($token: NonEmptyString!) {
+        confirmEmail(token: $token) {
+          individual {
+            id
+          }
+        }
+      }
+    `;
+
+    it('should throw if not authenticated', async () => {
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+    });
+
+    it('stores the new email as pending, sends the confirmation and lets confirmEmail apply it', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const previousEmail = user.email;
+      const newEmail = randEmail();
+
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: newEmail.toUpperCase() }, user);
+      expect(result.errors).to.not.exist;
+      expect(result.data.requestEmailChange.slug).to.equal(user.collective.slug);
+      expect(result.data.requestEmailChange.email).to.equal(previousEmail);
+      expect(result.data.requestEmailChange.emailWaitingForValidation).to.equal(newEmail);
+
+      await user.reload();
+      expect(user.email).to.equal(previousEmail);
+      expect(user.emailWaitingForValidation).to.equal(newEmail);
+      expect(user.emailConfirmationToken).to.exist;
+
+      expect(sendEmailStub.calledOnce).to.be.true;
+      expect(sendEmailStub.firstCall.args[0]).to.equal('user.changeEmail');
+      expect(sendEmailStub.firstCall.args[1]).to.equal(newEmail);
+      expect(sendEmailStub.firstCall.args[2].user.emailConfirmationToken).to.equal(user.emailConfirmationToken);
+
+      const activity = await models.Activity.findOne({ where: { UserId: user.id, type: 'user.changeEmail' } });
+      expect(activity).to.exist;
+
+      const confirmResult = await graphqlQueryV2(confirmEmailMutation, { token: user.emailConfirmationToken });
+      expect(confirmResult.errors).to.not.exist;
+      await user.reload();
+      expect(user.email).to.equal(newEmail);
+      expect(user.emailWaitingForValidation).to.be.null;
+    });
+
+    it('re-sends the confirmation with the same token when the same email is requested again', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const newEmail = randEmail();
+
+      await graphqlQueryV2(requestEmailChangeMutation, { email: newEmail }, user);
+      await user.reload();
+      const token = user.emailConfirmationToken;
+
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: newEmail }, user);
+      expect(result.errors).to.not.exist;
+      await user.reload();
+      expect(user.emailConfirmationToken).to.equal(token);
+      expect(sendEmailStub.calledTwice).to.be.true;
+    });
+
+    it('cancels the pending change when the current email is sent', async () => {
+      const user = await fakeUser({
+        confirmedAt: new Date(),
+        emailWaitingForValidation: randEmail(),
+        emailConfirmationToken: randStr(),
+      });
+
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: user.email }, user);
+      expect(result.errors).to.not.exist;
+      expect(result.data.requestEmailChange.emailWaitingForValidation).to.be.null;
+      await user.reload();
+      expect(user.emailWaitingForValidation).to.be.null;
+      expect(user.emailConfirmationToken).to.be.null;
+      expect(sendEmailStub.called).to.be.false;
+    });
+
+    it('rejects an email already used by another user, whatever its case', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const otherUser = await fakeUser();
+
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: otherUser.email.toUpperCase() }, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('A user with that email already exists');
+      await user.reload();
+      expect(user.emailWaitingForValidation).to.be.null;
+      expect(sendEmailStub.called).to.be.false;
+    });
+
+    it('rejects an email waiting for validation on another account', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const pendingEmail = randEmail();
+      await fakeUser({ emailWaitingForValidation: pendingEmail, emailConfirmationToken: randStr() });
+
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: pendingEmail }, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('A user with that email already exists');
+      await user.reload();
+      expect(user.emailWaitingForValidation).to.be.null;
+      expect(sendEmailStub.called).to.be.false;
+    });
+
+    it('rejects an email waiting for validation on a deleted account', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const pendingEmail = randEmail();
+      const deletedUser = await fakeUser({
+        emailWaitingForValidation: pendingEmail,
+        emailConfirmationToken: randStr(),
+      });
+      await deletedUser.destroy();
+
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: pendingEmail }, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('A user with that email already exists');
+      expect(sendEmailStub.called).to.be.false;
+    });
+
+    it('counts rejected attempts toward the rate limit', async () => {
+      sandbox.stub(config, 'limits').value({ ...config.limits, changeEmailPerHour: { update: 1 } });
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const otherUser = await fakeUser();
+
+      const first = await graphqlQueryV2(requestEmailChangeMutation, { email: otherUser.email }, user);
+      expect(first.errors[0].message).to.equal('A user with that email already exists');
+
+      const second = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
+      expect(second.errors[0].message).to.equal('Rate limit exceeded');
+    });
+
+    it('applies the rate limit to concurrent requests', async () => {
+      sandbox.stub(config, 'limits').value({ ...config.limits, changeEmailPerHour: { update: 1 } });
+      const user = await fakeUser({ confirmedAt: new Date() });
+
+      const results = await Promise.all(
+        [randEmail(), randEmail(), randEmail()].map(email =>
+          graphqlQueryV2(requestEmailChangeMutation, { email }, user),
+        ),
+      );
+      expect(results.filter(r => !r.errors)).to.have.length(1);
+      expect(results.filter(r => r.errors?.[0].message === 'Rate limit exceeded')).to.have.length(2);
+    });
+
+    it('gives the attempt back when the verification email fails to send', async () => {
+      sandbox.stub(config, 'limits').value({ ...config.limits, changeEmailPerHour: { update: 1 } });
+      sendEmailStub.onFirstCall().rejects(new Error('SMTP down'));
+      const user = await fakeUser({ confirmedAt: new Date() });
+
+      const first = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
+      expect(first.errors[0].message).to.equal('Error while sending the verification email, please try again later');
+
+      const second = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
+      expect(second.errors).to.not.exist;
+    });
+
+    it('rejects an invalid email address', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: 'not-an-email' }, user);
+      expect(result.errors).to.exist;
+      expect(sendEmailStub.called).to.be.false;
+    });
+
+    it('requires a confirmed account', async () => {
+      const user = await fakeUser({ confirmedAt: null });
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('You need to verify your account before changing your email address');
+    });
+
+    it('should enforce 2FA if enabled on the account', async () => {
+      const secret = generateSecret({ length: 64 });
+      const user = await fakeUser({ confirmedAt: new Date(), twoFactorAuthToken: crypto.encrypt(secret) });
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Two-factor authentication required');
+      await user.reload();
+      expect(user.emailWaitingForValidation).to.be.null;
+      expect(sendEmailStub.called).to.be.false;
+    });
+
+    it('should throw an error if rate limit is exceeded', async () => {
+      sandbox.stub(config, 'limits').value({ ...config.limits, changeEmailPerHour: { update: 0 } });
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Rate limit exceeded');
+    });
+
+    it('rejects login tokens', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user, {
+        scope: 'login',
+      });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      await user.reload();
+      expect(user.emailWaitingForValidation).to.be.null;
+    });
+
+    it('is not allowed with an OAuth token, even with the account scope', async () => {
+      const application = await fakeApplication({ type: 'oAuth' });
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const userToken = await fakeUserToken({
+        type: 'OAUTH',
+        ApplicationId: application.id,
+        UserId: user.id,
+        scope: [OAuthScopes.account, OAuthScopes.email],
+      });
+
+      const result = await graphqlQueryV2(
+        requestEmailChangeMutation,
+        { email: randEmail() },
+        user,
+        null,
+        null,
+        userToken,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(
+        'OAuth and Personal Tokens are not allowed to change the email address.',
+      );
+      await user.reload();
+      expect(user.emailWaitingForValidation).to.be.null;
+    });
+
+    it('is not allowed with a personal token, even with the account scope', async () => {
+      const user = await fakeUser({ confirmedAt: new Date() });
+      const personalToken = await fakePersonalToken({ user, scope: [OAuthScopes.account, OAuthScopes.email] });
+
+      const result = await graphqlQueryV2(
+        requestEmailChangeMutation,
+        { email: randEmail() },
+        user,
+        null,
+        null,
+        null,
+        personalToken,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(
+        'OAuth and Personal Tokens are not allowed to change the email address.',
+      );
+      await user.reload();
+      expect(user.emailWaitingForValidation).to.be.null;
+    });
+  });
+
   describe('createIncognitoProfile', () => {
     const createIncognitoProfileMutation = gql`
       mutation CreateIncognitoProfile {
@@ -435,6 +710,139 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       expect(members).to.have.length(1);
       expect(members[0].role).to.equal(roles.ADMIN);
       expect(members[0].MemberCollectiveId).to.equal(user.CollectiveId);
+    });
+  });
+
+  describe('createIndividual', () => {
+    let sandbox: SinonSandbox, emailSendSpy;
+
+    const createIndividualMutation = gql`
+      mutation CreateIndividual($individual: IndividualCreateInput!) {
+        createIndividual(individual: $individual) {
+          id
+          name
+          type
+        }
+      }
+    `;
+
+    before(async () => {
+      sandbox = createSandbox();
+      await startTestServer();
+    });
+
+    beforeEach(() => {
+      emailSendSpy = sandbox.spy(emailLib, 'send');
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    after(async () => {
+      await stopTestServer();
+    });
+
+    it('fails if not authenticated', async () => {
+      const result = await graphqlQueryV2(createIndividualMutation, { individual: { email: randEmail() } });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+    });
+
+    it('creates a profile that requires completion, without emailing the person', async () => {
+      const remoteUser = await fakeUser();
+      const email = randEmail();
+      const result = await graphqlQueryV2(
+        createIndividualMutation,
+        { individual: { email: `  ${email.toUpperCase()} `, name: 'Jane Doe', legalName: 'Jane Legal Doe' } },
+        remoteUser,
+      );
+
+      expect(result.errors).to.not.exist;
+      const individual = result.data.createIndividual;
+      expect(individual.type).to.equal('INDIVIDUAL');
+      expect(individual.name).to.equal('Jane Doe');
+
+      const user = await models.User.findOne({ where: { email }, include: [{ association: 'collective' }] });
+      expect(user).to.exist;
+      expect(idEncode(user.CollectiveId, IDENTIFIER_TYPES.ACCOUNT)).to.equal(individual.id);
+      expect(user.collective.legalName).to.equal('Jane Legal Doe');
+      expect(user.collective.CreatedByUserId).to.equal(user.id);
+      expect(user.data.creationRequest.createdByUserId).to.equal(remoteUser.id);
+      expect(user.collective.data.requiresProfileCompletion).to.be.true;
+      expect(emailSendSpy.called).to.be.false;
+    });
+
+    it('fails when the email already has an account', async () => {
+      const remoteUser = await fakeUser();
+      const existingUser = await fakeUser();
+      for (const email of [existingUser.email, existingUser.email.toUpperCase(), remoteUser.email]) {
+        const result = await graphqlQueryV2(createIndividualMutation, { individual: { email } }, remoteUser);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+      }
+    });
+
+    it('fails when the email is pending validation or belongs to a deleted user', async () => {
+      const remoteUser = await fakeUser();
+      const pendingEmail = randEmail();
+      await fakeUser({ emailWaitingForValidation: pendingEmail });
+      const deletedUser = await fakeUser();
+      await deletedUser.destroy();
+
+      for (const email of [pendingEmail, deletedUser.email]) {
+        const result = await graphqlQueryV2(createIndividualMutation, { individual: { email } }, remoteUser);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+      }
+    });
+
+    it('fails when the email is blank', async () => {
+      const remoteUser = await fakeUser();
+      const result = await graphqlQueryV2(createIndividualMutation, { individual: { email: '  ' } }, remoteUser);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Email is required');
+    });
+
+    it('fails when the email is malformed', async () => {
+      const remoteUser = await fakeUser();
+      const result = await graphqlQueryV2(
+        createIndividualMutation,
+        { individual: { email: 'not-an-email' } },
+        remoteUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors[0].message).to.equal('Email must be valid');
+    });
+
+    it('is not allowed with a personal token', async () => {
+      const remoteUser = await fakeUser();
+      const personalToken = await fakePersonalToken({ user: remoteUser, scope: [OAuthScopes.account] });
+      const email = randEmail();
+      const result = await graphqlQueryV2(
+        createIndividualMutation,
+        { individual: { email } },
+        remoteUser,
+        null,
+        null,
+        null,
+        personalToken,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      expect(await models.User.count({ where: { email } })).to.equal(0);
+    });
+
+    it('is rate limited per signed-in user', async () => {
+      // Rate limits are ignored in tests, as for v1 `createUser`: simulate the limit being reached.
+      sandbox.stub(RateLimit.prototype, 'registerCall').resolves(false);
+      const remoteUser = await fakeUser();
+      const email = randEmail();
+      const result = await graphqlQueryV2(createIndividualMutation, { individual: { email } }, remoteUser);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].extensions.code).to.equal('RateLimitExceeded');
+      expect(await models.User.count({ where: { email } })).to.equal(0);
     });
   });
 });

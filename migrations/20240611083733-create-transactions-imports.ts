@@ -137,7 +137,7 @@ module.exports = {
     await queryInterface.addIndex('TransactionsImportsRows', ['TransactionsImportId']);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: QueryInterface) {
     await queryInterface.dropTable('TransactionsImportsRows');
     await queryInterface.dropTable('TransactionsImports');
   },

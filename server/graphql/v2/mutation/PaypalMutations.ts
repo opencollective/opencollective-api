@@ -1,6 +1,6 @@
 import config from 'config';
 import express from 'express';
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLNonEmptyString } from 'graphql-scalars';
 
 import { SupportedCurrency } from '../../../constants/currencies';
@@ -36,7 +36,7 @@ const GraphQLPaypalConnectPayoutMethodResponse = new GraphQLObjectType({
   },
 });
 
-export const paypalMutations = {
+export const paypalMutations: GraphQLFieldConfigMap<void, express.Request> = {
   getPaypalOAuthUrl: {
     type: new GraphQLNonNull(GraphQLURL),
     description: 'Get the PayPal OAuth URL to initiate the "Log in with PayPal" payout method flow. Scope: "expenses".',

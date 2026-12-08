@@ -25,7 +25,7 @@ describe('server/lib/host', () => {
   const where: { CollectiveId?: { [Op.in]: number[] } } = {}; // Will be filled in by 'get hosted collectives'
   const startDate = new Date('2017-02-01');
   const endDate = new Date('2017-03-01');
-  let sandbox, hostId, collectiveids;
+  let sandbox, hostId: number, collectiveids: number[];
 
   before(async () => {
     await utils.resetTestDB();

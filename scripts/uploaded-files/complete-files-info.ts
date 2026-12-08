@@ -20,7 +20,7 @@ const completeFilesInfo = async (file: UploadedFile): Promise<void> => {
   try {
     fileInfo = await getFileInfoFromS3(file.url);
   } catch (e) {
-    if (e.code === 'NotFound') {
+    if ((e as { code?: string }).code === 'NotFound') {
       logger.warn(`File ${file.url} (${file.kind}) not found on S3, consider deleting it`);
       return;
     } else {

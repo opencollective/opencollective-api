@@ -12,6 +12,11 @@ export function getGraphqlCacheProperties(req: Request): GraphqlCacheProperties 
     return;
   }
 
+  // The cache key is built from the request body, which Apollo only uses as the operation for POST requests
+  if (req.method !== 'POST') {
+    return;
+  }
+
   // If it's not a GraphQL query with such properties, no cache
   if (!req.body || !req.body.operationName || !req.body.query || !req.body.variables) {
     return;

@@ -1,4 +1,4 @@
-import { InferAttributes, InferCreationAttributes, Model, Transaction } from 'sequelize';
+import { HasOneGetAssociationMixin, InferAttributes, InferCreationAttributes, Model, Transaction } from 'sequelize';
 
 import { SupportedCurrency } from '../constants/currencies';
 import sequelize, { DataTypes } from '../lib/sequelize';
@@ -7,16 +7,18 @@ import { cancelPaypalSubscription } from '../paymentProviders/paypal/subscriptio
 
 import Collective from './Collective';
 import CustomDataTypes from './DataTypes';
+import type Order from './Order';
 
 class Subscription extends Model<InferAttributes<Subscription>, InferCreationAttributes<Subscription>> {
   public static readonly tableName = 'Subscriptions' as const;
 
   declare id: number;
-  declare amount: number;
   declare currency: SupportedCurrency;
   declare interval: 'month' | 'year' | null;
   declare isActive: boolean;
   declare nextChargeDate: Date;
+
+  declare getOrder: HasOneGetAssociationMixin<Order>;
   declare nextPeriodStart: Date;
   declare chargeRetryCount: number;
   declare chargeNumber: number;
@@ -42,11 +44,6 @@ Subscription.init(
       type: DataTypes.INTEGER,
       primaryKey: true,
       autoIncrement: true,
-    },
-
-    amount: {
-      type: DataTypes.INTEGER,
-      validate: { min: 0 },
     },
 
     currency: CustomDataTypes(DataTypes).currency,
@@ -103,6 +100,8 @@ Subscription.init(
 Subscription.prototype.activate = function () {
   this.isActive = true;
   this.activatedAt = new Date();
+  // `ordersWithPendingCharges` skips subscriptions with a `deactivatedAt`, so a stale one would never be charged again
+  this.deactivatedAt = null;
 
   return this.save();
 };

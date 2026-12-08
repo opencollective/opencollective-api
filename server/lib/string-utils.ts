@@ -3,7 +3,7 @@ import levenshtein from 'fast-levenshtein';
 /**
  * Example: "crème brulée => "creme brulee"
  */
-export const removeDiacritics = str => {
+export const removeDiacritics = (str: string) => {
   return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 };
 
@@ -11,7 +11,7 @@ export const removeDiacritics = str => {
  * Converts common number substitutions to their letter equivalent, concretely converting
  * 1773 speak to English.
  */
-const convertCommonNumberSubstitutions = str => {
+const convertCommonNumberSubstitutions = (str: string) => {
   return str
     .replace(/[@4]/g, 'a')
     .replace(/3/g, 'e')
@@ -29,10 +29,10 @@ export const containsProtectedBrandName = (str: string): boolean => {
   }
 
   const sanitizedStr = [
-    str => str.toLowerCase(),
+    (str: string) => str.toLowerCase(),
     removeDiacritics, // é => e, ç => c...etc
     convertCommonNumberSubstitutions, // 0 => o, 1 => i...etc
-    str => str.replace(/[^a-z0-9]/g, ''), // Remove special characters that haven't been replaced by the previous processors
+    (str: string) => str.replace(/[^a-z0-9]/g, ''), // Remove special characters that haven't been replaced by the previous processors
   ].reduce((acc, processor) => processor(acc), str);
 
   const protectedBrandNames = ['opencollective', 'ofitech', 'ofico'];
@@ -42,8 +42,10 @@ export const containsProtectedBrandName = (str: string): boolean => {
       return true;
     }
 
-    // Otherwise, compute the distance between the sanitized name and the brand
+    // Otherwise, compute the distance between the sanitized name and the brand. Short brands only tolerate one edit,
+    // otherwise common short names are rejected (e.g. "Nico" is 2 edits away from "ofico", "Oxytech" from "ofitech").
+    const maxDistance = brand.length >= 10 ? 2 : 1;
     const distance = levenshtein.get(sanitizedStr, brand);
-    return distance <= 2;
+    return distance <= maxDistance;
   });
 };

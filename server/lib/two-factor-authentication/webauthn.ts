@@ -11,7 +11,7 @@ import * as simplewebauthn from '@simplewebauthn/server';
 import { decodeAttestationObject } from '@simplewebauthn/server/helpers';
 import config from 'config';
 
-import { ApolloError } from '../../graphql/errors';
+import { ApolloError, ValidationFailed } from '../../graphql/errors';
 import User from '../../models/User';
 import UserTwoFactorMethod, { UserTwoFactorMethodWebAuthnData } from '../../models/UserTwoFactorMethod';
 import { TOKEN_EXPIRATION_2FA } from '../auth';
@@ -97,15 +97,36 @@ export async function verifyRegistrationResponse(
   req,
   response: RegistrationResponseJSON,
 ): Promise<simplewebauthn.VerifiedRegistrationResponse> {
-  const expectedChallenge = await cache.get(`webauth-registration-challenge:${user.id}:${req.jwtPayload?.sessionId}`);
-  const verifyResponse = await simplewebauthn.verifyRegistrationResponse({
-    response,
-    expectedChallenge,
-    expectedOrigin: config.webauthn.expectedOrigins,
-    expectedRPID: config.webauthn.rpId,
-    requireUserVerification: false,
-    supportedAlgorithmIDs: SupportedPublicKeyAlgorithmIDs,
-  });
+  const challengeCacheKey = `webauth-registration-challenge:${user.id}:${req.jwtPayload?.sessionId}`;
+  const expectedChallenge = await cache.get(challengeCacheKey);
+  if (!expectedChallenge) {
+    throw new ValidationFailed(
+      'This device registration request has expired, please try again.',
+      'WEBAUTHN_REGISTRATION_CHALLENGE_EXPIRED',
+    );
+  }
+
+  let verifyResponse: simplewebauthn.VerifiedRegistrationResponse;
+  try {
+    verifyResponse = await simplewebauthn.verifyRegistrationResponse({
+      response,
+      expectedChallenge,
+      expectedOrigin: config.webauthn.expectedOrigins,
+      expectedRPID: config.webauthn.rpId,
+      requireUserVerification: false,
+      supportedAlgorithmIDs: SupportedPublicKeyAlgorithmIDs,
+    });
+  } catch (e) {
+    // Only the latest registration options are stored for a session: a response for older options (e.g. after
+    // clicking "Add device" twice, or registering from two tabs) no longer matches the stored challenge.
+    if ((e as Error)?.message?.startsWith('Unexpected registration response challenge')) {
+      throw new ValidationFailed(
+        'This device registration request is no longer valid, maybe because another one was started. Please try again.',
+        'WEBAUTHN_REGISTRATION_CHALLENGE_MISMATCH',
+      );
+    }
+    throw e;
+  }
 
   if (!verifyResponse.verified) {
     throw new Error('Invalid registration result.');
@@ -119,6 +140,7 @@ export async function verifyRegistrationResponse(
     }
   }
 
+  await cache.delete(challengeCacheKey); // A challenge must only be used once
   return verifyResponse;
 }
 
@@ -223,7 +245,7 @@ async function getAuthenticatorMetadata(
     registrationResponse.registrationInfo?.aaguid &&
     registrationResponse.registrationInfo?.aaguid !== '00000000-0000-0000-0000-000000000000'
   ) {
-    return await getFidoMetadata(registrationResponse.registrationInfo.aaguid);
+    return await getFidoMetadata(registrationResponse.registrationInfo!.aaguid);
   }
 
   // if the aaguid is missing and we also dont have an attestation (certificate) from the
@@ -251,7 +273,7 @@ async function getAuthenticatorMetadata(
   const pemCert = new crypto.X509Certificate(certs[0]);
   const cert = AsnParser.parse(pemCert.raw, Certificate);
   // get extension 1.3.6.1.4.1.45724.1.1.4 (id-fido-gen-ce-aaguid)
-  const extension = cert.tbsCertificate.extensions.find(ext => ext.extnID === '1.3.6.1.4.1.45724.1.1.4');
+  const extension = cert.tbsCertificate.extensions!.find(ext => ext.extnID === '1.3.6.1.4.1.45724.1.1.4');
   if (!extension) {
     return null;
   }
@@ -265,7 +287,7 @@ async function getAuthenticatorMetadata(
     20,
   )}-${aauigHex.slice(20)}`;
 
-  registrationResponse.registrationInfo.aaguid = aaguid;
+  registrationResponse.registrationInfo!.aaguid = aaguid;
 
   return await getFidoMetadata(aaguid);
 }
@@ -276,15 +298,15 @@ export async function getWebauthDeviceData(
   const metadata = await getAuthenticatorMetadata(registrationResponse);
 
   return {
-    aaguid: registrationResponse.registrationInfo.aaguid,
+    aaguid: registrationResponse.registrationInfo!.aaguid,
     description: metadata?.metadataStatement?.description,
     icon: metadata?.metadataStatement?.icon,
-    credentialPublicKey: Buffer.from(registrationResponse.registrationInfo.credential.publicKey).toString('base64url'),
-    credentialId: registrationResponse.registrationInfo.credential.id,
-    counter: registrationResponse.registrationInfo.credential.counter,
-    credentialDeviceType: registrationResponse.registrationInfo.credentialDeviceType,
-    credentialType: registrationResponse.registrationInfo.credentialType,
-    fmt: registrationResponse.registrationInfo.fmt,
-    attestationObject: Buffer.from(registrationResponse.registrationInfo.attestationObject).toString('base64url'),
+    credentialPublicKey: Buffer.from(registrationResponse.registrationInfo!.credential.publicKey).toString('base64url'),
+    credentialId: registrationResponse.registrationInfo!.credential.id,
+    counter: registrationResponse.registrationInfo!.credential.counter,
+    credentialDeviceType: registrationResponse.registrationInfo!.credentialDeviceType,
+    credentialType: registrationResponse.registrationInfo!.credentialType,
+    fmt: registrationResponse.registrationInfo!.fmt,
+    attestationObject: Buffer.from(registrationResponse.registrationInfo!.attestationObject).toString('base64url'),
   };
 }

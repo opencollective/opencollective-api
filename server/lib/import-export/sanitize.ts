@@ -21,10 +21,10 @@ import { IDENTIFIABLE_DATA_FIELDS } from '../../models/PayoutMethod';
 
 const TEST_STRIPE_ACCOUNTS = Object.values(testStripeAccounts).reduce(
   (obj, account) => ({ ...obj, [account.CollectiveId]: account }),
-  {},
+  {} as Record<number, (typeof testStripeAccounts)[keyof typeof testStripeAccounts]>,
 );
 
-const DEV_SANITIZERS = {
+const DEV_SANITIZERS: Partial<{ [k in ModelNames]: Sanitizer<k> }> = {
   ConnectedAccount: values => TEST_STRIPE_ACCOUNTS[values.CollectiveId] || { token: randStr('tok_') },
   PaymentMethod: values => ({
     token: randStr('tok_'),
@@ -72,14 +72,15 @@ const DEV_SANITIZERS = {
   UserTwoFactorMethod: () => null,
 };
 
+/** The values to override in the export: `null` redacts a field */
+type SanitizedValues<ModelName extends ModelNames> = {
+  [K in keyof InferAttributes<ModelInstance<ModelName>>]?: InferAttributes<ModelInstance<ModelName>>[K] | null;
+};
+
 type Sanitizer<ModelName extends ModelNames> = (
   values: ModelInstance<ModelName>,
   req: Express.Request,
-) =>
-  | void
-  | null
-  | Partial<InferAttributes<ModelInstance<ModelName>>>
-  | Promise<void | null | Partial<InferAttributes<ModelInstance<ModelName>>>>;
+) => void | null | SanitizedValues<ModelName> | Promise<void | null | SanitizedValues<ModelName>>;
 
 // We enforce all models to be defined in this one as we don't want to forget to add a new models.
 const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
@@ -103,7 +104,6 @@ const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
   ConversationFollower: () => {},
   ManualPaymentProvider: () => {},
   Member: () => {},
-  PaymentIntent: () => {},
   PaypalPlan: () => {},
   PaypalProduct: () => {},
   RecurringExpense: () => {}, // Private data only exists in the expense itself
@@ -179,7 +179,7 @@ const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
     };
   },
   HostApplication: async (application, req) => {
-    if (!req.remoteUser.isAdmin(application.CollectiveId) && !req.remoteUser.isAdmin(application.HostCollectiveId)) {
+    if (!req.remoteUser!.isAdmin(application.CollectiveId) && !req.remoteUser!.isAdmin(application.HostCollectiveId)) {
       return { customData: null, message: null };
     }
   },
@@ -276,7 +276,7 @@ const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
     data: pick(tier.data, ['invoiceTemplate', 'singleTicket', 'requireAddress']),
   }),
   Transaction: async (transaction, req) => {
-    if (!req.remoteUser.isAdmin(transaction.HostCollectiveId)) {
+    if (!req.remoteUser!.isAdmin(transaction.HostCollectiveId)) {
       return {
         data: pick(transaction.data, ['invoiceTemplate', 'tax']),
       };
@@ -284,13 +284,13 @@ const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
   },
   TransactionsImport: async (transactionsImport, req) => {
     req.loaders.TransactionsImport.byId.prime(transactionsImport.id, transactionsImport); // Store the transactionsImport in the cache for later row resolvers
-    return req.remoteUser.isAdmin(transactionsImport.CollectiveId) ? transactionsImport : null;
+    return req.remoteUser!.isAdmin(transactionsImport.CollectiveId) ? transactionsImport : null;
   },
   TransactionsImportRow: async (transactionsImportRow, req) => {
     const transactionsImport = await req.loaders.TransactionsImport.byId.load(
       transactionsImportRow.TransactionsImportId,
     );
-    if (!transactionsImport || !req.remoteUser.isAdmin(transactionsImport.CollectiveId)) {
+    if (!transactionsImport || !req.remoteUser!.isAdmin(transactionsImport.CollectiveId)) {
       return null;
     }
   },
@@ -301,12 +301,12 @@ const PROD_SANITIZERS: { [k in ModelNames]: Sanitizer<k> } = {
     }
   },
   VirtualCard: (card, req) => {
-    if (!req.remoteUser.isAdmin(card.HostCollectiveId)) {
+    if (!req.remoteUser!.isAdmin(card.HostCollectiveId)) {
       return null;
     }
   },
   VirtualCardRequest: (cardRequest, req) => {
-    if (!req.remoteUser.isAdmin(cardRequest.HostCollectiveId)) {
+    if (!req.remoteUser!.isAdmin(cardRequest.HostCollectiveId)) {
       return null;
     }
   },

@@ -11,6 +11,7 @@ import { purgeCacheForCollective } from '../../server/lib/cache';
 import logger from '../../server/lib/logger';
 import { createRefundTransaction, findPaymentMethodProvider, refundTransaction } from '../../server/lib/payments';
 import models, { Op, sequelize } from '../../server/models';
+import type Collective from '../../server/models/Collective';
 import { runCronJob } from '../utils';
 
 // Fetch all orders potentially affected: contributor flagged AND recipient setup rejection
@@ -34,9 +35,9 @@ type RunOptions = {
   force?: boolean;
 };
 
-const getContributorRejectedCategories = (fromCollective, collective) => {
+const getContributorRejectedCategories = (fromCollective: Collective | null, collective: Collective | null) => {
   const rejectedCategories = get(collective, 'settings.moderation.rejectedCategories', []);
-  const contributorCategories = get(fromCollective, 'data.categories', []);
+  const contributorCategories = get(fromCollective, 'data.categories', []) as string[];
 
   if (rejectedCategories.length === 0 || contributorCategories.length === 0) {
     return [];
@@ -46,7 +47,9 @@ const getContributorRejectedCategories = (fromCollective, collective) => {
   // MODERATION_CATEGORIES_ALIASES = ['CASINO_GAMBLING': ['casino', 'gambling'], 'VPN_PROXY': ['vpn', 'proxy']]
   // - when contributorCategories = ['CASINO_GAMBLING'], returns ['CASINO_GAMBLING']
   // - when contributorCategories = ['vpn'] or ['proxy'], returns ['VPN_PROXY']
-  const contributorRejectedCategories = Object.keys(MODERATION_CATEGORIES_ALIASES).filter(key => {
+  const contributorRejectedCategories = (
+    Object.keys(MODERATION_CATEGORIES_ALIASES) as (keyof typeof MODERATION_CATEGORIES_ALIASES)[]
+  ).filter(key => {
     return (
       contributorCategories.includes(key) ||
       intersection(MODERATION_CATEGORIES_ALIASES[key], contributorCategories).length !== 0
@@ -64,7 +67,7 @@ async function run({ dryRun, limit, force }: RunOptions = {}) {
   }
 
   for (const row of rows) {
-    const order = await models.Order.findByPk(row['id']);
+    const order = (await models.Order.findByPk(row['id']))!;
     const collective = await models.Collective.findByPk(order.CollectiveId);
     const fromCollective = await models.Collective.findByPk(order.FromCollectiveId);
 
@@ -123,7 +126,7 @@ async function run({ dryRun, limit, force }: RunOptions = {}) {
               }
             }
           } catch (e) {
-            if (e.message.includes('has already been refunded')) {
+            if ((e as Error).message.includes('has already been refunded')) {
               logger.info(`  - Transaction has already been refunded on Payment Provider`);
               if (paymentMethodProvider && paymentMethodProvider.refundTransactionOnlyInDatabase) {
                 await paymentMethodProvider.refundTransactionOnlyInDatabase(transaction);

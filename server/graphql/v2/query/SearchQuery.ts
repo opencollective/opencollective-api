@@ -8,17 +8,21 @@ import RateLimit from '../../../lib/rate-limit';
 import { getSearchProvider } from '../../../lib/search';
 import { GraphQLSearchParams } from '../../../lib/search/graphql-search';
 import { SearchProvider, SearchRequest } from '../../../lib/search/types';
-import { User } from '../../../models';
+import { Collective, User } from '../../../models';
 import { isRemoteUserRoot } from '../../common/scope-check';
 import { Forbidden, RateLimitExceeded } from '../../errors';
 import { GraphQLSearchBackend } from '../enum/SearchBackend';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLSearchResponse } from '../object/SearchResponse';
 
 /**
  * Search is only available to admins of the platform accounts and of first-party hosts (OFICO members).
  */
-const canAccessSearch = async (remoteUser: User | null): Promise<boolean> => {
+const canAccessSearch = async (remoteUser: User | null | undefined): Promise<boolean> => {
   if (!remoteUser) {
     return false;
   }
@@ -51,7 +55,8 @@ const SearchQuery = {
     backend: {
       type: new GraphQLNonNull(GraphQLSearchBackend),
       description: 'The backend to use for this search',
-      defaultValue: SearchProvider.OPENSEARCH,
+      defaultValue: SearchProvider.POSTGRES,
+      deprecationReason: '2026-11-13: Searches always run on PostgreSQL, this argument is ignored.',
     },
     account: {
       type: GraphQLAccountReferenceInput,
@@ -83,7 +88,18 @@ const SearchQuery = {
   },
   async resolve(
     _: void,
-    { searchTerm, useTopHits, backend, ...args },
+    {
+      searchTerm,
+      useTopHits,
+      ...args
+    }: {
+      searchTerm: string;
+      useTopHits: boolean;
+      account?: AccountReferenceInput;
+      host?: AccountReferenceInput;
+      timeout: number;
+      defaultLimit: number;
+    },
     req: express.Request,
   ): Promise<{
     results: GraphQLSearchParams;
@@ -93,13 +109,11 @@ const SearchQuery = {
       const earlyAccess = remoteUser?.collective?.settings?.earlyAccess;
       if (!earlyAccess?.['SEARCH_COMMAND'] || !(await canAccessSearch(remoteUser))) {
         throw new Forbidden();
-      } else if (backend === SearchProvider.POSTGRES && !earlyAccess['SEARCH_POSTGRES_BACKEND']) {
-        // The PostgreSQL backend is a team preview: it must be explicitly enabled (preview feature of the frontend)
-        throw new Forbidden('The PostgreSQL search backend is only available to users who enabled its preview');
       }
     }
 
-    const providerImplementation = getSearchProvider(backend);
+    const provider = SearchProvider.POSTGRES;
+    const providerImplementation = getSearchProvider(provider);
     providerImplementation.assertAvailable();
 
     // Enforce rate limiting
@@ -112,12 +126,12 @@ const SearchQuery = {
     const host = args.host && (await fetchAccountWithReference(args.host));
     const account = args.account && (await fetchAccountWithReference(args.account));
     if (account || host) {
-      await assertCanSeeAllAccounts(req, [account, host].filter(Boolean));
+      await assertCanSeeAllAccounts(req, [account, host].filter(Boolean) as Collective[]);
     }
 
     // Return the base arguments that will be digested by `GraphQLSearchResponse`
     const request: SearchRequest = {
-      provider: backend,
+      provider,
       term: searchTerm,
       scope: { account: account || null, host: host || null },
       remoteUser: remoteUser || null,

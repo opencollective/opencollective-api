@@ -6,12 +6,22 @@ import httpMocks from 'node-mocks-http';
 import sinon from 'sinon';
 
 import ActivityTypes from '../../../server/constants/activities';
-import { exists, resendEmailVerificationOTP, signin, signup, verifyEmail } from '../../../server/controllers/users';
+import {
+  exchangeLoginToken,
+  exists,
+  refreshToken,
+  resendEmailVerificationOTP,
+  signin,
+  signup,
+  verifyEmail,
+} from '../../../server/controllers/users';
 import { generateLoaders } from '../../../server/graphql/loaders';
 import { OTP_RATE_LIMIT_MAX_ATTEMPTS, OTP_SESSION_MAX_AGE } from '../../../server/lib/auth';
 import cache, { sessionCache } from '../../../server/lib/cache';
 import emailLib from '../../../server/lib/email';
+import errors from '../../../server/lib/errors';
 import logger from '../../../server/lib/logger';
+import * as mutexLib from '../../../server/lib/mutex';
 import * as sentryLib from '../../../server/lib/sentry';
 import models from '../../../server/models';
 import { fakeUser, randEmail, randIPV4 } from '../../test-helpers/fake-data';
@@ -132,6 +142,37 @@ describe('server/controllers/users', () => {
       expect(sendSpy.callCount).to.eql(1);
       expect(response._getData()).to.eql({ error: { message: 'Rate limit exceeded' } });
       expect(findOneSpy.called).to.be.false;
+    });
+  });
+
+  describe('token scope errors', () => {
+    // Must be errors from `lib/errors` so that the Express error handler answers with a 4xx and does not report them
+    // to Sentry (OC-API-7KR)
+    it('rejects a non-login token on exchangeLoginToken with a known 400 error', async () => {
+      const user = await fakeUser();
+      const request = httpMocks.createRequest({ method: 'POST', url: '/users/exchange-login-token', ip: randIPV4() });
+      request.remoteUser = user;
+      request.jwtPayload = { scope: 'session' } as typeof request.jwtPayload;
+      const next = sandbox.spy();
+      await exchangeLoginToken(request, httpMocks.createResponse(), next);
+      expect(next.calledOnce).to.be.true;
+      const error = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(errors.BadRequest);
+      expect(error.code).to.eq(400);
+      expect(error.message).to.eq('Cannot use this token on this route (scope: session, expected: login)');
+    });
+
+    it('rejects an OAuth access token on refreshToken with a known 400 error', async () => {
+      const user = await fakeUser();
+      const request = httpMocks.createRequest({ method: 'POST', url: '/users/refresh-token', ip: randIPV4() });
+      request.remoteUser = user;
+      request.jwtPayload = { scope: 'session', access_token: 'token' } as typeof request.jwtPayload; // eslint-disable-line camelcase
+      const next = sandbox.spy();
+      await refreshToken(request, httpMocks.createResponse(), next);
+      expect(next.calledOnce).to.be.true;
+      const error = next.firstCall.args[0];
+      expect(error).to.be.instanceOf(errors.BadRequest);
+      expect(error.code).to.eq(400);
     });
   });
 
@@ -325,6 +366,42 @@ describe('server/controllers/users', () => {
         errorCode: 'EMAIL_AWAITING_VERIFICATION',
       });
     });
+
+    it('should drop the OTP session when the OTP email fails to send, so a retry can succeed', async () => {
+      sandbox.stub(sentryLib, 'reportErrorToSentry');
+      const sendStub = sandbox.stub(emailLib, 'send');
+      sendStub.onFirstCall().rejects(new Error('SMTP unavailable'));
+      sendStub.resolves();
+      const email = randEmail();
+
+      const failedResponse = await makeSignupRequest(email, randIPV4());
+      expect(failedResponse._getStatusCode()).to.eql(500);
+      expect(failedResponse._getData()).to.eql({
+        error: { message: 'Error sending OTP email', type: 'EMAIL_SEND_ERROR' },
+      });
+      // The sessionId was never returned, so a cached session could only lock the caller out
+      expect(await sessionCache.get(`otp_signup_${email}`)).to.be.undefined;
+
+      const retryResponse = await makeSignupRequest(email, randIPV4());
+      expect(retryResponse._getStatusCode()).to.eql(200);
+      expect(retryResponse._getData().sessionId).to.be.a('string');
+      expect(sendStub).to.have.been.calledTwice;
+    });
+
+    it('should not let resend-otp calls without a valid session spend the per-email budget', async () => {
+      sandbox.stub(emailLib, 'send').resolves();
+      const email = randEmail();
+
+      const ip = randIPV4();
+      for (let i = 0; i < OTP_RATE_LIMIT_MAX_ATTEMPTS; i++) {
+        const resendResponse = await makeResendOtpRequest(email, undefined, ip);
+        expect(resendResponse._getStatusCode()).to.eql(401);
+      }
+
+      const response = await makeSignupRequest(email, randIPV4());
+      expect(response._getStatusCode()).to.eql(200);
+      expect(response._getData().sessionId).to.be.a('string');
+    });
   });
 
   describe('resendEmailVerificationOTP', () => {
@@ -476,6 +553,29 @@ describe('server/controllers/users', () => {
 
       const remaining = await sessionCache.get(otpSessionKey);
       expect(remaining).to.be.undefined;
+    });
+
+    it('should resend an OTP to an existing unconfirmed user that does not carry requiresVerification', async () => {
+      sandbox.stub(emailLib, 'send').resolves();
+      // Shaped like the users created by `server/lib/guest-accounts.ts`
+      const user = await fakeUser({ confirmedAt: null, data: { creationRequest: { ip: randIPV4() } } });
+      expect(user.data.requiresVerification).to.be.undefined;
+
+      const otpResponse = await makeSignupRequest(user.email, randIPV4());
+      expect(otpResponse._getStatusCode()).to.eql(200);
+      const { sessionId } = otpResponse._getData();
+
+      const resendResponse = await makeResendOtpRequest(user.email, sessionId, randIPV4());
+      expect(resendResponse._getStatusCode()).to.eql(200);
+      expect(resendResponse._getData()).to.eql({ success: true });
+      expect(emailLib.send).to.have.been.calledTwice;
+
+      // The session survives and the new code verifies the email
+      const otpSession = await sessionCache.get(`otp_signup_${user.email}`);
+      expect(otpSession?.sessionId).to.equal(sessionId);
+      const otp = (emailLib.send as sinon.SinonStub).getCall(1).args[2].otp;
+      const verifyResponse = await makeVerifyOtpRequest(user.email, otp, sessionId, randIPV4());
+      expect(verifyResponse._getStatusCode()).to.eql(200);
     });
   });
 
@@ -783,6 +883,55 @@ describe('server/controllers/users', () => {
       expect(user.collective.data.wasGuest).to.be.true;
       expect(user.collective.data.requiresProfileCompletion).to.be.true;
       expect(user.collective.data.isSuspended).to.be.undefined;
+    });
+
+    it('should not let calls without the sessionId spend the per-email budget', async () => {
+      sandbox.stub(emailLib, 'send').resolves();
+      const email = randEmail();
+
+      const otpResponse = await makeSignupRequest(email, randIPV4());
+      expect(otpResponse._getStatusCode()).to.eql(200);
+      const { sessionId } = otpResponse._getData();
+      const otp = (emailLib.send as sinon.SinonStub).getCall(0).args[2].otp;
+
+      const strangerIp = randIPV4();
+      for (let i = 0; i < OTP_RATE_LIMIT_MAX_ATTEMPTS; i++) {
+        const strangerResponse = await makeVerifyOtpRequest(email, '023456', 'not-my-session', strangerIp);
+        expect(strangerResponse._getData()).to.eql({ error: { message: 'Not found', type: 'NOT_FOUND' } });
+      }
+
+      const verifyResponse = await makeVerifyOtpRequest(email, otp, sessionId, randIPV4());
+      expect(verifyResponse._getStatusCode()).to.eql(200);
+      expect(verifyResponse._getData().success).to.be.true;
+    });
+
+    it('answers a retryable error without reporting to Sentry when the same challenge is already being verified', async () => {
+      sandbox.stub(emailLib, 'send').resolves();
+      const email = randEmail();
+      const otpResponse = await makeSignupRequest(email, randIPV4());
+      const { sessionId } = otpResponse._getData();
+      const otp = (emailLib.send as sinon.SinonStub).getCall(0).args[2].otp;
+
+      // Simulates a concurrent request (e.g. a double submit) holding the lock
+      const lockStub = sandbox.stub(mutexLib, 'lockUntilOrThrow').callsFake(async key => {
+        throw new mutexLib.MutexLockError(`Failed to acquire lock for key lock:${key}`);
+      });
+      sandbox.stub(sentryLib, 'reportErrorToSentry');
+
+      const verifyResponse = await makeVerifyOtpRequest(email, otp, sessionId, randIPV4());
+      expect(verifyResponse._getStatusCode()).to.eql(409);
+      expect(verifyResponse._getData().error.type).to.eql('OTP_VERIFICATION_IN_PROGRESS');
+      expect(sentryLib.reportErrorToSentry).to.not.have.been.called;
+
+      // The lock key must not contain the email address: it ends up in Redis and in error messages
+      const lockKey = lockStub.getCall(0).args[0];
+      expect(lockKey).to.not.include(email);
+      expect(lockKey).to.not.include(email.split('@')[0]);
+
+      // The challenge is untouched and can still be completed
+      lockStub.restore();
+      const retryResponse = await makeVerifyOtpRequest(email, otp, sessionId, randIPV4());
+      expect(retryResponse._getStatusCode()).to.eql(200);
     });
   });
 

@@ -69,7 +69,7 @@ class Comment extends ModelWithPublicId<
   declare public commentUpdate?: NonAttribute<Update>;
 
   // Returns the User model of the User that created this Comment
-  getUser = function () {
+  getUser = function (this: Comment) {
     return User.findByPk(this.CreatedByUserId);
   };
 

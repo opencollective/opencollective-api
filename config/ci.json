@@ -6,9 +6,6 @@
       "benchmark": true
     }
   },
-  "opensearch": {
-    "url": "http://localhost:9200"
-  },
   "fees": {
     "default": {
       "hostPercent": 5,
@@ -56,6 +53,18 @@
       "global": {
         "perMinutePerIp": 100000
       }
+    }
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg"
+      },
+      "workersSecret": "public-workers"
     }
   }
 }

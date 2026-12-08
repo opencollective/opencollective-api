@@ -1,14 +1,44 @@
 import { expect } from 'chai';
 
 import FEATURE from '../../../server/constants/feature';
-import { getSupportedExpenseTypes } from '../../../server/lib/expenses';
-import { fakeActiveHost, fakeCollective, fakeProject } from '../../test-helpers/fake-data';
-import { resetTestDB } from '../../utils';
+import { getExpenseHost, getSupportedExpenseTypes } from '../../../server/lib/expenses';
+import { fakeActiveHost, fakeCollective, fakeExpense, fakeProject } from '../../test-helpers/fake-data';
+import { makeRequest, resetTestDB } from '../../utils';
 
 describe('server/lib/expenses', () => {
   before(resetTestDB);
 
+  describe('getExpenseHost', () => {
+    it('falls back to the approved parent if the current host is no longer available', async () => {
+      const parentHost = await fakeActiveHost();
+      const parent = await fakeCollective({ HostCollectiveId: parentHost.id });
+      const removedHost = await fakeActiveHost();
+      const child = await fakeProject({ ParentCollectiveId: parent.id, HostCollectiveId: removedHost.id });
+      await removedHost.destroy();
+      const expense = await fakeExpense({ CollectiveId: child.id, status: 'PROCESSING' });
+      const req = makeRequest();
+
+      const host = await getExpenseHost(expense, {
+        getCollectiveById: id => req.loaders.Collective.byId.load(id),
+        isApproved: id => req.loaders.Collective.isApproved.load(id),
+      });
+      expect(host.id).to.equal(parentHost.id);
+    });
+  });
+
   describe('getSupportedExpenseTypes', () => {
+    it('ignores unknown expense types stored in the settings', async () => {
+      // Legacy data saved before `expenseTypes` was validated (see Sentry OC-API-83V)
+      const host = await fakeActiveHost();
+      const hostSettings = { expenseTypes: { invoices: true, GRANT: 'yes' } } as Record<string, unknown>;
+      await host.update({ settings: hostSettings }, { validate: false });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const collectiveSettings = { expenseTypes: { RECEIPT: false, receipts: true } } as Record<string, unknown>;
+      await collective.update({ settings: collectiveSettings }, { validate: false });
+      const result = await getSupportedExpenseTypes(collective);
+      expect(result).to.deep.equal(['INVOICE']);
+    });
+
     it('returns default expense types (INVOICE, RECEIPT) when no settings are configured', async () => {
       const collective = await fakeCollective();
       const result = await getSupportedExpenseTypes(collective);

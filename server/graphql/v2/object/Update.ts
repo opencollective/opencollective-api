@@ -6,6 +6,7 @@ import { CollectiveType } from '../../../constants/collectives';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import models, { type Comment } from '../../../models';
 import { canSeeUpdate, hasUpdatesScopeForNonPublicUpdate } from '../../common/update';
+import { CostTier } from '../../cost/extensions';
 import { CommentCollection } from '../collection/CommentCollection';
 import { GraphQLUpdateAudienceType } from '../enum';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
@@ -67,6 +68,8 @@ const GraphQLUpdate: GraphQLObjectType = new GraphQLObjectType({
       publishedAt: { type: GraphQLDateTime },
       notificationAudience: { type: GraphQLUpdateAudienceType },
       audienceStats: {
+        // Counts the members of the account, or of all its hosted accounts for a host. Free for `NO_ONE`.
+        extensions: { cost: { weight: args => (args.audience === 'NO_ONE' ? CostTier.Default : CostTier.Report) } },
         type: GraphQLUpdateAudienceStats,
         description: `Some stats about the target audience. Will be null if the update is already published or if you don't have enough permissions so see this information. Not backed by a loader, avoid using this field in lists.`,
         args: {
@@ -90,7 +93,7 @@ const GraphQLUpdate: GraphQLObjectType = new GraphQLObjectType({
           }
 
           const audience = args.audience || update.notificationAudience || 'ALL';
-          let membersStats = {};
+          let membersStats: Record<string, number> = {};
           let hostedCollectivesCount = 0;
 
           if (audience === 'NO_ONE') {

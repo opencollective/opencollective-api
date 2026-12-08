@@ -1,7 +1,7 @@
 import { fail } from 'assert';
 
 import { expect } from 'chai';
-import { createSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, stub } from 'sinon';
 
 import { activities } from '../../../../server/constants';
 import { sessionCache } from '../../../../server/lib/cache';
@@ -17,7 +17,7 @@ const partialToken = (token: Partial<Token>) => token as Token;
 
 describe('lib/two-factor-authentication', () => {
   describe('validateToken', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
     beforeEach(() => {
       sandbox = createSandbox();
     });
@@ -107,7 +107,7 @@ describe('lib/two-factor-authentication', () => {
   });
 
   describe('validateRequest', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
     beforeEach(() => {
       sandbox = createSandbox();
     });
@@ -132,7 +132,7 @@ describe('lib/two-factor-authentication', () => {
         await twoFactorAuthLib.validateRequest(req, { requireTwoFactorAuthEnabled: true });
         fail('expected validateRequest to throw exception');
       } catch (e) {
-        expect(e.extensions).to.eql({ code: '2FA_REQUIRED' });
+        expect((e as { extensions?: unknown }).extensions).to.eql({ code: '2FA_REQUIRED' });
       }
     });
 
@@ -166,7 +166,7 @@ describe('lib/two-factor-authentication', () => {
         await twoFactorAuthLib.validateRequest(req, { alwaysAskForToken: true });
         fail('expected validateRequest to throw exception');
       } catch (e) {
-        expect(e.extensions).to.eql({
+        expect((e as { extensions?: unknown }).extensions).to.eql({
           code: '2FA_REQUIRED',
           supportedMethods: ['totp', 'recovery_code'],
           authenticationOptions: {},
@@ -201,7 +201,7 @@ describe('lib/two-factor-authentication', () => {
         await twoFactorAuthLib.validateRequest(req, { alwaysAskForToken: true });
         fail('expected validateRequest to throw exception');
       } catch (e) {
-        expect(e.extensions).to.eql({ code: 'INVALID_2FA_CODE' });
+        expect((e as { extensions?: unknown }).extensions).to.eql({ code: 'INVALID_2FA_CODE' });
       }
     });
 
@@ -226,7 +226,7 @@ describe('lib/two-factor-authentication', () => {
         await twoFactorAuthLib.validateRequest(req, { sessionKey: 'valid-session', alwaysAskForToken: true });
         fail('expected validateRequest to throw exception');
       } catch (e) {
-        expect(e.extensions).to.eql({
+        expect((e as { extensions?: unknown }).extensions).to.eql({
           code: '2FA_REQUIRED',
           supportedMethods: ['totp', 'recovery_code'],
           authenticationOptions: {},
@@ -254,7 +254,7 @@ describe('lib/two-factor-authentication', () => {
         await twoFactorAuthLib.validateRequest(req, { sessionKey: 'new-session' });
         fail('expected validateRequest to throw exception');
       } catch (e) {
-        expect(e.extensions).to.eql({
+        expect((e as { extensions?: unknown }).extensions).to.eql({
           code: '2FA_REQUIRED',
           supportedMethods: ['totp', 'recovery_code'],
           authenticationOptions: {},
@@ -300,7 +300,7 @@ describe('lib/two-factor-authentication', () => {
         await twoFactorAuthLib.validateRequest(req, { sessionDuration: 2000, sessionKey: 'session' });
         fail('expected validateRequest to throw exception');
       } catch (e) {
-        expect(e.extensions).to.eql({
+        expect((e as { extensions?: unknown }).extensions).to.eql({
           code: '2FA_REQUIRED',
           supportedMethods: ['totp', 'recovery_code'],
           authenticationOptions: {},

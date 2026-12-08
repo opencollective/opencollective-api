@@ -5,12 +5,46 @@ import { SupportedCurrency } from '../constants/currencies';
 import { getFxRate, roundCentsAmount } from './currency';
 import { fillTimeSeriesWithNodes } from './utils';
 
-async function calculateReportNode({ groups, startingBalanceByCurrency, currency, date }) {
+type ReportGroup = {
+  hostCurrency: SupportedCurrency;
+  isHost?: boolean;
+  netAmountInHostCurrency: number;
+  amountInHostCurrency: number;
+  paymentProcessorFeeInHostCurrency: number;
+  platformFeeInHostCurrency: number;
+  hostFeeInHostCurrency: number;
+  taxAmountInHostCurrency: number;
+};
+
+type ReportQueryRow = ReportGroup & { date: string | Date };
+
+type BalanceByCurrency = Partial<Record<SupportedCurrency, number>>;
+
+type ReportParams = {
+  /** Raw SQL rows, shaped like `ReportQueryRow` */
+  queryResult: object[];
+  dateFrom?: moment.MomentInput;
+  dateTo?: moment.MomentInput;
+  timeUnit: string;
+  currency: SupportedCurrency;
+};
+
+async function calculateReportNode({
+  groups,
+  startingBalanceByCurrency,
+  currency,
+  date,
+}: {
+  groups: ReportGroup[];
+  startingBalanceByCurrency: BalanceByCurrency;
+  currency: SupportedCurrency;
+  date: string;
+}) {
   const startingBalance = (
     await Promise.all(
-      Object.keys(startingBalanceByCurrency).map(async (c: SupportedCurrency) => {
+      (Object.keys(startingBalanceByCurrency) as SupportedCurrency[]).map(async c => {
         const fxRate = await getFxRate(c, currency, date);
-        return roundCentsAmount(startingBalanceByCurrency[c] * fxRate, currency);
+        return roundCentsAmount(startingBalanceByCurrency[c]! * fxRate, currency);
       }),
     )
   ).reduce((acc, balance) => acc + balance, 0);
@@ -68,15 +102,24 @@ async function calculateReportNode({ groups, startingBalanceByCurrency, currency
   };
 }
 
-export async function getHostReportNodesFromQueryResult({ queryResult, dateFrom, dateTo, timeUnit, currency }) {
-  const resultsGroupedByPeriod = queryResult.reduce((acc, row) => {
-    const date = moment.utc(row.date).toISOString();
-    if (!acc[date]) {
-      acc[date] = [];
-    }
-    acc[date].push(row);
-    return acc;
-  }, {});
+export async function getHostReportNodesFromQueryResult({
+  queryResult,
+  dateFrom,
+  dateTo,
+  timeUnit,
+  currency,
+}: ReportParams) {
+  const resultsGroupedByPeriod = (queryResult as ReportQueryRow[]).reduce<Record<string, ReportQueryRow[]>>(
+    (acc, row) => {
+      const date = moment.utc(row.date).toISOString();
+      if (!acc[date]) {
+        acc[date] = [];
+      }
+      acc[date].push(row);
+      return acc;
+    },
+    {},
+  );
 
   const nodes = Object.keys(resultsGroupedByPeriod).map(date => ({
     date,
@@ -85,13 +128,13 @@ export async function getHostReportNodesFromQueryResult({ queryResult, dateFrom,
 
   const continuousNodes = fillTimeSeriesWithNodes({
     nodes,
-    initialData: { groups: [] },
+    initialData: { groups: [] as ReportQueryRow[] },
     endDate: dateTo,
     timeUnit,
   });
 
-  let managedBalanceByCurrency = {};
-  let operationalBalanceByCurrency = {};
+  let managedBalanceByCurrency: BalanceByCurrency = {};
+  let operationalBalanceByCurrency: BalanceByCurrency = {};
 
   const processedNodes = [];
   for (const node of continuousNodes) {
@@ -128,15 +171,24 @@ export async function getHostReportNodesFromQueryResult({ queryResult, dateFrom,
   return filteredNodes.reverse(); // Return most recent node first
 }
 
-export async function getAccountReportNodesFromQueryResult({ queryResult, dateFrom, dateTo, timeUnit, currency }) {
-  const resultsGroupedByPeriod = queryResult.reduce((acc, row) => {
-    const date = moment.utc(row.date).toISOString();
-    if (!acc[date]) {
-      acc[date] = [];
-    }
-    acc[date].push(row);
-    return acc;
-  }, {});
+export async function getAccountReportNodesFromQueryResult({
+  queryResult,
+  dateFrom,
+  dateTo,
+  timeUnit,
+  currency,
+}: ReportParams) {
+  const resultsGroupedByPeriod = (queryResult as ReportQueryRow[]).reduce<Record<string, ReportQueryRow[]>>(
+    (acc, row) => {
+      const date = moment.utc(row.date).toISOString();
+      if (!acc[date]) {
+        acc[date] = [];
+      }
+      acc[date].push(row);
+      return acc;
+    },
+    {},
+  );
 
   const nodes = Object.keys(resultsGroupedByPeriod).map(date => ({
     date,
@@ -145,12 +197,12 @@ export async function getAccountReportNodesFromQueryResult({ queryResult, dateFr
 
   const continuousNodes = fillTimeSeriesWithNodes({
     nodes,
-    initialData: { groups: [] },
+    initialData: { groups: [] as ReportQueryRow[] },
     endDate: dateTo,
     timeUnit,
   });
 
-  let balanceByCurrency = {};
+  let balanceByCurrency: BalanceByCurrency = {};
 
   const processedNodes = [];
   for (const node of continuousNodes) {

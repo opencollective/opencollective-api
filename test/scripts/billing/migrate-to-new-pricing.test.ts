@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import {
   filterMigrateActions,
@@ -13,7 +13,7 @@ import FEATURE from '../../../server/constants/feature';
 import { PlatformSubscriptionTiers } from '../../../server/constants/plans';
 import PlatformConstants from '../../../server/constants/platform';
 import emailLib from '../../../server/lib/email';
-import models, { Collective, PlatformSubscription } from '../../../server/models';
+import models, { Collective, PlatformSubscription, User } from '../../../server/models';
 import { fakeOrganization, fakeTransaction, fakeUser, randStr } from '../../test-helpers/fake-data';
 import { resetTestDB, waitForCondition } from '../../utils';
 
@@ -179,13 +179,14 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
       expect(host.plan).to.equal('start-plan-2021');
     });
 
-    it('does not set settings.automaticBillingMigration', async () => {
+    it('does not set automaticBillingMigration', async () => {
       const host = await fakeLegacyHost('single-host-plan');
 
       await main({ dryRun: true, migrationList: [], startDate: TEST_START_DATE });
 
       await host.reload();
       expect(host.settings?.automaticBillingMigration).to.be.undefined;
+      expect(host.data?.automaticBillingMigration).to.be.undefined;
     });
 
     it('returns counts with migrated=0', async () => {
@@ -197,8 +198,8 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
 
   describe('live run - default (discover-1) assignment', () => {
     let host;
-    let hostAdmin;
-    let sandbox;
+    let hostAdmin: User;
+    let sandbox: SinonSandbox;
     let sendEmailSpy;
 
     before(async () => {
@@ -225,7 +226,8 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
       expect(host.plan).to.be.null;
     });
 
-    it('sets settings.automaticBillingMigration to the start date', async () => {
+    it('sets automaticBillingMigration to the start date, in data (billing) and settings (dashboard banner)', async () => {
+      expect(host.data?.automaticBillingMigration).to.equal(TEST_START_DATE.toISOString());
       expect(host.settings?.automaticBillingMigration).to.equal(TEST_START_DATE.toISOString());
     });
 
@@ -346,8 +348,9 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
       expect(host.plan).to.equal('start-plan-2021');
     });
 
-    it('does not set settings.automaticBillingMigration for skipped accounts', async () => {
+    it('does not set automaticBillingMigration for skipped accounts', async () => {
       expect(host.settings?.automaticBillingMigration).to.be.undefined;
+      expect(host.data?.automaticBillingMigration).to.be.undefined;
     });
   });
 

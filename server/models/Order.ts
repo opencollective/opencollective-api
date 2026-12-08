@@ -30,7 +30,6 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymen
 import PlatformConstants from '../constants/platform';
 import TierType from '../constants/tiers';
 import { TransactionTypes } from '../constants/transactions';
-import { deletePaymentIntentForSource, syncPaymentIntentFromOrder } from '../lib/payment-intents/sync';
 import { executeOrder } from '../lib/payments';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../lib/sanitize-html';
@@ -55,6 +54,17 @@ import User from './User';
 const { models } = sequelize;
 
 const debug = debugLib('models:Order');
+
+/**
+ * Thrown when an order is already locked by another process (see `Order.prototype.lock`).
+ * Usually transient: callers like webhooks can retry later.
+ */
+export class OrderLockedError extends Error {
+  constructor() {
+    super('This order is already been processed, please try again later');
+    this.name = 'OrderLockedError';
+  }
+}
 
 export type OrderTax = {
   id: TaxType | `${TaxType}`;
@@ -249,6 +259,8 @@ class Order extends ModelWithPublicId<
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     stripePaymentIntent?: any;
     previousStripePaymentIntents?: Stripe.PaymentIntent[];
+    /** Set by the stale-NEW Stripe cron once it has reported a stuck recurring contribution, to report it only once */
+    staleNewReportedAt?: Date;
     customData?: Record<string, unknown>;
     needsConfirmation?: boolean;
     paypalStatusChangeNote?: string;
@@ -262,6 +274,8 @@ class Order extends ModelWithPublicId<
     isPendingContribution?: boolean;
     isManualContribution?: boolean;
     closedReason?: string;
+    /** Set while the Order is DISPUTED, so the dispute webhook can restore it when the dispute closes */
+    statusBeforeDispute?: OrderStatus;
     taxRemovedFromMigration?: OrderTax;
     taxAmountRemovedFromMigration?: number;
     messageForContributors?: string;
@@ -271,6 +285,18 @@ class Order extends ModelWithPublicId<
     needsAsyncReactivation?: boolean;
     createStatusChangeActivity?: boolean;
     isOCFShutdown?: boolean;
+    /** Set when the PayPal host of the subscription was not connected, so it could not be cancelled on PayPal */
+    paypalNotCancelledHostDisconnected?: boolean;
+    /** Set by `scripts/paypal/disconnect-host.ts` */
+    paypalHostDisconnection?: {
+      HostCollectiveId: number;
+      at: string;
+      reason: string;
+      previousStatus: string;
+      paypalOutcome: string;
+      paypalStatus?: string;
+      error?: string;
+    };
     resumeContribution?: {
       reminder: number;
       nextReminderDate: Date;
@@ -283,6 +309,15 @@ class Order extends ModelWithPublicId<
     lockedAt?: Date;
     valuesByRole?: OrderDataValuesByRole;
     previousStatus?: OrderStatus;
+    /** Tier change requested through `updateOrder`, applied once a charge pays for it. See `server/lib/order-tier-change.ts` */
+    pendingTierChange?: {
+      TierId: number;
+      previousTierId: number | null;
+      requestedAt: string;
+      requestedByUserId?: number | null;
+      /** Set when the change wasn't requested by the contributor, e.g. by a data migration */
+      source?: string;
+    };
   };
 
   declare taxAmount?: number;
@@ -380,7 +415,7 @@ class Order extends ModelWithPublicId<
   // Class methods
   declare getOrCreateMembers: () => Promise<[Member, Member]>;
   declare getUser: () => Promise<User | undefined>;
-  declare getSubscriptionForUser: (user: User) => Promise<Subscription | null>;
+  declare getSubscriptionForUser: (user: User) => Promise<Subscription | null> | null;
   declare markAsPaid: (user: User) => Promise<Order>;
   declare getTotalTransactions: () => Promise<number> | number;
   declare getUserForActivity: () => Promise<User | undefined>;
@@ -459,7 +494,7 @@ class Order extends ModelWithPublicId<
     }
   }
 
-  static isValidPausedBy(pausedBy: string): pausedBy is Order['data']['pausedBy'] {
+  static isValidPausedBy(pausedBy: string): pausedBy is NonNullable<Order['data']['pausedBy']> {
     return ['HOST', 'PLATFORM', 'USER', 'COLLECTIVE'].includes(pausedBy);
   }
 
@@ -723,7 +758,7 @@ Order.init(
       validate: {
         validateTags,
       },
-      set(tags: string[] | undefined) {
+      set(tags: string[] | null) {
         this.setDataValue('tags', sanitizeTags(tags));
       },
     },
@@ -887,21 +922,6 @@ Order.init(
           throw new Error('Invalid contribution amount: Taxes and platform tip cannot exceed the total amount');
         }
       },
-      async afterCreate(order: Order, options) {
-        await syncPaymentIntentFromOrder(order, options.transaction);
-      },
-      async afterUpdate(order: Order, options) {
-        if (order.changed('status')) {
-          // PAID/ACTIVE are finalized by the ledger hook in Transaction.createDoubleEntry
-          if ([OrderStatus.PAID, OrderStatus.ACTIVE].includes(order.status)) {
-            return;
-          }
-          await syncPaymentIntentFromOrder(order, options.transaction);
-        }
-      },
-      async afterDestroy(order: Order, options) {
-        await deletePaymentIntentForSource({ order }, options.transaction);
-      },
     },
   },
 );
@@ -984,10 +1004,12 @@ Order.prototype.getOrCreateMembers = async function () {
 
   // Register user as backer of Open Collective, unless the tip is recorded on the host's own platform-tips account
   let platformTipMember;
-  const host = this.platformTipAmount && (await this.collective.getHostCollective({ returnEvenIfNotApproved: true }));
+  const host = this.platformTipAmount
+    ? await this.collective.getHostCollective({ returnEvenIfNotApproved: true })
+    : null;
   if (this.platformTipAmount && !host?.hasNewPlatformTipsLedger()) {
     const platform = await Collective.findByPk(PlatformConstants.PlatformCollectiveId);
-    platformTipMember = await platform.findOrAddUserWithRole(
+    platformTipMember = await platform!.findOrAddUserWithRole(
       { id: this.CreatedByUserId, CollectiveId: this.FromCollectiveId },
       roles.BACKER,
       {},
@@ -995,7 +1017,7 @@ Order.prototype.getOrCreateMembers = async function () {
     );
   }
 
-  return [member, platformTipMember];
+  return [member as Member, platformTipMember as Member];
 };
 
 Order.prototype.markAsPaid = async function (user) {
@@ -1003,7 +1025,7 @@ Order.prototype.markAsPaid = async function (user) {
     service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
     type: PAYMENT_METHOD_TYPE.MANUAL,
     paid: true,
-  };
+  } as unknown as PaymentMethod;
 
   await executeOrder(user, this);
   return this;
@@ -1015,8 +1037,8 @@ Order.prototype.getUser = function () {
   }
   return User.findByPk(this.CreatedByUserId).then(user => {
     this.createdByUser = user;
-    debug('getUser', user.dataValues);
-    return user.populateRoles();
+    debug('getUser', user!.dataValues);
+    return user!.populateRoles();
   });
 };
 
@@ -1078,19 +1100,20 @@ Order.prototype.populate = function (
 ) {
   return Promise.all(
     foreignKeys.map(fk => {
+      const self = this as unknown as Record<string, unknown>;
       const attribute = (fk.substr(0, 1).toLowerCase() + fk.substr(1)).replace(/Id$/, '');
       const model = fk.replace(/(from|to|createdby)/i, '').replace(/Id$/, '');
       const promise = () => {
-        if (this[attribute]) {
-          return Promise.resolve(this[attribute]);
+        if (self[attribute]) {
+          return Promise.resolve(self[attribute]);
         }
-        if (!this[fk]) {
+        if (!self[fk]) {
           return Promise.resolve(null);
         }
-        return models[model].findByPk(this[fk]);
+        return models[model].findByPk(self[fk] as number);
       };
       return promise().then(obj => {
-        this[attribute] = obj;
+        self[attribute] = obj;
       });
     }),
   ).then(() => this);
@@ -1130,7 +1153,7 @@ Order.prototype.lock = async function (callback, { retries = 0, retryDelay = 500
   // If the order is already locked, we retry
   if (!success) {
     if (retries <= 0) {
-      throw new Error('This order is already been processed, please try again later');
+      throw new OrderLockedError();
     } else {
       await sleep(retryDelay);
       return this.lock(callback, { retries: retries - 1, retryDelay });

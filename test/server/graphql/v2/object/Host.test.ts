@@ -2,21 +2,22 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { flatten } from 'lodash';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import { PlatformSubscriptionTiers, PlatformSubscriptionTierTypes } from '../../../../../server/constants/plans';
 import MemberRoles from '../../../../../server/constants/roles';
 import SQLQueries from '../../../../../server/lib/queries';
-import models, { PlatformSubscription } from '../../../../../server/models';
+import models, { HostApplication, PlatformSubscription, User } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { BillingMonth } from '../../../../../server/models/PlatformSubscription';
-import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
+import VirtualCard, { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import {
   fakeActiveHost,
   fakeCollective,
   fakeEvent,
   fakeExpense,
+  fakeHostApplication,
   fakeLegalDocument,
   fakeMember,
   fakePayoutMethod,
@@ -245,8 +246,8 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let sandbox;
-    let host, hostAdmin, payee, otherPayee;
+    let sandbox: SinonSandbox;
+    let host, hostAdmin: User, payee, otherPayee;
 
     const setup = async () => {
       hostAdmin = await fakeUser();
@@ -387,7 +388,7 @@ describe('server/graphql/v2/object/Host', () => {
       const result = await graphqlQueryV2(query, { slug: host.slug }, hostAdmin);
       expect(result.data.host.hostedVirtualCards.totalCount).to.eql(3);
 
-      expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+      expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
         {
           id: vc1.id,
           status: 'ACTIVE',
@@ -435,7 +436,7 @@ describe('server/graphql/v2/object/Host', () => {
 
       expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
 
-      expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+      expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
         {
           id: vc1.id,
           status: 'ACTIVE',
@@ -448,7 +449,7 @@ describe('server/graphql/v2/object/Host', () => {
     });
 
     describe('filter virtual cards by expense date', async () => {
-      let hostAdmin, host, vc1, vc2, vc3;
+      let hostAdmin: User, host, vc1: VirtualCard, vc2: VirtualCard, vc3: VirtualCard;
       before(async () => {
         hostAdmin = await fakeUser();
         host = await fakeActiveHost({ admin: hostAdmin });
@@ -501,7 +502,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(3);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -525,7 +526,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(1);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -541,7 +542,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -561,7 +562,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc1.id,
             status: 'ACTIVE',
@@ -581,7 +582,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(2);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc2.id,
             status: 'INACTIVE',
@@ -601,7 +602,7 @@ describe('server/graphql/v2/object/Host', () => {
         );
 
         expect(result.data.host.hostedVirtualCards.totalCount).to.eql(1);
-        expect(result.data.host.hostedVirtualCards.nodes).to.deep.eql([
+        expect(result.data.host.hostedVirtualCards.nodes).to.deep.equal([
           {
             id: vc2.id,
             status: 'INACTIVE',
@@ -634,7 +635,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin,
+    let hostAdmin: User,
       host,
       account,
       collectiveA,
@@ -728,6 +729,13 @@ describe('server/graphql/v2/object/Host', () => {
       expect(result.data.host.vendors.nodes[0]).to.include({ slug: vendor.slug });
     });
 
+    it('should search vendor by publicId', async () => {
+      const result = await graphqlQueryV2(accountQuery, { slug: host.slug, searchTerm: vendor.publicId }, hostAdmin);
+
+      expect(result.data.host.vendors.nodes).to.have.length(1);
+      expect(result.data.host.vendors.nodes[0]).to.include({ slug: vendor.slug });
+    });
+
     it('non-admin: applies canBeUsedWithAccounts filter to results', async () => {
       const user = await fakeUser();
 
@@ -762,7 +770,7 @@ describe('server/graphql/v2/object/Host', () => {
         user,
       );
 
-      result.error && console.error(result.error);
+      result.errors && console.error(result.errors);
 
       expect(result.data.host.vendors.nodes.map(n => n.slug).sort()).to.deep.eq(
         [vendor.slug, knownVendor.slug, vendorVisibleToCollectiveA.slug, vendorVisibleToCollectiveAAndB.slug].sort(),
@@ -855,6 +863,121 @@ describe('server/graphql/v2/object/Host', () => {
       const result = await graphqlQueryV2(accountQuery, { slug: host.slug, searchTerm: 'Bob' }, user);
 
       expect(result.data.host.vendors.nodes).to.be.empty;
+    });
+  });
+
+  describe('hostApplications search', () => {
+    const hostApplicationsQuery = gql`
+      query HostApplicationsSearch($slug: String!, $searchTerm: String) {
+        host(slug: $slug) {
+          hostApplications(searchTerm: $searchTerm, limit: 10, offset: 0) {
+            totalCount
+            nodes {
+              id
+              publicId
+              account {
+                publicId
+                slug
+                name
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    let hostAdmin: User, host, account, application: HostApplication, otherHostApplication: HostApplication;
+    before(async () => {
+      await resetTestDB();
+      hostAdmin = await fakeUser();
+      host = await fakeActiveHost({ admin: hostAdmin });
+      account = await fakeCollective({ HostCollectiveId: host.id, name: 'Zebra Application Account' });
+      application = await fakeHostApplication({ HostCollectiveId: host.id, CollectiveId: account.id });
+      otherHostApplication = await fakeHostApplication();
+    });
+
+    const search = async searchTerm => {
+      const result = await graphqlQueryV2(hostApplicationsQuery, { slug: host.slug, searchTerm }, hostAdmin);
+      expect(result.errors).to.not.exist;
+      return result.data.host.hostApplications;
+    };
+
+    it('finds applications by publicId', async () => {
+      const hostApplications = await search(application.publicId);
+      expect(hostApplications.totalCount).to.equal(1);
+      expect(hostApplications.nodes[0].publicId).to.equal(application.publicId);
+    });
+
+    it('finds applications by the account publicId', async () => {
+      const hostApplications = await search(account.publicId);
+      expect(hostApplications.totalCount).to.equal(1);
+      expect(hostApplications.nodes[0].publicId).to.equal(application.publicId);
+    });
+
+    it('finds applications by the account name', async () => {
+      const hostApplications = await search('Zebra Application Account');
+      expect(hostApplications.totalCount).to.equal(1);
+      expect(hostApplications.nodes[0].publicId).to.equal(application.publicId);
+    });
+
+    it('finds applications by the account slug', async () => {
+      const hostApplications = await search(`@${account.slug}`);
+      expect(hostApplications.totalCount).to.equal(1);
+      expect(hostApplications.nodes[0].publicId).to.equal(application.publicId);
+    });
+
+    it('finds applications by the account tags', async () => {
+      await account.update({ tags: ['Searchable Tag'] });
+      const hostApplications = await search('searchable tag');
+      expect(hostApplications.totalCount).to.equal(1);
+      expect(hostApplications.nodes[0].publicId).to.equal(application.publicId);
+    });
+
+    it('finds applications by legacy id', async () => {
+      const hostApplications = await search(`#${application.id}`);
+      expect(hostApplications.totalCount).to.equal(1);
+      expect(hostApplications.nodes[0].publicId).to.equal(application.publicId);
+    });
+
+    it('does not find applications from other hosts by publicId', async () => {
+      const hostApplications = await search(otherHostApplication.publicId);
+      expect(hostApplications.totalCount).to.equal(0);
+    });
+  });
+
+  describe('hostedAccounts search', () => {
+    const hostedAccountsQuery = gql`
+      query HostedAccountsSearch($slug: String!, $searchTerm: String) {
+        host(slug: $slug) {
+          hostedAccounts(searchTerm: $searchTerm, accountType: [COLLECTIVE]) {
+            totalCount
+            nodes {
+              publicId
+              slug
+            }
+          }
+        }
+      }
+    `;
+
+    let hostAdmin: User, host, hostedAccount;
+    before(async () => {
+      await resetTestDB();
+      hostAdmin = await fakeUser();
+      host = await fakeActiveHost({ admin: hostAdmin });
+      hostedAccount = await fakeCollective({ HostCollectiveId: host.id });
+    });
+
+    it('finds hosted accounts by publicId', async () => {
+      const result = await graphqlQueryV2(
+        hostedAccountsQuery,
+        { slug: host.slug, searchTerm: hostedAccount.publicId },
+        hostAdmin,
+      );
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.hostedAccounts.totalCount).to.equal(1);
+      expect(result.data.host.hostedAccounts.nodes[0].publicId).to.equal(hostedAccount.publicId);
     });
   });
 
@@ -1330,7 +1453,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let host, hostAccountant, randomUser;
+    let host, hostAccountant: User, randomUser: User;
     before(async () => {
       const hostAdmin = await fakeUser();
       host = await fakeActiveHost({ admin: hostAdmin });

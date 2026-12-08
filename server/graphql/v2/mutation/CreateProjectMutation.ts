@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfig, GraphQLFieldResolver, GraphQLNonNull } from 'graphql';
 import { pick, set } from 'lodash';
 
 import { CollectiveType, PROJECTS_ALLOWED_ACCOUNT_TYPES } from '../../../constants/collectives';
@@ -9,7 +9,7 @@ import { canUseSlug } from '../../../lib/collectivelib';
 import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { sequelize } from '../../../models';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
-import { BadRequest, Forbidden, NotFound, Unauthorized } from '../../errors';
+import { BadRequest, Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import { GraphQLProjectCreateInput } from '../input/ProjectCreateInput';
@@ -34,7 +34,7 @@ const DEFAULT_PROJECT_SETTINGS = {
   },
 };
 
-async function createProject(_, args, req: Request) {
+async function createProject(_: void, args: Parameters<GraphQLFieldResolver<void, Request>>[1], req: Request) {
   checkRemoteUserCanUseAccount(req);
 
   const parent = await fetchAccountWithReference(args.parent);
@@ -74,7 +74,7 @@ async function createProject(_, args, req: Request) {
   }
 
   if (!canUseSlug(projectData.slug, req.remoteUser)) {
-    throw new Error(`The slug '${projectData.slug}' is not allowed.`);
+    throw new ValidationFailed(`The slug '${projectData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
   }
   const checkSlug = await models.Collective.findOne({ where: { slug: projectData.slug } });
   if (checkSlug) {
@@ -113,7 +113,7 @@ async function createProject(_, args, req: Request) {
   return project;
 }
 
-const createProjectMutation = {
+const createProjectMutation: GraphQLFieldConfig<void, Request> = {
   type: GraphQLProject,
   description: 'Create a Project. Scope: "account".',
   args: {

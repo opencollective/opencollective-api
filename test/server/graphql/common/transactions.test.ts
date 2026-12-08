@@ -2,11 +2,16 @@ import { expect } from 'chai';
 import { useFakeTimers } from 'sinon';
 
 import { roles } from '../../../../server/constants';
+import { CollectiveType } from '../../../../server/constants/collectives';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
+import POLICIES from '../../../../server/constants/policies';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { canDownloadInvoice, canRefund, canReject } from '../../../../server/graphql/common/transactions';
+import models, { Transaction, User } from '../../../../server/models';
 import {
+  fakeActiveHost,
   fakeCollective,
+  fakeEvent,
   fakeOrder,
   fakePaymentMethod,
   fakeTransaction,
@@ -22,12 +27,12 @@ describe('server/graphql/common/transactions', () => {
     fromCollectiveAccountant,
     hostAdmin,
     hostAccountant,
-    contributor,
+    contributor: User,
     randomUser,
-    transaction,
-    refundTransaction,
-    manualPaymentTransaction,
-    internalTransferTransaction;
+    transaction: Transaction,
+    refundTransaction: Transaction,
+    manualPaymentTransaction: Transaction,
+    internalTransferTransaction: Transaction;
 
   let publicReq,
     randomUserReq,
@@ -39,8 +44,8 @@ describe('server/graphql/common/transactions', () => {
     rootAdminReq,
     contributorReq,
     timer,
-    oldTransaction,
-    addedFundTransaction;
+    oldTransaction: Transaction,
+    addedFundTransaction: Transaction;
 
   before(async () => {
     randomUser = await fakeUser();
@@ -204,6 +209,113 @@ describe('server/graphql/common/transactions', () => {
       expect(await canRefund(internalTransferTransaction, undefined, collectiveAdminReq)).to.be.false;
       expect(await canRefund(internalTransferTransaction, undefined, hostAdminReq)).to.be.false;
       expect(await canRefund(internalTransferTransaction, undefined, rootAdminReq)).to.be.false;
+    });
+  });
+
+  describe('canRefund when accounts change host', () => {
+    let hostA, hostB, hostAAdmin, hostBAdmin, rootUser, creditCard;
+
+    const fakeContribution = async (
+      CollectiveId: number,
+      FromCollectiveId: number,
+      PaymentMethodId = creditCard.id,
+    ) => {
+      const order = await fakeOrder({ FromCollectiveId, CollectiveId });
+      const collective = await models.Collective.findByPk(CollectiveId);
+      const transaction = await fakeTransaction(
+        {
+          CollectiveId,
+          FromCollectiveId,
+          HostCollectiveId: collective.HostCollectiveId,
+          kind: TransactionKind.CONTRIBUTION,
+          amount: 10000,
+          OrderId: order.id,
+          PaymentMethodId,
+        },
+        { createDoubleEntry: true },
+      );
+      return models.Transaction.findByPk(transaction.id);
+    };
+
+    const moveToHost = (account, host) => account.update({ HostCollectiveId: host.id, approvedAt: new Date() });
+
+    before(async () => {
+      hostAAdmin = await fakeUser();
+      hostBAdmin = await fakeUser();
+      rootUser = await fakeUser({ data: { isRoot: true } });
+      hostA = await fakeActiveHost({ admin: hostAAdmin });
+      hostB = await fakeActiveHost({ admin: hostBAdmin });
+      creditCard = await fakePaymentMethod({
+        service: PAYMENT_METHOD_SERVICE.STRIPE,
+        type: PAYMENT_METHOD_TYPE.CREDITCARD,
+      });
+      await hostAAdmin.populateRoles();
+      await hostBAdmin.populateRoles();
+      await rootUser.populateRoles();
+      rootUser.rolesByCollectiveId[1] = [roles.ADMIN];
+    });
+
+    it('only the current host of the receiving account can refund its contributions', async () => {
+      const collectiveAdmin = await fakeUser();
+      const collective = await fakeCollective({ HostCollectiveId: hostA.id, admin: collectiveAdmin });
+      const contributor = await fakeUser();
+      const credit = await fakeContribution(collective.id, contributor.CollectiveId);
+      await collectiveAdmin.populateRoles();
+
+      // Contributors without a host are not checked
+      expect((await credit.getOppositeTransaction()).HostCollectiveId).to.be.null;
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.true;
+      expect(await canRefund(credit, undefined, makeRequest(collectiveAdmin))).to.be.true;
+
+      await moveToHost(collective, hostB);
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.false;
+      expect(await canRefund(credit, undefined, makeRequest(hostBAdmin))).to.be.false;
+      expect(await canRefund(credit, undefined, makeRequest(collectiveAdmin))).to.be.false;
+      expect(await canReject(credit, undefined, makeRequest(hostAAdmin))).to.be.false;
+      expect(await canRefund(credit, undefined, makeRequest(rootUser))).to.be.true;
+    });
+
+    it('only the current host of the contributing account can refund its contributions', async () => {
+      const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: hostA.id });
+      const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+      const credit = await fakeContribution(collective.id, fund.id, null);
+      expect((await credit.getOppositeTransaction()).HostCollectiveId).to.eq(hostA.id);
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.true;
+
+      await moveToHost(fund, hostB);
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.false;
+      expect(await canRefund(credit, undefined, makeRequest(hostBAdmin))).to.be.false;
+      expect(await canRefund(credit, undefined, makeRequest(rootUser))).to.be.true;
+    });
+
+    it('collective admins follow the policy of the host that received the contribution', async () => {
+      const collectiveAdmin = await fakeUser();
+      const host = await fakeActiveHost({ data: { policies: { [POLICIES.COLLECTIVE_ADMINS_CAN_REFUND]: false } } });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+      const contributor = await fakeUser();
+      const credit = await fakeContribution(collective.id, contributor.CollectiveId);
+      await collectiveAdmin.populateRoles();
+      expect(await canRefund(credit, undefined, makeRequest(collectiveAdmin))).to.be.false;
+
+      // Moving to a host that allows it does not apply to the contributions received by the former host
+      await moveToHost(collective, hostA);
+      const reloadedCredit = await models.Transaction.findByPk(credit.id);
+      expect(await canRefund(reloadedCredit, undefined, makeRequest(collectiveAdmin))).to.be.false;
+    });
+
+    it('hosts can refund contributions to and from their own account, and to the events of their collectives', async () => {
+      const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+      const event = await fakeEvent({ ParentCollectiveId: collective.id, approvedAt: null });
+      const contributor = await fakeUser();
+      const toHost = await fakeContribution(hostA.id, contributor.CollectiveId);
+      const fromHost = await fakeContribution(collective.id, hostA.id, null);
+      const toEvent = await fakeContribution(event.id, contributor.CollectiveId);
+      expect((await fromHost.getOppositeTransaction()).HostCollectiveId).to.eq(hostA.id);
+
+      const req = makeRequest(hostAAdmin);
+      expect(await canRefund(toHost, undefined, req)).to.be.true;
+      expect(await canRefund(fromHost, undefined, req)).to.be.true;
+      expect(await canRefund(toEvent, undefined, req)).to.be.true;
     });
   });
 

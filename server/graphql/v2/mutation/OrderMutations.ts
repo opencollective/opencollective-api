@@ -2,9 +2,11 @@ import config from 'config';
 import type express from 'express';
 import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import {
+  cloneDeep,
   difference,
   flatten,
   get,
+  groupBy,
   isEmpty,
   isNil,
   isNull,
@@ -12,6 +14,7 @@ import {
   keyBy,
   keys,
   mapValues,
+  omit,
   omitBy,
   pick,
   uniq,
@@ -23,6 +26,7 @@ import { roles } from '../../../constants';
 import activities from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import { Service } from '../../../constants/connected-account';
+import type { SupportedCurrency } from '../../../constants/currencies';
 import FEATURE from '../../../constants/feature';
 import OrderStatuses from '../../../constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
@@ -33,8 +37,12 @@ import { purgeAllCachesForAccount, purgeCacheForCollective } from '../../../lib/
 import { checkCaptcha } from '../../../lib/check-captcha';
 import { roundCentsAmount } from '../../../lib/currency';
 import logger from '../../../lib/logger';
+import {
+  createOrderUpdatedActivity,
+  moveBackerMembership,
+  syncBackerMembershipTier,
+} from '../../../lib/order-tier-change';
 import { isBalanceOnlyCollectiveType } from '../../../lib/payments';
-import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../../lib/sanitize-html';
 import { checkGuestContribution, checkOrdersLimit } from '../../../lib/security/limit';
 import { orderFraudProtection } from '../../../lib/security/order';
@@ -48,7 +56,11 @@ import {
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { canUseFeature } from '../../../lib/user-permissions';
 import models, { Op, Order, sequelize } from '../../../models';
+import type Collective from '../../../models/Collective';
 import { MigrationLogType } from '../../../models/MigrationLog';
+import type PaymentMethod from '../../../models/PaymentMethod';
+import type Tier from '../../../models/Tier';
+import type Transaction from '../../../models/Transaction';
 import {
   isPaypalSubscriptionPaymentMethod,
   updateSubscriptionWithPaypal,
@@ -73,13 +85,22 @@ import {
 import { getIntervalFromContributionFrequency } from '../enum/ContributionFrequency';
 import { GraphQLProcessOrderAction } from '../enum/ProcessOrderAction';
 import { TierFrequencyKey } from '../enum/TierFrequency';
-import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 import {
   fetchAccountingCategoryWithReference,
   GraphQLAccountingCategoryReferenceInput,
+  type GraphQLAccountingCategoryReferenceInputFields,
 } from '../input/AccountingCategoryInput';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
-import { assertAmountInputCurrency, getValueInCentsFromAmountInput, GraphQLAmountInput } from '../input/AmountInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
+import {
+  type AmountInputType,
+  assertAmountInputCurrency,
+  getValueInCentsFromAmountInput,
+  GraphQLAmountInput,
+} from '../input/AmountInput';
 import { GraphQLGuestInfoInput, GraphQLGuestInfoInputFields } from '../input/GuestInfoInput';
 import {
   GraphQLOrderCreateInput,
@@ -89,7 +110,9 @@ import {
 import {
   fetchOrdersWithReferences,
   fetchOrderWithReference,
+  getDatabaseIdFromOrderReference,
   GraphQLOrderReferenceInput,
+  type OrderReferenceInputGraphQLType,
 } from '../input/OrderReferenceInput';
 import { GraphQLOrderUpdateInput } from '../input/OrderUpdateInput';
 import { getLegacyPaymentMethodFromPaymentMethodInput } from '../input/PaymentMethodInput';
@@ -100,8 +123,12 @@ import {
 import GraphQLStripePaymentIntentInput, {
   GraphQLStripePaymentIntentInputFields,
 } from '../input/StripePaymentIntentInput';
+import type { TaxInput } from '../input/TaxInput';
 import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
-import { fetchTransactionsImportRowWithReference } from '../input/TransactionsImportRowReferenceInput';
+import {
+  fetchTransactionsImportRowWithReference,
+  type GraphQLTransactionsImportRowReferenceInputFields,
+} from '../input/TransactionsImportRowReferenceInput';
 import { GraphQLAccount } from '../interface/Account';
 import { UncategorizedValue } from '../object/AccountingCategory';
 import { GraphQLOrder } from '../object/Order';
@@ -127,7 +154,109 @@ const GraphQLOrderWithPayment = new GraphQLObjectType({
   }),
 });
 
-const getTaxAmount = (baseAmount, tax, currency) => {
+type TaxValues = { amount?: AmountInputType; rate?: number; percentage?: number };
+
+type TierReference = { id?: string; legacyId?: number; isCustom?: boolean };
+
+type CreateOrderArgs = {
+  order: {
+    quantity?: number;
+    amount: AmountInputType;
+    frequency: string;
+    fromAccount?: AccountReferenceInput;
+    fromAccountInfo?: Record<string, unknown>;
+    toAccount: AccountReferenceInput;
+    guestInfo?: GraphQLGuestInfoInputFields;
+    paymentMethod?: Record<string, unknown> & { stripePaymentIntentId?: string };
+    platformTipAmount?: AmountInputType;
+    tax?: TaxInput;
+    taxes?: TaxInput[];
+    tier?: TierReference;
+    data?: Record<string, unknown>;
+    customData?: Record<string, unknown>;
+    context?: Record<string, unknown>;
+    isBalanceTransfer?: boolean;
+    tags?: string[];
+  };
+};
+
+type CancelOrderArgs = {
+  order: OrderReferenceInputGraphQLType;
+  reason?: string;
+  reasonCode?: string;
+  removeAsContributor?: boolean;
+  messageForContributor?: string;
+};
+
+type UpdateOrderArgs = {
+  order: OrderReferenceInputGraphQLType;
+  paymentMethod?: Parameters<typeof fetchPaymentMethodWithReference>[0];
+  paypalSubscriptionId?: string;
+  tier?: TierReference;
+  amount?: AmountInputType;
+  platformTipAmount?: AmountInputType;
+};
+
+type UpdateOrderAccountingCategoryArgs = {
+  order: OrderReferenceInputGraphQLType;
+  accountingCategory?: GraphQLAccountingCategoryReferenceInputFields;
+};
+
+type ConfirmOrderArgs = {
+  order: OrderReferenceInputGraphQLType;
+  guestToken?: string;
+};
+
+type ProcessPendingOrderArgs = {
+  order: OrderReferenceInputGraphQLType & {
+    amount?: AmountInputType;
+    tax?: TaxInput;
+    paymentProcessorFee?: AmountInputType;
+    platformTip?: AmountInputType;
+    hostFeePercent?: number;
+    processedAt?: Date;
+    transactionsImportRow?: GraphQLTransactionsImportRowReferenceInputFields;
+  };
+  action: 'MARK_AS_PAID' | 'MARK_AS_EXPIRED';
+};
+
+type MoveOrdersArgs = {
+  orders: OrderReferenceInputGraphQLType[];
+  fromAccount?: AccountReferenceInput;
+  tier?: TierReference;
+  makeIncognito?: boolean;
+  force?: boolean;
+};
+
+type PendingOrderFields = {
+  amount: AmountInputType & { currency?: SupportedCurrency };
+  fromAccountInfo?: { name?: string; email?: string };
+  tax?: TaxInput;
+  tier?: TierReference;
+  description?: string;
+  memo?: string;
+  ponumber?: string;
+  paymentMethod?: NonNullable<Order['data']>['paymentMethod'];
+  expectedAt?: Date;
+  hostFeePercent?: number;
+  accountingCategory?: GraphQLAccountingCategoryReferenceInputFields;
+};
+
+type CreatePendingOrderArgs = {
+  order: PendingOrderFields & { fromAccount: AccountReferenceInput; toAccount: AccountReferenceInput };
+};
+
+type EditPendingOrderArgs = {
+  order: PendingOrderFields &
+    OrderReferenceInputGraphQLType & { fromAccount?: AccountReferenceInput; platformTipAmount?: AmountInputType };
+};
+
+type StartResumeOrdersProcessArgs = {
+  account: AccountReferenceInput;
+  message?: string;
+};
+
+const getTaxAmount = (baseAmount: number, tax: TaxValues | undefined, currency: SupportedCurrency) => {
   if (tax) {
     if (tax.amount) {
       return getValueInCentsFromAmountInput(tax.amount);
@@ -148,7 +277,12 @@ const getTaxAmount = (baseAmount, tax, currency) => {
  * @param {OrderTaxInput | TaxInput | OrderTax} taxInput
  * @param {SupportedCurrency} currency
  */
-const getTotalAmountForOrderInput = (baseAmount, platformTipAmount, tax, currency) => {
+const getTotalAmountForOrderInput = (
+  baseAmount: number,
+  platformTipAmount: number | null,
+  tax: TaxValues | undefined,
+  currency: SupportedCurrency,
+) => {
   if (tax) {
     baseAmount += getTaxAmount(baseAmount, tax, currency);
   }
@@ -160,16 +294,43 @@ const getTotalAmountForOrderInput = (baseAmount, platformTipAmount, tax, currenc
   return baseAmount;
 };
 
-const getOrderBaseAmount = order => {
+const getOrderBaseAmount = (order: Order) => {
   return order.totalAmount - (order.taxAmount || 0) - (order.platformTipAmount || 0);
 };
 
 /**
- * A wrapper around `getOrderTaxInfoFromTaxInput` that will throw if the tax amount doesn't match the tax percentage.
+ * Whether host admins can record pending contributions from this account without root access: it must be the host
+ * itself, an account approved by the host, one of its vendors, or the host must be allowed to add funds from any
+ * account.
  */
-const getOrderTaxInfo = (taxInput, quantity, orderAmount, fromAccount, toAccount, host, currency) => {
+const canHostRecordContributionFromAccount = (host: Collective, fromAccount: Collective): boolean => {
+  return (
+    fromAccount.id === host.id ||
+    (fromAccount.HostCollectiveId === host.id && Boolean(fromAccount.approvedAt)) ||
+    (fromAccount.type === CollectiveType.VENDOR && fromAccount.ParentCollectiveId === host.id) ||
+    Boolean(!host.isPrivate && (host.data?.allowAddFundsFromAllAccounts || host.data?.isTrustedHost))
+  );
+};
+
+/**
+ * A wrapper around `getOrderTaxInfoFromTaxInput` that will throw if the tax rate is out of bounds or if the
+ * tax amount doesn't match the tax percentage.
+ */
+const getOrderTaxInfo = (
+  taxInput: TaxInput | undefined,
+  quantity: number,
+  orderAmount: AmountInputType,
+  fromAccount: Collective,
+  toAccount: Collective,
+  host: Collective,
+  currency: SupportedCurrency,
+) => {
   let taxInfo, taxAmount;
   if (taxInput) {
+    if (taxInput.rate < 0 || taxInput.rate > 1) {
+      throw new ValidationFailed('Tax rate must be between 0 and 1');
+    }
+
     const grossAmount = quantity * getValueInCentsFromAmountInput(orderAmount);
     taxInfo = getOrderTaxInfoFromTaxInput(taxInput, fromAccount, toAccount, host);
     taxAmount = getTaxAmount(grossAmount, taxInput, currency);
@@ -197,13 +358,13 @@ const orderMutations = {
         type: new GraphQLNonNull(GraphQLOrderCreateInput),
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: CreateOrderArgs, req: express.Request) {
       // Ok for non-authenticated users, we only check scope
       if (!checkScope(req, 'orders')) {
         throw new Unauthorized('The User Token is not allowed for operations in scope "orders".');
       }
 
-      if (args.order.taxes?.length > 1) {
+      if ((args.order.taxes?.length as number) > 1) {
         throw new Error('Attaching multiple taxes is not supported yet');
       }
 
@@ -215,7 +376,7 @@ const orderMutations = {
         throw new ValidationFailed('Platform tip amount cannot be negative');
       }
       const loadersParams = { loaders: req.loaders, throwIfMissing: true };
-      const loadAccount = account => fetchAccountWithReference(account, loadersParams);
+      const loadAccount = (account: AccountReferenceInput) => fetchAccountWithReference(account, loadersParams);
       const tier = order.tier && (await fetchTierWithReference(order.tier, loadersParams));
       const fromCollective = order.fromAccount && (await loadAccount(order.fromAccount));
       const collective = await loadAccount(order.toAccount);
@@ -223,14 +384,14 @@ const orderMutations = {
 
       let paymentMethod;
       if (order.isBalanceTransfer && !order.paymentMethod) {
-        const internalTransferPaymentMethod = await fromCollective.getOrCreateInternalPaymentMethod();
+        const internalTransferPaymentMethod = await fromCollective!.getOrCreateInternalPaymentMethod();
         paymentMethod = internalTransferPaymentMethod;
       } else {
         paymentMethod = await getLegacyPaymentMethodFromPaymentMethodInput(order.paymentMethod);
       }
 
       if (order.paymentMethod?.stripePaymentIntentId) {
-        paymentMethod.stripePaymentIntentId = order.paymentMethod.stripePaymentIntentId;
+        (paymentMethod as Record<string, unknown>).stripePaymentIntentId = order.paymentMethod.stripePaymentIntentId;
       }
 
       // Ensure amounts are provided with the right currency
@@ -308,7 +469,7 @@ const orderMutations = {
         description: 'Optional message to send to the contributor. Host admins only.',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: CancelOrderArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
       const order = await fetchOrderWithReference(args.order, {
@@ -340,8 +501,8 @@ const orderMutations = {
         throw new Error('This contribution is not a recurring contribution');
       }
 
-      const host = order.collective.HostCollectiveId
-        ? await req.loaders.Collective.byId.load(order.collective.HostCollectiveId)
+      const host = order.collective!.HostCollectiveId
+        ? await req.loaders.Collective.byId.load(order.collective!.HostCollectiveId)
         : null;
       const messageForContributor = isHostAdmin
         ? OrdersLib.sanitizeMessageForContributor(args.messageForContributor)
@@ -355,7 +516,11 @@ const orderMutations = {
       const previousStatus = order.status;
       await sequelize.transaction(async transaction => {
         await order.update(
-          { status: OrderStatuses.CANCELLED, data: { ...order.data, previousStatus } },
+          {
+            status: OrderStatuses.CANCELLED,
+            // Drop pending async pause/reactivation so the batch cron does not revive the cancelled subscription
+            data: { ...omit(order.data, ['needsAsyncReactivation', 'needsAsyncPause']), previousStatus },
+          },
           { transaction },
         );
 
@@ -371,8 +536,8 @@ const orderMutations = {
         }
 
         // `deactivate` can perform an external PayPal call. If it fails, the function will throw and the transaction will be rolled back.
-        if (order.Subscription.isActive) {
-          await order.Subscription.deactivate(isHostAdmin ? 'Cancelled by host admin' : undefined, host, transaction);
+        if (order.Subscription!.isActive) {
+          await order.Subscription!.deactivate(isHostAdmin ? 'Cancelled by host admin' : undefined, host!, transaction);
         }
       });
 
@@ -392,15 +557,15 @@ const orderMutations = {
         type: activities.SUBSCRIPTION_CANCELED,
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
-        HostCollectiveId: order.collective.HostCollectiveId,
+        HostCollectiveId: order.collective!.HostCollectiveId,
         OrderId: order.id,
         UserId: req.remoteUser.id,
         UserTokenId: req.userToken?.id,
         data: {
           subscription: order.Subscription,
-          collective: order.collective.minimal,
+          collective: order.collective!.minimal,
           user: req.remoteUser.minimal,
-          fromCollective: order.fromCollective.minimal,
+          fromCollective: order.fromCollective!.minimal,
           host: host?.minimal,
           reason: args.reason,
           reasonCode: args.reasonCode,
@@ -418,15 +583,15 @@ const orderMutations = {
           type: activities.CONTRIBUTOR_REMOVED_BY_HOST,
           CollectiveId: order.CollectiveId,
           FromCollectiveId: order.FromCollectiveId,
-          HostCollectiveId: order.collective.HostCollectiveId,
+          HostCollectiveId: order.collective!.HostCollectiveId,
           OrderId: order.id,
           UserId: req.remoteUser.id,
           UserTokenId: req.userToken?.id,
           data: {
-            collective: order.collective.minimal,
+            collective: order.collective!.minimal,
             host: host?.minimal,
             user: req.remoteUser.minimal,
-            fromCollective: order.fromCollective.minimal,
+            fromCollective: order.fromCollective!.minimal,
             order: order.info,
             messageForContributors: messageForContributor,
             messageSource: 'HOST',
@@ -436,8 +601,8 @@ const orderMutations = {
       }
 
       if (isHostAdmin) {
-        purgeCacheForCollective(order.fromCollective.slug);
-        purgeCacheForCollective(order.collective.slug);
+        purgeCacheForCollective(order.fromCollective!.slug);
+        purgeCacheForCollective(order.collective!.slug);
       }
 
       return order.reload();
@@ -473,12 +638,10 @@ const orderMutations = {
           'Platform tip for this order. Omit or pass null to keep the current tip; provide a value (including zero) to update it.',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: UpdateOrderArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
-      const decodedId = isEntityPublicId(args.order.id, EntityShortIdPrefix.Order)
-        ? await req.loaders.Order.idByPublicId.load(args.order.id)
-        : idDecode(args.order.id, IDENTIFIER_TYPES.ORDER);
+      const decodedId = await getDatabaseIdFromOrderReference(args.order, { loaders: req.loaders });
       const haveDetailsChanged = !isUndefined(args.amount) || !isUndefined(args.tier) || !isNil(args.platformTipAmount);
       const hasPaymentMethodChanged = !isUndefined(args.paymentMethod) || Boolean(args.paypalSubscriptionId);
 
@@ -499,7 +662,7 @@ const orderMutations = {
       if (!req.remoteUser.isAdminOfCollective(order.fromCollective)) {
         checkRemoteUserCanRoot(req, { rootOnlyMessage: "You don't have permission to update this order" });
       }
-      if (!order.Subscription.isActive && order.status !== OrderStatuses.PAUSED) {
+      if (!order.Subscription!.isActive && order.status !== OrderStatuses.PAUSED) {
         throw new Error('Order must be active to be updated');
       } else if (args.paypalSubscriptionId && args.paymentMethod) {
         throw new Error('paypalSubscriptionId and paymentMethod are mutually exclusive');
@@ -513,7 +676,9 @@ const orderMutations = {
       } else if (order.status === OrderStatuses.PAUSED) {
         if (order.data?.needsAsyncDeactivation || order.data?.needsAsyncPause || order.data?.needsAsyncReactivation) {
           throw new Error('This order is currently being synchronized, please try again later');
-        } else if (!['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(order.collective, req))) {
+        } else if (
+          !['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(order.collective!, req))
+        ) {
           throw new Error(
             'This order cannot be updated because the collective is not able to receive financial contributions',
           );
@@ -521,7 +686,12 @@ const orderMutations = {
       }
 
       // Check 2FA
-      await twoFactorAuthLib.enforceForAccount(req, order.fromCollective, { onlyAskOnLogin: true });
+      await twoFactorAuthLib.enforceForAccount(req, order.fromCollective!, { onlyAskOnLogin: true });
+
+      // Check before updating the details below, so a rejected payment method change doesn't leave a partial update
+      if (hasPaymentMethodChanged && isBalanceOnlyCollectiveType(order.fromCollective!.type)) {
+        throw new ValidationFailed('Changing the payment method is not allowed for this contribution');
+      }
 
       // PayPal bills via the external subscription plan; amount/tier changes must go through PayPal approval.
       if (haveDetailsChanged && isPaypalSubscriptionPaymentMethod(order.paymentMethod) && !args.paypalSubscriptionId) {
@@ -530,23 +700,20 @@ const orderMutations = {
         );
       }
 
-      let previousOrderValues, previousSubscriptionValues;
+      let detailsUpdate: Awaited<ReturnType<typeof updateSubscriptionDetails>> | undefined;
 
       // Update details (eg. amount, tier)
       if (haveDetailsChanged) {
-        // Update details (eg. amount, tier)
+        // When the tier is not provided, keep targeting the current one, or the pending one if an upgrade is waiting
+        // for a payment (see `server/lib/order-tier-change.ts`).
         const tier =
           isNull(args.tier) || args.tier?.isCustom
             ? null
             : args.tier
               ? await fetchTierWithReference(args.tier, { throwIfMissing: true })
-              : order.Tier;
+              : (order.data?.pendingTierChange && (await models.Tier.findByPk(order.data.pendingTierChange.TierId))) ||
+                order.Tier;
 
-        const membership =
-          !isNull(order) &&
-          (await models.Member.findOne({
-            where: { MemberCollectiveId: order.FromCollectiveId, CollectiveId: order.CollectiveId, role: 'BACKER' },
-          }));
         const expectedCurrency = order.currency;
         if (!isUndefined(args.amount)) {
           assertAmountInputCurrency(args.amount, expectedCurrency, { name: 'amount' });
@@ -567,20 +734,12 @@ const orderMutations = {
           throw new ValidationFailed('Platform tip amount cannot be negative');
         }
         const newTotalAmount = amountWithoutTip + platformTipAmount;
-        ({ previousOrderValues, previousSubscriptionValues } = await updateSubscriptionDetails(
-          order,
-          tier,
-          membership,
-          newTotalAmount,
-          platformTipAmount,
-        ));
+        detailsUpdate = await updateSubscriptionDetails(order, tier, newTotalAmount, platformTipAmount, {
+          remoteUser: req.remoteUser,
+        });
       }
 
       if (hasPaymentMethodChanged) {
-        if (isBalanceOnlyCollectiveType(order.fromCollective.type)) {
-          throw new ValidationFailed('Changing the payment method is not allowed for this contribution');
-        }
-
         const previousOrderStatus = order.status;
         if (args.paypalSubscriptionId) {
           // Update from PayPal subscription ID
@@ -588,16 +747,29 @@ const orderMutations = {
             order = await updateSubscriptionWithPaypal(req.remoteUser, order, args.paypalSubscriptionId);
           } catch (error) {
             // Restore original subscription if it was modified
-            if (haveDetailsChanged) {
-              await updateOrderSubscription(order, previousOrderValues, previousSubscriptionValues);
+            if (detailsUpdate) {
+              await updateOrderSubscription(
+                order,
+                detailsUpdate.previousOrderValues,
+                detailsUpdate.previousSubscriptionValues,
+                {
+                  onUpdate:
+                    detailsUpdate.tierChange === 'APPLIED'
+                      ? transaction =>
+                          syncBackerMembershipTier(order, detailsUpdate.requestedTierId, detailsUpdate.previousTierId, {
+                            transaction,
+                          })
+                      : undefined,
+                },
+              );
             }
 
-            reportErrorToSentry(error, { req });
+            reportErrorToSentry(error as Error, { req });
             throw error;
           }
         } else {
           // Update payment method
-          const newPaymentMethod = await fetchPaymentMethodWithReference(args.paymentMethod);
+          const newPaymentMethod = await fetchPaymentMethodWithReference(args.paymentMethod!);
           order = await updatePaymentMethodForSubscription(req.remoteUser, order, newPaymentMethod);
         }
 
@@ -606,8 +778,32 @@ const orderMutations = {
           try {
             await order.createResumeActivity(req.remoteUser, { UserTokenId: req.userToken?.id });
           } catch (error) {
-            reportErrorToSentry(error, { req });
+            reportErrorToSentry(error as Error, { req });
           }
+        }
+      }
+
+      // Audit trail for amount/tier changes
+      if (detailsUpdate) {
+        const changedFields = Object.keys(omit(detailsUpdate.previousOrderValues, ['data']));
+        if (changedFields.length || detailsUpdate.tierChange !== 'NONE') {
+          await createOrderUpdatedActivity(order, {
+            user: req.remoteUser,
+            UserTokenId: req.userToken?.id,
+            changes: {
+              previousValues: pick(detailsUpdate.previousOrderValues, changedFields),
+              newValues: pick(order.dataValues, changedFields),
+              tierChange: detailsUpdate.tierChange,
+              previousTierId: detailsUpdate.previousTierId,
+              requestedTierId: detailsUpdate.requestedTierId,
+              pendingTierChange: order.data?.pendingTierChange ?? null,
+              paypalSubscriptionId: args.paypalSubscriptionId ?? null,
+            },
+          });
+        }
+
+        if (detailsUpdate.tierChange === 'APPLIED') {
+          purgeCacheForCollective(order.collective!.slug);
         }
       }
 
@@ -627,14 +823,14 @@ const orderMutations = {
         description: 'The balance/clearing accounting category to set. Pass null to unset.',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: UpdateOrderAccountingCategoryArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
-      const order = await fetchOrderWithReference(args.order, {
+      const order = (await fetchOrderWithReference(args.order, {
         throwIfMissing: true,
         include: [{ association: 'collective', required: true, include: [{ association: 'host', required: true }] }],
-      });
-      if (!req.remoteUser.isAdmin(order.collective.HostCollectiveId)) {
+      }))!;
+      if (!req.remoteUser.isAdmin(order.collective!.HostCollectiveId)) {
         throw new Unauthorized('Only host admins can update the balance accounting category of an order');
       }
 
@@ -644,7 +840,7 @@ const orderMutations = {
           throwIfMissing: true,
           loaders: req.loaders,
         });
-        checkIsValidBalanceAccountingCategory(accountingCategory, order.collective.host);
+        checkIsValidBalanceAccountingCategory(accountingCategory, order.collective!.host!);
       }
 
       return order.update({ BalanceAccountingCategoryId: accountingCategory?.id || null });
@@ -663,20 +859,20 @@ const orderMutations = {
         description: 'Reference to the Accounting Category to update the order with',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: UpdateOrderAccountingCategoryArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
       // Load order
-      const order = await fetchOrderWithReference(args.order, {
+      const order = (await fetchOrderWithReference(args.order, {
         throwIfMissing: true,
         include: [
           { association: 'collective', required: true, include: [{ association: 'host', required: true }] },
           { association: 'accountingCategory', required: false },
         ],
-      });
-      if (!req.remoteUser.isAdmin(order.collective.HostCollectiveId)) {
+      }))!;
+      if (!req.remoteUser.isAdmin(order.collective!.HostCollectiveId)) {
         throw new Unauthorized('Only host admins can update the accounting category of an order');
-      } else if (!order.collective.isActive) {
+      } else if (!order.collective!.isActive) {
         throw new ValidationFailed('The collective is not active');
       }
 
@@ -692,7 +888,11 @@ const orderMutations = {
       }
 
       // Check validity
-      OrdersLib.checkCanUseAccountingCategoryForOrder(newAccountingCategory, order.collective.host, order.collective);
+      OrdersLib.checkCanUseAccountingCategoryForOrder(
+        newAccountingCategory,
+        order.collective!.host!,
+        order.collective!,
+      );
 
       // Trigger update
       const previousAccountingCategory = order.accountingCategory;
@@ -720,7 +920,7 @@ const orderMutations = {
           CollectiveId: order.CollectiveId,
           FromCollectiveId: req.remoteUser.CollectiveId,
           OrderId: order.id,
-          HostCollectiveId: order.collective.HostCollectiveId,
+          HostCollectiveId: order.collective!.HostCollectiveId,
           data: {
             previousData: { accountingCategory: previousAccountingCategory?.publicInfo || null },
             newData: { accountingCategory: newAccountingCategory?.publicInfo || null },
@@ -743,7 +943,7 @@ const orderMutations = {
         description: 'If the order was made as a guest, you can use this field to authenticate',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: ConfirmOrderArgs, req: express.Request) {
       // Ok for non-authenticated users, we only check scope
       if (!checkScope(req, 'orders')) {
         throw new Unauthorized('The User Token is not allowed for operations in scope "orders".');
@@ -771,17 +971,17 @@ const orderMutations = {
         description: 'The action to take on the order',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: ProcessPendingOrderArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
-      let order = await fetchOrderWithReference(args.order);
+      let order = (await fetchOrderWithReference(args.order))!;
       const fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
       const toAccount = await req.loaders.Collective.byId.load(order.CollectiveId);
       if (toAccount.deactivatedAt) {
         throw new ValidationFailed(`${toAccount.name} has been archived`);
       }
 
-      const host = await toAccount.getHostCollective({ loaders: req.loaders });
+      const host = (await toAccount.getHostCollective({ loaders: req.loaders }))!;
 
       if (!req.remoteUser?.isAdminOfCollective(host)) {
         throw new Unauthorized('Only host admins can process pending contributions');
@@ -797,8 +997,34 @@ const orderMutations = {
           );
         }
 
+        // Check the tier before writing anything
+        if (order.TierId) {
+          const tierForValidation = await req.loaders.Tier.byId.load(order.TierId);
+          OrdersLib.assertTierBelongsToAccount(tierForValidation, toAccount);
+        }
+
+        // The source of a pending contribution may have left the host since it was created. Contributors that
+        // never hold a balance with a host (users, vendors) are not concerned.
+        const isSourceHostedOrHostable =
+          Boolean(fromAccount.HostCollectiveId) ||
+          ![CollectiveType.USER, CollectiveType.VENDOR].includes(fromAccount.type);
+        if (
+          order.data?.isPendingContribution &&
+          isSourceHostedOrHostable &&
+          !canHostRecordContributionFromAccount(host, fromAccount)
+        ) {
+          checkRemoteUserCanRoot(req, {
+            rootOnlyMessage:
+              "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
+          });
+        }
+
+        // Edits are saved before `markAsPaid`, which cannot run in the same DB transaction. Keep what we need
+        // to put them back if it fails without recording the payment.
+        let restoreEdits: (() => Promise<void>) | null = null;
         const hasChanges = !isEmpty(difference(keys(args.order), ['id', 'legacyId', 'publicId']));
         if (hasChanges) {
+          const originalOrderValues = cloneDeep(order.dataValues);
           const { amount, paymentProcessorFee, platformTip, hostFeePercent, processedAt, tax } = args.order;
 
           // Ensure amounts are provided with the right currency
@@ -823,14 +1049,19 @@ const orderMutations = {
             }
 
             const paymentProcessorFeeInCents = getValueInCentsFromAmountInput(paymentProcessorFee);
+            if (paymentProcessorFeeInCents < 0) {
+              throw new ValidationFailed('Payment processor fee cannot be negative');
+            }
             order.set('data', { ...order.data, paymentProcessorFee: paymentProcessorFeeInCents });
           }
+          // Read the base amount before `taxAmount` or `platformTipAmount` change: without a new amount, it stays the same
+          const existingBaseAmount = getOrderBaseAmount(order);
           if (!isNil(tax)) {
             const quantity = 1; // Not supported yet by OrderUpdateInput
             const { taxInfo, taxAmount } = getOrderTaxInfo(
               args.order.tax,
               quantity,
-              args.order.amount,
+              args.order.amount ?? { valueInCents: existingBaseAmount },
               fromAccount,
               toAccount,
               host,
@@ -855,9 +1086,16 @@ const orderMutations = {
           }
 
           // Re-compute total amount
-          const baseAmount = !isNil(args.order.amount)
-            ? getValueInCentsFromAmountInput(args.order.amount)
-            : getOrderBaseAmount(order);
+          let baseAmount;
+          if (!isNil(args.order.amount)) {
+            baseAmount = getValueInCentsFromAmountInput(args.order.amount);
+            if (isNil(tax) && order.data?.tax) {
+              // The stored tax applies to the new amount
+              order.set('taxAmount', getTaxAmount(baseAmount, order.data.tax, order.currency));
+            }
+          } else {
+            baseAmount = existingBaseAmount;
+          }
           order.set(
             'totalAmount',
             getTotalAmountForOrderInput(
@@ -868,12 +1106,17 @@ const orderMutations = {
             ),
           );
 
+          // The payment processor fee is taken from the contribution, it cannot be higher than it
+          if ((order.data?.paymentProcessorFee as number) > order.totalAmount - (order.platformTipAmount || 0)) {
+            throw new ValidationFailed('Payment processor fee cannot be higher than the contribution amount');
+          }
+
           // Link transactions import row
-          let transactionsImportRow;
+          let transactionsImportRow: Awaited<ReturnType<typeof fetchTransactionsImportRowWithReference>> | undefined;
           if (args.order.transactionsImportRow) {
-            transactionsImportRow = await fetchTransactionsImportRowWithReference(args.order.transactionsImportRow, {
+            transactionsImportRow = (await fetchTransactionsImportRowWithReference(args.order.transactionsImportRow, {
               throwIfMissing: true,
-            });
+            }))!;
             if (transactionsImportRow.isProcessed()) {
               throw new ValidationFailed('This import row has already been processed');
             }
@@ -894,20 +1137,39 @@ const orderMutations = {
             }
           }
 
+          const previousOrderValues = pick(originalOrderValues, order.changed() || []);
+          const previousImportRowValues = transactionsImportRow && pick(transactionsImportRow, ['OrderId', 'status']);
           await sequelize.transaction(async transaction => {
             await order.save({ transaction });
             if (transactionsImportRow) {
               await transactionsImportRow.update({ OrderId: order.id, status: 'LINKED' }, { transaction });
             }
           });
+
+          const orderId = order.id;
+          restoreEdits = async () => {
+            await sequelize.transaction(async transaction => {
+              await models.Order.update(previousOrderValues, { where: { id: orderId }, transaction });
+              if (transactionsImportRow) {
+                await transactionsImportRow.update(previousImportRowValues, { transaction });
+              }
+            });
+          };
         }
 
-        if (order.TierId) {
-          const tierForValidation = await req.loaders.Tier.byId.load(order.TierId);
-          OrdersLib.assertTierBelongsToAccount(tierForValidation, toAccount);
+        try {
+          order = await order.markAsPaid(req.remoteUser);
+        } catch (error) {
+          // Only put the edits back if no payment was recorded: otherwise they match the ledger
+          if (restoreEdits && !(await models.Transaction.count({ where: { OrderId: order.id } }))) {
+            try {
+              await restoreEdits();
+            } catch (restoreError) {
+              reportErrorToSentry(restoreError as Error, { req, extra: { orderId: order.id } });
+            }
+          }
+          throw error;
         }
-
-        order = await order.markAsPaid(req.remoteUser);
 
         const tier = order.TierId && (await req.loaders.Tier.byId.load(order.TierId));
         await models.Activity.create({
@@ -944,6 +1206,8 @@ const orderMutations = {
   },
   moveOrders: {
     type: new GraphQLNonNull(new GraphQLList(GraphQLOrder)),
+    // One per moved order
+    extensions: { cost: { listSize: 100 } },
     description: '[Root only] A mutation to move orders from one account to another',
     args: {
       orders: {
@@ -969,7 +1233,7 @@ const orderMutations = {
           'Bypass the tier amount validation when moving orders to a tier that does not match their amount (root only, for data repair)',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: MoveOrdersArgs, req: express.Request) {
       checkRemoteUserCanRoot(req);
 
       // Always enforce 2FA for root actions
@@ -982,7 +1246,7 @@ const orderMutations = {
       }
 
       // -- Load everything --
-      let fromAccount, tier;
+      let fromAccount: Collective | undefined, tier: Tier | 'custom' | undefined;
       if (args.fromAccount) {
         fromAccount = await fetchAccountWithReference(args.fromAccount, { throwIfMissing: true });
         if (args.makeIncognito) {
@@ -999,27 +1263,27 @@ const orderMutations = {
         if (args.tier.isCustom) {
           tier = 'custom';
         } else {
-          tier = await fetchTierWithReference(args.tier, { throwIfMissing: true });
+          tier = (await fetchTierWithReference(args.tier, { throwIfMissing: true }))!;
         }
       }
 
       const orders = await fetchOrdersWithReferences(args.orders, {
         include: [
           { association: 'paymentMethod' },
-          { association: 'fromCollective', attributes: ['id', 'slug'] },
+          { association: 'fromCollective', attributes: ['id', 'slug', 'HostCollectiveId'] },
           { association: 'collective', attributes: ['id', 'slug', 'HostCollectiveId'] },
         ],
       });
 
       // -- Some sanity checks to prevent issues --
-      const isAddedFund = order =>
+      const isAddedFund = (order: Order) =>
         order.paymentMethod?.service === PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE &&
         order.paymentMethod.type === PAYMENT_METHOD_TYPE.HOST;
       const paymentMethodIds = uniq(
         orders
           .filter(order => !isAddedFund(order))
           .map(order => order.PaymentMethodId)
-          .filter(Boolean),
+          .filter(Boolean) as number[],
       );
       const ordersIds = orders.map(order => order.id);
 
@@ -1084,9 +1348,9 @@ const orderMutations = {
 
       // -- Move orders --
       const result = await sequelize.transaction(async dbTransaction => {
-        let updatedPaymentMethods = [],
-          updatedCredits = [],
-          updatedDebits = [];
+        let updatedPaymentMethods: PaymentMethod[] = [],
+          updatedCredits: Transaction[] = [],
+          updatedDebits: Transaction[] = [];
 
         if (fromAccount) {
           // Payment methods
@@ -1123,34 +1387,48 @@ const orderMutations = {
           );
         }
 
-        // Update members
-        const membersPayload = {};
-        if (fromAccount) {
-          membersPayload['MemberCollectiveId'] = fromAccount.id;
+        // Update members. Contributions moved together share their source membership: move each membership once,
+        // merging into the target one if it exists, and keeping it if contributions that are not moved rely on it.
+        const updatedMembers = [];
+        const createdMembers = [];
+        const removedMembers = [];
+        const ordersByMembership = groupBy(orders, o => `${o.FromCollectiveId}-${o.CollectiveId}-${o.TierId || null}`);
+        for (const membershipOrders of Object.values(ordersByMembership)) {
+          const { FromCollectiveId, CollectiveId, TierId } = membershipOrders[0];
+          const { member, createdMember, removedMember } = await moveBackerMembership(
+            {
+              CollectiveId,
+              from: { MemberCollectiveId: FromCollectiveId, TierId },
+              to: {
+                MemberCollectiveId: fromAccount ? fromAccount.id : FromCollectiveId,
+                TierId: !tier ? TierId : tier === 'custom' ? null : tier.id,
+              },
+              movedOrderIds: ordersIds,
+              CreatedByUserId: req.remoteUser.id,
+              onlyIfSourceExists: true,
+            },
+            { transaction: dbTransaction },
+          );
+          if (member) {
+            updatedMembers.push(member);
+          }
+          if (createdMember) {
+            createdMembers.push(createdMember);
+          }
+          if (removedMember) {
+            removedMembers.push(removedMember);
+          }
         }
-        if (tier) {
-          membersPayload['TierId'] = tier === 'custom' ? null : tier.id;
-        }
-        const [, updatedMembers] = await models.Member.update(membersPayload, {
-          transaction: dbTransaction,
-          returning: ['id'],
-          where: {
-            [Op.or]: orders.map(order => ({
-              MemberCollectiveId: order.FromCollectiveId,
-              CollectiveId: order.CollectiveId,
-              TierId: order.TierId,
-              role: roles.BACKER,
-            })),
-          },
-        });
 
         // Update orders
-        const ordersPayload = {};
+        const ordersPayload: Record<string, unknown> = {};
         if (fromAccount) {
           ordersPayload['FromCollectiveId'] = fromAccount.id;
         }
         if (tier) {
           ordersPayload['TierId'] = tier === 'custom' ? null : tier.id;
+          // An explicit move supersedes any tier change still waiting for a payment
+          ordersPayload['data'] = sequelize.literal(`"data" - 'pendingTierChange'`);
         }
 
         const [, updatedOrders] = await models.Order.update(ordersPayload, {
@@ -1178,10 +1456,12 @@ const orderMutations = {
             data: {
               orders: updatedOrders.map(o => o.id),
               fromAccount: fromAccount?.id,
-              tier: tier?.id,
+              tier: (tier as Tier | undefined)?.id,
               force: args.force || undefined,
               paymentMethods: updatedPaymentMethods.map(pm => pm.id),
-              members: updatedMembers.map(m => m.id),
+              members: uniq(updatedMembers.map(m => m.id)),
+              createdMembers: createdMembers.map(m => m.id),
+              removedMembers: removedMembers.map(m => m.id),
               transactions: [...updatedCredits.map(t => t.id), ...updatedDebits.map(t => t.id)],
               previousOrdersValues: mapValues(keyBy(orders, 'id'), order =>
                 pick(order, ['FromCollectiveId', 'CollectiveId', 'TierId']),
@@ -1214,7 +1494,7 @@ const orderMutations = {
       },
     },
     async resolve(
-      _,
+      _: void,
       args: {
         stripePaymentIntent: GraphQLStripePaymentIntentInputFields;
         guestInfo?: GraphQLGuestInfoInputFields;
@@ -1290,7 +1570,7 @@ const orderMutations = {
         try {
           await checkCaptcha(args.guestInfo?.captcha, req.ip);
         } catch (err) {
-          throw new BadRequest(err.message, undefined, args.guestInfo?.captcha);
+          throw new BadRequest((err as Error).message, undefined, args.guestInfo?.captcha);
         }
       }
 
@@ -1358,7 +1638,15 @@ const orderMutations = {
         };
       } catch (e) {
         logger.error(e);
-        throw new Error('Sorry, but we cannot support this payment method for this particular transaction.');
+        // Amounts outside of what Stripe accepts for the currency are user input errors (OC-API-40C). Other errors
+        // (misconfigured host account, Stripe outage...) are reported with their original cause.
+        if (!['amount_too_small', 'amount_too_large'].includes((e as { code: string })?.code)) {
+          reportErrorToSentry(e as Error, {
+            req,
+            extra: { toAccountId: toAccount.id, stripeAccount: hostStripeAccount.username },
+          });
+        }
+        throw new BadRequest('Sorry, but we cannot support this payment method for this particular transaction.');
       }
     },
   },
@@ -1370,25 +1658,21 @@ const orderMutations = {
         type: new GraphQLNonNull(GraphQLPendingOrderCreateInput),
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: CreatePendingOrderArgs, req: express.Request) {
       if (!checkScope(req, 'orders')) {
         throw new Unauthorized('The User Token is not allowed for operations in scope "orders".');
       }
 
       const fromAccount = await fetchAccountWithReference(args.order.fromAccount, { throwIfMissing: true });
       const toAccount = await fetchAccountWithReference(args.order.toAccount, { throwIfMissing: true });
-      const host = await toAccount.getHostCollective({ loaders: req.loaders });
+      const host = (await toAccount.getHostCollective({ loaders: req.loaders }))!;
       const tier = args.order.tier && (await fetchTierWithReference(args.order.tier, { throwIfMissing: true }));
       OrdersLib.assertTierBelongsToAccount(tier, toAccount);
 
       if (!req.remoteUser?.isAdminOfCollective(host)) {
         throw new Unauthorized('Only host admins can create pending orders');
       }
-      if (
-        fromAccount.HostCollectiveId !== host.id &&
-        !(fromAccount.type === CollectiveType.VENDOR && fromAccount.ParentCollectiveId === host.id) &&
-        !(!host.isPrivate && (host.data?.allowAddFundsFromAllAccounts || host.data?.isTrustedHost))
-      ) {
+      if (!canHostRecordContributionFromAccount(host, fromAccount)) {
         checkRemoteUserCanRoot(req, {
           rootOnlyMessage:
             "You don't have the permission to create pending contributions from this account. Please contact support@opencollective.com if you want to enable this.",
@@ -1407,7 +1691,7 @@ const orderMutations = {
         });
 
         OrdersLib.checkCanUseAccountingCategoryForOrder(accountingCategory, host, toAccount);
-        AccountingCategoryId = accountingCategory.id;
+        AccountingCategoryId = accountingCategory!.id;
       }
 
       // Ensure amounts are provided with the right currency
@@ -1418,6 +1702,10 @@ const orderMutations = {
           assertAmountInputCurrency(amount, expectedCurrency, { name: field });
         }
       });
+
+      if (!(getValueInCentsFromAmountInput(args.order.amount) > 0)) {
+        throw new ValidationFailed('Amount should be greater than 0');
+      }
 
       // Get tax info
       const quantity = 1; // Not supported yet by PendingOrderCreateInput
@@ -1534,24 +1822,24 @@ const orderMutations = {
         type: new GraphQLNonNull(GraphQLPendingOrderEditInput),
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: EditPendingOrderArgs, req: express.Request) {
       if (!checkScope(req, 'orders')) {
         throw new Unauthorized('The User Token is not allowed for operations in scope "orders".');
       }
 
-      const order = await fetchOrderWithReference(args.order, {
+      const order = (await fetchOrderWithReference(args.order, {
         throwIfMissing: true,
         include: [
           { model: models.Collective, as: 'collective', required: true },
           { model: models.Tier, required: false },
         ],
-      });
+      }))!;
 
       if (!order) {
         throw new NotFound('Contribution not found');
       }
 
-      const host = await order.collective.getHostCollective({ loaders: req.loaders });
+      const host = (await order.collective!.getHostCollective({ loaders: req.loaders }))!;
       if (!req.remoteUser?.isAdminOfCollective(host)) {
         throw new Unauthorized('Only host admins can edit pending orders');
       }
@@ -1572,14 +1860,9 @@ const orderMutations = {
       const tier = args.order.tier
         ? await fetchTierWithReference(args.order.tier, { throwIfMissing: true })
         : order.Tier; // The `Order.belongsTo(Tier)` association is populated as `order.Tier`
-      OrdersLib.assertTierBelongsToAccount(tier, order.collective);
+      OrdersLib.assertTierBelongsToAccount(tier, order.collective!);
 
-      if (
-        fromAccount &&
-        fromAccount.HostCollectiveId !== host.id &&
-        !(fromAccount.type === CollectiveType.VENDOR && fromAccount.ParentCollectiveId === host.id) &&
-        !(!host.isPrivate && (host.data?.allowAddFundsFromAllAccounts || host.data?.isTrustedHost))
-      ) {
+      if (fromAccount && !canHostRecordContributionFromAccount(host, fromAccount)) {
         checkRemoteUserCanRoot(req, {
           rootOnlyMessage:
             "You don't have the permission to create pending contributions from this account. Please contact support@opencollective.com if you want to enable this.",
@@ -1595,18 +1878,22 @@ const orderMutations = {
           loaders: req.loaders,
         });
 
-        OrdersLib.checkCanUseAccountingCategoryForOrder(accountingCategory, host, order.collective);
-        AccountingCategoryId = accountingCategory.id;
+        OrdersLib.checkCanUseAccountingCategoryForOrder(accountingCategory, host, order.collective!);
+        AccountingCategoryId = accountingCategory!.id;
       }
 
       // Ensure amounts are provided with the right currency
-      const expectedCurrency = tier?.currency || order.collective.currency;
+      const expectedCurrency = tier?.currency || order.collective!.currency;
       ['amount', 'tax.amount', 'platformTipAmount'].forEach(field => {
         const amount = get(args.order, field);
         if (amount) {
           assertAmountInputCurrency(amount, expectedCurrency, { name: field });
         }
       });
+
+      if (!(getValueInCentsFromAmountInput(args.order.amount) > 0)) {
+        throw new ValidationFailed('Amount should be greater than 0');
+      }
 
       // Get tax info
       const quantity = 1; // Not supported yet by PendingOrderCreateInput
@@ -1615,7 +1902,7 @@ const orderMutations = {
         quantity,
         args.order.amount,
         fromAccount,
-        order.collective,
+        order.collective!,
         host,
         expectedCurrency,
       );
@@ -1695,7 +1982,7 @@ const orderMutations = {
         description: 'An optional message to send to contributors',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: StartResumeOrdersProcessArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
       const collective = await fetchAccountWithReference(args.account, { throwIfMissing: true });

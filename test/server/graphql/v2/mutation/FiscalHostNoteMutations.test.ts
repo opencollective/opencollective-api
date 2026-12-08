@@ -5,7 +5,7 @@ import ActivityTypes from '../../../../../server/constants/activities';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import { sanitizeActivityData } from '../../../../../server/graphql/common/activities';
-import models, { sequelize } from '../../../../../server/models';
+import models, { sequelize, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -111,7 +111,7 @@ const ACTIVITIES_QUERY = gql`
 `;
 
 describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
-  let host, hostAdmin, secondHostAdmin, individual, organization, vendor, collective;
+  let host, hostAdmin: User, secondHostAdmin: User, individual: User, organization, vendor, collective;
 
   before(resetTestDB);
   before(async () => {
@@ -699,7 +699,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         order: [['id', 'DESC']],
       });
       const nonAdminReq = { remoteUser: await fakeUser() } as unknown as Parameters<typeof sanitizeActivityData>[0];
-      expect(await sanitizeActivityData(nonAdminReq, activity)).to.eql({});
+      expect(await sanitizeActivityData(nonAdminReq, activity!)).to.eql({});
     });
 
     it('is hidden from other hosts', async () => {

@@ -6,11 +6,11 @@ const GraphQLURL = new GraphQLScalarType({
   name: 'URL',
   description:
     'A field whose value is an HTTP or HTTPS URL as specified in RFC3986: https://www.ietf.org/rfc/rfc3986.txt.',
-  parseValue(value: string): string {
-    return parseNavigableHttpUrl(value).toString();
+  parseValue(value: unknown): string {
+    return parseNavigableHttpUrl(value as string).toString();
   },
-  serialize(value: string): string {
-    return value;
+  serialize(value: unknown): string {
+    return value as string;
   },
 });
 

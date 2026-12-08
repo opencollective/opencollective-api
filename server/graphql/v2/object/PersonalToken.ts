@@ -10,7 +10,7 @@ import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 
 import { GraphQLIndividual } from './Individual';
 
-export const GraphQLPersonalToken = new GraphQLObjectType({
+export const GraphQLPersonalToken: GraphQLObjectType = new GraphQLObjectType({
   name: 'PersonalToken',
   description: 'A personal token',
   fields: () => ({

@@ -1,7 +1,14 @@
 import config from 'config';
 import debugLib from 'debug';
 import { get, intersection } from 'lodash';
-import { FindOptions, InferAttributes, InferCreationAttributes, WhereOptions } from 'sequelize';
+import {
+  CreationOptional,
+  FindOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  NonAttribute,
+  WhereOptions,
+} from 'sequelize';
 
 import { SupportedCurrency } from '../constants/currencies';
 import { maxInteger } from '../constants/math';
@@ -31,6 +38,20 @@ import User from './User';
 
 const debug = debugLib('models:PaymentMethod');
 
+/**
+ * Types that are legitimately created without a token: PayPal one-time payments (identified by
+ * `data.orderId`), Stripe payment intents, manual payments, and the host-side payment methods
+ * attached to expenses (see `Collective.findOrCreatePaymentMethod`).
+ */
+const TOKENLESS_PAYMENT_METHOD_TYPES: readonly string[] = [
+  PAYMENT_METHOD_TYPE.PAYMENT,
+  PAYMENT_METHOD_TYPE.PAYMENT_INTENT,
+  PAYMENT_METHOD_TYPE.MANUAL,
+  PAYMENT_METHOD_TYPE.PAYOUT,
+  PAYMENT_METHOD_TYPE.BANK_TRANSFER,
+  PAYMENT_METHOD_TYPE.VIRTUAL_CARD,
+];
+
 class PaymentMethod extends ModelWithPublicId<
   EntityShortIdPrefix.PaymentMethod,
   InferAttributes<PaymentMethod>,
@@ -40,6 +61,7 @@ class PaymentMethod extends ModelWithPublicId<
   public static readonly tableName = 'PaymentMethods' as const;
 
   declare id: number;
+  declare features: NonAttribute<ReturnType<typeof findPaymentMethodProvider>['features']>;
   declare uuid: string;
   declare CreatedByUserId: number;
   declare CollectiveId: number;
@@ -58,6 +80,7 @@ class PaymentMethod extends ModelWithPublicId<
   declare updatedAt: Date;
   declare confirmedAt: Date;
   declare archivedAt: Date;
+  declare deletedAt: CreationOptional<Date>;
   declare expiryDate: Date;
   declare initialBalance: number;
   declare limitedToTags: string[];
@@ -71,7 +94,7 @@ class PaymentMethod extends ModelWithPublicId<
 
   // Instance methods
   declare getCollective: () => Promise<Collective>;
-  declare getOrders: (unknown) => Promise<Order[]>;
+  declare getOrders: (options?: unknown) => Promise<Order[]>;
   declare getBalanceForUser: (user: User) => Promise<{ amount: number; currency: SupportedCurrency }>;
   declare canBeUsedForOrder: (order: Order, user: User) => Promise<boolean>;
   declare isConfirmed: () => boolean;
@@ -225,6 +248,10 @@ PaymentMethod.init(
       type: DataTypes.DATE,
     },
 
+    deletedAt: {
+      type: DataTypes.DATE,
+    },
+
     expiryDate: {
       type: DataTypes.DATE,
     },
@@ -285,7 +312,7 @@ PaymentMethod.init(
     hooks: {
       beforeCreate: instance => {
         if (instance.service !== 'opencollective') {
-          if (!instance.token && !instance.isPaypalPayment()) {
+          if (!instance.token && !TOKENLESS_PAYMENT_METHOD_TYPES.includes(instance.type)) {
             throw new Error(`${instance.service} payment method requires a token`);
           }
           if (
@@ -377,7 +404,7 @@ PaymentMethod.prototype.canBeUsedForOrder = async function (order, user) {
   }
 
   // quick helper to get the name of a collective given its id to format better error messages
-  const fetchCollectiveName = CollectiveId => {
+  const fetchCollectiveName = (CollectiveId: number) => {
     return (
       CollectiveId &&
       Collective.findOne({
@@ -481,7 +508,7 @@ PaymentMethod.prototype.updateBalance = async function () {
     throw new Error('Can only update balance for paypal preapproved cards');
   }
   const paymentProvider = findPaymentMethodProvider(this);
-  return await paymentProvider.updateBalance(this);
+  return await paymentProvider.updateBalance!(this);
 };
 
 PaymentMethod.prototype.isPaypalPayment = async function () {

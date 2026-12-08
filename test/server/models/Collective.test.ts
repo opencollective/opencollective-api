@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import { repeat, uniq } from 'lodash';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { expenseStatus, roles } from '../../../server/constants';
 import { CollectiveType } from '../../../server/constants/collectives';
@@ -12,14 +12,16 @@ import status from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import plans from '../../../server/constants/plans';
 import POLICIES from '../../../server/constants/policies';
+import { NotFound } from '../../../server/graphql/errors';
 import { getFxRate } from '../../../server/lib/currency';
 import emailLib from '../../../server/lib/email';
 import * as ImagesLib from '../../../server/lib/images';
 import type { SpamAnalysisReport } from '../../../server/lib/spam';
-import type { Transaction as TransactionModel } from '../../../server/models';
+import type { Expense, PaymentMethod, PayoutMethod, Transaction as TransactionModel } from '../../../server/models';
 import models, { Op, sequelize } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import type { Location } from '../../../server/types/Location';
+import { randEmail } from '../../stores';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -29,6 +31,7 @@ import {
   fakeHost,
   fakeIncognitoProfile,
   fakeMember,
+  fakeMemberInvitation,
   fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
@@ -52,7 +55,7 @@ const locationData = (location: CollectiveLocationFixture) => location;
 
 describe('server/models/Collective', () => {
   let collective, opensourceCollective, user1, user2, hostUser;
-  let sandbox, sendEmailSpy;
+  let sandbox: SinonSandbox, sendEmailSpy;
 
   const collectiveData = {
     slug: 'tipbox',
@@ -261,6 +264,20 @@ describe('server/models/Collective', () => {
     const collective = await Collective.create({ name: 'incognito', isIncognito: true });
     expect(collective.slug).to.contain('incognito-');
     expect(collective.slug.length).to.equal(18);
+  });
+
+  describe('findBySlug', () => {
+    it('throws a typed NotFound error when the collective does not exist', async () => {
+      // A typed error is not reported to Sentry by the GraphQL plugin, whatever the query path (e.g. aliases)
+      const error = await models.Collective.findBySlug('this-slug-does-not-exist').catch(e => e);
+      expect(error).to.be.instanceOf(NotFound);
+      expect(error.message).to.eq('No collective found with slug this-slug-does-not-exist');
+      expect(error.extensions.code).to.eq('NotFound');
+    });
+
+    it('returns null when throwIfMissing is false', async () => {
+      expect(await models.Collective.findBySlug('this-slug-does-not-exist', null, false)).to.be.null;
+    });
   });
 
   describe('getOrCreateIncognitoProfile', () => {
@@ -648,7 +665,7 @@ describe('server/models/Collective', () => {
         await collective.addHost(newHost, user1);
         throw new Error("Didn't throw expected error!");
       } catch (e) {
-        expect(e.message).to.contain('This collective already has a host');
+        expect((e as Error).message).to.contain('This collective already has a host');
       }
     });
 
@@ -657,7 +674,7 @@ describe('server/models/Collective', () => {
         await collective.changeHost(undefined, undefined, undefined);
         throw new Error("Didn't throw expected error!");
       } catch (e) {
-        expect(e.message).to.contain('Unable to change host: you still have a balance of $1,125.00');
+        expect((e as Error).message).to.contain('Unable to change host: you still have a balance of $1,125.00');
       }
     });
 
@@ -676,7 +693,7 @@ describe('server/models/Collective', () => {
         await hostUser.collective.deactivateHosting();
         throw new Error("Didn't throw expected error!");
       } catch (e) {
-        expect(e.message).to.contain("You can't deactivate hosting while still hosting");
+        expect((e as Error).message).to.contain("You can't deactivate hosting while still hosting");
       }
     });
 
@@ -744,6 +761,17 @@ describe('server/models/Collective', () => {
       expect(deletedStripe).to.be.null;
       expect(deletedTransferwise).to.be.null;
       expect(keptOther).to.not.be.null;
+    });
+
+    it('refuses to activate Money Management for an organization hosted by another account', async () => {
+      const host = await fakeActiveHost();
+      const organization = await fakeOrganization({ HostCollectiveId: host.id, hasMoneyManagement: false });
+      await expect(organization.activateMoneyManagement({ silent: true })).to.be.rejectedWith(
+        'Money Management cannot be activated for an account that is hosted by another account.',
+      );
+      await organization.reload();
+      expect(organization.hasMoneyManagement).to.be.false;
+      expect(organization.HostCollectiveId).to.equal(host.id);
     });
 
     it('deletes Stripe and Transferwise connected accounts when a self-hosted collective changes host', async () => {
@@ -1165,6 +1193,50 @@ describe('server/models/Collective', () => {
       });
   });
 
+  describe('updateHostFeeAsSystem', () => {
+    it('updates the host and cascades to approved hosted collectives without a custom fee', async () => {
+      const host = await fakeActiveHost({ hostFeePercent: 0 });
+      const hostedCollective = await fakeCollective({ HostCollectiveId: host.id, hostFeePercent: 0 });
+      const customFeeCollective = await fakeCollective({
+        HostCollectiveId: host.id,
+        hostFeePercent: 2,
+        data: { useCustomHostFee: true },
+      });
+
+      await host.updateHostFeeAsSystem(7.5);
+
+      await Promise.all([host.reload(), hostedCollective.reload(), customFeeCollective.reload()]);
+      expect(host.hostFeePercent).to.equal(7.5);
+      expect(hostedCollective.hostFeePercent).to.equal(7.5);
+      expect(customFeeCollective.hostFeePercent).to.equal(2);
+    });
+
+    it('is a no-op when hostFeePercent is undefined', async () => {
+      const host = await fakeActiveHost({ hostFeePercent: 3 });
+      await host.updateHostFeeAsSystem(undefined);
+      await host.reload();
+      expect(host.hostFeePercent).to.equal(3);
+    });
+
+    for (const invalidValue of [null, -1, 101, NaN, Infinity, '5']) {
+      it(`rejects ${String(invalidValue)} without touching the host or hosted collectives`, async () => {
+        const host = await fakeActiveHost({ hostFeePercent: 0 });
+        const hostedCollective = await fakeCollective({ HostCollectiveId: host.id, hostFeePercent: 0 });
+
+        await expect(host.updateHostFeeAsSystem(invalidValue as number)).to.be.rejectedWith(/Invalid host fee percent/);
+
+        await Promise.all([host.reload(), hostedCollective.reload()]);
+        expect(host.hostFeePercent).to.equal(0);
+        expect(hostedCollective.hostFeePercent).to.equal(0);
+      });
+    }
+
+    it('rejects null even if the current value is already null', async () => {
+      const collective = await fakeCollective({ hostFeePercent: null });
+      await expect(collective.updateHostFeeAsSystem(null)).to.be.rejectedWith(/Invalid host fee percent/);
+    });
+  });
+
   describe('backers', () => {
     it('gets the latest transactions of a user collective', () => {
       return Collective.findOne({ where: { id: user1.CollectiveId } }).then(userCollective => {
@@ -1355,6 +1427,148 @@ describe('server/models/Collective', () => {
         expect(members.find(m => m.MemberCollectiveId === user1.CollectiveId).role).to.equal('ADMIN');
         expect(members.find(m => m.MemberCollectiveId === user2.CollectiveId).role).to.equal('MEMBER');
       });
+
+      it('does not change members or invitations when the call fails', async () => {
+        const admin = await fakeUser();
+        const memberUser = await fakeUser();
+        const invitedUser = await fakeUser();
+        const newUser = await fakeUser();
+        const testCollective = await fakeCollective({ admin });
+        await fakeMember({
+          CollectiveId: testCollective.id,
+          MemberCollectiveId: memberUser.CollectiveId,
+          role: roles.MEMBER,
+        });
+        await fakeMemberInvitation({
+          CollectiveId: testCollective.id,
+          MemberCollectiveId: invitedUser.CollectiveId,
+          role: roles.MEMBER,
+        });
+        const adminMember = await models.Member.findOne({
+          where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
+        });
+
+        // The last entry fails because the admin already has the ADMIN role
+        await expect(
+          testCollective.editMembers(
+            [
+              { id: adminMember.id, role: roles.ADMIN },
+              { member: { id: newUser.CollectiveId }, role: roles.MEMBER },
+              { member: { id: admin.CollectiveId }, role: roles.ADMIN },
+            ],
+            { CreatedByUserId: admin.id },
+          ),
+        ).to.be.rejectedWith('This user already have the ADMIN role on this Collective');
+
+        // Removed member and invitation are still there
+        const memberCount = await models.Member.count({
+          where: { CollectiveId: testCollective.id, MemberCollectiveId: memberUser.CollectiveId, role: roles.MEMBER },
+        });
+        expect(memberCount).to.eq(1);
+        const invitations = await models.MemberInvitation.findAll({ where: { CollectiveId: testCollective.id } });
+        expect(invitations.map(i => i.MemberCollectiveId)).to.deep.eq([invitedUser.CollectiveId]);
+
+        // No invitation activity was recorded for the rolled back invitation
+        const activities = await models.Activity.count({
+          where: { CollectiveId: testCollective.id, FromCollectiveId: newUser.CollectiveId },
+        });
+        expect(activities).to.eq(0);
+      });
+
+      describe('new members added by email', () => {
+        let emailSandbox: SinonSandbox;
+        beforeEach(() => {
+          emailSandbox = createSandbox();
+        });
+        afterEach(() => emailSandbox.restore());
+
+        it('keeps the new membership when the email fails to send', async () => {
+          const sendStub = emailSandbox.stub(emailLib, 'send').rejects(new Error('SMTP error'));
+          const admin = await fakeUser();
+          const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
+          const adminMember = await models.Member.findOne({
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
+          });
+          const email = randEmail();
+
+          await expect(
+            testCollective.editMembers(
+              [
+                { id: adminMember.id, role: roles.ADMIN },
+                { member: { email, name: 'New member' }, role: roles.MEMBER },
+              ],
+              { CreatedByUserId: admin.id },
+            ),
+          ).to.be.rejectedWith("The member was invited, but we couldn't send the email");
+
+          expect(sendStub.callCount).to.eq(1);
+          const newUser = await models.User.findOne({ where: { email } });
+          expect(newUser).to.exist;
+          const memberCount = await models.Member.count({
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: newUser.CollectiveId, role: roles.MEMBER },
+          });
+          expect(memberCount).to.eq(1);
+        });
+
+        it('does not send the email when the call fails', async () => {
+          const sendStub = emailSandbox.stub(emailLib, 'send').resolves();
+          const admin = await fakeUser();
+          const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
+          const adminMember = await models.Member.findOne({
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
+          });
+          const email = randEmail();
+
+          // The last entry fails because the admin already has the ADMIN role
+          await expect(
+            testCollective.editMembers(
+              [
+                { id: adminMember.id, role: roles.ADMIN },
+                { member: { email, name: 'New member' }, role: roles.MEMBER },
+                { member: { id: admin.CollectiveId }, role: roles.ADMIN },
+              ],
+              { CreatedByUserId: admin.id },
+            ),
+          ).to.be.rejectedWith('This user already have the ADMIN role on this Collective');
+
+          expect(sendStub.called).to.be.false;
+          expect(await models.User.count({ where: { email } })).to.eq(0);
+        });
+
+        it('creates two new users whose names produce the same slug', async () => {
+          emailSandbox.stub(emailLib, 'send').resolves();
+          const admin = await fakeUser();
+          const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
+          const adminMember = await models.Member.findOne({
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
+          });
+          const suffix = randStr();
+          const email1 = randEmail();
+          const email2 = randEmail();
+
+          await testCollective.editMembers(
+            [
+              { id: adminMember.id, role: roles.ADMIN },
+              { member: { email: email1, name: `Review Person ${suffix}` }, role: roles.MEMBER },
+              { member: { email: email2, name: `Review-Person-${suffix}` }, role: roles.MEMBER },
+            ],
+            { CreatedByUserId: admin.id },
+          );
+
+          const users = await Promise.all(
+            [email1, email2].map(email =>
+              models.User.findOne({ where: { email }, include: [{ association: 'collective' }] }),
+            ),
+          );
+          const slugs = users.map(u => u.collective.slug);
+          expect(slugs[0]).to.eq(`review-person-${suffix}`.toLowerCase());
+          expect(slugs[1]).to.not.eq(slugs[0]);
+          const memberCount = await models.Member.count({
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: users.map(u => u.CollectiveId) },
+          });
+          expect(memberCount).to.eq(2);
+        });
+      });
     });
   });
 
@@ -1436,8 +1650,6 @@ describe('server/models/Collective', () => {
   describe('getTotalBankTransfers', () => {
     let collective, order;
     beforeEach(async () => {
-      await utils.resetTestDB();
-
       collective = await fakeCollective({ hasMoneyManagement: true });
       order = await fakeOrder({
         status: status.PAID,
@@ -1481,10 +1693,8 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalAddedFunds', () => {
-    let collective, order, paymentMethod;
+    let collective, order, paymentMethod: PaymentMethod;
     beforeEach(async () => {
-      await utils.resetTestDB();
-
       collective = await fakeCollective({ hasMoneyManagement: true });
       paymentMethod = await fakePaymentMethod({
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
@@ -1534,10 +1744,8 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalTransferwisePayouts', () => {
-    let collective, expense, payoutMethod;
+    let collective, expense: Expense, payoutMethod: PayoutMethod;
     beforeEach(async () => {
-      await utils.resetTestDB();
-
       collective = await fakeCollective({ hasMoneyManagement: true });
       payoutMethod = await fakePayoutMethod({
         type: PayoutMethodTypes.BANK_ACCOUNT,
@@ -1761,6 +1969,114 @@ describe('server/models/Collective', () => {
 
       expect(loadedIds).to.deep.equal([collective.id]);
       expect(result).to.deep.equal({ value: 4200, currency: 'USD' });
+    });
+  });
+
+  describe('setCurrency', () => {
+    const getOpenCollectivePaymentMethods = (CollectiveId: number) =>
+      models.PaymentMethod.findAll({
+        where: { CollectiveId, service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE },
+        order: [['id', 'ASC']],
+      });
+
+    it('updates the currency of the opencollective host and collective payment methods', async () => {
+      const organization = await fakeOrganization({ currency: 'USD' });
+      await organization.activateMoneyManagement({ silent: true });
+      const paymentMethodsBefore = await getOpenCollectivePaymentMethods(organization.id);
+      expect(paymentMethodsBefore.map(pm => [pm.type, pm.currency])).to.have.deep.members([
+        [PAYMENT_METHOD_TYPE.HOST, 'USD'],
+        [PAYMENT_METHOD_TYPE.COLLECTIVE, 'USD'],
+      ]);
+
+      await organization.setCurrency('EUR');
+
+      await organization.reload();
+      expect(organization.currency).to.eq('EUR');
+      const paymentMethodsAfter = await getOpenCollectivePaymentMethods(organization.id);
+      expect(paymentMethodsAfter.map(pm => [pm.id, pm.type, pm.currency])).to.have.deep.members(
+        paymentMethodsBefore.map(pm => [pm.id, pm.type, 'EUR']),
+      );
+
+      // Getters must return the existing payment methods rather than creating new ones
+      const hostPaymentMethod = await organization.getOrCreateHostPaymentMethod();
+      const internalPaymentMethod = await organization.getOrCreateInternalPaymentMethod();
+      expect(paymentMethodsBefore.map(pm => pm.id)).to.include.members([
+        hostPaymentMethod.id,
+        internalPaymentMethod.id,
+      ]);
+      expect(await getOpenCollectivePaymentMethods(organization.id)).to.have.length(2);
+    });
+
+    it('does not update payment methods that already have transactions', async () => {
+      const organization = await fakeOrganization({ currency: 'USD' });
+      await organization.activateMoneyManagement({ silent: true });
+      const hostPaymentMethod = await organization.getOrCreateHostPaymentMethod();
+      const internalPaymentMethod = await organization.getOrCreateInternalPaymentMethod();
+      // Recorded with hostCurrency=EUR so that the host currency change itself is allowed
+      await fakeTransaction({
+        PaymentMethodId: hostPaymentMethod.id,
+        HostCollectiveId: organization.id,
+        currency: 'EUR',
+        hostCurrency: 'EUR',
+      });
+
+      await organization.setCurrency('EUR');
+
+      await hostPaymentMethod.reload();
+      await internalPaymentMethod.reload();
+      expect(hostPaymentMethod.currency).to.eq('USD');
+      expect(internalPaymentMethod.currency).to.eq('EUR');
+    });
+
+    it('does not touch payment methods from other services or types', async () => {
+      const organization = await fakeOrganization({ currency: 'USD' });
+      const giftCard = await fakePaymentMethod({
+        CollectiveId: organization.id,
+        service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+        type: PAYMENT_METHOD_TYPE.GIFTCARD,
+        currency: 'USD',
+      });
+      const creditCard = await fakePaymentMethod({
+        CollectiveId: organization.id,
+        service: PAYMENT_METHOD_SERVICE.STRIPE,
+        type: PAYMENT_METHOD_TYPE.CREDITCARD,
+        currency: 'USD',
+      });
+
+      await organization.setCurrency('EUR');
+
+      await giftCard.reload();
+      await creditCard.reload();
+      expect(giftCard.currency).to.eq('USD');
+      expect(creditCard.currency).to.eq('USD');
+    });
+
+    it('cascades to the payment methods of hosted collectives, events and projects', async () => {
+      const host = await fakeOrganization({ currency: 'USD' });
+      await host.activateMoneyManagement({ silent: true });
+      const hostedCollective = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+      const event = await fakeEvent({ ParentCollectiveId: hostedCollective.id, currency: 'USD' });
+      const project = await fakeProject({ ParentCollectiveId: hostedCollective.id, currency: 'USD' });
+      const accounts = [hostedCollective, event, project];
+      for (const account of accounts) {
+        // Clear any payment method created by the fakers, to only keep one we control
+        await models.PaymentMethod.destroy({ where: { CollectiveId: account.id }, force: true });
+        await fakePaymentMethod({
+          CollectiveId: account.id,
+          service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+          type: PAYMENT_METHOD_TYPE.COLLECTIVE,
+          currency: 'USD',
+        });
+      }
+
+      await host.setCurrency('EUR');
+
+      for (const account of accounts) {
+        await account.reload();
+        expect(account.currency).to.eq('EUR');
+        const paymentMethods = await getOpenCollectivePaymentMethods(account.id);
+        expect(paymentMethods.map(pm => pm.currency)).to.deep.eq(['EUR']);
+      }
     });
   });
 });

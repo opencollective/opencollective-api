@@ -5,7 +5,6 @@ import http from 'http';
 import { AddressInfo } from 'net';
 import os from 'os';
 
-import * as Sentry from '@sentry/node';
 import config from 'config';
 import express from 'express';
 
@@ -16,12 +15,13 @@ import { reportErrorToSentry } from './lib/sentry';
 import { updateCachedFidoMetadata } from './lib/two-factor-authentication/fido-metadata';
 import { parseToBoolean } from './lib/utils';
 import { startExportWorker } from './workers/exports';
-import { startSearchSyncWorker } from './workers/search-sync';
 import { sequelize } from './models';
 import routes from './routes';
 
-async function startExpressServer(workerId) {
-  const expressApp = express();
+type ExpressAppWithServer = express.Express & { __server__?: http.Server };
+
+async function startExpressServer(workerId: number) {
+  const expressApp: ExpressAppWithServer = express();
   // Created here rather than with `expressApp.listen()` so Hyperwatch can handle WebSocket upgrades on it
   const server = http.createServer(expressApp);
 
@@ -33,8 +33,6 @@ async function startExpressServer(workerId) {
    * Routes.
    */
   await routes(expressApp);
-
-  Sentry.setupExpressErrorHandler(expressApp);
 
   /**
    * Start server
@@ -66,25 +64,19 @@ async function startExpressServer(workerId) {
 }
 
 // Start the express server
-let appPromise: Promise<express.Express> | undefined;
+let appPromise: Promise<ExpressAppWithServer> | undefined;
 if (parseToBoolean(config.services.server)) {
   appPromise = startExpressServer(1);
 }
 
-// Start the search sync job
-const pStopSearchSyncWorker = startSearchSyncWorker();
 const pStopExportWorker = startExportWorker();
 
 let isShuttingDown = false;
-const gracefullyShutdown = async signal => {
+const gracefullyShutdown = async (signal: string) => {
   if (!isShuttingDown) {
     logger.info(`Received ${signal}. Shutting down.`);
     isShuttingDown = true;
 
-    const stopSearchSyncWorker = await pStopSearchSyncWorker;
-    if (stopSearchSyncWorker) {
-      await stopSearchSyncWorker();
-    }
     const stopExportWorker = await pStopExportWorker;
     if (stopExportWorker) {
       await stopExportWorker();

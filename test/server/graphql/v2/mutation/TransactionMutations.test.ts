@@ -7,6 +7,7 @@ import Stripe from 'stripe';
 import { v4 as uuid } from 'uuid';
 
 import { activities } from '../../../../../server/constants';
+import { CollectiveType } from '../../../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../../../server/constants/currencies';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import MemberRoles from '../../../../../server/constants/roles';
@@ -16,7 +17,7 @@ import * as TransactionMutationHelpers from '../../../../../server/graphql/commo
 import emailLib from '../../../../../server/lib/email';
 import { calcFee, executeOrder } from '../../../../../server/lib/payments';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, extractFees } from '../../../../../server/lib/stripe';
-import models from '../../../../../server/models';
+import models, { Transaction, User } from '../../../../../server/models';
 import stripeMocks from '../../../../mocks/stripe';
 import {
   fakeActiveHost,
@@ -81,14 +82,14 @@ const snapshotTransactionsForRefund = async transactions => {
 
 describe('server/graphql/v2/mutation/TransactionMutations', () => {
   let sandbox,
-    collectiveAdminUser,
-    hostAdminUser,
-    randomUser,
+    collectiveAdminUser: User,
+    hostAdminUser: User,
+    randomUser: User,
     collective,
     order1,
     order2,
-    transaction1,
-    transaction2,
+    transaction1: Transaction | null,
+    transaction2: Transaction | null,
     sendEmailSpy,
     refundTransactionSpy;
 
@@ -264,6 +265,15 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     });
 
     it('error if the collective does not have enough funds', async () => {
+      // Spend part of what the collective received from transaction2, so it can't be fully refunded
+      await fakeTransaction({
+        CollectiveId: collective.id,
+        HostCollectiveId: collective.HostCollectiveId,
+        type: TransactionTypes.DEBIT,
+        kind: TransactionKind.EXPENSE,
+        amount: -100,
+      });
+
       const result = await graphqlQueryV2(
         refundTransactionMutation,
         { transaction: { legacyId: transaction2.id } },
@@ -687,6 +697,125 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       });
 
       await snapshotTransactionsForRefund(orderTransactions);
+    });
+
+    it('records a Stripe refund only once when two refunds of the same transaction run at the same time', async () => {
+      const stripeCollective = await fakeCollective();
+      await stripeCollective.host.addUserWithRole(hostAdminUser, 'ADMIN');
+      await hostAdminUser.populateRoles();
+      await models.ConnectedAccount.create({
+        service: 'stripe',
+        token: 'abc',
+        CollectiveId: stripeCollective.host.id,
+        username: 'stripeAccount',
+      });
+      let order = await fakeOrder({ CollectiveId: stripeCollective.id, totalAmount: stripeMocks.balance.amount });
+      order = await order.setPaymentMethod({ token: STRIPE_TOKEN });
+      await executeOrder(randomUser, order);
+      const transaction = await models.Transaction.findOne({
+        where: { OrderId: order.id, type: 'CREDIT', kind: 'CONTRIBUTION' },
+      });
+
+      // The collective cannot cover the processor fee, so the host admin skips the balance check
+      const variables = { transaction: { legacyId: transaction.id }, ignoreBalanceCheck: true };
+      const results = await Promise.all([
+        graphqlQueryV2(refundTransactionMutation, variables, hostAdminUser),
+        graphqlQueryV2(refundTransactionMutation, variables, hostAdminUser),
+      ]);
+
+      expect(results.filter(r => !r.errors)).to.have.length(1);
+      const refunds = await models.Transaction.findAll({
+        where: { OrderId: order.id, kind: 'CONTRIBUTION', isRefund: true },
+      });
+      expect(refunds).to.have.length(2); // One CREDIT and one DEBIT
+    });
+
+    describe('when accounts change host', () => {
+      let hostA, hostB, hostAAdmin, hostBAdmin;
+
+      const fakeManualCredit = async (CollectiveId: number, FromCollectiveId: number, kind: TransactionKind) => {
+        const order = await fakeOrder({ CollectiveId, FromCollectiveId, totalAmount: 10000, PaymentMethodId: null });
+        const collective = await models.Collective.findByPk(CollectiveId);
+        return fakeTransaction(
+          {
+            CollectiveId,
+            FromCollectiveId,
+            HostCollectiveId: collective.HostCollectiveId,
+            OrderId: order.id,
+            PaymentMethodId: null,
+            amount: 10000,
+            kind,
+          },
+          { createDoubleEntry: true },
+        );
+      };
+
+      const moveToHost = async (account, host, hostAdmin) => {
+        await account.changeHost(null);
+        await account.changeHost(host.id, hostAdmin, { shouldAutomaticallyApprove: true });
+      };
+
+      const refund = (transaction, user, ignoreBalanceCheck = false) =>
+        graphqlQueryV2(
+          refundTransactionMutation,
+          { transaction: { legacyId: transaction.id }, ignoreBalanceCheck },
+          user,
+        );
+
+      beforeEach(async () => {
+        hostAAdmin = await fakeUser();
+        hostBAdmin = await fakeUser();
+        hostA = await fakeActiveHost({ admin: hostAAdmin });
+        hostB = await fakeActiveHost({ admin: hostBAdmin });
+      });
+
+      it('refunds added funds as admin of the current host', async () => {
+        const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+        const credit = await fakeManualCredit(collective.id, hostA.id, TransactionKind.ADDED_FUNDS);
+        const result = await refund(credit, hostAAdmin);
+        expect(result.errors).to.not.exist;
+        await credit.reload();
+        expect(credit.RefundTransactionId).to.exist;
+      });
+
+      it('former host admins cannot refund the transactions of an account that moved to another host', async () => {
+        const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+        const credit = await fakeManualCredit(collective.id, hostA.id, TransactionKind.ADDED_FUNDS);
+        await fakeTransaction({
+          CollectiveId: collective.id,
+          HostCollectiveId: hostA.id,
+          kind: TransactionKind.EXPENSE,
+          amount: -10000,
+        });
+        await moveToHost(collective, hostB, hostBAdmin);
+
+        for (const user of [hostAAdmin, hostBAdmin]) {
+          const result = await refund(credit, user, true);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('Cannot refund this transaction');
+        }
+
+        await credit.reload();
+        expect(credit.RefundTransactionId).to.be.null;
+        expect(await collective.getBalance()).to.equal(0);
+      });
+
+      it('host admins cannot refund a contribution from an account that moved to another host', async () => {
+        const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: hostA.id });
+        const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+        await fakeTransaction(
+          { CollectiveId: fund.id, HostCollectiveId: hostA.id, amount: 10000, kind: TransactionKind.ADDED_FUNDS },
+          { createDoubleEntry: true },
+        );
+        const credit = await fakeManualCredit(collective.id, fund.id, TransactionKind.CONTRIBUTION);
+        expect(await fund.getBalance()).to.equal(0);
+        await moveToHost(fund, hostB, hostBAdmin);
+
+        const result = await refund(credit, hostAAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.equal('Cannot refund this transaction');
+        expect(await fund.getBalance()).to.equal(0);
+      });
     });
   });
 

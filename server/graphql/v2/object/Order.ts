@@ -18,6 +18,7 @@ import { getHostFeePercent } from '../../../lib/payments';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
+import type { Activity } from '../../../models';
 import models from '../../../models';
 import { CommentType } from '../../../models/Comment';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
@@ -43,6 +44,23 @@ import { GraphQLPaymentMethod } from './PaymentMethod';
 import { GraphQLTaxInfo } from './TaxInfo';
 import { GraphQLTier } from './Tier';
 import { GraphQLTransactionsImportRow } from './TransactionsImportRow';
+
+const GraphQLOrderPendingTierChange: GraphQLObjectType = new GraphQLObjectType({
+  name: 'OrderPendingTierChange',
+  description:
+    'A tier change requested on a recurring contribution. It takes effect once a charge pays for the new tier, typically on the next charge date.',
+  fields: () => ({
+    tier: {
+      type: GraphQLTier,
+      description: 'The tier the contribution will move to. Null if the tier was deleted.',
+      resolve: (pendingTierChange, _, req) => req.loaders.Tier.byId.load(pendingTierChange.TierId),
+    },
+    requestedAt: {
+      type: new GraphQLNonNull(GraphQLDateTime),
+      resolve: pendingTierChange => new Date(pendingTierChange.requestedAt),
+    },
+  }),
+});
 
 const GraphQLPendingOrderFromAccountInfo = new GraphQLObjectType({
   name: 'PendingOrderFromAccountInfo',
@@ -77,7 +95,7 @@ const GraphQLPendingOrderData = new GraphQLObjectType({
   }),
 });
 
-export const GraphQLOrder = new GraphQLObjectType({
+export const GraphQLOrder: GraphQLObjectType = new GraphQLObjectType({
   name: 'Order',
   description: 'Order model',
   fields: () => {
@@ -167,8 +185,12 @@ export const GraphQLOrder = new GraphQLObjectType({
       lastChargedAt: {
         type: GraphQLDateTime,
         async resolve(order, _, req) {
-          const subscription = order.SubscriptionId && (await req.loaders.Subscription.byId.load(order.SubscriptionId));
-          return subscription?.lastChargedAt;
+          if (order.SubscriptionId) {
+            const subscription = await req.loaders.Subscription.byId.load(order.SubscriptionId);
+            return subscription?.lastChargedAt;
+          } else {
+            return req.loaders.Order.lastChargedAt.load(order.id);
+          }
         },
       },
       tier: {
@@ -180,6 +202,29 @@ export const GraphQLOrder = new GraphQLObjectType({
           if (order.TierId) {
             return req.loaders.Tier.byId.load(order.TierId);
           }
+        },
+      },
+      pendingTierChange: {
+        type: GraphQLOrderPendingTierChange,
+        description:
+          'A tier change waiting for a payment to take effect (e.g. upgrade to a more expensive tier). Only visible to the admins of the contributor, the collective and its host.',
+        async resolve(order, _, req) {
+          if (!order.data?.pendingTierChange || !OrdersLib.validateOrderScope(req)) {
+            return null;
+          }
+
+          const [fromCollective, collective] = await Promise.all([
+            req.loaders.Collective.byId.load(order.FromCollectiveId),
+            req.loaders.Collective.byId.load(order.CollectiveId),
+          ]);
+          if (
+            req.remoteUser?.isAdminOfCollectiveOrHost(fromCollective) ||
+            req.remoteUser?.isAdminOfCollectiveOrHost(collective)
+          ) {
+            return order.data.pendingTierChange;
+          }
+
+          return null;
         },
       },
       fromAccount: {
@@ -211,6 +256,8 @@ export const GraphQLOrder = new GraphQLObjectType({
       transactions: {
         description: 'Transactions for this order ordered by createdAt ASC. Scope: "transactions".',
         type: new GraphQLNonNull(new GraphQLList(GraphQLTransaction)),
+        // Grows with each charge of a recurring contribution
+        extensions: { cost: { listSize: 200 } },
         resolve(order, _, req) {
           enforceScope(req, 'transactions');
           return req.loaders.Transaction.byOrderId.load(order.id);
@@ -350,6 +397,8 @@ export const GraphQLOrder = new GraphQLObjectType({
       },
       taxes: {
         type: new GraphQLNonNull(new GraphQLList(GraphQLOrderTax)),
+        // Deprecated, returns at most one tax
+        extensions: { cost: { listSize: 1 } },
         deprecationReason: '2023-04-13: Please use `tax` instead.',
         resolve(order) {
           if (order.data?.tax) {
@@ -414,11 +463,12 @@ export const GraphQLOrder = new GraphQLObjectType({
       activities: {
         // We're not paginating yet, but already using the collection type to introduce it without breaking changes in the future
         type: new GraphQLNonNull(GraphQLActivityCollection),
+        extensions: { cost: { listSize: 100 } },
         description: 'The list of activities (ie. approved, edited, etc) for this Order ordered by date ascending',
         async resolve(order, _, req) {
           let activities = await req.loaders.Order.activities.load(order.id);
           if (!(await OrdersLib.canSeeOrderPrivateActivities(req, order))) {
-            activities = activities.filter(activity => !PRIVATE_ORDER_ACTIVITIES.includes(activity.type));
+            activities = activities.filter((activity: Activity) => !PRIVATE_ORDER_ACTIVITIES.includes(activity.type));
           }
 
           return {

@@ -83,7 +83,14 @@ export type PayoutItemDetails = {
     debug_id: string;
     message: string;
     information_link: string;
-    payout_errors_details: {
+    details?: {
+      field?: string;
+      value?: string;
+      location?: string;
+      issue: string;
+      description?: string;
+    }[];
+    payout_errors_details?: {
       field: string;
       issue: string;
     }[];
@@ -510,6 +517,7 @@ export type SubscriptionTransactions = {
 export type PayPalSubscription = {
   id: string;
   plan_id: string;
+  plan_overridden?: boolean;
   start_time: string;
   quantity: string;
   shipping_amount: {

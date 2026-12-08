@@ -16,9 +16,12 @@ import roles from '../../../constants/roles';
 import { VAT_OPTIONS } from '../../../constants/vat';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { checkCaptcha } from '../../../lib/check-captcha';
+import { isValidLegalName } from '../../../lib/contributor-info';
+import { assertContributorInfoForOrder } from '../../../lib/contributor-info-order';
 import { roundCentsAmount } from '../../../lib/currency';
 import { getOrCreateGuestProfile } from '../../../lib/guest-accounts';
 import { mustUpdateLocation } from '../../../lib/location';
+import { applyPendingTierChangeAfterCharge } from '../../../lib/order-tier-change';
 import { executeOrder, isBalanceOnlyCollectiveType, isPlatformTipEligible, processOrder } from '../../../lib/payments';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates } from '../../../lib/recurring-contributions';
 import {
@@ -43,7 +46,7 @@ import { canUseFeature } from '../../../lib/user-permissions';
 import { formatCurrency } from '../../../lib/utils';
 import models, { Op, Order } from '../../../models';
 import { checkReceiveFinancialContributions } from '../../common/features';
-import { assertOrderAmountMatchesTier } from '../../common/orders';
+import { assertOrderAmountMatchesTier, canAddFundsFromAccount } from '../../common/orders';
 import {
   BadRequest,
   FeatureNotAllowedForUser,
@@ -57,7 +60,21 @@ import { fetchManualPaymentProviderWithReference } from '../../v2/input/ManualPa
 const debug = debugLib('orders');
 
 const mustUpdateNames = (fromAccount, fromAccountInfo) => {
-  return (!fromAccount.name && fromAccountInfo?.name) || (!fromAccount.legalName && fromAccountInfo?.legalName);
+  return (
+    (!fromAccount.name && fromAccountInfo?.name) ||
+    (!fromAccount.legalName && fromAccountInfo?.legalName) ||
+    // Replace a legal name that is too short for tax reporting by a valid one
+    (!isValidLegalName(fromAccount.legalName) && isValidLegalName(fromAccountInfo?.legalName))
+  );
+};
+
+/**
+ * Whether the info sent with an order is saved on the contributing profile: always, unless it's a guest contribution
+ * for an existing account (we don't want to let guests update the profile of an existing account that they may not own)
+ */
+const canUpdateProfileInfo = (fromAccount, isGuest) => {
+  const isVerifiedProfile = !fromAccount.data?.isGuest;
+  return !isGuest || !isVerifiedProfile;
 };
 
 /**
@@ -69,17 +86,19 @@ const checkAndUpdateProfileInfo = async (order, fromAccount, isGuest) => {
   const accountUpdatePayload = {};
   const existingLocation = await fromAccount.getLocation();
   const location = fromAccountInfo?.location || guestInfo?.location || existingLocation;
+  // Same sources as the contributor info check (`assertContributorInfoForOrder`)
+  const nameInfo = {
+    name: fromAccountInfo?.name,
+    legalName: fromAccountInfo?.legalName || guestInfo?.legalName,
+  };
 
-  // Update account with new info, unless we're making a guest contribution for an existing account
-  // (we don't want to let guests update the profile of an existing account that they may not own)
-  const isVerifiedProfile = !fromAccount.data?.isGuest;
-  if (!isGuest || !isVerifiedProfile) {
+  if (canUpdateProfileInfo(fromAccount, isGuest)) {
     if (mustUpdateLocation(existingLocation, location)) {
       await fromAccount.setLocation(location);
     }
-    if (mustUpdateNames(fromAccount, fromAccountInfo)) {
-      accountUpdatePayload.name = fromAccountInfo.name || fromAccountInfo.name;
-      accountUpdatePayload.legalName = fromAccountInfo.legalName || fromAccountInfo.legalName;
+    if (mustUpdateNames(fromAccount, nameInfo)) {
+      accountUpdatePayload.name = nameInfo.name || fromAccount.name;
+      accountUpdatePayload.legalName = nameInfo.legalName || fromAccount.legalName;
     }
     if (!isEmpty(accountUpdatePayload)) {
       await fromAccount.update(accountUpdatePayload);
@@ -214,6 +233,22 @@ export const getOrderTaxInfoFromTaxInput = (tax, fromCollective, collective, hos
 //   context: any;
 //   tags: string[];
 // };
+
+/**
+ * Returns true if the payment method input resolves to the Host payment method (opencollective/host),
+ * loading it from the database when only a reference (id/uuid) is provided.
+ */
+const isHostPaymentMethodInput = async paymentMethodInput => {
+  let { service, type } = paymentMethodInput;
+  if ((!service || !type) && (paymentMethodInput.id || paymentMethodInput.uuid)) {
+    const where = paymentMethodInput.id ? { id: paymentMethodInput.id } : { uuid: paymentMethodInput.uuid };
+    const paymentMethod = await models.PaymentMethod.findOne({ where, attributes: ['service', 'type'] });
+    service = paymentMethod?.service;
+    type = paymentMethod?.type;
+  }
+
+  return service === PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE && type === PAYMENT_METHOD_TYPE.HOST;
+};
 
 export async function createOrder(order, req) {
   debug('Beginning creation of order', order);
@@ -401,7 +436,13 @@ export async function createOrder(order, req) {
         }
       }
 
-      const guestInfoInput = { ...order.guestInfo, currency: order.currency };
+      // The legal name and location are saved by `checkAndUpdateProfileInfo`, once the contributor info check passed
+      const guestInfoInput = {
+        ...order.guestInfo,
+        legalName: undefined,
+        location: undefined,
+        currency: order.currency,
+      };
       const guestOptions = { throwIfAVerifiedAccountExists: !host.data?.isTrustedHost };
       const guestProfile = await getOrCreateGuestProfile(guestInfoInput, creationRequest, guestOptions);
       if (!canUseFeature(guestProfile.user, FEATURE.ORDER)) {
@@ -413,6 +454,33 @@ export async function createOrder(order, req) {
       isGuest = true;
       guestToken = crypto.randomBytes(48).toString('hex');
     }
+
+    // The host payment method ("Added Funds") bypasses balance checks and books funds on behalf of `fromCollective`.
+    // Make sure we enforce the same permissions as `addFunds` to prevent host admins from using it to debit
+    // accounts they don't own or host.
+    if (paymentRequired && order.paymentMethod && (await isHostPaymentMethodInput(order.paymentMethod))) {
+      if (!host || !canAddFundsFromAccount(fromCollective, host, req)) {
+        throw new Forbidden(
+          "You don't have the permission to add funds from accounts you don't own or host. Please contact support@opencollective.com if you want to enable this.",
+        );
+      }
+    }
+
+    // Enforce the host's contributor info requirements (same rules as the contribution flow), before updating the
+    // profile (a rejected order must not save invalid info) and before any charge
+    await assertContributorInfoForOrder({
+      host,
+      fromCollective,
+      amount: (order.totalAmount || 0) - (order.taxAmount || 0) - (order.platformTipAmount || 0),
+      currency,
+      interval: order.interval,
+      providedInfo: {
+        legalName: order.fromAccountInfo?.legalName || order.guestInfo?.legalName,
+        location: order.fromAccountInfo?.location || order.guestInfo?.location,
+      },
+      profileWillBeUpdated: canUpdateProfileInfo(fromCollective, isGuest),
+      isGuest,
+    });
 
     // Update the contributing profile with legal name / location
     await checkAndUpdateProfileInfo(order, fromCollective, isGuest);
@@ -721,7 +789,7 @@ export async function confirmOrder(order, remoteUser, guestToken) {
       await executeOrder(remoteUser, order);
       // executeOrder is updating the order to PAID
     } else {
-      await processOrder(order);
+      const transaction = await processOrder(order);
 
       order.status = status.ACTIVE;
       order.data = omit(order.data, ['error', 'latestError', 'stripePaymentIntent', 'needsConfirmation']);
@@ -733,6 +801,7 @@ export async function confirmOrder(order, remoteUser, guestToken) {
 
       await order.Subscription.save();
       await order.save();
+      await applyPendingTierChangeAfterCharge(order, transaction);
     }
 
     return order;

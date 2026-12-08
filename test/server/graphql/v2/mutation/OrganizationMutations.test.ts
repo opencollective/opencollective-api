@@ -13,7 +13,7 @@ import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
 import { notify } from '../../../../../server/lib/notifications/email';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
-import models, { PlatformSubscription } from '../../../../../server/models';
+import models, { PlatformSubscription, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
 import { fakeCollective, fakePlatformSubscription, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
@@ -91,6 +91,47 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       const invitation = await models.MemberInvitation.findOne({ where: { CollectiveId: createdOrg.id } });
       expect(invitation).to.exist;
       expect(invitation.CreatedByUserId).to.equal(user.id);
+    });
+
+    // oficonsortium/opencollective-security#457 (create mutations spread the input settings)
+    it('does not store internal flags passed in settings', async () => {
+      const user = await fakeUser();
+      const variables = {
+        organization: {
+          name: 'Test Organization',
+          slug: randStr('test-org-'),
+          description: 'This is a test organization',
+          settings: {
+            tos: 'https://example.com/tos',
+            isPlatformRevenueDirectlyCollected: false,
+            newPlatformTipsLedger: true,
+            budget: { version: 'v3' },
+          },
+        },
+      };
+
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.not.exist;
+      const createdOrg = await models.Collective.findByPk(result.data.createOrganization.legacyId);
+      expect(createdOrg.settings.tos).to.eq('https://example.com/tos');
+      expect(createdOrg.settings).to.not.have.property('isPlatformRevenueDirectlyCollected');
+      expect(createdOrg.settings).to.not.have.property('newPlatformTipsLedger');
+      expect(createdOrg.settings).to.not.have.property('budget');
+      expect(createdOrg.data?.budgetVersion).to.be.undefined;
+      expect(createdOrg.data?.isPlatformRevenueDirectlyCollected).to.be.undefined;
+      expect(createdOrg.hasNewPlatformTipsLedger()).to.be.false;
+    });
+
+    it('returns a SLUG_USED error when the slug is used by a deleted account', async () => {
+      const user = await fakeUser();
+      const deletedAccount = await fakeCollective();
+      await deletedAccount.destroy();
+
+      const variables = { organization: { name: 'Test Organization', slug: deletedAccount.slug, description: 'Test' } };
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].extensions.code).to.equal('SLUG_USED');
+      expect(result.errors[0].message).to.match(/is already taken/);
     });
 
     it('fails if user is not logged in', async () => {
@@ -264,7 +305,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       }
     `;
 
-    let adminUser, orgWithAdmin, twoFAUser, orgFor2FA, secretFor2FA;
+    let adminUser: User, orgWithAdmin, twoFAUser: User, orgFor2FA, secretFor2FA: string;
 
     beforeEach(async () => {
       adminUser = await fakeUser();

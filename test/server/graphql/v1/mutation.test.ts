@@ -3,18 +3,18 @@ import * as chai from 'chai';
 import config from 'config';
 import gqlV1 from 'fake-tag';
 import { describe, it } from 'mocha';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import roles from '../../../../server/constants/roles';
 import { createOrder } from '../../../../server/graphql/v1/mutations/orders';
-import models from '../../../../server/models';
+import models, { Collective, sequelize, User } from '../../../../server/models';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
 import { fakeActiveHost, fakeCollective, fakeProject, fakeUser } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
-let host, user1, user2, user3, collective1;
-let sandbox;
+let host: User, user1: User, user2: User, user3: User, collective1: Collective;
+let sandbox: SinonSandbox;
 
 const { expect } = chai;
 
@@ -31,7 +31,6 @@ describe('server/graphql/v1/mutation', () => {
   after(() => sandbox.restore());
 
   beforeEach('reset db', async () => {
-    await new Promise(res => setTimeout(res, 500));
     await utils.resetTestDB();
   });
 
@@ -89,6 +88,52 @@ describe('server/graphql/v1/mutation', () => {
   });
 
   describe('createCollective tests', () => {
+    describe('creates a vendor', () => {
+      const createVendorMutation = gqlV1 /* GraphQL */ `
+        mutation CreateCollective($collective: CollectiveInputType!) {
+          createCollective(collective: $collective) {
+            id
+          }
+        }
+      `;
+
+      const createVendor = (remoteUser: User, ParentCollectiveId?: number) =>
+        utils.graphqlQuery(
+          createVendorMutation,
+          { collective: { name: 'Vendor', type: CollectiveType.VENDOR, ParentCollectiveId } },
+          remoteUser,
+        );
+
+      const countVendors = () => models.Collective.count({ where: { type: CollectiveType.VENDOR } });
+
+      it('fails without a parent account', async () => {
+        const result = await createVendor(user1);
+        expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
+        expect(await countVendors()).to.eq(0);
+      });
+
+      it('fails if the parent account is not a fiscal host', async () => {
+        const result = await createVendor(await user1.populateRoles(), collective1.id);
+        expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
+        expect(await countVendors()).to.eq(0);
+      });
+
+      it('fails if the user is not an admin of the fiscal host', async () => {
+        const fiscalHost = await fakeActiveHost();
+        const result = await createVendor(user1, fiscalHost.id);
+        expect(result.errors?.[0].message).to.contain('You must be logged in as an admin');
+        expect(await countVendors()).to.eq(0);
+      });
+
+      it('works for a fiscal host admin', async () => {
+        const fiscalHost = await fakeActiveHost({ admin: user1 });
+        const result = await createVendor(await user1.populateRoles(), fiscalHost.id);
+        expect(result.errors).to.not.exist;
+        const vendor = await models.Collective.findByPk(result.data.createCollective.id);
+        expect(vendor.ParentCollectiveId).to.eq(fiscalHost.id);
+      });
+    });
+
     const createCollectiveMutation = gqlV1 /* GraphQL */ `
       mutation CreateCollective($collective: CollectiveInputType!) {
         createCollective(collective: $collective) {
@@ -357,11 +402,85 @@ describe('server/graphql/v1/mutation', () => {
         expect(result.data.editCollective.settings.tos).to.eq('https://example.com/tos');
         expect(result.data.editCollective.settings.payoutsTwoFactorAuth.rollingLimit).to.eq(10_000_00);
       });
+
+      // oficonsortium/opencollective-security#457
+      it('drops internal flags and unknown keys, and keeps the internal flags in data unchanged', async () => {
+        const admin = await fakeUser();
+        const testHost = await fakeActiveHost({ admin, data: { isPlatformRevenueDirectlyCollected: true } });
+
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          {
+            collective: {
+              id: testHost.id,
+              settings: {
+                ...testHost.settings,
+                tos: 'https://example.com/tos',
+                isPlatformRevenueDirectlyCollected: false,
+                newPlatformTipsLedger: true,
+                budget: { version: 'v3' },
+                notARealSetting: 42,
+              },
+            },
+          },
+          admin,
+        );
+
+        expect(result.errors).to.not.exist;
+        await testHost.reload();
+        expect(testHost.settings.tos).to.eq('https://example.com/tos');
+        for (const key of [
+          'isPlatformRevenueDirectlyCollected',
+          'newPlatformTipsLedger',
+          'budget',
+          'notARealSetting',
+        ]) {
+          expect(testHost.settings).to.not.have.property(key);
+        }
+        expect(testHost.data.isPlatformRevenueDirectlyCollected).to.be.true;
+        expect(testHost.data).to.not.have.property('newPlatformTipsLedger');
+        expect(testHost.data).to.not.have.property('budgetVersion');
+        expect(testHost.hasNewPlatformTipsLedger()).to.be.false;
+      });
+
+      it('cannot change or remove platform-managed settings', async () => {
+        const admin = await fakeUser();
+        const testHost = await fakeActiveHost({ admin });
+        // Platform-managed keys are set by the platform in the database
+        await sequelize.query(
+          `UPDATE "Collectives" SET "settings" = COALESCE("settings", '{}') || '{"whitelabelDomain": "https://example.org"}' WHERE id = :id`,
+          { replacements: { id: testHost.id } },
+        );
+
+        const changeResult = await utils.graphqlQuery(
+          editCollectiveMutation,
+          {
+            collective: {
+              id: testHost.id,
+              settings: { whitelabelDomain: 'https://attacker.example', tos: 'https://example.com/tos' },
+            },
+          },
+          admin,
+        );
+        expect(changeResult.errors, JSON.stringify(changeResult.errors)).to.not.exist;
+        await testHost.reload();
+        expect((testHost.settings as Record<string, unknown>).whitelabelDomain).to.eq('https://example.org');
+        expect(testHost.settings.tos).to.eq('https://example.com/tos');
+
+        const clearResult = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: testHost.id, settings: null } },
+          admin,
+        );
+        expect(clearResult.errors, JSON.stringify(clearResult.errors)).to.not.exist;
+        await testHost.reload();
+        expect(testHost.settings).to.deep.eq({ whitelabelDomain: 'https://example.org' });
+      });
     });
   });
 
   describe('createOrder tests', () => {
-    let localSandbox, metricsCountStub;
+    let localSandbox: SinonSandbox, metricsCountStub;
 
     // Enough card data for the fraud-protection card fingerprinting
     const fakeCreditCardPaymentMethodInput = () => ({
