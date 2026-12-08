@@ -2106,6 +2106,24 @@ export const validateExpenseCustomData = (value: Record<string, unknown> | null)
   }
 };
 
+/**
+ * Expenses to a payee hosted by another fiscal host are paid to a payout method of the payee's host.
+ * Payees without a host (or with only a pending host application) and payees on the same host are not affected.
+ */
+const checkPayoutMethodForPayeeOnAnotherHost = async (
+  req: express.Request,
+  host: Collective,
+  payee: Collective | null | undefined,
+  payoutMethod: PayoutMethod | null | undefined,
+): Promise<void> => {
+  const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
+  if (payeeHost && payeeHost.id !== host.id && payoutMethod?.CollectiveId !== payeeHost.id) {
+    throw new ValidationFailed(
+      'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
+    );
+  }
+};
+
 export const scheduleExpenseForPayment = async (
   req: express.Request,
   expense: Expense,
@@ -2132,6 +2150,8 @@ export const scheduleExpenseForPayment = async (
 
     expense.PayoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
     await checkHasBalanceToPayExpense(host, expense, expense.PayoutMethod);
+    const payee = expense.fromCollective || (await req.loaders.Collective.byId.load(expense.FromCollectiveId));
+    await checkPayoutMethodForPayeeOnAnotherHost(req, host, payee, expense.PayoutMethod);
     // Scheduling a PayPal payout is what authorizes it: the hourly cron pays it without anyone else involved. A Wise
     // payout only moves money when the batch is paid, which counts it towards the rolling limit at that point.
     const countedTowards2FARollingLimit = await enforcePayout2FA(req, host, expense, {
@@ -3040,6 +3060,9 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     } else if (transactionsImport.CollectiveId !== collective.host.id) {
       throw new ValidationFailed('This import does not belong to the host');
     }
+
+    // The expense is marked as paid right away
+    await checkPayoutMethodForPayeeOnAnotherHost(req, collective.host, fromCollective, payoutMethod);
 
     if (!balanceAccountingCategoryId) {
       balanceAccountingCategoryId = getBalanceAccountingCategoryIdForImportRow(
@@ -4683,6 +4706,11 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
         ])
       ),
     });
+
+    // Paying a payee on the Open Collective balance has its own same-host check below
+    if (forceManual || payoutMethodType !== PayoutMethodTypes.ACCOUNT_BALANCE) {
+      await checkPayoutMethodForPayeeOnAnotherHost(req, host, expense.fromCollective, payoutMethod);
+    }
 
     // 2FA for payouts
     const isTwoFactorAuthenticationRequiredForPayoutMethod = [
