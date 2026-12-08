@@ -449,6 +449,58 @@ describe('server/graphql/v2/object/Individual', () => {
     });
   });
 
+  describe('hasTwoFactorAuth', () => {
+    const hasTwoFactorAuthQuery = gql`
+      query Individual($slug: String!) {
+        account(slug: $slug) {
+          ... on Individual {
+            hasTwoFactorAuth
+          }
+        }
+      }
+    `;
+
+    let userWith2FA, userWithout2FA, rootUser;
+
+    before(async () => {
+      userWith2FA = await fakeUser(null, null, { enable2FA: true });
+      userWithout2FA = await fakeUser();
+      rootUser = await fakeUser({ data: { isRoot: true } });
+      await fakeMember({ CollectiveId: 1, MemberCollectiveId: rootUser.CollectiveId, role: MemberRoles.ADMIN });
+    });
+
+    it('is returned to the user', async () => {
+      for (const [remoteUser, expected] of [
+        [userWith2FA, true],
+        [userWithout2FA, false],
+      ]) {
+        const result = await graphqlQueryV2(hasTwoFactorAuthQuery, { slug: remoteUser.collective.slug }, remoteUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.hasTwoFactorAuth).to.equal(expected);
+      }
+    });
+
+    it('is returned to root', async () => {
+      for (const [target, expected] of [
+        [userWith2FA, true],
+        [userWithout2FA, false],
+      ]) {
+        const result = await graphqlQueryV2(hasTwoFactorAuthQuery, { slug: target.collective.slug }, rootUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.hasTwoFactorAuth).to.equal(expected);
+      }
+    });
+
+    it('is null for other users and when logged out', async () => {
+      const notRoot = await fakeUser({ data: { isRoot: true } }); // the flag alone, without being admin of the platform
+      for (const remoteUser of [undefined, userWithout2FA, notRoot]) {
+        const result = await graphqlQueryV2(hasTwoFactorAuthQuery, { slug: userWith2FA.collective.slug }, remoteUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.hasTwoFactorAuth).to.be.null;
+      }
+    });
+  });
+
   describe('user-specific fields on an account without a user (incognito profile)', () => {
     const fieldsQuery = gql`
       query Individual($slug: String!) {
