@@ -1,3 +1,5 @@
+import type express from 'express';
+
 import { assertCanSeeAllAccounts } from '../../../lib/private-accounts';
 import { checkRemoteUserCanUseApplications } from '../../common/scope-check';
 import { Unauthorized } from '../../errors';
@@ -15,7 +17,11 @@ const HostApplicationQuery = {
       type: GraphQLHostApplicationReferenceInput,
     },
   },
-  async resolve(_, args, req) {
+  async resolve(
+    _: void,
+    args: { hostApplication?: Parameters<typeof fetchHostApplicationWithReference>[0] },
+    req: express.Request,
+  ) {
     const hostApplication = (await fetchHostApplicationWithReference(args.hostApplication, { throwIfMissing: true }))!;
     const [account, host] = await Promise.all([
       req.loaders.Collective.byId.load(hostApplication.CollectiveId),

@@ -85,7 +85,7 @@ const query = {
   offPlatformTransactionsInstitutions: OffPlatformTransactionsInstitutionsQuery,
   loggedInAccount: {
     type: GraphQLIndividual,
-    resolve(_, args, req: express.Request): Promise<Collective | null> {
+    resolve(_: void, args: unknown, req: express.Request): Promise<Collective | null> | null {
       if (!req.remoteUser) {
         return null;
       } else {
@@ -95,7 +95,7 @@ const query = {
   },
   me: {
     type: GraphQLIndividual,
-    resolve(_, args, req: express.Request): Promise<Collective | null> {
+    resolve(_: void, args: unknown, req: express.Request): Promise<Collective | null> | null {
       if (!req.remoteUser) {
         return null;
       } else {

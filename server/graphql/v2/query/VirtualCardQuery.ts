@@ -21,7 +21,11 @@ const VirtualCardQuery = {
       defaultValue: true,
     },
   },
-  async resolve(_: void, args, req: express.Request): Promise<VirtualCard | null> {
+  async resolve(
+    _: void,
+    args: { virtualCard: { id?: string }; throwIfMissing: boolean },
+    req: express.Request,
+  ): Promise<VirtualCard | null> {
     if (!checkScope(req, 'virtualCards')) {
       return null;
     }

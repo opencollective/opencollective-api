@@ -3,7 +3,11 @@ import { pick } from 'lodash';
 
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { NotFound } from '../../errors';
-import { ApplicationReferenceFields, fetchApplicationWithReference } from '../input/ApplicationReferenceInput';
+import {
+  ApplicationReferenceFields,
+  type ApplicationReferenceInput,
+  fetchApplicationWithReference,
+} from '../input/ApplicationReferenceInput';
 import { GraphQLApplication } from '../object/Application';
 
 const ApplicationQuery = {
@@ -11,7 +15,7 @@ const ApplicationQuery = {
   args: {
     ...ApplicationReferenceFields,
   },
-  async resolve(_, args, req: Request) {
+  async resolve(_: void, args: ApplicationReferenceInput, req: Request) {
     // Read https://github.com/opencollective/opencollective/issues/4656
     const applicationReference = pick(args, ['id', 'legacyId', 'clientId']);
     const application = await fetchApplicationWithReference(applicationReference);

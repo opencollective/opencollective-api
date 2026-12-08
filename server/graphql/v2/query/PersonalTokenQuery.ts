@@ -12,7 +12,7 @@ const PersonalTokenQuery = {
   args: {
     ...PersonalTokenReferenceFields,
   },
-  async resolve(_: void, args, req: express.Request): Promise<PersonalTokenModel> {
+  async resolve(_: void, args: { id?: string; legacyId?: number }, req: express.Request): Promise<PersonalTokenModel> {
     checkRemoteUserCanUseApplications(req);
     requireSessionToken(req);
 

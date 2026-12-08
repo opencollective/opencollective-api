@@ -3,7 +3,7 @@ import { GraphQLList, GraphQLObjectType } from 'graphql';
 import { CollectionFields, GraphQLCollection } from '../interface/Collection';
 import { GraphQLOAuthAuthorization } from '../object/OAuthAuthorization';
 
-export const GraphQLOAuthAuthorizationCollection = new GraphQLObjectType({
+export const GraphQLOAuthAuthorizationCollection: GraphQLObjectType = new GraphQLObjectType({
   name: 'OAuthAuthorizationCollection',
   interfaces: [GraphQLCollection],
   description: 'A collection of "OAuth Authorizations"',

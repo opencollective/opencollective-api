@@ -1,3 +1,4 @@
+import type express from 'express';
 import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import isEmail from 'validator/lib/isEmail';
@@ -11,12 +12,13 @@ import { GraphQLAccountCollection } from '../../collection/AccountCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType, GraphQLCountryISO } from '../../enum';
 import { GraphQLTagSearchOperator } from '../../enum/TagSearchOperator';
 import {
+  type AccountReferenceInput,
   fetchAccountsIdsWithReference,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
   GraphQLAccountReferenceInput,
 } from '../../input/AccountReferenceInput';
-import { GraphQLAmountRangeInput } from '../../input/AmountRangeInput';
+import { type AmountRangeInputType, GraphQLAmountRangeInput } from '../../input/AmountRangeInput';
 import { GraphQLOrderByInput } from '../../input/OrderByInput';
 import { CollectionArgs, CollectionReturnType } from '../../interface/Collection';
 
@@ -56,6 +58,37 @@ export const CommonAccountsCollectionQueryArgs = {
     type: new GraphQLList(GraphQLCountryISO),
     description: 'Limit the search to collectives belonging to these countries',
   },
+};
+
+export type CommonAccountsCollectionArgs = {
+  limit: number;
+  offset: number;
+  searchTerm?: string;
+  tag?: string[];
+  tagSearchOperator: 'AND' | 'OR';
+  includeArchived?: boolean;
+  skipGuests?: boolean;
+  isActive?: boolean;
+  skipRecentAccounts?: boolean;
+  country?: string[];
+};
+
+type AccountsCollectionArgs = CommonAccountsCollectionArgs & {
+  host?: AccountReferenceInput[];
+  parent?: AccountReferenceInput[];
+  type?: (keyof typeof AccountTypeToModelMapping)[];
+  isHost?: boolean;
+  onlyOpenToApplications?: boolean;
+  hasCustomContributionsEnabled?: boolean;
+  orderBy?: { field: string; direction: 'ASC' | 'DESC' };
+  includeVendorsForHost?: AccountReferenceInput;
+  consolidatedBalance?: AmountRangeInputType;
+  plan?: string[];
+  isPlatformSubscriber?: boolean;
+  isVerified?: boolean;
+  isFirstPartyHost?: boolean;
+  lastTransactionFrom?: Date;
+  lastTransactionTo?: Date;
 };
 
 const AccountsCollectionQuery = {
@@ -133,7 +166,7 @@ const AccountsCollectionQuery = {
       description: 'Filter accounts that have a last transaction before this date',
     },
   },
-  async resolve(_: void, args, req): Promise<CollectionReturnType> {
+  async resolve(_: void, args: AccountsCollectionArgs, req: express.Request): Promise<CollectionReturnType> {
     const { offset, limit } = args;
     const cleanTerm = args.searchTerm?.trim();
 

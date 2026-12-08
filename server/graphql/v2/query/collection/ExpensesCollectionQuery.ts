@@ -12,7 +12,14 @@ import {
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
 import { sql, type SqlBool } from 'kysely';
 import { isEmpty, isNil, sum, uniq } from 'lodash';
-import { OrderItem, QueryTypes, Sequelize, Utils as SequelizeUtils, WhereOptions } from 'sequelize';
+import {
+  type IncludeOptions,
+  OrderItem,
+  QueryTypes,
+  Sequelize,
+  Utils as SequelizeUtils,
+  WhereOptions,
+} from 'sequelize';
 
 import { expenseStatus, roles } from '../../../../constants';
 import ActivityTypes from '../../../../constants/activities';
@@ -48,6 +55,7 @@ import GraphQLHostContext from '../../enum/HostContext';
 import { GraphQLLastCommentBy } from '../../enum/LastCommentByType';
 import { GraphQLPayoutMethodType } from '../../enum/PayoutMethodType';
 import {
+  type AccountReferenceInput,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
   GraphQLAccountReferenceInput,
@@ -66,7 +74,28 @@ import { GraphQLVirtualCardReferenceInput } from '../../input/VirtualCardReferen
 import { CollectionArgs, CollectionReturnType } from '../../interface/Collection';
 import { UncategorizedValue } from '../../object/AccountingCategory';
 
-const updateFilterConditionsForReadyToPay = async (where, include, host, loaders): Promise<void> => {
+type ExpensesWhere = {
+  [Op.and]: WhereOptions[];
+  [Op.or]?: ReturnType<typeof buildSearchConditions>;
+  status?: string | string[] | { [Op.notIn]: string[] };
+  onHold?: boolean;
+  FromCollectiveId?: number[];
+  CollectiveId?: number[];
+  UserId?: number;
+  type?: string | { [Op.in]: string[] };
+  tags?: { [Op.contains]: string[] } | { [Op.is]: null };
+  createdAt?: { [Op.gte]?: Date; [Op.lte]?: Date };
+  amount?: { [Op.gte]?: number; [Op.lte]?: number };
+  PayoutMethodId?: number;
+  data?: { [Op.contains]: { customData: unknown } };
+};
+
+const updateFilterConditionsForReadyToPay = async (
+  where: ExpensesWhere,
+  include: IncludeOptions[],
+  host: Collective | undefined,
+  loaders: express.Request['loaders'],
+): Promise<void> => {
   where['status'] = expenseStatus.APPROVED;
   where['onHold'] = false;
 
@@ -112,7 +141,7 @@ const updateFilterConditionsForReadyToPay = async (where, include, host, loaders
   }
 
   // Tiny optimization: don't compute the balance for expenses that are pending tax forms
-  const hasPendingTaxForm = expense => !expensesIdsPendingTaxForms.has(expense.id);
+  const hasPendingTaxForm = (expense: Expense) => !expensesIdsPendingTaxForms.has(expense.id);
   const expensesWithoutPendingTaxForm = expensesIdsPendingTaxForms.size ? expenses.filter(hasPendingTaxForm) : expenses;
   if (!isEmpty(expensesWithoutPendingTaxForm)) {
     // Check the balances for these collectives. The following will emit an SQL like:
@@ -186,7 +215,7 @@ const getHostContextConditions = (
   side: 'collective' | 'fromCollective',
   fiscalHost: Collective,
   hostContext: string,
-): object | undefined => {
+): WhereOptions | undefined => {
   if (hostContext === 'INTERNAL') {
     return {
       [Op.or]: [{ [`$${side}.id$`]: fiscalHost.id }, { [`$${side}.ParentCollectiveId$`]: fiscalHost.id }],
@@ -458,11 +487,11 @@ const buildExpensesSearchArms = async (
   args: Record<string, unknown> & { searchTerm?: string },
   { host, isHostAdmin }: { host?: Collective; isHostAdmin: boolean },
 ): Promise<SearchArmsQuery | null> => {
-  if (!host || !isHostWideSearch(args) || parseSearchTerm(args.searchTerm).type === 'publicId') {
+  if (!host || !isHostWideSearch(args) || parseSearchTerm(args.searchTerm!).type === 'publicId') {
     return null;
   }
 
-  return buildSearchArms(args.searchTerm, {
+  return buildSearchArms(args.searchTerm!, {
     table: 'Expenses',
     // The expenses paid by the host, the only ones that reference it: they are counted with `expenses__host_paid_at`,
     // hence the condition on the status, which is the predicate of this index.
@@ -493,9 +522,23 @@ const buildExpensesSearchArms = async (
   });
 };
 
+type ExpensesAccountsArgs = {
+  account?: AccountReferenceInput;
+  accounts?: AccountReferenceInput[];
+  fromAccount?: AccountReferenceInput;
+  fromAccounts?: AccountReferenceInput[];
+  host?: AccountReferenceInput;
+  fromHost?: AccountReferenceInput;
+  createdByAccount?: AccountReferenceInput;
+  paidByAccount?: AccountReferenceInput;
+  approvedByAccount?: AccountReferenceInput;
+  rejectedByAccount?: AccountReferenceInput;
+  invitedByAccount?: AccountReferenceInput;
+};
+
 const loadAllAccountsFromArgs = async (
-  args,
-  req,
+  args: ExpensesAccountsArgs & Record<string, unknown>,
+  req: express.Request,
 ): Promise<{
   fromAccounts: Collective[];
   accounts: Collective[];
@@ -576,8 +619,8 @@ export const ExpensesCollectionQueryResolver = async (
   args: Record<string, any> & { amount?: AmountRangeInputType },
   req: express.Request,
 ): Promise<CollectionReturnType & { totalAmount?: unknown; payees?: unknown }> => {
-  const where = { [Op.and]: [] };
-  const include = [];
+  const where: ExpensesWhere = { [Op.and]: [] };
+  const include: IncludeOptions[] = [];
 
   const ensureInclude = (association: string, options: { required?: boolean } = {}) => {
     const existing = include.find(item => item.association === association);
@@ -625,7 +668,7 @@ export const ExpensesCollectionQueryResolver = async (
   } = await loadAllAccountsFromArgs(args, req);
 
   // Block access when explicitly filtering by a private account the viewer cannot see
-  await assertCanSeeAllAccounts(req, [...accounts, ...fromAccounts, host, fromHost].filter(Boolean));
+  await assertCanSeeAllAccounts(req, [...accounts, ...fromAccounts, host, fromHost].filter(Boolean) as Collective[]);
 
   if (fromAccounts.length > 0) {
     if (fromHost) {
@@ -827,7 +870,10 @@ export const ExpensesCollectionQueryResolver = async (
 
   if (!isEmpty(args.virtualCards)) {
     where[Op.and].push({
-      [Op.or]: [{ type: { [Op.ne]: ExpenseType.CHARGE } }, { VirtualCardId: uniq(args.virtualCards.map(vc => vc.id)) }],
+      [Op.or]: [
+        { type: { [Op.ne]: ExpenseType.CHARGE } },
+        { VirtualCardId: uniq(args.virtualCards.map((vc: { id?: string }) => vc.id)) },
+      ],
     });
   }
 
@@ -904,7 +950,7 @@ export const ExpensesCollectionQueryResolver = async (
     if (req.remoteUser) {
       const userClause: WhereOptions[] = [{ status: { [Op.notIn]: [expenseStatus.DRAFT, expenseStatus.SPAM] } }];
 
-      if (accounts.every(account => req.remoteUser.isAdminOfCollectiveOrHost(account))) {
+      if (accounts.every(account => req.remoteUser!.isAdminOfCollectiveOrHost(account))) {
         userClause.push({ status: expenseStatus.DRAFT });
       } else {
         userClause.push({ status: expenseStatus.DRAFT, UserId: req.remoteUser.id });
@@ -1014,7 +1060,7 @@ export const ExpensesCollectionQueryResolver = async (
     } as const;
 
     for (const filter of args.lastCommentBy) {
-      const condition = roleConditions[filter];
+      const condition = roleConditions[filter as keyof typeof roleConditions];
       if (condition) {
         conditions.push(sequelize.literal(`${lastCommentRoleSubquery} ${condition}`));
       }
@@ -1034,8 +1080,8 @@ export const ExpensesCollectionQueryResolver = async (
     } else if (
       (host && !req.remoteUser.isAdminOfCollectiveOrHost(host)) ||
       (fromHost && !req.remoteUser.isAdminOfCollectiveOrHost(fromHost)) ||
-      (fromAccounts.length && !fromAccounts.every(account => req.remoteUser.isAdminOfCollectiveOrHost(account))) ||
-      (accounts.length && !accounts.every(account => req.remoteUser.isAdminOfCollectiveOrHost(account)))
+      (fromAccounts.length && !fromAccounts.every(account => req.remoteUser!.isAdminOfCollectiveOrHost(account))) ||
+      (accounts.length && !accounts.every(account => req.remoteUser!.isAdminOfCollectiveOrHost(account)))
     ) {
       throw new Unauthorized(
         'You need to be an admin of the fromAccount, account, host or fromHost to filter by customData',
@@ -1091,13 +1137,13 @@ export const ExpensesCollectionQueryResolver = async (
         ActivityTypes.COLLECTIVE_EXPENSE_MISSING_RECEIPT,
       ]);
 
-      const invalidActivityTypes = args.activity.type.filter(type => !allowedActivityTypes.has(type));
+      const invalidActivityTypes = args.activity.type.filter((type: ActivityTypes) => !allowedActivityTypes.has(type));
       if (invalidActivityTypes.length > 0) {
         throw new Forbidden(`Invalid activity type: ${invalidActivityTypes.join(', ')}`);
       }
 
       activitiesConditions.push(
-        `"act"."type" IN (${args.activity.type.map(type => sequelize.escape(type)).join(', ')})`,
+        `"act"."type" IN (${args.activity.type.map((type: ActivityTypes) => sequelize.escape(type)).join(', ')})`,
       );
     }
 
@@ -1259,8 +1305,8 @@ const fetchExpensesPayees = async (
     collectiveIds,
   }: {
     args: Record<string, unknown>;
-    host: Collective | null;
-    fromHost: Collective | null;
+    host: Collective | undefined;
+    fromHost: Collective | undefined;
     collectiveIds: number[] | undefined;
   },
   subArgs: { limit?: number; offset?: number; searchTerm?: string } = {},
@@ -1275,7 +1321,7 @@ const fetchExpensesPayees = async (
   let collectiveJoin = '';
 
   // Account filter (collectiveIds already includes children when includeChildrenExpenses is set)
-  if (collectiveIds?.length > 0) {
+  if ((collectiveIds?.length as number) > 0) {
     if (args.includeSubmittedByAccount) {
       // Same received-or-submitted scope as the main query
       expenseConditions.push('(e."CollectiveId" IN (:collectiveIds) OR e."FromCollectiveId" IN (:collectiveIds))');
@@ -1330,14 +1376,14 @@ const fetchExpensesPayees = async (
 
   // Status filter (simplified to use "APPROVED" for "READY_TO_PAY")
   const statuses = (args.status as string[] | undefined)?.map(s => (s === 'READY_TO_PAY' ? 'APPROVED' : s));
-  if (statuses?.length > 0) {
-    if (statuses.includes('ON_HOLD') && statuses.length === 1) {
+  if ((statuses?.length as number) > 0) {
+    if (statuses!.includes('ON_HOLD') && statuses!.length === 1) {
       expenseConditions.push('e."onHold" = :onHold');
       replacements.onHold = true;
     } else {
       expenseConditions.push('e."status" IN (:statuses)');
       replacements.statuses = [...new Set(statuses)];
-      if (!statuses.includes('ON_HOLD')) {
+      if (!statuses!.includes('ON_HOLD')) {
         expenseConditions.push('e."onHold" = :onHold');
         replacements.onHold = false;
       }
