@@ -1345,6 +1345,37 @@ describe('server/graphql/v2/interface/Account', () => {
         await fakeEvent({ admin: user, ParentCollectiveId: host.id });
         expectCrossHostPayoutMethods(await getPayoutMethods(user));
       });
+
+      it('only returns the payout methods of the hosts that approved the user accounts, in a single request', async () => {
+        const user = await fakeUser();
+        await fakeCollective({ admin: user, HostCollectiveId: host.id });
+        await fakeCollective({ admin: user, HostCollectiveId: otherHost.id, isActive: false, approvedAt: null });
+        await fakePayoutMethod({ CollectiveId: otherHost.id, type: PayoutMethodTypes.PAYPAL });
+        const result = await graphqlQueryV2(
+          gql`
+            query AccountsPayoutMethods($slug: String!, $otherSlug: String!) {
+              host: account(slug: $slug) {
+                payoutMethods {
+                  publicId
+                }
+              }
+              otherHost: account(slug: $otherSlug) {
+                payoutMethods {
+                  publicId
+                }
+              }
+            }
+          `,
+          { slug: host.slug, otherSlug: otherHost.slug },
+          user,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.host.payoutMethods.map(pm => pm.publicId)).to.deep.equal([
+          bankAccount.publicId,
+          paypal.publicId,
+        ]);
+        expect(result.data.otherHost.payoutMethods).to.be.null;
+      });
     });
   });
 });
