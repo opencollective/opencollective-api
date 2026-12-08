@@ -98,7 +98,16 @@ const GraphQLConversation: GraphQLObjectType = new GraphQLObjectType({
           offset: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 0 },
         },
         async resolve(conversation, { offset, limit }, req) {
-          const followers = await req.loaders.Conversation.followers.load(conversation.id);
+          let followers = await req.loaders.Conversation.followers.load(conversation.id);
+
+          // Only return the followers whose profile can be seen by the user
+          const privateFollowerIds = followers.filter(follower => follower.isPrivate).map(follower => follower.id);
+          if (privateFollowerIds.length > 0) {
+            const canSee = await req.loaders.Collective.canSeePrivateAccount.loadMany(privateFollowerIds);
+            const visibleIds = new Set(privateFollowerIds.filter((_, index) => canSee[index] === true));
+            followers = followers.filter(follower => !follower.isPrivate || visibleIds.has(follower.id));
+          }
+
           return {
             nodes: followers.slice(offset, offset + limit),
             totalCount: followers.length,

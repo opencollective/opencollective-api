@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 import { times } from 'lodash';
 
 import MemberRoles from '../../../../../server/constants/roles';
+import GraphQLUpdate from '../../../../../server/graphql/v2/object/Update';
 import { User } from '../../../../../server/models';
 import {
   fakeCollective,
@@ -10,11 +11,12 @@ import {
   fakeHost,
   fakeMember,
   fakeOrganization,
+  fakePrivateOrganization,
   fakeProject,
   fakeUpdate,
   fakeUser,
 } from '../../../../test-helpers/fake-data';
-import { graphqlQueryV2 } from '../../../../utils';
+import { graphqlQueryV2, makeRequest } from '../../../../utils';
 
 const updateQuery = gql`
   query Update($accountSlug: String!, $slug: String!, $audience: UpdateAudience) {
@@ -194,6 +196,70 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
         user,
       );
       expect(response.data.update.userReactions).to.deep.eq(['👍️']);
+    });
+  });
+
+  describe('account and fromAccount', () => {
+    const updateAccountsQuery = gql`
+      query UpdateAccounts($accountSlug: String!, $slug: String!) {
+        update(account: { slug: $accountSlug }, slug: $slug) {
+          id
+          title
+          account {
+            slug
+          }
+          fromAccount {
+            slug
+            name
+          }
+        }
+      }
+    `;
+
+    it('returns the account and the author of an update when both have a public profile', async () => {
+      const author = await fakeUser();
+      const update = await fakeUpdate({ FromCollectiveId: author.CollectiveId, publishedAt: new Date() });
+      const queryParams = { accountSlug: update.collective.slug, slug: update.slug };
+
+      for (const remoteUser of [null, await fakeUser(), author]) {
+        const response = await graphqlQueryV2(updateAccountsQuery, queryParams, remoteUser);
+        expect(response.errors).to.not.exist;
+        expect(response.data.update.account.slug).to.eq(update.collective.slug);
+        expect(response.data.update.fromAccount.slug).to.eq(author.collective.slug);
+        expect(response.data.update.fromAccount.name).to.eq(author.collective.name);
+      }
+    });
+
+    it('only returns the author to people who can see their profile', async () => {
+      const author = await fakeUser(undefined, { isPrivate: true });
+      const update = await fakeUpdate({ FromCollectiveId: author.CollectiveId, publishedAt: new Date() });
+      const queryParams = { accountSlug: update.collective.slug, slug: update.slug };
+
+      for (const remoteUser of [null, await fakeUser()]) {
+        const response = await graphqlQueryV2(updateAccountsQuery, queryParams, remoteUser);
+        expect(response.errors).to.not.exist;
+        expect(response.data.update.title).to.eq(update.title);
+        expect(response.data.update.account.slug).to.eq(update.collective.slug);
+        expect(response.data.update.fromAccount).to.be.null;
+      }
+
+      const responseAsAuthor = await graphqlQueryV2(updateAccountsQuery, queryParams, author);
+      expect(responseAsAuthor.errors).to.not.exist;
+      expect(responseAsAuthor.data.update.fromAccount.slug).to.eq(author.collective.slug);
+    });
+
+    it('only returns the account to people who can see its profile', async () => {
+      const admin = await fakeUser();
+      const organization = await fakePrivateOrganization({ admin });
+      const update = await fakeUpdate({ CollectiveId: organization.id, publishedAt: new Date() });
+      const resolveAccount = async (remoteUser: User | null) => {
+        await remoteUser?.populateRoles();
+        return GraphQLUpdate.getFields().account.resolve(update, {}, makeRequest(remoteUser), null);
+      };
+
+      expect(await resolveAccount(null)).to.be.null;
+      expect(await resolveAccount(await fakeUser())).to.be.null;
+      expect(await resolveAccount(admin)).to.have.property('slug', organization.slug);
     });
   });
 
