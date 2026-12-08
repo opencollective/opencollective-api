@@ -112,12 +112,17 @@ export const GraphQLContributor = new GraphQLObjectType({
         height: { type: GraphQLInt },
         format: { type: GraphQLImageFormat },
       },
-      resolve(contributor, args): string | null {
+      async resolve(contributor, args, req): Promise<string | null> {
         if (!contributor.collectiveSlug) {
           return null;
-        } else {
-          return getCollectiveAvatarUrl(contributor.collectiveSlug, contributor.type, contributor.image, args);
         }
+        if (
+          contributor.isPrivate &&
+          !(await canSeePrivateAccount(req, { id: contributor.id, isPrivate: true } as Collective))
+        ) {
+          return null;
+        }
+        return getCollectiveAvatarUrl(contributor.collectiveSlug, contributor.type, contributor.image, args);
       },
     },
     publicMessage: {

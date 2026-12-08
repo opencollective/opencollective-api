@@ -2,8 +2,20 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import OrderStatuses from '../../../../../server/constants/order-status';
+import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
-import { fakeOrder, fakeTier, fakeTransaction } from '../../../../test-helpers/fake-data';
+import { invalidateContributorsCache } from '../../../../../server/lib/contributors';
+import { Collective, Tier, User } from '../../../../../server/models';
+import {
+  fakeCollective,
+  fakeMember,
+  fakeOrder,
+  fakeOrganization,
+  fakePrivateOrganization,
+  fakeTier,
+  fakeTransaction,
+  fakeUser,
+} from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const tierOrdersQuery = gql`
@@ -42,6 +54,134 @@ describe('server/graphql/v2/object/Tier', () => {
       }
 
       expect(ids).to.deep.equal(orders.map(order => order.publicId));
+    });
+  });
+
+  describe('contributors', () => {
+    const tierContributorsQuery = gql`
+      query TierContributors($tierId: Int!, $limit: Int! = 100, $offset: Int! = 0) {
+        tier(tier: { legacyId: $tierId }) {
+          contributors(limit: $limit, offset: $offset) {
+            totalCount
+            nodes {
+              id
+              publicMessage
+              totalAmountContributed {
+                valueInCents
+              }
+              account {
+                slug
+                name
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    const accountContributorsQuery = gql`
+      query AccountContributors($slug: String!) {
+        account(slug: $slug) {
+          ... on AccountWithContributions {
+            contributors(roles: [BACKER]) {
+              totalCount
+              nodes {
+                id
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    let collective: Collective, tier: Tier, otherTier: Tier;
+    let publicUser: User, publicOrganization: Collective, privateOrganization: Collective;
+    let privateOrganizationAdmin: User, randomUser: User;
+
+    before(async () => {
+      collective = await fakeCollective();
+      tier = await fakeTier({ CollectiveId: collective.id });
+      otherTier = await fakeTier({ CollectiveId: collective.id });
+      publicUser = await fakeUser();
+      publicOrganization = await fakeOrganization();
+      privateOrganizationAdmin = await fakeUser();
+      privateOrganization = await fakePrivateOrganization({ admin: privateOrganizationAdmin });
+      randomUser = await fakeUser();
+
+      const member = { CollectiveId: collective.id, role: MemberRoles.BACKER, TierId: tier.id };
+      await fakeMember({ ...member, MemberCollectiveId: publicUser.CollectiveId, publicMessage: 'Happy to help' });
+      await fakeMember({ ...member, MemberCollectiveId: publicOrganization.id });
+      await fakeMember({ ...member, MemberCollectiveId: privateOrganization.id, publicMessage: 'From our team' });
+      await fakeMember({ ...member, MemberCollectiveId: (await fakeUser()).CollectiveId, TierId: otherTier.id });
+      await invalidateContributorsCache(collective.id);
+    });
+
+    const queryContributors = async (remoteUser: User | null, variables = {}) => {
+      const result = await graphqlQueryV2(tierContributorsQuery, { tierId: tier.id, ...variables }, remoteUser);
+      expect(result.errors).to.not.exist;
+      return result.data.tier.contributors;
+    };
+
+    const getIds = contributors => contributors.nodes.map(node => node.id).sort();
+    const publicContributorsIds = () => [publicUser.CollectiveId, publicOrganization.id].map(String).sort();
+
+    it('returns the contributors of the tier who have a public profile', async () => {
+      for (const remoteUser of [null, randomUser, publicUser, privateOrganizationAdmin]) {
+        const contributors = await queryContributors(remoteUser);
+        expect(getIds(contributors)).to.include.members(publicContributorsIds());
+        const userNode = contributors.nodes.find(node => node.id === String(publicUser.CollectiveId));
+        expect(userNode.account.slug).to.eq(publicUser.collective.slug);
+        expect(userNode.publicMessage).to.eq('Happy to help');
+      }
+    });
+
+    it('only returns and counts the contributors whose profile can be seen', async () => {
+      for (const remoteUser of [null, randomUser, publicUser]) {
+        const contributors = await queryContributors(remoteUser);
+        expect(getIds(contributors)).to.deep.eq(publicContributorsIds());
+        expect(contributors.totalCount).to.eq(2);
+      }
+    });
+
+    it('returns contributors with a private profile to their admins', async () => {
+      const contributors = await queryContributors(privateOrganizationAdmin);
+      expect(contributors.totalCount).to.eq(3);
+      expect(getIds(contributors)).to.deep.eq([...publicContributorsIds(), String(privateOrganization.id)].sort());
+      const node = contributors.nodes.find(node => node.id === String(privateOrganization.id));
+      expect(node.account.slug).to.eq(privateOrganization.slug);
+      expect(node.account.name).to.eq(privateOrganization.name);
+      expect(node.publicMessage).to.eq('From our team');
+    });
+
+    it('paginates over the contributors whose profile can be seen', async () => {
+      const ids = [];
+      for (const offset of [0, 1]) {
+        const contributors = await queryContributors(null, { limit: 1, offset });
+        expect(contributors.totalCount).to.eq(2);
+        expect(contributors.nodes).to.have.length(1);
+        ids.push(contributors.nodes[0].id);
+      }
+
+      expect(ids.sort()).to.deep.eq(publicContributorsIds());
+      const lastPage = await queryContributors(null, { limit: 1, offset: 2 });
+      expect(lastPage.nodes).to.be.empty;
+      expect(lastPage.totalCount).to.eq(2);
+    });
+
+    it('returns the same contributors as the account for this tier', async () => {
+      for (const [remoteUser, expectedCount] of [
+        [null, 2],
+        [privateOrganizationAdmin, 3],
+      ] as const) {
+        const result = await graphqlQueryV2(accountContributorsQuery, { slug: collective.slug }, remoteUser);
+        expect(result.errors).to.not.exist;
+        const accountContributorsIds = result.data.account.contributors.nodes.map(node => node.id);
+        const tierContributors = await queryContributors(remoteUser);
+        expect(tierContributors.totalCount).to.eq(expectedCount);
+        expect(accountContributorsIds).to.include.members(getIds(tierContributors));
+        // The account also has the contributor of the other tier
+        expect(result.data.account.contributors.totalCount).to.eq(expectedCount + 1);
+      }
     });
   });
 
