@@ -197,6 +197,7 @@ const parseError = (
 ): string | Error => {
   let message = defaultMessage;
   let code = defaultCode;
+  let fields: { path: string; message: string }[] | undefined;
 
   if (error.response?.data?.errorCode) {
     code = `transferwise.error.${error.response.data.errorCode}`;
@@ -216,11 +217,16 @@ const parseError = (
       error.response.data.errorMessage ||
       `Validation error: ${message}`;
     code = `transferwise.error.validation`;
+    // Wise reports which recipient fields are invalid (e.g. `address.city`), so the frontend can point at them
+    fields = error.response.data?.errors
+      ?.filter(e => typeof e.path === 'string' && e.path)
+      .map(e => ({ path: e.path as string, message: e.message as string }));
   }
 
   // eslint-disable-next-line custom-errors/no-unthrown-errors
   return new TransferwiseError(message, code, {
     tracing: pick(error.response?.headers, ['x-trace-id', 'cf-ray']),
+    ...(fields?.length ? { fields } : {}),
   });
 };
 
