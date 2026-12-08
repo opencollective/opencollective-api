@@ -337,6 +337,7 @@ describe('server/models/User', () => {
         ['an encoded path with a query string', encodeURIComponent('/foo?a=1&b=2'), '/foo?a=1&b=2'],
         ['an encoded absolute URL', encodeURIComponent('https://example.org/path'), 'https://example.org/path'],
         ['a value that is not valid URI encoding', '/foo%E0%A4%A', '/foo%E0%A4%A'],
+        ['a value that cannot be URI encoded', '/foo\ud800', '/'],
         [
           'a redirect containing quotes and markup',
           `"><a href='https://example.org/'>`,

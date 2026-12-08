@@ -185,7 +185,12 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     } catch {
       // Not a valid encoded string, encode the raw value as is
     }
-    const nextParam = encodeURIComponent(next);
+    let nextParam = encodeURIComponent('/');
+    try {
+      nextParam = encodeURIComponent(next);
+    } catch {
+      // Cannot be encoded (e.g. a lone surrogate), fall back to the home page
+    }
     // if a different websiteUrl is passed
     // we don't accept that in production or staging to avoid fishing related issues
     if (websiteUrl && !(['production', 'staging'] as Array<string | undefined>).includes(config.env)) {
