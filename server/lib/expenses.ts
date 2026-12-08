@@ -34,6 +34,23 @@ export const getExpenseHost = async (
     return getCollectiveById(expense.HostCollectiveId);
   }
 
+  return getApprovedHost(collective, { getCollectiveById, isApproved });
+};
+
+/**
+ * The host currently in charge of an account: its own host once approved (hosts are their own host),
+ * otherwise its parent's approved host.
+ */
+export const getApprovedHost = async (
+  collective: Collective,
+  {
+    getCollectiveById,
+    isApproved,
+  }: {
+    getCollectiveById: (id: number) => Promise<Collective | null>;
+    isApproved: (id: number) => Promise<boolean>;
+  },
+): Promise<Collective | null> => {
   if (collective.HostCollectiveId && (await isApproved(collective.id))) {
     const host = collective.host || (await getCollectiveById(collective.HostCollectiveId));
     if (host) {

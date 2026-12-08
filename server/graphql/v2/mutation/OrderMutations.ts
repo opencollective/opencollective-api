@@ -301,6 +301,20 @@ const getOrderBaseAmount = (order: Order) => {
 };
 
 /**
+ * Whether host admins can record pending contributions from this account without root access: it must be the host
+ * itself, an account approved by the host, one of its vendors, or the host must be allowed to add funds from any
+ * account.
+ */
+const canHostRecordContributionFromAccount = (host: Collective, fromAccount: Collective): boolean => {
+  return (
+    fromAccount.id === host.id ||
+    (fromAccount.HostCollectiveId === host.id && Boolean(fromAccount.approvedAt)) ||
+    (fromAccount.type === CollectiveType.VENDOR && fromAccount.ParentCollectiveId === host.id) ||
+    Boolean(!host.isPrivate && (host.data?.allowAddFundsFromAllAccounts || host.data?.isTrustedHost))
+  );
+};
+
+/**
  * A wrapper around `getOrderTaxInfoFromTaxInput` that will throw if the tax rate is out of bounds or if the
  * tax amount doesn't match the tax percentage.
  */
@@ -993,6 +1007,22 @@ const orderMutations = {
           OrdersLib.assertTierBelongsToAccount(tierForValidation, toAccount);
         }
 
+        // The source of a pending contribution may have left the host since it was created. Contributors that
+        // never hold a balance with a host (users, vendors) are not concerned.
+        const isSourceHostedOrHostable =
+          Boolean(fromAccount.HostCollectiveId) ||
+          ![CollectiveType.USER, CollectiveType.VENDOR].includes(fromAccount.type);
+        if (
+          order.data?.isPendingContribution &&
+          isSourceHostedOrHostable &&
+          !canHostRecordContributionFromAccount(host, fromAccount)
+        ) {
+          checkRemoteUserCanRoot(req, {
+            rootOnlyMessage:
+              "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
+          });
+        }
+
         // Edits are saved before `markAsPaid`, which cannot run in the same DB transaction. Keep what we need
         // to put them back if it fails without recording the payment.
         let restoreEdits: (() => Promise<void>) | null = null;
@@ -1647,11 +1677,7 @@ const orderMutations = {
       if (!req.remoteUser?.isAdminOfCollective(host)) {
         throw new Unauthorized('Only host admins can create pending orders');
       }
-      if (
-        fromAccount.HostCollectiveId !== host.id &&
-        !(fromAccount.type === CollectiveType.VENDOR && fromAccount.ParentCollectiveId === host.id) &&
-        !(!host.isPrivate && (host.data?.allowAddFundsFromAllAccounts || host.data?.isTrustedHost))
-      ) {
+      if (!canHostRecordContributionFromAccount(host, fromAccount)) {
         checkRemoteUserCanRoot(req, {
           rootOnlyMessage:
             "You don't have the permission to create pending contributions from this account. Please contact support@opencollective.com if you want to enable this.",
@@ -1841,12 +1867,7 @@ const orderMutations = {
         : order.Tier; // The `Order.belongsTo(Tier)` association is populated as `order.Tier`
       OrdersLib.assertTierBelongsToAccount(tier, order.collective!);
 
-      if (
-        fromAccount &&
-        fromAccount.HostCollectiveId !== host.id &&
-        !(fromAccount.type === CollectiveType.VENDOR && fromAccount.ParentCollectiveId === host.id) &&
-        !(!host.isPrivate && (host.data?.allowAddFundsFromAllAccounts || host.data?.isTrustedHost))
-      ) {
+      if (fromAccount && !canHostRecordContributionFromAccount(host, fromAccount)) {
         checkRemoteUserCanRoot(req, {
           rootOnlyMessage:
             "You don't have the permission to create pending contributions from this account. Please contact support@opencollective.com if you want to enable this.",

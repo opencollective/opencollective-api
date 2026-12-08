@@ -1465,7 +1465,7 @@ export const generateLoaders = req => {
 
         return sortResultsSimple(expenseIds, rows, result => result['ExpenseId']);
       }),
-      byOrderId: new DataLoader<string, TransactionsImportRow>(async orderIds => {
+      byOrderId: new DataLoader<number, TransactionsImportRow>(async orderIds => {
         const rows = await TransactionsImportRow.findAll({
           where: { OrderId: { [Op.in]: orderIds } },
         });
