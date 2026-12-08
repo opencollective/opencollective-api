@@ -33,7 +33,9 @@ const VirtualCardQuery = {
     const where = isEntityPublicId(args.virtualCard.id, EntityShortIdPrefix.VirtualCard)
       ? { publicId: args.virtualCard.id }
       : { id: args.virtualCard.id };
-    const virtualCard = await VirtualCard.findOne({ where, include: ['collective', 'host'] });
+    const virtualCard = args.virtualCard.id
+      ? await VirtualCard.findOne({ where, include: ['collective', 'host'] })
+      : null;
 
     if (!virtualCard && args.throwIfMissing) {
       throw new NotFound('Virtual Card Not Found');
