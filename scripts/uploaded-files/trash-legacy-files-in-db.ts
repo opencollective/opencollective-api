@@ -5,7 +5,7 @@
 
 import '../../server/env';
 
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
 import { toPath } from 'lodash';
 import moment from 'moment';
 import { QueryTypes } from 'sequelize';
@@ -31,9 +31,8 @@ const prepareFieldNameForSQL = (fieldName: string): string => {
   return !path.length ? `"${column}"` : `"${column}"#>>'{${path.join(',')}}'`;
 };
 
-const main = async (options: { olderThan: string }) => {
-  const olderThanDays = parseInt(options.olderThan);
-  const olderThanDate = moment().subtract(olderThanDays, 'days');
+const main = async (options: { olderThan: number }) => {
+  const olderThanDate = moment().subtract(options.olderThan, 'days');
 
   for (const [kind, definition] of Object.entries(FileFieldsDefinition)) {
     logger.info(`Processing ${kind}...`);
@@ -87,12 +86,19 @@ const main = async (options: { olderThan: string }) => {
   }
 };
 
-const program = new Command()
-  .option('--olderThan', 'Only delete files removed since more than X days', '60')
-  .parse(process.argv);
+const parseDays = (value: string): number => {
+  if (!/^\d+$/.test(value)) {
+    throw new InvalidArgumentError('Expected a number of days.');
+  }
+
+  return parseInt(value, 10);
+};
+
+export const getProgram = () =>
+  new Command().option('--olderThan <days>', 'Only delete files removed since more than X days', parseDays, 60);
 
 if (require.main === module) {
-  main(program.opts())
+  main(getProgram().parse(process.argv).opts())
     .then(() => {
       process.exit(0);
     })
