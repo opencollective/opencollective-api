@@ -13,6 +13,7 @@ import {
   fakeLocation,
   fakeMember,
   fakeOrder,
+  fakePrivateHost,
   fakePrivateOrganization,
   fakeTransaction,
   fakeUser,
@@ -541,6 +542,24 @@ describe('server/graphql/v2/object/Order', () => {
         const contributionCredit = transactions.find(t => t.kind === 'CONTRIBUTION' && t.type === 'CREDIT');
         expect(contributionCredit.oppositeAccount.slug).to.eq(privateOrg.slug);
         expect(contributionCredit.fromAccount.slug).to.eq(privateOrg.slug);
+      });
+
+      it('returns all the transactions to the admins of a private host for a contribution between its collectives', async () => {
+        const privateHostAdmin = await fakeUser();
+        const privateHost = await fakePrivateHost({ admin: privateHostAdmin });
+        const hosted = { HostCollectiveId: privateHost.id, isPrivate: true, approvedAt: new Date() };
+        const fromCollective = await fakeCollective(hosted);
+        const toCollective = await fakeCollective(hosted);
+        const privateOrder = await fakeOrder({ CollectiveId: toCollective.id, FromCollectiveId: fromCollective.id });
+        await createContributionTransactions(privateOrder, privateHost);
+
+        const variables = { legacyId: privateOrder.id };
+        const result = await graphqlQueryV2(orderTransactionsAccountsQuery, variables, privateHostAdmin);
+        expect(result.errors).to.not.exist;
+        expect(result.data.order.transactions).to.have.length(4);
+
+        const resultForRandomUser = await graphqlQueryV2(orderTransactionsAccountsQuery, variables, randomUser);
+        expect(resultForRandomUser.data?.order ?? null).to.be.null;
       });
 
       it('returns all the transactions to everyone when all accounts are public', async () => {

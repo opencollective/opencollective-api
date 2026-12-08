@@ -153,15 +153,18 @@ describe('server/lib/private-accounts', () => {
       HostCollectiveId: PUBLIC_HOST,
     };
 
-    const mockTransactionReq = (remoteUser?: { rolesOn?: number[]; isRoot?: boolean }): Request => {
+    const mockTransactionReq = (remoteUser?: { rolesOn?: number[]; isRoot?: boolean; canSee?: number[] }): Request => {
       const loadMany = stub().callsFake((ids: number[]) => Promise.resolve(ids.map(id => accountsById[id] ?? null)));
+      const canSeeMany = stub().callsFake((ids: number[]) =>
+        Promise.resolve(ids.map(id => Boolean(remoteUser?.canSee?.includes(id)))),
+      );
       return {
         remoteUser: remoteUser && {
           isRoot: () => Boolean(remoteUser.isRoot),
           isLimited: () => false,
           hasRole: (_roles: unknown, id: number) => Boolean(remoteUser.rolesOn?.includes(id)),
         },
-        loaders: { Collective: { byId: { loadMany } } },
+        loaders: { Collective: { byId: { loadMany }, canSeePrivateAccount: { loadMany: canSeeMany } } },
       } as unknown as Request;
     };
 
@@ -185,6 +188,11 @@ describe('server/lib/private-accounts', () => {
         const req = mockTransactionReq({ rolesOn: [id] });
         expect(await canSeeTransaction(req, transactionFromPrivateOrganization as never)).to.be.true;
       }
+    });
+
+    it('returns true when the user can see all the private accounts of the transaction', async () => {
+      const req = mockTransactionReq({ canSee: [PRIVATE_ORGANIZATION] });
+      expect(await canSeeTransaction(req, transactionFromPrivateOrganization as never)).to.be.true;
     });
 
     it('returns true for root users', async () => {
