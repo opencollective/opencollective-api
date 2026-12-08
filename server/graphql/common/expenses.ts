@@ -115,6 +115,7 @@ import { GraphQLCurrencyExchangeRateInputType } from '../v2/input/CurrencyExchan
 import { checkIsValidBalanceAccountingCategory } from './balance-accounting-categories';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from './context-permissions';
 import { checkRemoteUserCanRoot, checkScope } from './scope-check';
+import { canSeeTransactionsImportRow } from './transactions-import';
 import { hasProtectedUrlPermission } from './uploaded-file';
 
 /**
@@ -616,11 +617,13 @@ export const canSeeExpenseDraftPrivateDetails: ExpensePermissionEvaluator = asyn
 };
 
 export const canSeeExpenseTransactionImportRow: ExpensePermissionEvaluator = async (req: express.Request, expense) => {
-  if (!validateExpenseScope(req)) {
+  if (!validateExpenseScope(req) || !req.remoteUser) {
     return false;
   } else {
-    // Mirrors canSeeOrderTransactionImportRow: host admins and accountants can see import rows.
-    return (await isHostAdmin(req, expense)) || (await isHostAccountant(req, expense));
+    // Mirrors canSeeOrderTransactionImportRow: only admins and accountants of the account that owns
+    // the transactions import can see the linked row, regardless of the expense's current host.
+    const row = await req.loaders.TransactionsImportRow.byExpenseId.load(expense.id);
+    return canSeeTransactionsImportRow(req, row);
   }
 };
 

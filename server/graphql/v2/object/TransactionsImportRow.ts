@@ -4,6 +4,8 @@ import { GraphQLDateTime, GraphQLJSONObject, GraphQLNonEmptyString } from 'graph
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import type { TransactionsImport } from '../../../models';
 import { TransactionsImportRow } from '../../../models';
+import { canSeeTransactionsImport } from '../../common/transactions-import';
+import { Forbidden } from '../../errors';
 import { GraphQLTransactionsImportRowStatus } from '../enum/TransactionsImportRowStatus';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 import { GraphQLAccount } from '../interface/Account';
@@ -187,7 +189,12 @@ export const GraphQLTransactionsImportRow: GraphQLObjectType = new GraphQLObject
       type: new GraphQLNonNull(GraphQLTransactionsImport),
       description: 'The transactions import associated with the row',
       resolve: async (row: TransactionsImportRow, _, req) => {
-        return req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
+        const transactionsImport = await req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
+        if (!canSeeTransactionsImport(req, transactionsImport)) {
+          throw new Forbidden('You need to be an admin or accountant of the account that owns this import');
+        }
+
+        return transactionsImport;
       },
     },
   }),
