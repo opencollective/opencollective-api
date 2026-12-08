@@ -3,10 +3,12 @@ import crypto from 'crypto';
 import config from 'config';
 import slugify from 'limax';
 import { UniqueConstraintError } from 'sequelize';
+import type Stripe from 'stripe';
 import { v4 as uuid } from 'uuid';
 
 import activities from '../constants/activities';
 import { CollectiveType } from '../constants/collectives';
+import { SupportedCurrency } from '../constants/currencies';
 import ExpenseStatus from '../constants/expense-status';
 import ExpenseType from '../constants/expense-type';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymentMethods';
@@ -18,9 +20,11 @@ import logger from '../lib/logger';
 import { toNegative } from '../lib/math';
 import { createRefundTransaction } from '../lib/payments';
 import models, { Collective, Op, sequelize } from '../models';
+import type Expense from '../models/Expense';
 import type Transaction from '../models/Transaction';
+import type VirtualCard from '../models/VirtualCard';
 
-export const getVirtualCardForTransaction = async cardId => {
+export const getVirtualCardForTransaction = async (cardId: string) => {
   return models.VirtualCard.findOne({
     where: {
       id: cardId,
@@ -33,12 +37,15 @@ export const getVirtualCardForTransaction = async cardId => {
   });
 };
 
-export const notifyCollectiveMissingReceipt = async (expense, virtualCard) => {
+export const notifyCollectiveMissingReceipt = async (expense: Expense, virtualCard: VirtualCard) => {
   expense.collective = expense.collective || (await expense.getCollective());
   expense.fromCollective = expense.fromCollective || (await expense.getFromCollective());
   virtualCard = virtualCard || expense.virtualCard || (await expense.getVirtualCard());
 
-  if (expense.collective.settings?.ignoreExpenseMissingReceiptAlerts === true) {
+  if (
+    (expense.collective.settings as { ignoreExpenseMissingReceiptAlerts?: boolean })
+      ?.ignoreExpenseMissingReceiptAlerts === true
+  ) {
     return;
   }
 
@@ -71,7 +78,21 @@ export const findVirtualCardRefundTransaction = async (
   });
 };
 
-export const persistVirtualCardTransaction = async (virtualCard, transaction) => {
+/** A card transaction, normalized from the provider's payload */
+type VirtualCardTransaction = {
+  id: string;
+  amount: number;
+  currency?: string;
+  vendorProviderId: string;
+  vendorName: string;
+  incurredAt: Date;
+  clearedAt?: Date;
+  isRefund?: boolean;
+  fromAuthorizationId?: string | Stripe.Issuing.Authorization | null;
+  data?: Record<string, unknown>;
+};
+
+export const persistVirtualCardTransaction = async (virtualCard: VirtualCard, transaction: VirtualCardTransaction) => {
   // Make sure amount is an absolute value
   const amount = Math.abs(transaction.amount);
 
@@ -82,10 +103,10 @@ export const persistVirtualCardTransaction = async (virtualCard, transaction) =>
   const transactionId = transaction.id;
   const expenseData = { transactionId };
   const UserId = virtualCard.UserId;
-  const host = virtualCard.host;
-  const collective = virtualCard.collective;
+  const host = virtualCard.host!;
+  const collective = virtualCard.collective!;
   const vendor = await getOrCreateVendor(transaction.vendorProviderId, transaction.vendorName);
-  const currency = transaction.currency || 'USD';
+  const currency = (transaction.currency || 'USD') as SupportedCurrency;
   const hostCurrencyFxRate = await getFxRate(currency, host.currency);
   const description = `Virtual Card charge: ${vendor.name}`;
   const paymentMethod = await host.findOrCreatePaymentMethod(
@@ -351,7 +372,7 @@ const claimLegacyVendor = async (merchant: VirtualCardMerchant, slugs: string[])
   }
 };
 
-export const getOrCreateVendor = async (vendorProviderId, vendorName: string): Promise<Collective> => {
+export const getOrCreateVendor = async (vendorProviderId: string, vendorName: string): Promise<Collective> => {
   const merchant = { networkId: vendorProviderId.toString().toLowerCase(), name: vendorName };
   const hash = cryptoLib.hash(`${merchant.networkId}${vendorName}`);
   const nameSlug = slugify(`${vendorName}-${hash.slice(0, 6)}`);

@@ -29,7 +29,13 @@ export function paypalConnectAuthorizeUrl(): string {
 }
 
 /** Exchange clientid and secretid by an auth token with PayPal API */
-export async function retrieveOAuthToken({ clientId, clientSecret }): Promise<string> {
+export async function retrieveOAuthToken({
+  clientId,
+  clientSecret,
+}: {
+  clientId: string;
+  clientSecret: string;
+}): Promise<string> {
   const url = paypalUrl('oauth2/token');
   const body = 'grant_type=client_credentials';
   /* The OAuth token entrypoint uses Basic HTTP Auth */
@@ -189,7 +195,7 @@ const parsePaypalError = async (
 
 /** Assemble POST requests for communicating with PayPal API */
 export async function paypalRequest(
-  urlPath,
+  urlPath: string,
   body,
   hostCollective,
   method = 'POST',
@@ -214,7 +220,7 @@ export async function paypalRequest(
   const result: Response = await fetch(url, params);
   if (!result.ok) {
     const { message, metadata } = await parsePaypalError(result);
-    const error = new Error(message);
+    const error: Error & { metadata?: typeof metadata } = new Error(message);
     error['metadata'] = metadata;
     if (shouldReportErrors) {
       logger.error('PayPal request failed', metadata);
@@ -233,7 +239,7 @@ export async function paypalRequestV2(
   urlPath: string,
   hostCollective: Collective,
   method = 'POST',
-  body = null,
+  body: object | null = null,
 ): Promise<Record<string, unknown>> {
   const paypal = await getHostPaypalAccount(hostCollective);
   if (!paypal) {
