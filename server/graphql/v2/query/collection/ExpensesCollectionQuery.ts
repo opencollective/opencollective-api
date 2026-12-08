@@ -1237,6 +1237,7 @@ export const ExpensesCollectionQueryResolver = async (
      AND pend."deletedAt" IS NULL
     WHERE m."role" = 'ADMIN'
       AND m."deletedAt" IS NULL
+      AND m."CollectiveId" IS NOT NULL -- keeps the set safe to use with NOT IN
       AND NOT EXISTS (
         SELECT 1 FROM "KYCVerifications" ver
         WHERE ver."CollectiveId" = m."MemberCollectiveId"

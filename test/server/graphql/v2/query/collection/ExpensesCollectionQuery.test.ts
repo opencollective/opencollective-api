@@ -1612,6 +1612,23 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         role: roles.ADMIN,
       });
       await kyc(pendingAdmin.id, KYCVerificationStatus.PENDING);
+      const orgWithPendingAndVerifiedAdmin = await fakeOrganization();
+      const pendingAndVerifiedAdmin = (await fakeUser()).collective;
+      await fakeMember({
+        CollectiveId: orgWithPendingAndVerifiedAdmin.id,
+        MemberCollectiveId: pendingAndVerifiedAdmin.id,
+        role: roles.ADMIN,
+      });
+      await kyc(pendingAndVerifiedAdmin.id, KYCVerificationStatus.PENDING);
+      await kyc(pendingAndVerifiedAdmin.id, KYCVerificationStatus.VERIFIED);
+      const orgWithPendingNonAdmin = await fakeOrganization();
+      const pendingNonAdmin = (await fakeUser()).collective;
+      await fakeMember({
+        CollectiveId: orgWithPendingNonAdmin.id,
+        MemberCollectiveId: pendingNonAdmin.id,
+        role: roles.MEMBER,
+      });
+      await kyc(pendingNonAdmin.id, KYCVerificationStatus.PENDING);
       const plainPayee = (await fakeUser()).collective;
 
       const expected = await Promise.all([
@@ -1623,6 +1640,8 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       ]);
       await Promise.all([
         expense(pendingAndVerifiedPayee.id),
+        expense(orgWithPendingAndVerifiedAdmin.id),
+        expense(orgWithPendingNonAdmin.id),
         expense(pendingWithOtherHostPayee.id),
         expense(plainPayee.id),
         expense(plainPayee.id, { onHold: true }).then(e => e.destroy()),

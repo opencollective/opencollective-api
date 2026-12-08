@@ -12,7 +12,7 @@ import { createIndexesConcurrently, dropIndexesConcurrently } from './lib/concur
  * Partial on `"onHold" = TRUE AND "deletedAt" IS NULL`, the exact predicate of that query, so it only holds the
  * expenses that are on hold.
  *
- * Measured on 1M expenses (600 on hold): 0.1 s to build, 32 kB.
+ * Measured on 1M expenses (600 on hold): 0.4 s to build, 32 kB.
  *
  * Built with `CREATE INDEX CONCURRENTLY`: it holds a `SHARE UPDATE EXCLUSIVE` lock on "Expenses" (as `ANALYZE` does),
  * which blocks neither reads nor writes, only schema changes and `VACUUM` on that table. It waits for the transactions
