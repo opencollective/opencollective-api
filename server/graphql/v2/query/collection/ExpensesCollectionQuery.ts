@@ -280,6 +280,27 @@ const buildExpenseCanCommentRoleSqlLiteral = (req: express.Request): ReturnType<
   );
 };
 
+let hasSeenPrivateAccounts = false;
+
+/**
+ * Whether there are private accounts on the platform. Without any, the condition on private payees is left out of the
+ * queries: the planner assumes that it removes half of the expenses, which changes the plan of some lists (measured on
+ * a host with 500k expenses: 33 ms to 42 ms for its pending expenses, 36 ms to 90 ms to count the pending expenses of
+ * the platform). Looking for a private account is a single index probe. Once there is one we stop looking: assuming
+ * that there are private accounts is always safe.
+ */
+const hasPrivateAccounts = async (): Promise<boolean> => {
+  if (!hasSeenPrivateAccounts) {
+    const [result] = await sequelize.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM "Collectives" WHERE "isPrivate" = TRUE AND "deletedAt" IS NULL) AS "exists"`,
+      { type: QueryTypes.SELECT },
+    );
+    hasSeenPrivateAccounts = result.exists;
+  }
+
+  return hasSeenPrivateAccounts;
+};
+
 /** The rules on private accounts that apply to a query, for `payees` to list the payees of the same expenses */
 type PrivateAccountsFilters = {
   /** Expenses paid by a private account are only listed to the viewers who have access to it, or who submitted them */
@@ -834,7 +855,8 @@ export const ExpensesCollectionQueryResolver = async (
     payees:
       !isRemoteUserRoot(req) &&
       !isHostAdminOrAccountant &&
-      !(accounts.length > 0 && accounts.every(hasPrivateAccountRole)),
+      !(accounts.length > 0 && accounts.every(hasPrivateAccountRole)) &&
+      (await hasPrivateAccounts()),
     viewerAccountIds: req.remoteUser ? uniq([req.remoteUser.CollectiveId, ...viewerDirectAccess]) : [],
     directAccess: viewerDirectAccess,
   };
