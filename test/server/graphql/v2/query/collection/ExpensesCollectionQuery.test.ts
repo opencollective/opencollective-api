@@ -99,6 +99,67 @@ const expensesQuery = gql`
   }
 `;
 
+const expensesVisibilityQuery = gql`
+  query ExpensesVisibility(
+    $account: AccountReferenceInput
+    $host: AccountReferenceInput
+    $fromAccount: AccountReferenceInput
+    $createdByAccount: AccountReferenceInput
+  ) {
+    expenses(
+      account: $account
+      host: $host
+      fromAccount: $fromAccount
+      createdByAccount: $createdByAccount
+      limit: 100
+    ) {
+      totalCount
+      totalAmount {
+        amountsByCurrency {
+          valueInCents
+          currency
+        }
+      }
+      nodes {
+        description
+        amount
+        currency
+      }
+      payees(limit: 100) {
+        totalCount
+        nodes {
+          slug
+        }
+      }
+    }
+  }
+`;
+
+const accountExpensesVisibilityQuery = gql`
+  query AccountExpensesVisibility($slug: String!, $direction: ExpenseDirection) {
+    account(slug: $slug) {
+      expenses(direction: $direction, limit: 100) {
+        totalCount
+        nodes {
+          description
+        }
+      }
+    }
+  }
+`;
+
+/** Asserts that the count and the amounts of a collection only cover the expenses listed in its nodes */
+const expectCountsToMatchNodes = expenses => {
+  expect(expenses.totalCount).to.eq(expenses.nodes.length);
+  const amountsByCurrency = {};
+  expenses.nodes.forEach(node => {
+    amountsByCurrency[node.currency] = (amountsByCurrency[node.currency] || 0) + node.amount;
+  });
+  expect(
+    Object.fromEntries(expenses.totalAmount.amountsByCurrency.map(amount => [amount.currency, amount.valueInCents])),
+  ).to.deep.eq(amountsByCurrency);
+};
+
 const expensesKycQuery = gql`
   query ExpensesKyc($host: AccountReferenceInput, $status: [ExpenseStatusFilter], $kycStatus: ExpenseKYCStatusFilter) {
     expenses(host: $host, status: $status, kycStatus: $kycStatus) {
@@ -496,6 +557,138 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         ).to.be.true;
         // payee is non-null; resolver failure nulls the parent expense node
         expect(result.data.expenses.nodes.some(node => node === null)).to.be.true;
+      });
+    });
+
+    describe('when listing the expenses of a host', () => {
+      let privateHostAccountantUser: User;
+      let privateCollectiveAccountantUser: User;
+
+      before(async () => {
+        privateHostAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: privateHostAccountantUser.CollectiveId,
+          role: roles.ACCOUNTANT,
+        });
+        privateCollectiveAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateCollective.id,
+          MemberCollectiveId: privateCollectiveAccountantUser.CollectiveId,
+          role: roles.ACCOUNTANT,
+        });
+      });
+
+      it('only host admins and accountants can list the expenses of every hosted account', async () => {
+        for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+          const result = await graphqlQueryV2(expensesVisibilityQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.expenses.nodes.map(n => n.description);
+          expect(descriptions).to.include.members([
+            'Expense to private collective 1',
+            'Expense to private collective 2',
+          ]);
+          expectCountsToMatchNodes(result.data.expenses);
+        }
+      });
+
+      it('admins and accountants of a hosted account only list the expenses of their own account', async () => {
+        for (const user of [privateCollectiveAdminUser, privateCollectiveAccountantUser]) {
+          const result = await graphqlQueryV2(expensesVisibilityQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.expenses.nodes.map(n => n.description);
+          expect(descriptions).to.include('Expense to private collective 1');
+          expect(descriptions).to.not.include('Expense to private collective 2');
+          expectCountsToMatchNodes(result.data.expenses);
+        }
+      });
+
+      it('lists the expenses of a public host to everyone', async () => {
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          const result = await graphqlQueryV2(
+            expensesVisibilityQuery,
+            { host: { legacyId: publicCollective.HostCollectiveId } },
+            user,
+          );
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.expenses.nodes.map(n => n.description);
+          expect(descriptions).to.include('Expense to public collective');
+          expectCountsToMatchNodes(result.data.expenses);
+        }
+      });
+    });
+
+    describe('when listing the expenses of the private host account', () => {
+      before(async () => {
+        await fakeExpense({
+          CollectiveId: privateHost.id,
+          FromCollectiveId: submitterUser.CollectiveId,
+          UserId: submitterUser.id,
+          description: 'Expense to private host',
+        });
+        await fakeExpense({
+          CollectiveId: privateCollective.id,
+          FromCollectiveId: privateHost.id,
+          UserId: privateHostAdminUser.id,
+          description: 'Expense from private host to private collective 1',
+        });
+      });
+
+      it('host admins list the expenses of the host account', async () => {
+        const result = await graphqlQueryV2(
+          expensesVisibilityQuery,
+          { account: { legacyId: privateHost.id } },
+          privateHostAdminUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.nodes.map(n => n.description)).to.deep.eq(['Expense to private host']);
+        expectCountsToMatchNodes(result.data.expenses);
+
+        const resultFromAccount = await graphqlQueryV2(
+          accountExpensesVisibilityQuery,
+          { slug: privateHost.slug },
+          privateHostAdminUser,
+        );
+        expect(resultFromAccount.errors).to.not.exist;
+        expect(resultFromAccount.data.account.expenses.nodes.map(n => n.description)).to.have.members([
+          'Expense to private host',
+          'Expense from private host to private collective 1',
+        ]);
+      });
+
+      it('admins of a hosted account do not list the expenses of the host account', async () => {
+        const result = await graphqlQueryV2(
+          expensesVisibilityQuery,
+          { account: { legacyId: privateHost.id } },
+          privateCollectiveAdminUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.nodes.map(n => n.description)).to.deep.eq([]);
+        expectCountsToMatchNodes(result.data.expenses);
+
+        for (const direction of ['RECEIVED', null]) {
+          const resultFromAccount = await graphqlQueryV2(
+            accountExpensesVisibilityQuery,
+            { slug: privateHost.slug, direction },
+            privateCollectiveAdminUser,
+          );
+          expect(resultFromAccount.errors).to.not.exist;
+          const descriptions = resultFromAccount.data.account.expenses.nodes.map(n => n.description);
+          expect(descriptions).to.not.include('Expense to private host');
+          expect(resultFromAccount.data.account.expenses.totalCount).to.eq(descriptions.length);
+        }
+      });
+
+      it('admins of a hosted account still list what the host account submitted to their own account', async () => {
+        const result = await graphqlQueryV2(
+          accountExpensesVisibilityQuery,
+          { slug: privateHost.slug },
+          privateCollectiveAdminUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.expenses.nodes.map(n => n.description)).to.deep.eq([
+          'Expense from private host to private collective 1',
+        ]);
       });
     });
   });

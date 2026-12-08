@@ -603,7 +603,9 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         publicIdFields: [{ field: 'Orders.publicId', prefix: EntityShortIdPrefix.Order }],
       });
 
-  const shouldApplyPrivateRecipientVisibilityFilter = !isRemoteUserRoot(req) && !host;
+  // Passing `host` only skips this filter for the admins and accountants of that host
+  const shouldApplyPrivateRecipientVisibilityFilter =
+    !isRemoteUserRoot(req) && !(host && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id));
   const kysely = getKysely();
   const query = kysely
     .with('filterByAccounts', db => {

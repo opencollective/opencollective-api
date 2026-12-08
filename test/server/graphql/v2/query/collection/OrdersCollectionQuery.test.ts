@@ -4,6 +4,7 @@ import moment from 'moment';
 import sinon from 'sinon';
 
 import OrderStatuses from '../../../../../../server/constants/order-status';
+import MemberRoles from '../../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
@@ -21,6 +22,7 @@ import {
   fakeEvent,
   fakeIncognitoProfile,
   fakeManualPaymentProvider,
+  fakeMember,
   fakeOrder,
   fakePrivateHost,
   fakePrivateOrganization,
@@ -2565,6 +2567,61 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
           node => node?.legacyId === privateFromAccountOrder.id,
         );
         expect(orderFromPrivateOrg?.fromAccount).to.be.null;
+      });
+    });
+
+    describe('when listing the orders of a host', () => {
+      let privateHostAccountantUser: User;
+      let privateCollectiveAccountantUser: User;
+
+      before(async () => {
+        privateHostAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: privateHostAccountantUser.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+        privateCollectiveAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateCollective.id,
+          MemberCollectiveId: privateCollectiveAccountantUser.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+      });
+
+      it('only host admins and accountants can list the orders of every hosted account', async () => {
+        for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+          const result = await graphqlQueryV2(ordersPrivateOrgQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include.members(['Order to private collective 1', 'Order to private collective 2']);
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
+      });
+
+      it('admins and accountants of a hosted account only list the orders of their own account', async () => {
+        for (const user of [privateCollectiveAdminUser, privateCollectiveAccountantUser]) {
+          const result = await graphqlQueryV2(ordersPrivateOrgQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include('Order to private collective 1');
+          expect(descriptions).to.not.include('Order to private collective 2');
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
+      });
+
+      it('lists the orders of a public host to everyone', async () => {
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          const result = await graphqlQueryV2(
+            ordersPrivateOrgQuery,
+            { host: { legacyId: publicCollective.HostCollectiveId } },
+            user,
+          );
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include('Order to public collective');
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
       });
     });
 

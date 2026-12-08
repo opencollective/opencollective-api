@@ -745,15 +745,30 @@ export const ExpensesCollectionQueryResolver = async (
     }
   }
 
+  // Whether the viewer is an admin or accountant of the given account, its parent or its host
+  const hasPrivateAccountRole = (account: Collective): boolean =>
+    [account.id, account.ParentCollectiveId, account.HostCollectiveId].some(
+      id => id && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, id),
+    );
+  const isHostAdminOrAccountant = Boolean(host && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id));
+  // Seeing a private account (e.g. the host of an account one administers) does not give access to its expenses
+  const hasPrivateAccountWithoutRole = accounts.some(account => account.isPrivate && !hasPrivateAccountRole(account));
+
   // Restrict expenses whose payer collective is private unless the viewer may see that account (or submitted the expense).
-  // When `accounts` / `account` / `host` is set, visibility was already enforced via assertCanSeeAllAccounts on those collectives.
+  // When `accounts` / `account` is set, visibility was already enforced via assertCanSeeAllAccounts on those collectives.
+  // Passing `host` only skips this filter for the admins and accountants of that host.
   // With `includeSubmittedByAccount`, only the received side was checked: submitted expenses still go through this filter,
   // even when `host` is set.
-  if (!isRemoteUserRoot(req) && (args.includeSubmittedByAccount || (accounts.length === 0 && !host))) {
+  if (
+    !isRemoteUserRoot(req) &&
+    (args.includeSubmittedByAccount ||
+      (accounts.length === 0 && !isHostAdminOrAccountant) ||
+      hasPrivateAccountWithoutRole)
+  ) {
     ensureInclude('collective', { required: true });
 
     const orConditions: WhereOptions[] = [{ '$collective.isPrivate$': false }];
-    if (args.includeSubmittedByAccount) {
+    if (args.includeSubmittedByAccount && !hasPrivateAccountWithoutRole) {
       // Received side (account and its children when `includeChildrenExpenses` is set), same as `direction: RECEIVED`
       orConditions.push({ CollectiveId: scopedAccountIds });
     }
