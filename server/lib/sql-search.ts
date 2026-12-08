@@ -393,10 +393,8 @@ export type SearchCollectivesInDBOptions = {
   currency?: string;
   hasCustomContributionsEnabled?: boolean;
   hostCollectiveIds?: number[];
-  vendorVisibleToAccountIds?: number[];
   includeArchived?: boolean;
   includeVendorsForHostId?: number;
-  includeAllVendors?: boolean;
   isHost?: boolean;
   onlyActive?: boolean;
   onlyOpenHosts?: boolean;
@@ -439,8 +437,6 @@ export const buildSearchCollectivesQuery = async (
     hostCollectiveIds,
     includeArchived,
     includeVendorsForHostId,
-    includeAllVendors,
-    vendorVisibleToAccountIds,
     isHost,
     onlyActive,
     orderBy,
@@ -489,7 +485,7 @@ export const buildSearchCollectivesQuery = async (
   if (includeVendorsForHostId) {
     dynamicConditions +=
       'AND (c."type" != \'VENDOR\' OR (c."type" = \'VENDOR\' AND c."ParentCollectiveId" = :includeVendorsForHostId)) ';
-  } else if (!types && !includeAllVendors) {
+  } else if (!types) {
     dynamicConditions += 'AND c."type" != \'VENDOR\' ';
   }
 
@@ -504,27 +500,6 @@ export const buildSearchCollectivesQuery = async (
     } else {
       dynamicConditions += args.plan === null ? `AND c."plan" IS NULL` : `AND c."plan" IN (:plan) `;
     }
-  }
-
-  if (vendorVisibleToAccountIds) {
-    dynamicConditions += `
-      AND (
-        c."type" != \'VENDOR\'
-        OR data#>'{canBeUsedWithAccountIds}' IS NULL
-        OR data#>'{canBeUsedWithAccountIds}' = '[]'::jsonb
-        OR data#>'{canBeUsedWithAccountIds}' = 'null'::jsonb
-        OR
-          (
-            jsonb_typeof(data#>'{canBeUsedWithAccountIds}')='array'
-            AND
-            EXISTS (
-              SELECT v FROM (
-                SELECT v::text::int FROM (SELECT jsonb_array_elements(data#>'{canBeUsedWithAccountIds}') as v)
-              ) WHERE v IN (:vendorVisibleToAccountIds)
-            )
-          )
-      )
-    `;
   }
 
   if (skipRecentAccounts) {
@@ -638,7 +613,6 @@ export const buildSearchCollectivesQuery = async (
     plan: args.plan,
     lastTransactionFrom: args.lastTransactionFrom,
     lastTransactionTo: args.lastTransactionTo,
-    vendorVisibleToAccountIds,
     privilegedCollectiveIds: privateAccountVisibility.privilegedCollectiveIds,
   };
 
