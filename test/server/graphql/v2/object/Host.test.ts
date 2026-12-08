@@ -21,6 +21,7 @@ import {
   fakeHostApplication,
   fakeLegalDocument,
   fakeMember,
+  fakeMemberInvitation,
   fakePayoutMethod,
   fakeProject,
   fakeRequiredLegalDocument,
@@ -1265,6 +1266,8 @@ describe('server/graphql/v2/object/Host', () => {
         await fixture.publicCollective.update({ tags: ['public account tag'] });
         await fakeExpense({ CollectiveId: fixture.privateCollective2.id, tags: ['private expense tag'] });
         await fakeExpense({ CollectiveId: fixture.publicCollective.id, tags: ['public expense tag'] });
+        await fakeExpense({ CollectiveId: fixture.privateHost.id, tags: ['private host expense tag'] });
+        await fakeExpense({ CollectiveId: fixture.privateProject.id, tags: ['private project expense tag'] });
         await sequelize.query(`REFRESH MATERIALIZED VIEW "ExpenseTagStats"`);
         await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTagStats"`);
       });
@@ -1317,6 +1320,92 @@ describe('server/graphql/v2/object/Host', () => {
           expect(getTags(result).expenses).to.include('public expense tag');
           expect(getTags(result).accounts).to.include('public account tag');
         }
+      });
+
+      describe('expense tags of an account', () => {
+        const accountExpenseTagsQuery = gql`
+          query AccountExpenseTags($account: AccountReferenceInput!) {
+            expenseTagStats(account: $account, limit: 100) {
+              nodes {
+                tag
+              }
+            }
+          }
+        `;
+
+        const getExpenseTags = async (account, user) => {
+          const result = await graphqlQueryV2(accountExpenseTagsQuery, { account: { slug: account.slug } }, user);
+          expect(result.errors).to.not.exist;
+          return result.data.expenseTagStats.nodes.map(node => node.tag);
+        };
+
+        it('are given for a private account to the admins and accountants of the account, its parent and its host', async () => {
+          const { privateCollective2, privateProject, privateHost } = fixture;
+          for (const user of [fixture.privateCollectiveAdmin2, fixture.privateHostAdmin, fixture.rootAdmin]) {
+            expect(await getExpenseTags(privateCollective2, user)).to.deep.eq(['private expense tag']);
+          }
+          for (const user of [fixture.privateCollectiveAdmin, fixture.privateCollectiveAccountant]) {
+            expect(await getExpenseTags(privateProject, user)).to.deep.eq(['private project expense tag']);
+          }
+          for (const user of [fixture.privateHostAdmin, fixture.privateHostAccountant]) {
+            expect(await getExpenseTags(privateHost, user)).to.deep.eq(['private host expense tag']);
+          }
+        });
+
+        it('are not given for a private account to the other people who can see it', async () => {
+          // The admins of a hosted collective can see their host
+          for (const user of [fixture.privateCollectiveAdmin, fixture.privateCollectiveAccountant]) {
+            expect(await getExpenseTags(fixture.privateHost, user)).to.be.empty;
+          }
+
+          // People invited to the team of an account can see it
+          const invitedUser = await fakeUser();
+          await fakeMemberInvitation({
+            CollectiveId: fixture.privateCollective2.id,
+            MemberCollectiveId: invitedUser.CollectiveId,
+            role: MemberRoles.ADMIN,
+          });
+          expect(await getExpenseTags(fixture.privateCollective2, invitedUser)).to.be.empty;
+        });
+
+        it('are given for a public account to everyone', async () => {
+          for (const user of [null, fixture.randomUser]) {
+            expect(await getExpenseTags(fixture.publicCollective, user)).to.deep.eq(['public expense tag']);
+          }
+        });
+      });
+
+      describe('tags used on the platform', () => {
+        const platformTagStatsQuery = gql`
+          query PlatformTagStats($searchTerm: String) {
+            tagStats(searchTerm: $searchTerm, limit: 1000) {
+              nodes {
+                tag
+              }
+            }
+          }
+        `;
+
+        const getPlatformTags = async (searchTerm, user) => {
+          const result = await graphqlQueryV2(platformTagStatsQuery, { searchTerm }, user);
+          expect(result.errors).to.not.exist;
+          return result.data.tagStats.nodes.map(node => node.tag);
+        };
+
+        it('only include the tags of public accounts', async () => {
+          for (const user of [null, fixture.randomUser, fixture.privateHostAdmin, fixture.rootAdmin]) {
+            const tags = await getPlatformTags(undefined, user);
+            expect(tags).to.include('public account tag');
+            expect(tags).to.not.include('private account tag');
+          }
+        });
+
+        it('only include the tags of public accounts when searching accounts', async () => {
+          for (const user of [null, fixture.randomUser, fixture.privateHostAdmin, fixture.rootAdmin]) {
+            expect(await getPlatformTags(fixture.publicCollective.slug, user)).to.include('public account tag');
+            expect(await getPlatformTags(fixture.privateCollective2.slug, user)).to.not.include('private account tag');
+          }
+        });
       });
     });
   });
