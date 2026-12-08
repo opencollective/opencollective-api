@@ -269,7 +269,7 @@ export const AccountWithContributionsFields = {
     description: 'Returns true if the account has started the process to resume contributions',
     async resolve(account: Collective): Promise<boolean> {
       const rootAccount = account.ParentCollectiveId ? await account.getParentCollective() : account;
-      return Boolean(rootAccount.data?.resumeContributionsStartedAt);
+      return Boolean(rootAccount?.data?.resumeContributionsStartedAt);
     },
   },
 };
