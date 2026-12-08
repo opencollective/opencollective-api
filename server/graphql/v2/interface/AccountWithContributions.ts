@@ -255,12 +255,12 @@ export const AccountWithContributionsFields = {
   canStartResumeContributionsProcess: {
     type: new GraphQLNonNull(GraphQLBoolean),
     description: 'Returns true if the remote user can start the process to resume contributions for account',
-    async resolve(account: Collective, _: unknown, req: express.Request): Promise<boolean | undefined> {
-      return (
+    async resolve(account: Collective, _: unknown, req: express.Request): Promise<boolean> {
+      return Boolean(
         !account.ParentCollectiveId && // Can only be triggered on the parent
         req.remoteUser?.isAdminOfCollective(account) &&
         !account.data?.resumeContributionsStartedAt &&
-        ['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(account, req))
+        ['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(account, req)),
       );
     },
   },
