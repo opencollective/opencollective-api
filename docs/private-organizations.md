@@ -22,11 +22,11 @@ The `req.loaders.Collective.canSeePrivateAccount` DataLoader (`server/graphql/lo
 - is a **root** admin, or
 - has **ADMIN** or **ACCOUNTANT** on the account, its **fiscal host**, or its **parent** (for projects/events), or
 - is ADMIN/ACCOUNTANT on a **hosted collective** of a private **host organization** (so host admins can open the host dashboard), or
-- for a private **user profile** only: is a **teammate**. The profile has ADMIN or ACCOUNTANT on an account (or a pending invitation for one of these roles on a **private** account), and the remote user has ADMIN or ACCOUNTANT on that account, its **fiscal host**, or its **parent**. Admins of a hosted collective do not see the host's team this way, nor the team of another collective with the same host.
+- for a private **user profile** only: is a **teammate**. The profile has ADMIN or ACCOUNTANT on an account (or a pending invitation for one of these roles on a **private** account), and the remote user has ADMIN or ACCOUNTANT on that account, its **fiscal host**, or its **parent**. The admins and accountants of a hosted collective (approved by the host) also see the admins and accountants of its **fiscal host**, but not the people invited to the host's team, nor the team of another collective with the same host.
 
 Everyone else is treated as unauthorized for **direct** account reads.
 
-`Account.members` filters the member accounts in SQL (`server/graphql/v2/interface/HasMembers.ts`) and applies the same teammate rule to the admins and accountants of the listed account and of its parent.
+`Account.members` filters the member accounts in SQL (`server/graphql/v2/interface/HasMembers.ts`) and applies the same teammate rule to the admins and accountants of the listed account and of its parent, and to those of a fiscal host when it is listed by the admins and accountants of one of its hosted collectives.
 
 Helpers in `server/lib/private-accounts.ts`:
 

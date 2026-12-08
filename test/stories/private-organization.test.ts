@@ -15,6 +15,7 @@ import models, { User } from '../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeComment,
   fakeConversation,
   fakeExpense,
   fakeMember,
@@ -129,6 +130,22 @@ const expensePayeeQuery = gql`
       id
       payee {
         slug
+      }
+    }
+  }
+`;
+
+const expenseCommentsQuery = gql`
+  query ExpenseComments($id: String!) {
+    expense(expense: { id: $id }) {
+      id
+      comments {
+        nodes {
+          id
+          fromAccount {
+            slug
+          }
+        }
       }
     }
   }
@@ -619,11 +636,28 @@ describe('test/stories/private-organization', () => {
       expect(getMemberSlugs(result)).to.deep.eq([projectAdmin.collective.slug]);
     });
 
-    it('admins of a hosted collective do not see the admins of the host in its members', async () => {
-      const result = await graphqlQueryV2(membersQuery, { slug: privateHost.slug, role: ['ADMIN'] }, collectiveAdmin);
+    it('admins of a hosted collective see the admins of the host in its members', async () => {
+      for (const remoteUser of [collectiveAdmin, siblingAdmin]) {
+        const result = await graphqlQueryV2(membersQuery, { slug: privateHost.slug, role: ['ADMIN'] }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.account.members.totalCount).to.eq(2);
+        expect(getMemberSlugs(result)).to.have.members([hostAdmin.collective.slug, otherHostAdmin.collective.slug]);
+      }
+    });
+
+    it('admins of a hosted collective see the host admins who comment on its expenses', async () => {
+      await fakeComment({
+        ExpenseId: expense.id,
+        CollectiveId: privateCollective.id,
+        FromCollectiveId: hostAdmin.CollectiveId,
+        CreatedByUserId: hostAdmin.id,
+      });
+
+      const result = await graphqlQueryV2(expenseCommentsQuery, { id: expense.publicId }, collectiveAdmin);
       expect(result.errors).to.be.undefined;
-      expect(result.data.account.members.totalCount).to.eq(0);
-      expect(result.data.account.members.nodes).to.be.empty;
+      expect(result.data.expense.comments.nodes.map(comment => comment.fromAccount?.slug)).to.deep.eq([
+        hostAdmin.collective.slug,
+      ]);
     });
 
     it('other users cannot list the members of the private collective', async () => {

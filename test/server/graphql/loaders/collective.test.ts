@@ -999,6 +999,52 @@ describe('server/graphql/loaders/collective', () => {
         expect(await canSee(collectiveAccountant, collectiveAdmin)).to.be.true;
       });
 
+      it('admins and accountants of a hosted collective can see the admins and accountants of its host', async () => {
+        const hostAccountant = await fakeUserWithPrivateProfile();
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: hostAccountant.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+
+        expect(await canSee(collectiveAdmin, hostAdmin)).to.be.true;
+        expect(await canSee(collectiveAccountant, otherHostAdmin)).to.be.true;
+        expect(await canSee(siblingAdmin, hostAccountant)).to.be.true;
+      });
+
+      it('the team of the host is not visible before the host approves the collective, nor to its other members', async () => {
+        const applicantAdmin = await fakeUser();
+        const hostBacker = await fakeUser();
+        await fakeCollective({
+          HostCollectiveId: privateHost.id,
+          isPrivate: true,
+          approvedAt: null,
+          isActive: false,
+          admin: applicantAdmin,
+        });
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: hostBacker.CollectiveId,
+          role: MemberRoles.BACKER,
+        });
+
+        expect(await canSee(applicantAdmin, hostAdmin)).to.be.false;
+        expect(await canSee(collectiveMember, hostAdmin)).to.be.false;
+        expect(await canSee(collectiveAdmin, hostBacker)).to.be.true; // Public profile
+      });
+
+      it('people invited to the team of the host are not visible to the admins of its hosted collectives', async () => {
+        const invitedHostAdmin = await fakeUserWithPrivateProfile();
+        await fakeMemberInvitation({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: invitedHostAdmin.CollectiveId,
+          role: MemberRoles.ADMIN,
+        });
+
+        expect(await canSee(hostAdmin, invitedHostAdmin)).to.be.true;
+        expect(await canSee(collectiveAdmin, invitedHostAdmin)).to.be.false;
+      });
+
       it('admins of a private collective can see the people invited as admin', async () => {
         expect(await canSee(collectiveAdmin, invitedAdmin)).to.be.true;
       });
@@ -1063,17 +1109,12 @@ describe('server/graphql/loaders/collective', () => {
         ]);
 
         expect(single.results).to.deep.eq([true]);
-        expect(batch.results).to.deep.eq([true, true, true, false, false, true, false, true]);
+        expect(batch.results).to.deep.eq([true, true, true, true, false, true, false, true]);
         expect(batch.nbQueries).to.eq(single.nbQueries);
       });
     });
 
     describe('private profiles that stay hidden', () => {
-      it('admins of a hosted collective cannot see the admins of the host', async () => {
-        expect(await canSee(collectiveAdmin, hostAdmin)).to.be.false;
-        expect(await canSee(collectiveAccountant, otherHostAdmin)).to.be.false;
-      });
-
       it('admins of a collective cannot see the admins of another collective with the same host', async () => {
         expect(await canSee(collectiveAdmin, siblingAdmin)).to.be.false;
         expect(await canSee(siblingAdmin, collectiveAdmin)).to.be.false;

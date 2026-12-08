@@ -265,7 +265,8 @@ export const HasMembersFields = {
             ];
 
             // Teammates with a private profile: the admins and accountants of an account are visible to the admins and
-            // accountants of this account, of its fiscal host and of its parent (same rule as `canSeePrivateAccount`).
+            // accountants of this account, of its fiscal host, of its parent and of the accounts it hosts (same rule as
+            // `canSeePrivateAccount`).
             const parent =
               collective.ParentCollectiveId && (await req.loaders.Collective.byId.load(collective.ParentCollectiveId));
             const teamAccountIds = [collective, parent]
@@ -276,6 +277,17 @@ export const HasMembersFields = {
                 ),
               )
               .map(account => account.id);
+
+            // The admins and accountants of a hosted account see the team of its fiscal host too
+            if (collective.hasMoneyManagement && !teamAccountIds.includes(collective.id)) {
+              const nbHostedAccounts = await models.Collective.count({
+                where: { id: directAccess, HostCollectiveId: collective.id, approvedAt: { [Op.ne]: null } },
+              });
+              if (nbHostedAccounts > 0) {
+                teamAccountIds.push(collective.id);
+              }
+            }
+
             if (teamAccountIds.length > 0) {
               collectiveConditions[Op.or].push({
                 type: CollectiveType.USER,

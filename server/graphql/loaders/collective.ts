@@ -351,8 +351,9 @@ async function getAccountIdsWithPrivateInfoAccess(
 /**
  * Returns the user profile ids (from `userProfileIds`) that are part of the team of an account the remote user can
  * see through one of its roles: the profile has an admin or accountant role on an account in
- * `privilegedCollectiveIds`, on an account hosted by one of them or on one of their projects/events. People invited
- * to one of these roles count too when the inviting account is private.
+ * `privilegedCollectiveIds`, on an account hosted by one of them, on one of their projects/events or on the fiscal
+ * host of one of them. People invited to one of these roles count too when the inviting account is private, except
+ * for the team of the fiscal host.
  */
 async function getTeammateProfileIds(
   userProfileIds: number[],
@@ -370,9 +371,19 @@ async function getTeammateProfileIds(
     include: { association: 'collective', required: true, attributes: [], where: collectiveWhere },
   });
 
+  // The fiscal hosts of the accounts in `privilegedCollectiveIds`. Only their own team is added: the accounts they
+  // host (siblings) are not.
+  const hostedAccounts = await models.Collective.findAll({
+    attributes: ['HostCollectiveId'],
+    group: ['HostCollectiveId'],
+    raw: true,
+    where: { id: accountIds, HostCollectiveId: { [Op.ne]: null }, approvedAt: { [Op.ne]: null } },
+  });
+  const hostIds = hostedAccounts.map(account => account.HostCollectiveId);
+
   // Soft-deleted memberships and invitations are excluded by default
   const [members, invitations] = await Promise.all([
-    models.Member.findAll(getQuery(teamAccounts)),
+    models.Member.findAll(getQuery({ [Op.or]: [...teamAccounts[Op.or], { id: hostIds }] })),
     models.MemberInvitation.findAll(getQuery({ ...teamAccounts, isPrivate: true })),
   ]);
   return new Set([...members, ...invitations].map(row => row.MemberCollectiveId));
@@ -627,7 +638,8 @@ const collectiveLoaders = {
       }
 
       // Private user profiles are visible to their teammates: the admins and accountants of the accounts where they
-      // have (or are invited to) one of these roles, of the fiscal host of these accounts, or of their parent.
+      // have (or are invited to) one of these roles, of the fiscal host of these accounts, of their parent, or of the
+      // accounts they host.
       const remainingPrivateUserIds = privateAccountIds.filter(id => {
         const account = accountMap.get(id);
         return account?.type === CollectiveType.USER && !account.isIncognito && !canSeeByDirectOrHostRole.has(id);
