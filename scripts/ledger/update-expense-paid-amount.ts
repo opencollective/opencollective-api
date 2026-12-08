@@ -12,7 +12,7 @@ import { confirm } from '../common/helpers';
 const IS_DRY = process.env.DRY !== 'false';
 
 /** Parse command-line arguments */
-const getProgram = argv => {
+const getProgram = (argv: string[]) => {
   const program = new Command();
 
   // Misc options
@@ -75,8 +75,8 @@ const main = async (argv = process.argv) => {
     (transaction.changed() as string[]).forEach(field => {
       console.log(
         `${ExpenseId} ; ${transaction.id} ; ${field} ; ${JSON.stringify(
-          transaction['_previousDataValues'][field],
-        )} ; ${JSON.stringify(transaction[field])}`,
+          (transaction as unknown as { _previousDataValues: Record<string, unknown> })['_previousDataValues'][field],
+        )} ; ${JSON.stringify(transaction[field as keyof typeof transaction])}`,
       );
     });
   });

@@ -223,7 +223,7 @@ const rollback = async () => {
     }
 
     await transaction.update({
-      ...(<Record<string, unknown>>transaction.data.preMigrationData),
+      ...(<Record<string, unknown>>transaction.data!.preMigrationData),
       data: omit(transaction.data, ['preMigrationData', 'hostFeeMigration']),
     });
   }

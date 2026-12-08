@@ -79,11 +79,11 @@ const migrate = async () => {
       // We're assuming that there are no other fees left. Don't migrate further than what has been done for host fees/processor fees!
       let creditAmount, debitAmount;
       if (result.transaction.type === 'CREDIT') {
-        creditAmount = result.transaction.amount;
-        debitAmount = -Math.round(result.transaction.amount);
+        creditAmount = result.transaction.amount!;
+        debitAmount = -Math.round(result.transaction.amount!);
       } else {
-        debitAmount = result.transaction.amount;
-        creditAmount = -Math.round(result.transaction.amount);
+        debitAmount = result.transaction.amount!;
+        creditAmount = -Math.round(result.transaction.amount!);
       }
 
       await credit.update(
@@ -171,7 +171,7 @@ const migrate = async () => {
   }
 };
 
-const rollback = async ([rollbackTimestamp]) => {
+const rollback = async ([rollbackTimestamp]: string[]) => {
   if (!rollbackTimestamp) {
     throw new Error('A migration timestamp must be specified to trigger a rollback. Pass "ALL" to rollback everything');
   }
@@ -220,7 +220,7 @@ const rollback = async ([rollbackTimestamp]) => {
     }
 
     await transaction.update({
-      ...(<Record<string, unknown>>transaction.data.preMigrationData),
+      ...(<Record<string, unknown>>transaction.data!.preMigrationData),
       data: omit(transaction.data, ['preMigrationData', MIGRATION_DATA_FIELD]),
     });
   }
@@ -240,7 +240,7 @@ const check = async () => {
 
 type Command = 'migrate' | 'rollback' | 'check';
 
-export const main = async (command: Command, additionalParameters = undefined) => {
+export const main = async (command: Command, additionalParameters: string[] | undefined = undefined) => {
   switch (command) {
     case 'migrate':
       return migrate();
