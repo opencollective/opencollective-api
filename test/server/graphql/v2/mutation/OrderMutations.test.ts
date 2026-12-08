@@ -4895,6 +4895,20 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(rootResult.data.processPendingOrder.status).to.eq('PAID');
         });
 
+        it('only root can mark as paid a pending contribution from an account the host has not approved', async () => {
+          const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+          const pendingOrder = await fakePendingContribution(source.id);
+          await source.update({ approvedAt: null, isActive: false });
+
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq(
+            "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
+          );
+          await pendingOrder.reload();
+          expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+        });
+
         it('only root can mark as paid a pending contribution from an account that left the host', async () => {
           const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
           const pendingOrder = await fakePendingContribution(source.id);

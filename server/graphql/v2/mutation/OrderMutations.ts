@@ -299,12 +299,14 @@ const getOrderBaseAmount = (order: Order) => {
 };
 
 /**
- * Whether host admins can record pending contributions from this account without root access: it must be hosted
- * by the host, be one of its vendors, or the host must be allowed to add funds from any account.
+ * Whether host admins can record pending contributions from this account without root access: it must be the host
+ * itself, an account approved by the host, one of its vendors, or the host must be allowed to add funds from any
+ * account.
  */
 const canHostRecordContributionFromAccount = (host: Collective, fromAccount: Collective): boolean => {
   return (
-    fromAccount.HostCollectiveId === host.id ||
+    fromAccount.id === host.id ||
+    (fromAccount.HostCollectiveId === host.id && Boolean(fromAccount.approvedAt)) ||
     (fromAccount.type === CollectiveType.VENDOR && fromAccount.ParentCollectiveId === host.id) ||
     Boolean(!host.isPrivate && (host.data?.allowAddFundsFromAllAccounts || host.data?.isTrustedHost))
   );
