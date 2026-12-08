@@ -769,14 +769,9 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const attachedFiles = await prepareAttachedFiles(req, expenseData.attachedFiles);
       const invoiceFile = await prepareInvoiceFile(req, expenseData.invoiceFile);
 
-      let payee;
-      if (expenseData.payee?.legacyId || expenseData.payee?.id) {
-        const payeeAccount = await fetchAccountWithReference(
-          { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
-          { throwIfMissing: true },
-        );
-        // The payee must be visible to the user. The only other accepted payee is a vendor of the
-        // account's fiscal host that the user is allowed to use on this account.
+      // The payee must be visible to the user. The only other accepted payee is a vendor of the
+      // account's fiscal host that the user is allowed to use on this account.
+      const assertCanUseAsPayee = async (payeeAccount: Collective): Promise<void> => {
         const host = collective.host;
         const isHostVendorUsableByUser =
           payeeAccount.isPrivate &&
@@ -787,8 +782,23 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         if (!isHostVendorUsableByUser) {
           await assertCanSeeAccount(req, payeeAccount);
         }
+      };
+
+      let payee;
+      if (expenseData.payee?.legacyId || expenseData.payee?.id) {
+        const payeeAccount = await fetchAccountWithReference(
+          { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
+          { throwIfMissing: true },
+        );
+        await assertCanUseAsPayee(payeeAccount);
         payee = payeeAccount.minimal;
       } else {
+        // An existing account can also be referenced by its slug
+        const payeeAccount =
+          expenseData.payee?.slug && (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()));
+        if (payeeAccount) {
+          await assertCanUseAsPayee(payeeAccount);
+        }
         payee = expenseData.payee;
       }
 

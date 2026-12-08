@@ -9602,6 +9602,31 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           expect(await models.Expense.count({ where: { CollectiveId: publicCollective.id } })).to.eq(0);
         });
 
+        it('must be an account that the user can see when given by slug', async () => {
+          const nbExpenses = await models.Expense.count({ where: { CollectiveId: publicCollective.id } });
+          const privateOrganization = await fakeOrganization({ isPrivate: true });
+          const result = await draftExpense(publicCollective, await fakeUserWithoutDraftLimit(), {
+            slug: privateOrganization.slug,
+          });
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq(PRIVATE_ACCOUNT_MESSAGE);
+          expect(result.data).to.be.null;
+          expect(await models.Expense.count({ where: { CollectiveId: publicCollective.id } })).to.eq(nbExpenses);
+        });
+
+        it('can be given by slug for an account that the user can see, or for a new profile', async () => {
+          const user = await fakeUserWithoutDraftLimit();
+          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: user.collective });
+          const organization = await fakeOrganization();
+          for (const slug of [privateOrganization.slug, organization.slug, 'a-profile-that-does-not-exist-yet']) {
+            const result = await draftExpense(publicCollective, user, { slug, name: 'Payee' });
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.draftExpenseAndInviteUser.draft.payee.slug).to.eq(slug);
+          }
+        });
+
         it('can be a private account that the user administers', async () => {
           const user = await fakeUserWithoutDraftLimit();
           const privateOrganization = await fakeOrganization({ isPrivate: true, admin: user.collective });
