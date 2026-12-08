@@ -27,6 +27,7 @@ import {
   fakeUser,
   fakeVirtualCard,
 } from '../../../../test-helpers/fake-data';
+import { createPrivateAccountFixture, PrivateAccountFixture } from '../../../../test-helpers/private-account-fixture';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const hostQuery = gql`
@@ -978,6 +979,101 @@ describe('server/graphql/v2/object/Host', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.host.hostedAccounts.totalCount).to.equal(1);
       expect(result.data.host.hostedAccounts.nodes[0].publicId).to.equal(hostedAccount.publicId);
+    });
+  });
+
+  describe('hostedAccounts visibility', () => {
+    const hostedAccountsQuery = gql`
+      query HostedAccountsVisibility($slug: String!, $accountType: [AccountType]) {
+        host(slug: $slug) {
+          hostedAccounts(limit: 100, accountType: $accountType) {
+            totalCount
+            currencies
+            nodes {
+              slug
+            }
+          }
+        }
+      }
+    `;
+
+    let fixture: PrivateAccountFixture, privateCollectiveOnPublicHost;
+    before(async () => {
+      await resetTestDB();
+      fixture = await createPrivateAccountFixture();
+      await fixture.privateCollective.update({ currency: 'USD' });
+      await fixture.privateCollective2.update({ currency: 'EUR' });
+      privateCollectiveOnPublicHost = await fakeCollective({
+        HostCollectiveId: fixture.publicHost.id,
+        isPrivate: true,
+        currency: 'GBP',
+      });
+      await fixture.publicCollective.update({ currency: 'USD' });
+    });
+
+    const getHostedAccounts = async (host, user: User | null, accountType = ['COLLECTIVE']) => {
+      const result = await graphqlQueryV2(hostedAccountsQuery, { slug: host.slug, accountType }, user);
+      expect(result.errors).to.not.exist;
+      return result.data.host.hostedAccounts;
+    };
+
+    it('lists every account hosted by a private host to its admins and accountants, and to root users', async () => {
+      for (const user of [fixture.privateHostAdmin, fixture.privateHostAccountant, fixture.rootAdmin]) {
+        const hostedAccounts = await getHostedAccounts(fixture.privateHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.have.members([
+          fixture.privateCollective.slug,
+          fixture.privateCollective2.slug,
+        ]);
+        expect(hostedAccounts.totalCount).to.eq(2);
+        expect(hostedAccounts.currencies).to.have.members(['USD', 'EUR']);
+      }
+    });
+
+    it('only lists the accounts they have access to to the admins and accountants of a hosted account', async () => {
+      for (const user of [fixture.privateCollectiveAdmin, fixture.privateCollectiveAccountant]) {
+        const hostedAccounts = await getHostedAccounts(fixture.privateHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.deep.eq([fixture.privateCollective.slug]);
+        expect(hostedAccounts.totalCount).to.eq(1);
+        expect(hostedAccounts.currencies).to.deep.eq(['USD']);
+
+        // Including the projects and events of their account
+        const children = await getHostedAccounts(fixture.privateHost, user, ['PROJECT', 'EVENT']);
+        expect(children.nodes.map(node => node.slug)).to.have.members([
+          fixture.privateProject.slug,
+          fixture.privateEvent.slug,
+        ]);
+        expect(children.totalCount).to.eq(2);
+      }
+
+      const hostedAccounts = await getHostedAccounts(fixture.privateHost, fixture.privateCollectiveAdmin2);
+      expect(hostedAccounts.nodes.map(node => node.slug)).to.deep.eq([fixture.privateCollective2.slug]);
+      expect(hostedAccounts.totalCount).to.eq(1);
+      expect(hostedAccounts.currencies).to.deep.eq(['EUR']);
+    });
+
+    it('lists the public accounts hosted by a public host to everyone', async () => {
+      for (const user of [null, fixture.randomUser, fixture.privateCollectiveAdmin]) {
+        const hostedAccounts = await getHostedAccounts(fixture.publicHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.deep.eq([fixture.publicCollective.slug]);
+        expect(hostedAccounts.totalCount).to.eq(1);
+        expect(hostedAccounts.currencies).to.deep.eq(['USD']);
+      }
+    });
+
+    it('lists the private accounts hosted by a public host to the viewers who have access to them', async () => {
+      const publicHostAdmin = await fakeUser();
+      await fixture.publicHost.addUserWithRole(publicHostAdmin, MemberRoles.ADMIN);
+      const privateCollectiveAdmin = await fakeUser();
+      await privateCollectiveOnPublicHost.addUserWithRole(privateCollectiveAdmin, MemberRoles.ADMIN);
+      for (const user of [publicHostAdmin, privateCollectiveAdmin, fixture.rootAdmin]) {
+        const hostedAccounts = await getHostedAccounts(fixture.publicHost, user);
+        expect(hostedAccounts.nodes.map(node => node.slug)).to.have.members([
+          fixture.publicCollective.slug,
+          privateCollectiveOnPublicHost.slug,
+        ]);
+        expect(hostedAccounts.totalCount).to.eq(2);
+        expect(hostedAccounts.currencies).to.have.members(['USD', 'GBP']);
+      }
     });
   });
 

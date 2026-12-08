@@ -17,7 +17,7 @@ import { IncludeOptions, OrderItem, QueryTypes } from 'sequelize';
 import ActivityTypes from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
-import MemberRoles from '../../../constants/roles';
+import MemberRoles, { MemberRolesForPrivateAccounts } from '../../../constants/roles';
 import { FEATURE } from '../../../lib/allowed-features';
 import { listMatchingDimensionValues } from '../../../lib/metrics';
 import { GraphQLMetricsDateRangeInput, hostMetricsField } from '../../../lib/metrics/graphql';
@@ -42,6 +42,7 @@ import {
   checkRemoteUserCanUseOrders,
   checkRemoteUserCanUseTransactions,
   checkRemoteUserCanUseVirtualCards,
+  isRemoteUserRoot,
 } from '../../common/scope-check';
 import { getTimeSeriesListSize } from '../../cost/argument-costs';
 import { CostTier } from '../../cost/extensions';
@@ -1223,12 +1224,26 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
             type: GraphQLMetricsDateRangeInput,
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
           const where: NonNullable<Parameters<typeof models.Collective.findAndCountAll>[0]>['where'] = {
             HostCollectiveId: host.id,
             id: { [Op.not]: host.id },
             [Op.and]: [],
           };
+
+          // Only the admins and accountants of the host can list all its private accounts. Other viewers only get the
+          // ones they have access to: seeing the host does not give access to all the accounts it hosts.
+          if (!isRemoteUserRoot(req) && !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id)) {
+            const directAccess = req.remoteUser
+              ? Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts))
+              : [];
+            // @ts-expect-error Type 'unique symbol' cannot be used as an index type. Not sure why TS is not happy here.
+            where[Op.and].push(
+              directAccess.length
+                ? { [Op.or]: [{ isPrivate: false }, { id: directAccess }, { ParentCollectiveId: directAccess }] }
+                : { isPrivate: false },
+            );
+          }
 
           if (args.accountType && args.accountType.length > 0) {
             where.type = {
