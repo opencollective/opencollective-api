@@ -14,7 +14,7 @@ import { roundCentsAmount } from '../../lib/currency';
 import logger from '../../lib/logger';
 import { lockUntilResolved, MutexLockError } from '../../lib/mutex';
 import { createRefundTransaction } from '../../lib/payments';
-import { reportErrorToSentry } from '../../lib/sentry';
+import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import { ErrorType, MetricEvent, MetricFlow, MetricProvider, recordPaymentOutcome } from '../../lib/sentry/metrics';
 import { createTransactionsFromPaidExpense } from '../../lib/transactions';
 import { getQuote, getTransfer, verifyEvent } from '../../lib/transferwise';
@@ -76,6 +76,25 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
       });
     }
 
+    // Without a connected account, we can't check the saved payment option against what Wise applied
+    const reportUnconfirmedAmounts = () => {
+      if (!connectedAccount) {
+        reportMessageToSentry(
+          `Wise: recorded expense #${expense.id} without confirming its fee and amount with Wise (no connected account)`,
+          {
+            severity: 'error',
+            feature: FEATURE.TRANSFERWISE,
+            extra: {
+              expenseId: expense.id,
+              hostId: expense.host!.id,
+              transferId: event.data.resource.id,
+              paymentOption: expense.data.paymentOption,
+            },
+          },
+        );
+      }
+    };
+
     const transaction = await models.Transaction.findOne({
       where: {
         ExpenseId: expense.id,
@@ -88,6 +107,7 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
       event.data.current_state === 'outgoing_payment_sent'
     ) {
       logger.info(`Wise: Transfer sent, marking expense as paid.`, event);
+      reportUnconfirmedAmounts();
       // Mark Expense as Paid, create activity and send notifications
       await expense.markAsPaid({ paidAt: transaction.clearedAt || transaction.createdAt });
 
@@ -107,20 +127,23 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
       };
 
       let paymentOption = expense.data.paymentOption as QuoteV2PaymentOption | QuoteV3PaymentOption;
-      // Fetch up-to-date quote to check if payment option has changed
-      const quote = await getQuote(connectedAccount, transfer.quoteUuid);
-      assert(quote, 'Failed to fetch quote from Wise');
-      const wisePaymentOption = quote.paymentOptions.find(p => p.payIn === 'BALANCE' && p.payOut === quote.payOut);
-      if (
-        // Check if existing quote is QuoteV3
-        'price' in paymentOption &&
-        // Check if the priceDecisionReferenceId has changed
-        paymentOption.price.priceDecisionReferenceId !== wisePaymentOption.price?.priceDecisionReferenceId
-      ) {
-        logger.warn(`Wise: updated the payment option for expense ${expense.id}, updating existing values...`);
-        paymentOption = wisePaymentOption;
-        const expenseDataQuote = { ...omit(quote, ['paymentOptions']), paymentOption } as ExpenseDataQuoteV3;
-        await expense.update({ data: { ...expense.data, quote: expenseDataQuote, paymentOption } });
+      // Fetch up-to-date quote to check if payment option has changed. The host may have disconnected Wise since the
+      // payment was made, in which case we keep the payment option saved at that time.
+      if (connectedAccount) {
+        const quote = await getQuote(connectedAccount, transfer.quoteUuid);
+        assert(quote, 'Failed to fetch quote from Wise');
+        const wisePaymentOption = quote.paymentOptions.find(p => p.payIn === 'BALANCE' && p.payOut === quote.payOut);
+        if (
+          // Check if existing quote is QuoteV3
+          'price' in paymentOption &&
+          // Check if the priceDecisionReferenceId has changed
+          paymentOption.price.priceDecisionReferenceId !== wisePaymentOption.price?.priceDecisionReferenceId
+        ) {
+          logger.warn(`Wise: updated the payment option for expense ${expense.id}, updating existing values...`);
+          paymentOption = wisePaymentOption;
+          const expenseDataQuote = { ...omit(quote, ['paymentOptions']), paymentOption } as ExpenseDataQuoteV3;
+          await expense.update({ data: { ...expense.data, quote: expenseDataQuote, paymentOption } });
+        }
       }
 
       if (expense.host?.settings?.transferwise?.ignorePaymentProcessorFees) {
@@ -150,6 +173,7 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
         transfer,
         clearedAt: event.data?.occurred_at && new Date(event.data.occurred_at),
       });
+      reportUnconfirmedAmounts();
       await expense.update({ data: { ...expense.data, feesInHostCurrency, transfer } });
 
       const paidAt = (event.data?.occurred_at && new Date(event.data.occurred_at)) || new Date();

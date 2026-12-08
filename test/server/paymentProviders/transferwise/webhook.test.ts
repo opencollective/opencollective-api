@@ -5,7 +5,7 @@ import { expect } from 'chai';
 import config from 'config';
 import { defaultsDeep, get } from 'lodash';
 import nock from 'nock';
-import { assert, createSandbox, match } from 'sinon';
+import { assert, createSandbox, match, type SinonStub } from 'sinon';
 import request from 'supertest';
 
 import { roles } from '../../../../server/constants';
@@ -29,6 +29,7 @@ import {
   fakeExpense,
   fakeMember,
   fakePayoutMethod,
+  fakeTransaction,
   fakeUser,
   randNumber,
 } from '../../../test-helpers/fake-data';
@@ -235,6 +236,37 @@ describe('server/paymentProviders/transferwise/webhook', () => {
       const [debitTransaction] = await expense.getTransactions({ where: { type: 'DEBIT' } });
       expect(debitTransaction).to.be.have.property('paymentProcessorFeeInHostCurrency', 0);
       expect(debitTransaction).to.be.have.property('netAmountInCollectiveCurrency', -10000);
+    });
+
+    it('should mark expense as paid if the host disconnected Wise', async () => {
+      await models.ConnectedAccount.destroy({ where: { CollectiveId: host.id, service: 'transferwise' } });
+      // The real function needs a connected account
+      (transferwiseLib.getQuote as SinonStub).restore();
+      const reportMessageToSentry = sandbox.stub(sentryLib, 'reportMessageToSentry');
+
+      await api.post('/webhooks/transferwise').send(event).expect(200);
+
+      await expense.reload();
+      expect(expense).to.have.property('status', status.PAID);
+      const [debitTransaction] = await expense.getTransactions({ where: { type: 'DEBIT' } });
+      expect(debitTransaction).to.have.property('paymentProcessorFeeInHostCurrency', -1000);
+      assert.calledOnceWithMatch(reportMessageToSentry, `expense #${expense.id}`, { severity: 'error' });
+    });
+
+    it('reports a retried delivery that finds the transactions of a disconnected Wise account', async () => {
+      await models.ConnectedAccount.destroy({ where: { CollectiveId: host.id, service: 'transferwise' } });
+      // The first delivery recorded the transactions but failed before marking the expense as paid
+      await fakeTransaction({
+        ExpenseId: expense.id,
+        data: { transfer: { id: String(event.data.resource.id) } as unknown as Transfer },
+      });
+      const reportMessageToSentry = sandbox.stub(sentryLib, 'reportMessageToSentry');
+
+      await api.post('/webhooks/transferwise').send(event).expect(200);
+
+      await expense.reload();
+      expect(expense).to.have.property('status', status.PAID);
+      assert.calledOnceWithMatch(reportMessageToSentry, `expense #${expense.id}`, { severity: 'error' });
     });
 
     it('should set expense as error when the transfer fails', async () => {
