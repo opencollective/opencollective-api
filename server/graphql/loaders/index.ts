@@ -7,6 +7,7 @@ import { OrderItem, QueryTypes, Sequelize } from 'sequelize';
 import { CollectiveType } from '../../constants/collectives';
 import { Service } from '../../constants/connected-account';
 import { SupportedCurrency } from '../../constants/currencies';
+import OrderStatuses from '../../constants/order-status';
 import { TransactionTypes } from '../../constants/transactions';
 import {
   getBalances,
@@ -986,23 +987,38 @@ export const generateLoaders = req => {
       ),
 
       // Tier - contributorsCount: distinct accounts with a non-refunded contribution to the tier
-      // (same transaction kinds as AccountStats.contributorsCount)
+      // (same transaction kinds as AccountStats.contributorsCount), or a completed free order (which has no transaction)
       contributorsCount: new DataLoader<number, number>(async (ids: readonly number[]) => {
         const results = await sequelize.query<{ TierId: number; count: number }>(
-          `SELECT o."TierId", COUNT(DISTINCT t."FromCollectiveId")::int AS count
-          FROM "Transactions" t
-          INNER JOIN "Orders" o ON o.id = t."OrderId"
-          WHERE o."TierId" IN (:ids)
-          AND t.type = :type
-          AND t.kind IN (:kinds)
-          AND t."RefundTransactionId" IS NULL
-          AND t."isRefund" IS NOT TRUE
-          AND t."deletedAt" IS NULL
-          AND o."deletedAt" IS NULL
-          GROUP BY o."TierId"`,
+          `SELECT contributors."TierId", COUNT(DISTINCT contributors."FromCollectiveId")::int AS count
+          FROM (
+            SELECT o."TierId", t."FromCollectiveId"
+            FROM "Transactions" t
+            INNER JOIN "Orders" o ON o.id = t."OrderId"
+            WHERE o."TierId" IN (:ids)
+            AND t.type = :type
+            AND t.kind IN (:kinds)
+            AND t."RefundTransactionId" IS NULL
+            AND t."isRefund" IS NOT TRUE
+            AND t."deletedAt" IS NULL
+            AND o."deletedAt" IS NULL
+            UNION
+            SELECT o."TierId", o."FromCollectiveId"
+            FROM "Orders" o
+            WHERE o."TierId" IN (:ids)
+            AND o."totalAmount" = 0
+            AND o.status IN (:freeOrderStatuses)
+            AND o."deletedAt" IS NULL
+          ) contributors
+          GROUP BY contributors."TierId"`,
           {
             type: QueryTypes.SELECT,
-            replacements: { ids, type: TransactionTypes.CREDIT, kinds: ['CONTRIBUTION', 'ADDED_FUNDS'] },
+            replacements: {
+              ids,
+              type: TransactionTypes.CREDIT,
+              kinds: ['CONTRIBUTION', 'ADDED_FUNDS'],
+              freeOrderStatuses: [OrderStatuses.PAID, OrderStatuses.ACTIVE],
+            },
           },
         );
         const countByTierId = new Map(results.map(result => [result.TierId, result.count]));

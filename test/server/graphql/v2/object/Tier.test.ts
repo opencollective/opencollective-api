@@ -82,6 +82,20 @@ describe('server/graphql/v2/object/Tier', () => {
       // Other tier: not counted
       await credit(await fakeOrder({ TierId: other.id, CollectiveId, status: OrderStatuses.PAID }));
 
+      // Free orders have no transaction: counted when completed (PAID or ACTIVE), not otherwise
+      const free = (status, data = {}) => fakeOrder({ TierId: tier.id, CollectiveId, totalAmount: 0, status, ...data });
+      await free(OrderStatuses.PAID);
+      await free(OrderStatuses.ACTIVE);
+      await free(OrderStatuses.CANCELLED);
+      await free(OrderStatuses.EXPIRED);
+      await free(OrderStatuses.REJECTED);
+      await free(OrderStatuses.ERROR);
+      await (await free(OrderStatuses.PAID)).destroy();
+      // Free order from an account that also contributed: counted once
+      await free(OrderStatuses.PAID, { FromCollectiveId: recurring.FromCollectiveId });
+      // Free order on another tier: not counted
+      await fakeOrder({ TierId: other.id, CollectiveId, totalAmount: 0, status: OrderStatuses.PAID });
+
       const query = gql`
         query TierStats($tierId: Int!) {
           tier(tier: { legacyId: $tierId }) {
@@ -93,7 +107,7 @@ describe('server/graphql/v2/object/Tier', () => {
       `;
       const result = await graphqlQueryV2(query, { tierId: tier.id });
       expect(result.errors).to.not.exist;
-      expect(result.data.tier.stats.contributorsCount).to.equal(2);
+      expect(result.data.tier.stats.contributorsCount).to.equal(4);
       const empty = await graphqlQueryV2(query, { tierId: (await fakeTier()).id });
       expect(empty.data.tier.stats.contributorsCount).to.equal(0);
     });

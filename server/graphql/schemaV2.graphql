@@ -10798,7 +10798,7 @@ type TierStats {
   publicId: String!
 
   """
-  Number of distinct accounts with a non-refunded contribution or added funds on this tier (same transaction kinds as `AccountStats.contributorsCount`)
+  Number of distinct accounts with a non-refunded contribution or added funds on this tier (same transaction kinds as `AccountStats.contributorsCount`), or with a completed free order (free orders have no transaction)
   """
   contributorsCount: Int!
 
