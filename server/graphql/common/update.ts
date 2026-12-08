@@ -1,7 +1,9 @@
 import type express from 'express';
 import { get } from 'lodash';
 
+import FEATURE from '../../constants/feature';
 import MemberRoles from '../../constants/roles';
+import { checkFeatureAccess } from '../../lib/allowed-features';
 import cache, { purgeCacheForCollective } from '../../lib/cache';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
@@ -38,6 +40,7 @@ export async function createUpdate(_: unknown, args: CreateUpdateArgs, req: expr
     throw new Forbidden('This account cannot have changelog updates');
   }
 
+  await checkFeatureAccess(collective, FEATURE.UPDATES, { loaders: req.loaders });
   await twoFactorAuthLib.enforceForAccount(req, collective, { onlyAskOnLogin: true });
 
   const update = await models.Update.create({
@@ -58,7 +61,8 @@ export async function createUpdate(_: unknown, args: CreateUpdateArgs, req: expr
 }
 
 /**
- * Fetches the update. Throws if the update does not exists or if user is not allowed to edit it.
+ * Fetches the update. Throws if the update does not exists, if user is not allowed to edit it or if the account
+ * doesn't have access to updates.
  */
 async function fetchUpdateForEdit(id: string, req: express.Request) {
   if (!id) {
@@ -82,6 +86,7 @@ async function fetchUpdateForEdit(id: string, req: express.Request) {
     throw new Forbidden("You don't have sufficient permissions to edit this update");
   }
 
+  await checkFeatureAccess(update.collective, FEATURE.UPDATES, { loaders: req.loaders });
   await twoFactorAuthLib.enforceForAccount(req, update.collective, { onlyAskOnLogin: true });
 
   return update;
