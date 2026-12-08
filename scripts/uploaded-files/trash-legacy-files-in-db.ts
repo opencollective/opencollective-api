@@ -31,7 +31,7 @@ const prepareFieldNameForSQL = (fieldName: string): string => {
   return !path.length ? `"${column}"` : `"${column}"#>>'{${path.join(',')}}'`;
 };
 
-const main = async options => {
+const main = async (options: { olderThan: string }) => {
   const olderThanDays = parseInt(options.olderThan);
   const olderThanDate = moment().subtract(olderThanDays, 'days');
 

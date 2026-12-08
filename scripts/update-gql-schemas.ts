@@ -58,7 +58,7 @@ function printToFile(
   }
 }
 
-async function main(endpoint, filePath): Promise<void> {
+async function main(endpoint: string, filePath: string): Promise<void> {
   /* Fetch schema */
   const schema = await getRemoteSchema(endpoint);
 
