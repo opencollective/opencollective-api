@@ -3285,7 +3285,11 @@ export async function submitExpenseDraft(
   if (requestedPayee) {
     // Also allow admins of the payee's fiscal host (e.g. a host admin completing a cross-host
     // draft invite on behalf of one of their hosted collectives)
-    if (!req.remoteUser?.isAdminOfCollectiveOrHost(requestedPayee)) {
+    if (!req.remoteUser) {
+      // Logged-out visitors can't see private accounts, so don't leak their name
+      const payeeName = requestedPayee.isPrivate ? 'the payee account' : requestedPayee.name;
+      throw new Unauthorized(`Please sign in as an admin of ${payeeName} to submit this expense`);
+    } else if (!req.remoteUser.isAdminOfCollectiveOrHost(requestedPayee)) {
       throw new Forbidden(
         'User needs to be an admin of the payee (or its fiscal host) to submit an expense on their behalf',
       );
