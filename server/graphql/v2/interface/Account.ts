@@ -24,7 +24,7 @@ import { getBudgetVersion } from '../../../lib/budget';
 import { getSupportedExpenseTypes } from '../../../lib/expenses';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
-import { canSeePrivateAccount, getVisibleLinkedAccount } from '../../../lib/private-accounts';
+import { canSeePrivateAccount, getVisibleLinkedAccount, hasRoleOnPrivateAccount } from '../../../lib/private-accounts';
 import { buildSearchConditions } from '../../../lib/sql-search';
 import { getCollectiveFeed } from '../../../lib/timeline';
 import { getAccountReportNodesFromQueryResult } from '../../../lib/transaction-reports';
@@ -1031,7 +1031,8 @@ const accountFieldsDefinition = () => ({
     ) {
       if (args.limit > 100) {
         throw new BadRequest('Cannot fetch more than 100 accounts at the same time, please adjust the limit');
-      } else if (!(await canSeePrivateAccount(req, account))) {
+      } else if (!hasRoleOnPrivateAccount(req, account)) {
+        // The children of a private account (projects, events, vendors) are for the people who manage it
         return { nodes: [], totalCount: 0, limit: args.limit, offset: args.offset };
       }
 

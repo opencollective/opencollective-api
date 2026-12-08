@@ -25,6 +25,7 @@ import {
   fakeTransaction,
   fakeUpdate,
   fakeUser,
+  fakeVendor,
 } from '../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../utils';
 
@@ -810,7 +811,7 @@ describe('test/stories/private-organization', () => {
       otherCollectiveAdmin: User,
       privateIndividual: User,
       randomUser: User;
-    let privateCollective, privateProject, payeeCollective, payeeProject;
+    let privateHost, hostVendor, privateCollective, privateProject, payeeCollective, payeeProject;
     let expenseFromIndividual, expenseFromCollective, expenseFromProject, projectExpense;
 
     before(async function () {
@@ -828,7 +829,8 @@ describe('test/stories/private-organization', () => {
       privateIndividual = await fakeUserWithPrivateProfile(); // No role on any account
       randomUser = await fakeUser();
 
-      const privateHost = await fakeActiveHost({ isPrivate: true });
+      privateHost = await fakeActiveHost({ isPrivate: true });
+      hostVendor = await fakeVendor({ ParentCollectiveId: privateHost.id, isPrivate: true });
       const fakeHostedCollective = (data = {}) =>
         fakeCollective({ HostCollectiveId: privateHost.id, isPrivate: true, approvedAt: new Date(), ...data });
       privateCollective = await fakeHostedCollective();
@@ -1015,6 +1017,50 @@ describe('test/stories/private-organization', () => {
       const projectResult = await graphqlQueryV2(projectQuery, { slug: privateProject.slug }, projectAdmin);
       expect(projectResult.errors).to.be.undefined;
       expect(projectResult.data.account.parent.slug).to.eq(privateCollective.slug);
+    });
+
+    it('the children of a private account are listed to the people who manage it', async () => {
+      const childrenQuery = gql`
+        query Children($slug: String!, $accountType: [AccountType]) {
+          account(slug: $slug) {
+            slug
+            childrenAccounts(accountType: $accountType) {
+              totalCount
+              nodes {
+                slug
+              }
+            }
+          }
+        }
+      `;
+
+      // Admins of a hosted collective can see their fiscal host, not its vendors
+      const hostResult = await graphqlQueryV2(
+        childrenQuery,
+        { slug: privateHost.slug, accountType: ['VENDOR'] },
+        collectiveAdmin,
+      );
+      expect(hostResult.errors).to.be.undefined;
+      expect(hostResult.data.account.childrenAccounts).to.deep.eq({ totalCount: 0, nodes: [] });
+
+      for (const remoteUser of [hostAdmin, hostAccountant]) {
+        const result = await graphqlQueryV2(
+          childrenQuery,
+          { slug: privateHost.slug, accountType: ['VENDOR'] },
+          remoteUser,
+        );
+        expect(result.errors).to.be.undefined;
+        expect(result.data.account.childrenAccounts).to.deep.eq({ totalCount: 1, nodes: [{ slug: hostVendor.slug }] });
+      }
+
+      for (const remoteUser of [collectiveAdmin, collectiveAccountant, hostAdmin, hostAccountant]) {
+        const result = await graphqlQueryV2(childrenQuery, { slug: privateCollective.slug }, remoteUser);
+        expect(result.errors).to.be.undefined;
+        expect(result.data.account.childrenAccounts).to.deep.eq({
+          totalCount: 1,
+          nodes: [{ slug: privateProject.slug }],
+        });
+      }
     });
 
     it('the people who can see the payee account get its data', async () => {

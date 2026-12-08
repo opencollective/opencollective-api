@@ -31,6 +31,21 @@ export async function canSeeAllPrivateAccounts(req: Request, accounts: Collectiv
 }
 
 /**
+ * Returns true when the remote user is part of the team that manages the given account: its admins and accountants,
+ * and those of its parent or of its fiscal host. Always true for non-private accounts. Seeing a private account is not
+ * enough: the admins of a hosted collective see their fiscal host, not what belongs to it.
+ */
+export function hasRoleOnPrivateAccount(req: Request, account: Collective): boolean {
+  return (
+    !account.isPrivate ||
+    isRemoteUserRoot(req) ||
+    [account.id, account.ParentCollectiveId, account.HostCollectiveId].some(id =>
+      Boolean(id && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, id)),
+    )
+  );
+}
+
+/**
  * Returns the account linked to the given one (its parent, the account it was duplicated from...) for a field of this
  * account. People can get a private account they cannot see, like the payee of an expense they manage: they get its
  * profile, not the private accounts it is linked to.

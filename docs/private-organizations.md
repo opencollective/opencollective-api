@@ -32,6 +32,7 @@ Helpers in `server/lib/private-accounts.ts`:
 
 - `assertCanSeeAccount` / `assertCanSeeAllAccounts` throw **`Forbidden`** with a message that the account is private, so the client can tell **"exists but denied"** from a generic not-found where that distinction is intentional.
 - `canSeePrivateAccount` / `canSeeAllPrivateAccounts` are used when logic needs a boolean (for example, **order** visibility).
+- `hasRoleOnPrivateAccount` tells whether the remote user is part of the team that manages a private account (admin or accountant of the account, its parent or its fiscal host). It guards what belongs to the account beyond its profile, like its children (`Account.childrenAccounts`: projects, events, vendors): the admins of a hosted collective see their fiscal host, not its vendors.
 - `canSeeAllHostedAccounts` tells whether the remote user may read what is aggregated from all the accounts of a host (host stats, yearly budget managed, tags used on the host). For a private host, only its admins and accountants: the admins of a hosted collective can see the host, not its other hosted accounts.
 
 ## GraphQL and REST behavior
