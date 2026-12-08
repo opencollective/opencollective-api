@@ -6,6 +6,7 @@ import { executeOrder } from '../../../../server/lib/payments';
 import { Collective, ConnectedAccount, User } from '../../../../server/models';
 import * as store from '../../../stores';
 import {
+  fakeActiveHost,
   fakeCollective,
   fakeConnectedAccount,
   fakeMember,
@@ -348,5 +349,70 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
       expect(result.errors).to.not.exist;
       expect(getMemberSlugs(result)).to.include(privateOrg.slug);
     });
+  });
+});
+
+describe('server/graphql/v1/CollectiveInterface - hostCollective', () => {
+  const hostCollectiveQuery = gqlV1 /* GraphQL */ `
+    query Collective($slug: String) {
+      Collective(slug: $slug) {
+        id
+        hostCollective {
+          id
+          slug
+          name
+        }
+      }
+    }
+  `;
+
+  let randomUser, privateOrgAdmin, privateOrg, publicOrg, accountLinkedToPrivateOrg, accountLinkedToPublicOrg;
+
+  before(async () => {
+    await utils.resetTestDB();
+    randomUser = await fakeUser();
+    privateOrgAdmin = await fakeUser();
+    privateOrg = await fakePrivateOrganization({ admin: privateOrgAdmin });
+    publicOrg = await fakeOrganization();
+    const linkedTo = (account: Collective) =>
+      ({ hostCollective: { id: account.id } }) as Parameters<typeof fakeCollective>[0]['settings'];
+    accountLinkedToPrivateOrg = await fakeCollective({ settings: linkedTo(privateOrg) });
+    accountLinkedToPublicOrg = await fakeCollective({ settings: linkedTo(publicOrg) });
+  });
+
+  it('is null when the account set in the settings is private and the user cannot see it', async () => {
+    for (const remoteUser of [null, randomUser]) {
+      const result = await utils.graphqlQuery(
+        hostCollectiveQuery,
+        { slug: accountLinkedToPrivateOrg.slug },
+        remoteUser,
+      );
+      expect(result.errors).to.not.exist;
+      expect(result.data.Collective.id).to.eq(accountLinkedToPrivateOrg.id);
+      expect(result.data.Collective.hostCollective).to.be.null;
+    }
+  });
+
+  it('returns the private account set in the settings to people who can see it', async () => {
+    const result = await utils.graphqlQuery(
+      hostCollectiveQuery,
+      { slug: accountLinkedToPrivateOrg.slug },
+      privateOrgAdmin,
+    );
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.hostCollective.slug).to.eq(privateOrg.slug);
+  });
+
+  it('returns a public account set in the settings', async () => {
+    const result = await utils.graphqlQuery(hostCollectiveQuery, { slug: accountLinkedToPublicOrg.slug });
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.hostCollective.slug).to.eq(publicOrg.slug);
+  });
+
+  it('returns the host itself when no account is set in the settings', async () => {
+    const host = await fakeActiveHost();
+    const result = await utils.graphqlQuery(hostCollectiveQuery, { slug: host.slug });
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.hostCollective.id).to.eq(host.id);
   });
 });
