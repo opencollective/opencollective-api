@@ -318,7 +318,7 @@ export async function addFunds(order: AddFundsInput, req: express.Request) {
  * account are only visible to people who can see that account or who have a direct stake in the order (the user
  * who created it, the contributor profile and its admins/accountants).
  */
-const isOrderAccessibleForPrivateCollective = async (req: express.Request, order: Order): Promise<boolean> => {
+export const isOrderAccessibleForPrivateCollective = async (req: express.Request, order: Order): Promise<boolean> => {
   const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
   if (!collective?.isPrivate) {
     return true;

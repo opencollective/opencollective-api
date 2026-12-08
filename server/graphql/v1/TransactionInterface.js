@@ -9,6 +9,7 @@ import {
 import { get, round } from 'lodash';
 
 import roles from '../../constants/roles';
+import { canSeePrivateAccount } from '../../lib/private-accounts';
 import models from '../../models';
 import { getContextPermission, PERMISSION_TYPE } from '../common/context-permissions';
 import { GraphQLTaxInfo } from '../v2/object/TaxInfo';
@@ -360,9 +361,10 @@ const TransactionFields = () => {
     },
     usingGiftCardFromCollective: {
       type: CollectiveInterfaceType,
-      resolve(transaction, args, req) {
+      async resolve(transaction, args, req) {
         if (transaction && transaction.UsingGiftCardFromCollectiveId) {
-          return req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId);
+          const emitter = await req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId);
+          return (await canSeePrivateAccount(req, emitter)) ? emitter : null;
         }
         return null;
       },

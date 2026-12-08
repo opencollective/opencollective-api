@@ -24,6 +24,7 @@ import { PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
 import roles, { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { getCollectiveAvatarUrl } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
+import { canSeePrivateAccount } from '../../lib/private-accounts';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
 import models, { Op, sequelize } from '../../models';
 import { getFeatureStatusResolver } from '../common/features';
@@ -984,14 +985,16 @@ export const OrderType = new GraphQLObjectType({
             return null;
           }
 
-          return req.loaders.Collective.byId.load(order.FromCollectiveId);
+          const fromCollective = await req.loaders.Collective.byId.load(order.FromCollectiveId);
+          return (await canSeePrivateAccount(req, fromCollective)) ? fromCollective : null;
         },
       },
       collective: {
         description: 'Collective that receives the order',
         type: CollectiveInterfaceType,
-        resolve(order, args, req) {
-          return req.loaders.Collective.byId.load(order.CollectiveId);
+        async resolve(order, args, req) {
+          const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
+          return (await canSeePrivateAccount(req, collective)) ? collective : null;
         },
       },
       tier: {

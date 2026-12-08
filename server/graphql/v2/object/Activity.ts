@@ -3,9 +3,11 @@ import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeeTransaction } from '../../../lib/private-accounts';
 import type { Collective, Conversation, Expense, Order, Transaction, Update } from '../../../models';
 import ActivityModel from '../../../models/Activity';
 import { sanitizeActivityData } from '../../common/activities';
+import { isOrderAccessibleForPrivateCollective } from '../../common/orders';
 import { isRemoteUserRoot } from '../../common/scope-check';
 import { hasUpdatesScopeForNonPublicUpdate } from '../../common/update';
 import { GraphQLActivityType } from '../enum';
@@ -115,10 +117,15 @@ export const GraphQLActivity: GraphQLObjectType = new GraphQLObjectType({
     order: {
       type: GraphQLOrder,
       description: 'The order related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Order | undefined> => {
+      resolve: async (activity, _, req: express.Request): Promise<Order | null> => {
         if (activity.OrderId) {
-          return req.loaders.Order.byId.load(activity.OrderId);
+          const order = await req.loaders.Order.byId.load(activity.OrderId);
+          if (order && (await isOrderAccessibleForPrivateCollective(req, order))) {
+            return order;
+          }
         }
+
+        return null;
       },
     },
     update: {
@@ -152,10 +159,15 @@ export const GraphQLActivity: GraphQLObjectType = new GraphQLObjectType({
     transaction: {
       type: GraphQLTransaction,
       description: 'The transaction related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Transaction | undefined> => {
+      resolve: async (activity, _, req: express.Request): Promise<Transaction | null> => {
         if (activity.TransactionId) {
-          return req.loaders.Transaction.byId.load(activity.TransactionId);
+          const transaction = await req.loaders.Transaction.byId.load(activity.TransactionId);
+          if (transaction && (await canSeeTransaction(req, transaction))) {
+            return transaction;
+          }
         }
+
+        return null;
       },
     },
     data: {

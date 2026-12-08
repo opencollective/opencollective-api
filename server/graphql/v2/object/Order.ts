@@ -16,7 +16,7 @@ import roles from '../../../constants/roles';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
 import { getHostFeePercent } from '../../../lib/payments';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
-import { assertCanSeeAccount } from '../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeeTransaction } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
 import type { Activity } from '../../../models';
 import models from '../../../models';
@@ -258,9 +258,11 @@ export const GraphQLOrder: GraphQLObjectType = new GraphQLObjectType({
         type: new GraphQLNonNull(new GraphQLList(GraphQLTransaction)),
         // Grows with each charge of a recurring contribution
         extensions: { cost: { listSize: 200 } },
-        resolve(order, _, req) {
+        async resolve(order, _, req) {
           enforceScope(req, 'transactions');
-          return req.loaders.Transaction.byOrderId.load(order.id);
+          const transactions = await req.loaders.Transaction.byOrderId.load(order.id);
+          const canSee = await Promise.all(transactions.map(transaction => canSeeTransaction(req, transaction)));
+          return transactions.filter((transaction, index) => canSee[index]);
         },
       },
       createdAt: {

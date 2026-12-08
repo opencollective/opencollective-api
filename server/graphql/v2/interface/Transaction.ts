@@ -17,6 +17,7 @@ import { PAYMENT_METHOD_SERVICE } from '../../../constants/paymentMethods';
 import PlatformConstants from '../../../constants/platform';
 import roles from '../../../constants/roles';
 import { TransactionKind } from '../../../constants/transaction-kind';
+import { canSeePrivateAccount, canSeeTransaction } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
 import { generateDescription } from '../../../lib/transactions';
 import type Expense from '../../../models/Expense';
@@ -25,6 +26,7 @@ import PaymentMethod from '../../../models/PaymentMethod';
 import Transaction, { type TransactionData } from '../../../models/Transaction';
 import type User from '../../../models/User';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
+import { isOrderAccessibleForPrivateCollective } from '../../common/orders';
 import * as TransactionLib from '../../common/transactions';
 import { GraphQLRefundKind } from '../enum/RefundKind';
 import { GraphQLTransactionKind } from '../enum/TransactionKind';
@@ -692,12 +694,15 @@ export const TransactionFields = () => {
     order: {
       type: GraphQLOrder,
       /** @param {import('../../../models/Transaction').TransactionInterface} transaction */
-      resolve(transaction: Transaction, _: unknown, req: Request) {
+      async resolve(transaction: Transaction, _: unknown, req: Request) {
         if (transaction.OrderId) {
-          return transaction.Order || req.loaders.Order.byId.load(transaction.OrderId);
-        } else {
-          return null;
+          const order = transaction.Order || (await req.loaders.Order.byId.load(transaction.OrderId));
+          if (order && (await isOrderAccessibleForPrivateCollective(req, order))) {
+            return order;
+          }
         }
+
+        return null;
       },
     },
     isRefunded: {
@@ -758,9 +763,12 @@ export const TransactionFields = () => {
       type: GraphQLAccount,
       description: 'Account that emitted the gift card used for this transaction (if any)',
       async resolve(transaction: Transaction, _: unknown, req: Request) {
-        return transaction.UsingGiftCardFromCollectiveId
-          ? await req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId)
-          : null;
+        if (!transaction.UsingGiftCardFromCollectiveId) {
+          return null;
+        }
+
+        const emitter = await req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId);
+        return (await canSeePrivateAccount(req, emitter)) ? emitter : null;
       },
     },
     isOrderRejected: {
@@ -806,10 +814,12 @@ export const TransactionFields = () => {
       },
       async resolve(transaction: Transaction, args: { kind?: TransactionKind[] }, req: Request) {
         const relatedTransactions = await req.loaders.Transaction.relatedTransactions.load(transaction);
+        const canSee = await Promise.all(relatedTransactions.map(t => canSeeTransaction(req, t)));
+        const visibleTransactions = relatedTransactions.filter((t, index) => canSee[index]);
         if (args.kind) {
-          return relatedTransactions.filter(t => args.kind!.includes(t.kind));
+          return visibleTransactions.filter(t => args.kind!.includes(t.kind));
         } else {
-          return relatedTransactions;
+          return visibleTransactions;
         }
       },
     },

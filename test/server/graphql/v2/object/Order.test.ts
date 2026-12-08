@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
+import { v4 as uuid } from 'uuid';
 
 import OrderStatuses from '../../../../../server/constants/order-status';
 import roles from '../../../../../server/constants/roles';
@@ -333,6 +334,152 @@ describe('server/graphql/v2/object/Order', () => {
 
       expect(result.errors).to.not.exist;
       expect(result.data.order.transactions).to.be.an('array').that.is.not.empty;
+    });
+
+    describe('with a private contributor', () => {
+      const orderTransactionsAccountsQuery = gql`
+        query Order($legacyId: Int!) {
+          order(order: { legacyId: $legacyId }) {
+            id
+            transactions {
+              id
+              kind
+              type
+              account {
+                id
+                slug
+              }
+              oppositeAccount {
+                id
+                slug
+              }
+              fromAccount {
+                id
+                slug
+              }
+              toAccount {
+                id
+                slug
+              }
+              host {
+                id
+                slug
+              }
+            }
+          }
+        }
+      `;
+
+      let hostAdmin: User, collectiveAdmin: User, privateOrgAdmin: User, randomUser: User;
+      let privateOrg, order, publicOrder;
+
+      /** Creates the ledger of a contribution with a host fee: CONTRIBUTION and HOST_FEE, both as CREDIT + DEBIT */
+      const createContributionTransactions = async (order, host) => {
+        const base = { OrderId: order.id, TransactionGroup: uuid(), amount: 1000 };
+        const { CollectiveId, FromCollectiveId } = order;
+        const HostCollectiveId = host.id;
+        const contribution = { ...base, kind: TransactionKind.CONTRIBUTION };
+        const hostFee = { ...base, kind: TransactionKind.HOST_FEE, amount: 100 };
+        await fakeTransaction({ ...contribution, CollectiveId, FromCollectiveId, HostCollectiveId });
+        await fakeTransaction({
+          ...contribution,
+          amount: -1000,
+          CollectiveId: FromCollectiveId,
+          FromCollectiveId: CollectiveId,
+          HostCollectiveId: null,
+        });
+        await fakeTransaction({ ...hostFee, CollectiveId: host.id, FromCollectiveId: CollectiveId, HostCollectiveId });
+        await fakeTransaction({
+          ...hostFee,
+          amount: -100,
+          CollectiveId,
+          FromCollectiveId: host.id,
+          HostCollectiveId,
+        });
+      };
+
+      const getTransactionsAccountsSlugs = transactions => {
+        const accounts = transactions.flatMap(t => [t.account, t.oppositeAccount, t.fromAccount, t.toAccount, t.host]);
+        return accounts.filter(Boolean).map(account => account.slug);
+      };
+
+      before(async () => {
+        hostAdmin = await fakeUser();
+        collectiveAdmin = await fakeUser();
+        privateOrgAdmin = await fakeUser();
+        randomUser = await fakeUser();
+        const host = await fakeActiveHost({ admin: hostAdmin });
+        const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+        privateOrg = await fakePrivateOrganization({ admin: privateOrgAdmin });
+        order = await fakeOrder({
+          CollectiveId: collective.id,
+          FromCollectiveId: privateOrg.id,
+          CreatedByUserId: privateOrgAdmin.id,
+        });
+        await createContributionTransactions(order, host);
+
+        const publicContributor = await fakeUser();
+        publicOrder = await fakeOrder({
+          CollectiveId: collective.id,
+          FromCollectiveId: publicContributor.CollectiveId,
+          CreatedByUserId: publicContributor.id,
+        });
+        await createContributionTransactions(publicOrder, host);
+      });
+
+      it('only returns the transactions between public accounts to people who cannot see the contributor', async () => {
+        for (const remoteUser of [null, randomUser]) {
+          const result = await graphqlQueryV2(orderTransactionsAccountsQuery, { legacyId: order.id }, remoteUser);
+          expect(result.errors).to.not.exist;
+          const transactions = result.data.order.transactions;
+          expect(getTransactionsAccountsSlugs(transactions)).to.not.include(privateOrg.slug);
+          expect(transactions.map(t => `${t.kind} ${t.type}`)).to.have.members(['HOST_FEE CREDIT', 'HOST_FEE DEBIT']);
+        }
+      });
+
+      it('returns all the transactions to the admins of the contributor', async () => {
+        const result = await graphqlQueryV2(orderTransactionsAccountsQuery, { legacyId: order.id }, privateOrgAdmin);
+        expect(result.errors).to.not.exist;
+        const transactions = result.data.order.transactions;
+        expect(transactions).to.have.length(4);
+        expect(getTransactionsAccountsSlugs(transactions)).to.include(privateOrg.slug);
+      });
+
+      it('returns all the transactions to the admins of the collective, with their counterparty', async () => {
+        const result = await graphqlQueryV2(orderTransactionsAccountsQuery, { legacyId: order.id }, collectiveAdmin);
+        expect(result.errors).to.not.exist;
+        const transactions = result.data.order.transactions;
+        expect(transactions).to.have.length(4);
+        const contributionCredit = transactions.find(t => t.kind === 'CONTRIBUTION' && t.type === 'CREDIT');
+        expect(contributionCredit.oppositeAccount.slug).to.eq(privateOrg.slug);
+        expect(contributionCredit.fromAccount.slug).to.eq(privateOrg.slug);
+      });
+
+      it('returns the transactions of their ledger to the host admins, with their counterparty', async () => {
+        const result = await graphqlQueryV2(orderTransactionsAccountsQuery, { legacyId: order.id }, hostAdmin);
+        expect(result.errors).to.not.exist;
+        const transactions = result.data.order.transactions;
+        expect(transactions.map(t => `${t.kind} ${t.type}`)).to.have.members([
+          'CONTRIBUTION CREDIT',
+          'HOST_FEE CREDIT',
+          'HOST_FEE DEBIT',
+        ]);
+        const contributionCredit = transactions.find(t => t.kind === 'CONTRIBUTION' && t.type === 'CREDIT');
+        expect(contributionCredit.oppositeAccount.slug).to.eq(privateOrg.slug);
+        expect(contributionCredit.fromAccount.slug).to.eq(privateOrg.slug);
+      });
+
+      it('returns all the transactions to everyone when all accounts are public', async () => {
+        for (const remoteUser of [null, randomUser]) {
+          const result = await graphqlQueryV2(orderTransactionsAccountsQuery, { legacyId: publicOrder.id }, remoteUser);
+          expect(result.errors).to.not.exist;
+          expect(result.data.order.transactions).to.have.length(4);
+          result.data.order.transactions.forEach(transaction => {
+            expect(transaction.account).to.exist;
+            expect(transaction.oppositeAccount).to.exist;
+          });
+        }
+      });
     });
   });
 

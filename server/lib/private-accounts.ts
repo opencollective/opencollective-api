@@ -4,8 +4,10 @@
 
 import type { Request } from 'express';
 
+import { MemberRolesForPrivateAccounts } from '../constants/roles';
+import { isRemoteUserRoot } from '../graphql/common/scope-check';
 import { Forbidden } from '../graphql/errors';
-import type { Collective } from '../models';
+import type { Collective, Transaction } from '../models';
 
 /**
  * Returns true when the remote user is allowed to see the given account.
@@ -26,6 +28,31 @@ export async function canSeeAllPrivateAccounts(req: Request, accounts: Collectiv
 
   const result = await req.loaders.Collective.canSeePrivateAccount.loadMany(privateAccounts.map(account => account.id));
   return result.every(canSee => canSee === true);
+}
+
+/**
+ * Returns true when the remote user is allowed to see the given transaction. Follows the rule of the transactions
+ * collection: either none of the accounts of the transaction (collective, fromCollective, host) is private, or the
+ * remote user is one of them or has a privileged role on one of them.
+ */
+export async function canSeeTransaction(
+  req: Request,
+  transaction: Pick<Transaction, 'CollectiveId' | 'FromCollectiveId' | 'HostCollectiveId'>,
+): Promise<boolean> {
+  const accountIds = [transaction.CollectiveId, transaction.FromCollectiveId, transaction.HostCollectiveId].filter(
+    Boolean,
+  );
+  const accounts = await req.loaders.Collective.byId.loadMany(accountIds);
+  if (!accounts.some(account => !(account instanceof Error) && account?.isPrivate)) {
+    return true;
+  } else if (!req.remoteUser) {
+    return false;
+  } else if (isRemoteUserRoot(req)) {
+    return true;
+  }
+
+  const remoteUser = req.remoteUser;
+  return accountIds.some(id => remoteUser.hasRole(MemberRolesForPrivateAccounts, id));
 }
 
 /**
