@@ -11,7 +11,7 @@ import request from 'supertest';
 import { sessionCache } from '../../../server/lib/cache';
 import { identifyService, isRateLimitExempt } from '../../../server/middleware/authentication';
 import models from '../../../server/models';
-import { fakePersonalToken, fakeUser, fakeUserToken } from '../../test-helpers/fake-data';
+import { fakeCollective, fakePersonalToken, fakeUser, fakeUserToken } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
 import { resetTestDB } from '../../utils';
 
@@ -877,6 +877,187 @@ describe('server/middleware/authentication', () => {
         expect(response.body.errors).to.exist;
         expect(response.body.errors[0].message).to.include('expired or has already been used');
       }
+    });
+  });
+
+  describe('reset-password scope allowed requests', () => {
+    const NOT_ALLOWED_MESSAGE =
+      'Not allowed to use tokens with reset-password scope on anything else than the ResetPassword allowed GraphQL operations';
+
+    // Formatted like the frontend documents (Apollo adds `__typename`)
+    const resetPasswordAccountQuery = `
+      query ResetPasswordAccount {
+        loggedInAccount {
+          id
+          type
+          slug
+          name
+          email
+          imageUrl
+          __typename
+        }
+      }
+    `;
+
+    const resetPasswordMutation = `
+      mutation ResetPassword($password: String!) {
+        setPassword(password: $password) {
+          individual {
+            id
+            __typename
+          }
+          token
+          __typename
+        }
+      }
+    `;
+
+    const getResetPasswordToken = user =>
+      user.jwt({ scope: 'reset-password', passwordUpdatedAt: null, email: user.email });
+
+    const expectNotAllowed = response => {
+      expect(response.status).to.equal(401);
+      expect(response.body.error.message).to.equal(NOT_ALLOWED_MESSAGE);
+      expect(response.body.data).to.not.exist;
+    };
+
+    /**
+     * Builds a document where the allowed operation and `otherOperation` are separated by a line separator (U+2028)
+     * and a block string. The GraphQL lexer only ends comments at `\n` or `\r`, so the executed document is `otherOperation`.
+     */
+    const buildDocumentWithLineSeparator = (allowedOperation: string, otherOperation: string) =>
+      `#\u2028${allowedOperation}#\u2028"""\n${otherOperation}\n# """`;
+
+    const minifiedResetPasswordAccountQuery =
+      'query ResetPasswordAccount{loggedInAccount{id type slug name email imageUrl __typename}}';
+
+    it('accepts the ResetPasswordAccount query sent as a POST body', async () => {
+      const user = await fakeUser();
+      const response = await request(expressApp)
+        .post('/graphql/v2')
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .send({ operationName: 'ResetPasswordAccount', query: resetPasswordAccountQuery, variables: {} });
+
+      expect(response.status).to.equal(200);
+      expect(response.body.errors).to.not.exist;
+      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective.slug);
+      expect(response.body.data.loggedInAccount.email).to.equal(user.email);
+    });
+
+    it('accepts the ResetPassword mutation sent as a POST body and updates the password', async () => {
+      const user = await fakeUser();
+      expect(user.passwordHash).to.not.exist;
+      const response = await request(expressApp)
+        .post('/graphql/v2')
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .send({
+          operationName: 'ResetPassword',
+          query: resetPasswordMutation,
+          variables: { password: 'a-new-password-123' },
+        });
+
+      expect(response.status).to.equal(200);
+      expect(response.body.errors).to.not.exist;
+      expect(response.body.data.setPassword.token).to.be.a('string');
+      await user.reload();
+      expect(user.passwordHash).to.exist;
+      expect(user.passwordUpdatedAt).to.exist;
+    });
+
+    it('rejects other GraphQL operations sent as a POST body', async () => {
+      const user = await fakeUser();
+      const response = await request(expressApp)
+        .post('/graphql/v2')
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .send({ query: '{ loggedInAccount { id slug } }' });
+
+      expectNotAllowed(response);
+    });
+
+    it('rejects GET requests on /graphql/v2, even with an allowed operation in the body', async () => {
+      const user = await fakeUser();
+      const response = await request(expressApp)
+        .get('/graphql/v2')
+        .query({ query: '{ loggedInAccount { id slug } }' })
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .set('Content-Type', 'application/json')
+        .send({ query: resetPasswordAccountQuery });
+
+      expectNotAllowed(response);
+    });
+
+    it('rejects GET requests on /graphql/v1, even with an allowed operation in the body', async () => {
+      const user = await fakeUser();
+      const response = await request(expressApp)
+        .get('/graphql/v1')
+        .query({ query: '{ LoggedInUser { id } }' })
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .set('Content-Type', 'application/json')
+        .send({ query: resetPasswordAccountQuery });
+
+      expectNotAllowed(response);
+    });
+
+    it('rejects POST requests that also have a `query` or `extensions` URL parameter', async () => {
+      const user = await fakeUser();
+      for (const urlParams of [
+        { query: '{ loggedInAccount { id slug } }' },
+        { extensions: JSON.stringify({ persistedQuery: { version: 1, sha256Hash: 'abc' } }) },
+      ]) {
+        const response = await request(expressApp)
+          .post('/graphql/v2')
+          .query(urlParams)
+          .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+          .send({ query: resetPasswordAccountQuery });
+
+        expectNotAllowed(response);
+      }
+    });
+
+    it('compares the document as parsed by GraphQL: a line separator does not end a comment (mutation)', async () => {
+      const user = await fakeUser();
+      const collective = await fakeCollective({ admin: user, settings: { tos: 'https://example.org/original-tos' } });
+      const otherOperation = `mutation { editAccountSetting(account: { slug: "${collective.slug}" }, key: "tos", value: "https://example.org/tos") { id settings } }`;
+      const response = await request(expressApp)
+        .post('/graphql/v2')
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .send({ query: buildDocumentWithLineSeparator(minifiedResetPasswordAccountQuery, otherOperation) });
+
+      expectNotAllowed(response);
+      await collective.reload();
+      expect(collective.settings.tos).to.equal('https://example.org/original-tos');
+    });
+
+    it('compares the document as parsed by GraphQL: a line separator does not end a comment (query)', async () => {
+      const user = await fakeUser();
+      const otherOperation = 'query { loggedInAccount { id ... on Individual { email } } }';
+      const response = await request(expressApp)
+        .post('/graphql/v2')
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .send({ query: buildDocumentWithLineSeparator(minifiedResetPasswordAccountQuery, otherOperation) });
+
+      expectNotAllowed(response);
+    });
+
+    it('rejects documents that cannot be parsed', async () => {
+      const user = await fakeUser();
+      const response = await request(expressApp)
+        .post('/graphql/v2')
+        .set('Authorization', `Bearer ${getResetPasswordToken(user)}`)
+        .send({ query: `${minifiedResetPasswordAccountQuery} "unterminated` });
+
+      expectNotAllowed(response);
+    });
+
+    it('does not restrict session tokens to POST requests', async () => {
+      const user = await fakeUser();
+      const response = await request(expressApp)
+        .get('/graphql/v2')
+        .query({ query: '{ loggedInAccount { id slug } }' })
+        .set('Authorization', `Bearer ${user.jwt({ scope: 'session' })}`);
+
+      expect(response.status).to.equal(200);
+      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective.slug);
     });
   });
 

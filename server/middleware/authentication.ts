@@ -5,7 +5,7 @@ import * as Sentry from '@sentry/node';
 import config from 'config';
 import debugLib from 'debug';
 import type { NextFunction, Request, Response } from 'express';
-import gqlmin from 'gqlmin';
+import { stripIgnoredCharacters } from 'graphql';
 import { get, isNil, omitBy, pick } from 'lodash';
 import moment from 'moment';
 import passport from 'passport';
@@ -81,6 +81,33 @@ const parseJwt = (req: Request) => {
   }
 };
 
+const ALLOWED_RESET_PASSWORD_GRAPHQL_OPERATIONS = [
+  'query ResetPasswordAccount{loggedInAccount{id type slug name email imageUrl __typename}}',
+  'mutation ResetPassword($password:String!){setPassword(password:$password){individual{id __typename}token __typename}}',
+];
+
+/**
+ * Reset-password tokens are only accepted for the two reset-password GraphQL operations, sent as a POST JSON body.
+ * The operation is normalized with the GraphQL lexer (`stripIgnoredCharacters`) so that the compared string
+ * is exactly the document that the GraphQL server executes. URL parameters (`query`, `extensions`) are refused
+ * because Apollo may execute them instead of the body.
+ */
+const isAllowedResetPasswordGraphqlRequest = (req: Request): boolean => {
+  if (!req.isGraphQL || req.method !== 'POST') {
+    return false;
+  } else if (req.query && (Object.hasOwn(req.query, 'query') || Object.hasOwn(req.query, 'extensions'))) {
+    return false;
+  } else if (typeof req.body?.query !== 'string') {
+    return false;
+  }
+
+  try {
+    return ALLOWED_RESET_PASSWORD_GRAPHQL_OPERATIONS.includes(stripIgnoredCharacters(req.body.query));
+  } catch {
+    return false; // Not a valid GraphQL document
+  }
+};
+
 const checkJwtScope = (req: Request) => {
   const errorMessage = `Cannot use this token on this route (scope: ${req.jwtPayload.scope})`;
 
@@ -112,24 +139,11 @@ const checkJwtScope = (req: Request) => {
       break;
 
     case 'reset-password':
-      {
-        const minifiedGraphqlOperation = req.body?.query ? gqlmin(req.body.query) : null;
-        const allowedResetPasswordGraphqlOperations = [
-          'query ResetPasswordAccount{loggedInAccount{id type slug name email imageUrl __typename}}',
-          'mutation ResetPassword($password:String!){setPassword(password:$password){individual{id __typename}token __typename}}',
-        ];
-        if (
-          // We verify that the mutation is exactly the one we expect
-          !req.isGraphQL ||
-          !minifiedGraphqlOperation ||
-          !allowedResetPasswordGraphqlOperations.includes(minifiedGraphqlOperation)
-        ) {
-          throw new errors.Unauthorized(
-            'Not allowed to use tokens with reset-password scope on anything else than the ResetPassword allowed GraphQL operations',
-          );
-        }
+      if (!isAllowedResetPasswordGraphqlRequest(req)) {
+        throw new errors.Unauthorized(
+          'Not allowed to use tokens with reset-password scope on anything else than the ResetPassword allowed GraphQL operations',
+        );
       }
-
       break;
 
     case 'oauth':

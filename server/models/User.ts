@@ -174,15 +174,29 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this.jwt({ scope: 'session', sessionId }, expiration || auth.TOKEN_EXPIRATION_SESSION);
   };
 
-  generateLoginLink = function (this: User, redirect = '/', websiteUrl?: string | null) {
+  generateLoginLink = function (this: User, redirect: unknown = '/', websiteUrl?: string | null) {
     const lastLoginAt = this.lastLoginAt ? this.lastLoginAt.getTime() : null;
     const token = this.jwt({ scope: 'login', lastLoginAt }, auth.TOKEN_EXPIRATION_LOGIN);
+    // The redirect is carried as a single encoded `next` parameter. Clients usually send it already
+    // encoded (`encodeURIComponent(path)`), so we decode it once first to keep the same link for them.
+    let next = typeof redirect === 'string' && redirect ? redirect : '/';
+    try {
+      next = decodeURIComponent(next);
+    } catch {
+      // Not a valid encoded string, encode the raw value as is
+    }
+    let nextParam = encodeURIComponent('/');
+    try {
+      nextParam = encodeURIComponent(next);
+    } catch {
+      // Cannot be encoded (e.g. a lone surrogate), fall back to the home page
+    }
     // if a different websiteUrl is passed
     // we don't accept that in production or staging to avoid fishing related issues
     if (websiteUrl && !(['production', 'staging'] as Array<string | undefined>).includes(config.env)) {
-      return `${websiteUrl}/signin/${token}?next=${redirect}`;
+      return `${websiteUrl}/signin/${token}?next=${nextParam}`;
     } else {
-      return `${config.host.website}/signin/${token}?next=${redirect}`;
+      return `${config.host.website}/signin/${token}?next=${nextParam}`;
     }
   };
 

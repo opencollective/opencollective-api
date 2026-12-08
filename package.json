@@ -72,7 +72,6 @@
     "fast-levenshtein": "3.0.0",
     "fast-redact": "3.5.0",
     "get-urls": "12.1.0",
-    "gqlmin": "0.3.2",
     "graphql": "17.1.0",
     "graphql-scalars": "2.0.1",
     "graphql-upload": "18.0.3",
