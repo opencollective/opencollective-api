@@ -8,8 +8,6 @@ import type { IncomingMessage, Server } from 'http';
 import { get, pick } from 'lodash';
 import type { Duplex } from 'stream';
 
-import { hasWorkersSecret } from '../middleware/authentication';
-
 import { md5, parseToBoolean } from './utils';
 
 const computeMask = (req: Request) => {
@@ -30,19 +28,14 @@ const computeMask = (req: Request) => {
 };
 
 /**
- * Adds to the log who the API recognized as the caller, so that Watch displays the API's own
- * decision instead of checking the `oc-secret` header a second time:
- * - `opencollective.service` (name, verified): the one of our services making the request,
- *   see `identifyService`;
- * - `opencollective.workers.verified`: the request carried the secret of our Cloudflare workers.
+ * Adds to the log the one of our services the API recognized as making the request
+ * (`identifyService`), as `opencollective.service` (name, verified), so that Watch displays the
+ * API's own decision instead of checking the `oc-secret` header a second time.
  */
-export const setCaller = (log: Log, req: Request): Log => {
+export const setService = (log: Log, req: Request): Log => {
   if (req.service) {
     log = log.setIn(['opencollective', 'service', 'name'], req.service.name);
     log = log.setIn(['opencollective', 'service', 'verified'], req.service.verified);
-  }
-  if (hasWorkersSecret(req)) {
-    log = log.setIn(['opencollective', 'workers', 'verified'], true);
   }
   return log;
 };
@@ -123,7 +116,7 @@ const load = (app: Application, server?: Server) => {
           }
         }
 
-        log = setCaller(log, req);
+        log = setService(log, req);
 
         if (req.personalToken) {
           log = log.setIn(['opencollective', 'personalToken', 'id'], req.personalToken.id);

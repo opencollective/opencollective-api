@@ -51,9 +51,9 @@
         "images": null,
         "rest": null,
         "pdf": null,
-        "contributors-svg": null
-      },
-      "workersSecret": null
+        "contributors-svg": null,
+        "workers": null
+      }
     }
   },
   "host": {
