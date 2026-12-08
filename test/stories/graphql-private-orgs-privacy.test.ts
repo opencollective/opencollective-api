@@ -341,16 +341,16 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Conversation.fromAccount': 'entry-gate',
 
   // ---- Comment ----
-  'Comment.fromAccount': 'parent-gate',
-  'Comment.account': 'parent-gate',
+  'Comment.fromAccount': 'entry-gate',
+  'Comment.account': 'entry-gate',
 
   // ---- HostApplication ----
   'HostApplication.account': 'admin-only',
   'HostApplication.host': 'admin-only',
 
   // ---- Update ----
-  'Update.fromAccount': 'parent-gate',
-  'Update.account': 'parent-gate',
+  'Update.fromAccount': 'entry-gate',
+  'Update.account': 'entry-gate',
 
   // ---- Application / OAuth ----
   'Application.account': 'admin-only',
