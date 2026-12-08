@@ -966,6 +966,7 @@ const orderMutations = {
       let order = (await fetchOrderWithReference(args.order))!;
       const fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
       const toAccount = await req.loaders.Collective.byId.load(order.CollectiveId);
+      await assertCanSeeAccount(req, toAccount);
       if (toAccount.deactivatedAt) {
         throw new ValidationFailed(`${toAccount.name} has been archived`);
       }

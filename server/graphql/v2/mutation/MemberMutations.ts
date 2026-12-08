@@ -8,6 +8,7 @@ import POLICIES from '../../../constants/policies';
 import MemberRoles from '../../../constants/roles';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { getPolicy } from '../../../lib/policies';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { sequelize } from '../../../models';
 import type Collective from '../../../models/Collective';
@@ -174,6 +175,7 @@ const memberMutations: GraphQLFieldConfigMap<void, express.Request> = {
       let { memberAccount, account } = args;
 
       memberAccount = await fetchAccountWithReference(memberAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req, memberAccount);
       account = await fetchAccountWithReference(account, { throwIfMissing: true });
 
       if (!req.remoteUser.isAdminOfCollective(account)) {

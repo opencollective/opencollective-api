@@ -9,7 +9,14 @@ import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../../../server/lib/rate-l
 import stripe from '../../../../../server/lib/stripe';
 import models, { User } from '../../../../../server/models';
 import * as StripeCreditCardLib from '../../../../../server/paymentProviders/stripe/creditcard';
-import { fakeActiveHost, fakeMember, fakeOrganization, fakeUser, randStr } from '../../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeMember,
+  fakeOrganization,
+  fakeUser,
+  randStr,
+} from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const addCreditCardMutation = gql`
@@ -260,5 +267,58 @@ describe('server/graphql/v2/mutation/PaymentMethodMutations', () => {
         });
       });
     }
+
+    describe('createSetupIntent', () => {
+      let sandbox, privateHost, privateCollectiveAdmin: User;
+
+      const callCreateSetupIntent = (remoteUser: User) =>
+        graphqlQueryV2(
+          createSetupIntentMutation,
+          { host: { legacyId: privateHost.id }, account: { legacyId: remoteUser.CollectiveId } },
+          remoteUser,
+        );
+
+      before(async () => {
+        privateCollectiveAdmin = await fakeUser();
+        privateHost = await fakeActiveHost({ isPrivate: true });
+        await privateHost.createConnectedAccount({
+          service: 'stripe',
+          token: randStr('sk_test_'),
+          username: randStr('acct_'),
+          data: { publishableKey: randStr('pk_test_') },
+        });
+        await fakeCollective({
+          HostCollectiveId: privateHost.id,
+          isPrivate: true,
+          approvedAt: new Date(),
+          admin: privateCollectiveAdmin,
+        });
+      });
+
+      beforeEach(() => {
+        sandbox = createSandbox();
+        sandbox.stub(stripe.customers, 'create').resolves({ id: randStr('cus_') } as never);
+        // eslint-disable-next-line camelcase
+        sandbox.stub(stripe.setupIntents, 'create').resolves({ id: 'seti_test', client_secret: 'secret' } as never);
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      it('only works with a private host that the user can see', async () => {
+        const result = await callCreateSetupIntent(randomUser);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+        expect(result.data).to.be.null;
+      });
+
+      it('works with a private host for the admins of its hosted accounts', async () => {
+        const result = await callCreateSetupIntent(privateCollectiveAdmin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createSetupIntent.id).to.equal('seti_test');
+      });
+    });
   });
 });

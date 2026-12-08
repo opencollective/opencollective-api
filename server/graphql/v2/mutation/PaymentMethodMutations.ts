@@ -228,6 +228,7 @@ const paymentMethodMutations = {
       checkRemoteUserCanUseOrders(req);
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
+      await assertCanSeeAccount(req, host);
       const [hostStripeAccount] = await host.getConnectedAccounts({
         limit: 1,
         where: {

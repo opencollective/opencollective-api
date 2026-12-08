@@ -4921,6 +4921,57 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(result.data).to.have.nested.property('processPendingOrder.status').equal('EXPIRED');
       });
 
+      describe('on a private account', () => {
+        let privateHostAdmin, privateCollective, privateCollectiveOrder;
+
+        const markAsExpired = remoteUser =>
+          graphqlQueryV2(
+            processPendingOrderMutation,
+            { order: { id: idEncode(privateCollectiveOrder.id, 'order') }, action: 'MARK_AS_EXPIRED' },
+            remoteUser,
+          );
+
+        beforeEach(async () => {
+          privateHostAdmin = await fakeUser();
+          const privateHost = await fakeActiveHost({ isPrivate: true, admin: privateHostAdmin.collective });
+          privateCollective = await fakeCollective({
+            HostCollectiveId: privateHost.id,
+            isPrivate: true,
+            approvedAt: new Date(),
+          });
+          privateCollectiveOrder = await fakeOrder({
+            CollectiveId: privateCollective.id,
+            status: OrderStatuses.PENDING,
+            totalAmount: 10000,
+            currency: 'USD',
+          });
+        });
+
+        it('does not name an archived account that the user cannot see', async () => {
+          await privateCollective.update({ deactivatedAt: new Date() });
+          const result = await markAsExpired(randomUser);
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
+        });
+
+        it('names an archived account for people who can see it', async () => {
+          await privateCollective.update({ deactivatedAt: new Date() });
+          const result = await markAsExpired(privateHostAdmin);
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal(`${privateCollective.name} has been archived`);
+        });
+
+        it('can be processed by the admins of the fiscal host', async () => {
+          const result = await markAsExpired(privateHostAdmin);
+
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.processPendingOrder.status).to.equal('EXPIRED');
+        });
+      });
+
       it('rejects marking as paid when the tier does not belong to the destination collective', async () => {
         const foreignCollective = await fakeCollective({
           currency: 'USD',

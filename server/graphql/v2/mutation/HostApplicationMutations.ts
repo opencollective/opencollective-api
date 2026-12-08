@@ -133,6 +133,7 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
       await twoFactorAuthLib.enforceForAccount(req, collective);
 
       const host = await fetchAccountWithReference(args.host);
+      await assertCanSeeAccount(req, host);
       if (!host) {
         throw new NotFound('Host not found');
       } else if (collective.hasActiveHost() && collective.HostCollectiveId !== host.id) {
@@ -341,6 +342,7 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
       checkRemoteUserCanUseHost(req);
 
       const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+      await assertCanSeeAccount(req, account);
       if (account.ParentCollectiveId) {
         throw new ValidationFailed(`Cannot unhost projects/events with a parent. Please unhost the parent instead.`);
       }

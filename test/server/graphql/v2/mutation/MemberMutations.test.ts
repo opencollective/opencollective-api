@@ -13,6 +13,7 @@ import {
   fakeCollective,
   fakeHost,
   fakeMember,
+  fakeOrganization,
   fakePersonalToken,
   fakeProject,
   fakeUser,
@@ -96,6 +97,41 @@ describe('memberMutations', () => {
       expect(result.errors).to.have.length(1);
       expect(result.errors[0].message).to.equal('Only admins can edit members.');
     });
+    it('does not name a private account that the admin cannot see', async () => {
+      const privateOrganization = await fakeOrganization({ isPrivate: true });
+      const result = await utils.graphqlQueryV2(
+        editMemberMutation,
+        {
+          memberAccount: { legacyId: privateOrganization.id },
+          account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          role: roles.ADMIN,
+        },
+        collectiveAdminUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
+    });
+
+    it('names an account that is not a member when the admin can see it', async () => {
+      const organization = await fakeOrganization();
+      const privateOrganization = await fakeOrganization({ isPrivate: true, admin: collectiveAdminUser });
+      for (const memberAccount of [organization, privateOrganization]) {
+        const result = await utils.graphqlQueryV2(
+          editMemberMutation,
+          {
+            memberAccount: { legacyId: memberAccount.id },
+            account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+            role: roles.ADMIN,
+          },
+          collectiveAdminUser,
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.equal(
+          `Member ${memberAccount.slug} does not exist in Collective ${collective.slug}`,
+        );
+      }
+    });
+
     it('must not change the role of the last admin', async () => {
       const result = await utils.graphqlQueryV2(
         editMemberMutation,
