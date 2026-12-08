@@ -68,6 +68,7 @@ import {
   unscheduleExpensePayment,
 } from '../../common/expenses';
 import { checkRemoteUserCanUseExpenses, enforceScope } from '../../common/scope-check';
+import { assertSlugIsAvailable } from '../../common/user';
 import { Forbidden, NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../../errors';
 import { Loaders } from '../../loaders';
 import { GraphQLExpenseLockableFields } from '../enum/ExpenseLockableFields';
@@ -778,6 +779,11 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       if (payee?.email) {
         payee.email = payee.email.toLowerCase();
+      }
+
+      // Fail early rather than when the invitee submits the expense
+      if (payee?.organization?.slug) {
+        await assertSlugIsAvailable(payee.organization.slug);
       }
 
       const amount = models.Expense.computeTotalAmountForExpense(items, expenseData.tax);
