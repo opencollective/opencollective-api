@@ -348,6 +348,37 @@ async function getAccountIdsWithPrivateInfoAccess(
   return accessibleIds;
 }
 
+/**
+ * Returns the user profile ids (from `userProfileIds`) that are part of the team of an account the remote user can
+ * see through one of its roles: the profile has an admin or accountant role - or a pending invitation for one - on
+ * an account in `privilegedCollectiveIds`, on an account hosted by one of them or on one of their projects/events.
+ */
+async function getTeammateProfileIds(
+  userProfileIds: number[],
+  privilegedCollectiveIds: ReadonlySet<number>,
+): Promise<Set<number>> {
+  const accountIds = [...privilegedCollectiveIds];
+  const query = {
+    attributes: ['MemberCollectiveId'],
+    group: ['MemberCollectiveId'],
+    raw: true,
+    where: { MemberCollectiveId: userProfileIds, role: Array.from(MemberRolesForPrivateAccounts) },
+    include: {
+      association: 'collective',
+      required: true,
+      attributes: [],
+      where: { [Op.or]: [{ id: accountIds }, { HostCollectiveId: accountIds }, { ParentCollectiveId: accountIds }] },
+    },
+  };
+
+  // Soft-deleted memberships and invitations are excluded by default
+  const [members, invitations] = await Promise.all([
+    models.Member.findAll(query),
+    models.MemberInvitation.findAll(query),
+  ]);
+  return new Set([...members, ...invitations].map(row => row.MemberCollectiveId));
+}
+
 const collectiveLoaders = {
   /**
    * Returns the (non-deleted) collective for this slug. Keys must be lowercase, as slugs are stored lowercase.
@@ -505,6 +536,8 @@ const collectiveLoaders = {
    * - the account is a fiscal host and the remote user has ADMIN or ACCOUNTANT role on any of its hosted accounts
    * - the remote user has been invited as ADMIN or ACCOUNTANT to the account
    * - the account IS the remote user itself (i.e. the user is trying to access their own private account)
+   * - the account is a user profile with an ADMIN or ACCOUNTANT role (or a pending invitation for one) on an account
+   *   where the remote user has ADMIN or ACCOUNTANT role: on the account itself, its fiscal host or its parent
    */
   canSeePrivateAccount: (req: express.Request): DataLoader<number, boolean> => {
     return new DataLoader(async (collectiveIds: readonly number[]) => {
@@ -593,11 +626,23 @@ const collectiveLoaders = {
         }
       }
 
+      // Private user profiles are visible to their teammates: the admins and accountants of the accounts where they
+      // have (or are invited to) one of these roles, of the fiscal host of these accounts, or of their parent.
+      const remainingPrivateUserIds = privateAccountIds.filter(id => {
+        const account = accountMap.get(id);
+        return account?.type === CollectiveType.USER && !account.isIncognito && !canSeeByDirectOrHostRole.has(id);
+      });
+
+      const canSeeAsTeammate =
+        remainingPrivateUserIds.length > 0
+          ? await getTeammateProfileIds(remainingPrivateUserIds, privilegedCollectiveIds)
+          : new Set<number>();
+
       return collectiveIds.map(id => {
         if (!accountMap.get(id)?.isPrivate) {
           return true;
         } else {
-          return canSeeByDirectOrHostRole.has(id) || canSeeAsHostedCollectiveAdmin.has(id);
+          return canSeeByDirectOrHostRole.has(id) || canSeeAsHostedCollectiveAdmin.has(id) || canSeeAsTeammate.has(id);
         }
       });
     });

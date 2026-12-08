@@ -8,6 +8,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import { CollectiveType } from '../../server/constants/collectives';
 import MemberRoles from '../../server/constants/roles';
 import { invalidateContributorsCache } from '../../server/lib/contributors';
 import models, { User } from '../../server/models';
@@ -117,6 +118,17 @@ const membersQuery = gql`
             type
           }
         }
+      }
+    }
+  }
+`;
+
+const expensePayeeQuery = gql`
+  query ExpensePayee($id: String!) {
+    expense(expense: { id: $id }) {
+      id
+      payee {
+        slug
       }
     }
   }
@@ -480,6 +492,119 @@ describe('test/stories/private-organization', () => {
       expect(contributor, 'private org admin should see their org in contributors').to.exist;
       expect(contributor.account.name).to.eq(privateOrg.name);
       expect(contributor.collectiveSlug).to.eq(privateOrg.slug);
+    });
+  });
+
+  describe('Scenario 7: teammates with a private profile', () => {
+    let hostAdmin: User,
+      otherHostAdmin: User,
+      collectiveAdmin: User,
+      otherCollectiveAdmin: User,
+      siblingAdmin: User,
+      projectAdmin: User,
+      randomUser: User;
+    let privateHost, privateCollective, privateProject, expense;
+
+    const getMemberSlugs = result => result.data.account.members.nodes.map(node => node.account?.slug ?? null);
+
+    before(async function () {
+      this.timeout(60_000);
+      await resetTestDB();
+
+      // People invited to a private account get a private profile
+      const fakeUserWithPrivateProfile = () => fakeUser({}, { isPrivate: true });
+      hostAdmin = await fakeUserWithPrivateProfile();
+      otherHostAdmin = await fakeUserWithPrivateProfile();
+      collectiveAdmin = await fakeUserWithPrivateProfile();
+      otherCollectiveAdmin = await fakeUserWithPrivateProfile();
+      siblingAdmin = await fakeUserWithPrivateProfile();
+      projectAdmin = await fakeUserWithPrivateProfile();
+      randomUser = await fakeUser();
+
+      privateHost = await fakeActiveHost({ isPrivate: true });
+      privateCollective = await fakeCollective({
+        HostCollectiveId: privateHost.id,
+        isPrivate: true,
+        approvedAt: new Date(),
+      });
+      const siblingCollective = await fakeCollective({
+        HostCollectiveId: privateHost.id,
+        isPrivate: true,
+        approvedAt: new Date(),
+      });
+
+      privateProject = await fakeCollective({
+        type: CollectiveType.PROJECT,
+        ParentCollectiveId: privateCollective.id,
+        HostCollectiveId: privateHost.id,
+        isPrivate: true,
+        approvedAt: new Date(),
+      });
+
+      const memberships: Array<[{ id: number }, User]> = [
+        [privateHost, hostAdmin],
+        [privateHost, otherHostAdmin],
+        [privateCollective, collectiveAdmin],
+        [privateCollective, otherCollectiveAdmin],
+        [siblingCollective, siblingAdmin],
+        [privateProject, projectAdmin],
+      ];
+      for (const [account, user] of memberships) {
+        await fakeMember({ CollectiveId: account.id, MemberCollectiveId: user.CollectiveId, role: MemberRoles.ADMIN });
+      }
+
+      expense = await fakeExpense({
+        CollectiveId: privateCollective.id,
+        FromCollectiveId: otherCollectiveAdmin.CollectiveId,
+        UserId: otherCollectiveAdmin.id,
+        status: 'PENDING',
+      });
+    });
+
+    it('admins of a project do not see the admins of its parent in its members', async () => {
+      const result = await graphqlQueryV2(membersQuery, { slug: privateProject.slug }, projectAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.account.members.totalCount).to.eq(1);
+      expect(getMemberSlugs(result)).to.deep.eq([projectAdmin.collective.slug]);
+    });
+
+    it('admins of a hosted collective do not see the admins of the host in its members', async () => {
+      const result = await graphqlQueryV2(membersQuery, { slug: privateHost.slug, role: ['ADMIN'] }, collectiveAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.account.members.totalCount).to.eq(0);
+      expect(result.data.account.members.nodes).to.be.empty;
+    });
+
+    it('other users cannot list the members of the private collective', async () => {
+      for (const remoteUser of [siblingAdmin, randomUser, undefined]) {
+        const result = await graphqlQueryV2(membersQuery, { slug: privateCollective.slug }, remoteUser);
+        expectForbiddenError(result);
+      }
+    });
+
+    it('admins of a private collective see the payee of an expense submitted by a teammate', async () => {
+      const result = await graphqlQueryV2(expensePayeeQuery, { id: expense.publicId }, collectiveAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.expense.payee.slug).to.eq(otherCollectiveAdmin.collective.slug);
+    });
+
+    it('admins of the private host see the payee of an expense submitted by an admin of a hosted collective', async () => {
+      const result = await graphqlQueryV2(expensePayeeQuery, { id: expense.publicId }, hostAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.expense.payee.slug).to.eq(otherCollectiveAdmin.collective.slug);
+    });
+
+    it('the submitter sees the payee of their own expense', async () => {
+      const result = await graphqlQueryV2(expensePayeeQuery, { id: expense.publicId }, otherCollectiveAdmin);
+      expect(result.errors).to.be.undefined;
+      expect(result.data.expense.payee.slug).to.eq(otherCollectiveAdmin.collective.slug);
+    });
+
+    it('other users cannot see the expense', async () => {
+      for (const remoteUser of [siblingAdmin, randomUser, undefined]) {
+        const result = await graphqlQueryV2(expensePayeeQuery, { id: expense.publicId }, remoteUser);
+        expectForbiddenError(result);
+      }
     });
   });
 });
