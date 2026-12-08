@@ -35,8 +35,8 @@ const OffPlatformTransactionsInstitutionsQuery = {
         bic: institution.bic,
         logoUrl: institution.logo,
         supportedCountries: institution.countries,
-        maxAccessValidForDays: parseInt(institution.max_access_valid_for_days),
-        transactionTotalDays: parseInt(institution.transaction_total_days),
+        maxAccessValidForDays: parseInt(institution.max_access_valid_for_days) || 180,
+        transactionTotalDays: parseInt(institution.transaction_total_days) || 90,
       }));
     }
 
