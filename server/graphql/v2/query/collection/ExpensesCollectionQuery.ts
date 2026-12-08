@@ -1211,16 +1211,60 @@ export const ExpensesCollectionQueryResolver = async (
       AND m."deletedAt" IS NULL
   )`;
 
+  // Payee accounts whose KYC with this host is pending (and not also verified): individuals directly,
+  // organizations through one of their admins. Same rule as `individualPendingIn OR adminPendingExists`,
+  // as a set of account ids that Postgres resolves once.
+  const pendingKycPayeeIds = `
+    SELECT pend."CollectiveId"
+    FROM "KYCVerifications" pend
+    WHERE pend."RequestedByCollectiveId" = ${escapedHostId}
+      AND pend."status" = 'PENDING'
+      AND pend."deletedAt" IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "KYCVerifications" ver
+        WHERE ver."CollectiveId" = pend."CollectiveId"
+          AND ver."RequestedByCollectiveId" = ${escapedHostId}
+          AND ver."status" = 'VERIFIED'
+          AND ver."deletedAt" IS NULL
+      )
+    UNION
+    SELECT m."CollectiveId"
+    FROM "Members" m
+    INNER JOIN "KYCVerifications" pend
+      ON pend."CollectiveId" = m."MemberCollectiveId"
+     AND pend."RequestedByCollectiveId" = ${escapedHostId}
+     AND pend."status" = 'PENDING'
+     AND pend."deletedAt" IS NULL
+    WHERE m."role" = 'ADMIN'
+      AND m."deletedAt" IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "KYCVerifications" ver
+        WHERE ver."CollectiveId" = m."MemberCollectiveId"
+          AND ver."RequestedByCollectiveId" = ${escapedHostId}
+          AND ver."status" = 'VERIFIED'
+          AND ver."deletedAt" IS NULL
+      )
+  `;
+
   if (isHostAdmin && args.status?.includes('READY_TO_PAY')) {
     where[Op.and].push(sequelize.literal(`NOT (${individualPendingIn}) AND NOT ${adminPendingExists}`));
   } else if (isHostAdmin && args.status?.includes('ON_HOLD') && args.status.length === 1) {
     // ON_HOLD is a pseudo-filter (onHold flag and/or KYC pending), not a DB status. Only apply this
     // when it is the sole status; if combined with real statuses (e.g. Unreplied list), ANDing this
     // OR would hide every row that is not on hold / KYC pending.
+    //
+    // The matching expenses are resolved first (on hold, or submitted by a payee with pending KYC) and
+    // applied as an id list. Written as `onHold OR <KYC>` on the main query, the OR could not use an
+    // index and Postgres read every expense of the host to evaluate it (1.7s p50 for the dashboard
+    // counter of large hosts).
     delete where['onHold'];
-    where[Op.and].push({
-      [Op.or]: [{ onHold: true }, sequelize.literal(`(${individualPendingIn}) OR ${adminPendingExists}`)],
-    });
+    where[Op.and].push(
+      sequelize.literal(`"Expense"."id" IN (
+        SELECT e."id" FROM "Expenses" e WHERE e."onHold" = TRUE AND e."deletedAt" IS NULL
+        UNION
+        SELECT e."id" FROM "Expenses" e WHERE e."deletedAt" IS NULL AND e."FromCollectiveId" IN (${pendingKycPayeeIds})
+      )`),
+    );
   }
 
   if (isHostAdmin && kycStatusFilter) {
