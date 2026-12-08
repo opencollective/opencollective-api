@@ -307,11 +307,64 @@ describe('server/models/User', () => {
       // Then the link should contain the right url
       const parsedUrl = new URL(link);
       expect(`${parsedUrl.protocol}//${parsedUrl.host}`).to.equal(config.host.website);
-      expect(parsedUrl.search).to.equal('?next=/path/to/redirect');
+      expect(parsedUrl.searchParams.get('next')).to.equal('/path/to/redirect');
       expect(parsedUrl.pathname).to.equal('/signin/foo');
 
       // And Then restore the mock
       mockUser.restore();
+    });
+
+    describe('carries the redirect as a single encoded `next` parameter', () => {
+      let user;
+
+      beforeEach(async () => {
+        user = await fakeUser();
+        stub(user, 'jwt').returns('foo');
+      });
+
+      const getNext = (link: string) => {
+        const parsedUrl = new URL(link);
+        expect(`${parsedUrl.protocol}//${parsedUrl.host}`).to.equal(config.host.website);
+        expect(parsedUrl.pathname).to.equal('/signin/foo');
+        expect([...parsedUrl.searchParams.keys()]).to.deep.equal(['next']);
+        return parsedUrl.searchParams.get('next');
+      };
+
+      const cases: Array<[string, unknown, string]> = [
+        ['the root path', '/', '/'],
+        ['a simple path', '/foo', '/foo'],
+        ['a path with a query string', '/foo?a=1&b=2', '/foo?a=1&b=2'],
+        ['an encoded path with a query string', encodeURIComponent('/foo?a=1&b=2'), '/foo?a=1&b=2'],
+        ['an encoded absolute URL', encodeURIComponent('https://example.org/path'), 'https://example.org/path'],
+        ['a value that is not valid URI encoding', '/foo%E0%A4%A', '/foo%E0%A4%A'],
+        [
+          'a redirect containing quotes and markup',
+          `"><a href='https://example.org/'>`,
+          `"><a href='https://example.org/'>`,
+        ],
+        ['undefined', undefined, '/'],
+        ['null', null, '/'],
+        ['an empty string', '', '/'],
+        ['an object', { path: '/foo' }, '/'],
+        ['an array', ['/foo', '/bar'], '/'],
+      ];
+
+      for (const [label, redirect, expectedNext] of cases) {
+        it(`with ${label}`, () => {
+          const link = user.generateLoginLink(redirect, undefined);
+          expect(getNext(link)).to.equal(expectedNext);
+          expect(link).to.not.match(/["<> ]/);
+        });
+      }
+
+      it('keeps the same link for clients that send an encoded redirect', () => {
+        for (const path of ['/', '/dashboard', '/foo?a=1&b=2', 'https://example.org/path']) {
+          const encoded = encodeURIComponent(path);
+          expect(user.generateLoginLink(encoded, undefined)).to.equal(
+            `${config.host.website}/signin/foo?next=${encoded}`,
+          );
+        }
+      });
     });
   });
 
