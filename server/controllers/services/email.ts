@@ -72,7 +72,7 @@ export const messageSupport = async (req: Request, res: Response) => {
   if (body.relatedCollectives?.length > 0) {
     relatedCollectives = body.relatedCollectives
       .slice(0, 50)
-      .map(url => `<a href='${url}'>${url}</a>`)
+      .map((url: string) => `<a href='${url}'>${url}</a>`)
       .join(', ');
   }
 

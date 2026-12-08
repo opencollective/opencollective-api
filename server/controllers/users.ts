@@ -118,7 +118,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
       if (twoFactorAuthenticationEnabled && (await twoFactorAuthLib.userHasTwoFactorAuthEnabled(user))) {
         const supported2FAMethods = await twoFactorAuthLib.twoFactorMethodsSupportedByUser(user);
 
-        const authenticationOptions = {};
+        const authenticationOptions: { webauthn?: Awaited<ReturnType<typeof webauthn.authenticationOptions>> } = {};
 
         if (supported2FAMethods.includes(TwoFactorMethod.WEBAUTHN)) {
           authenticationOptions['webauthn'] = await webauthn.authenticationOptions(user, req);
@@ -193,7 +193,10 @@ export const signin = async (req: express.Request, res: express.Response, next: 
       }
 
       // For e2e testing, we enable testuser+(admin|member)@opencollective.com to automatically receive the login link
-      if (!['production', 'staging'].includes(config.env) && user.email.match(/.*test.*@opencollective.com$/)) {
+      if (
+        !['production', 'staging'].includes(config.env as string) &&
+        user.email.match(/.*test.*@opencollective.com$/)
+      ) {
         res.send({ success: true, redirect: loginLink });
         return;
       }
@@ -237,7 +240,7 @@ function logOtpForDebug(email: string, otp: string): void {
   // (the frontend's `test/playwright/run-local.sh` sets it). Both stay allowed so the OTP can be read
   // off these logs; `test`, `staging`, `production` and anything unknown fail closed.
   const isDevelopment = config.env === 'development';
-  const isE2E = Boolean(process.env.E2E_TEST) && ['e2e', 'ci'].includes(config.env);
+  const isE2E = Boolean(process.env.E2E_TEST) && ['e2e', 'ci'].includes(config.env as string);
   if (!isDevelopment && !isE2E) {
     return;
   }
@@ -330,7 +333,7 @@ async function logOtpSecurityEvent(event: {
 async function rejectRateLimited(
   res: express.Response,
   rateLimitKey: string,
-  ctx: { email?: string; clientIP: string; route: 'signup' | 'resend-otp' | 'verify-email' },
+  ctx: { email?: string; clientIP?: string; route: 'signup' | 'resend-otp' | 'verify-email' },
 ): Promise<void> {
   await logOtpSecurityEvent({ event: 'otp_rate_limited', rateLimitKey, ...ctx });
   res.status(403).send({
@@ -812,21 +815,21 @@ export const exchangeLoginToken = async (req: express.Request, res: express.Resp
   }
 
   // If a guest signs in, it's safe to directly confirm its account
-  if (!req.remoteUser.confirmedAt) {
-    await confirmGuestAccount(req.remoteUser);
+  if (!req.remoteUser!.confirmedAt) {
+    await confirmGuestAccount(req.remoteUser!);
   }
 
   const twoFactorAuthenticationEnabled = parseToBoolean(config.twoFactorAuthentication.enabled);
-  if (twoFactorAuthenticationEnabled && (await twoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser))) {
-    const supported2FAMethods = await twoFactorAuthLib.twoFactorMethodsSupportedByUser(req.remoteUser);
+  if (twoFactorAuthenticationEnabled && (await twoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser!))) {
+    const supported2FAMethods = await twoFactorAuthLib.twoFactorMethodsSupportedByUser(req.remoteUser!);
 
-    const authenticationOptions = {};
+    const authenticationOptions: { webauthn?: Awaited<ReturnType<typeof webauthn.authenticationOptions>> } = {};
 
     if (supported2FAMethods.includes(TwoFactorMethod.WEBAUTHN)) {
-      authenticationOptions['webauthn'] = await webauthn.authenticationOptions(req.remoteUser, req);
+      authenticationOptions['webauthn'] = await webauthn.authenticationOptions(req.remoteUser!, req);
     }
 
-    const token = req.remoteUser.jwt(
+    const token = req.remoteUser!.jwt(
       {
         scope: 'twofactorauth',
         supported2FAMethods,
@@ -838,7 +841,7 @@ export const exchangeLoginToken = async (req: express.Request, res: express.Resp
     res.send({ token });
   } else {
     // Context: this is token generation after using a signin link (magic link) and no 2FA
-    const token = await req.remoteUser.generateSessionToken({
+    const token = await req.remoteUser!.generateSessionToken({
       sessionId: req.jwtPayload.sessionId,
       createActivity: true,
       updateLastLoginAt: true,
@@ -888,7 +891,7 @@ export const refreshToken = async (req: express.Request, res: express.Response, 
   }
 
   // Context: this is token generation when extending a session
-  const token = await req.remoteUser.generateSessionToken({
+  const token = await req.remoteUser!.generateSessionToken({
     sessionId: req.jwtPayload?.sessionId,
     createActivity: false,
     updateLastLoginAt: false,
