@@ -1004,10 +1004,10 @@ const orderMutations = {
         }
 
         // The source of a pending contribution may have left the host since it was created. Contributors that
-        // never hold a balance with a host (users, organizations, vendors) are not concerned.
+        // never hold a balance with a host (users, vendors) are not concerned.
         const isSourceHostedOrHostable =
           Boolean(fromAccount.HostCollectiveId) ||
-          ![CollectiveType.USER, CollectiveType.ORGANIZATION, CollectiveType.VENDOR].includes(fromAccount.type);
+          ![CollectiveType.USER, CollectiveType.VENDOR].includes(fromAccount.type);
         if (
           order.data?.isPendingContribution &&
           isSourceHostedOrHostable &&
