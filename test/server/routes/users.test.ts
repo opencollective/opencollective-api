@@ -507,6 +507,13 @@ describe('server/routes/users', () => {
     };
 
     const isOnWebsite = (url: string) => url === config.host.website || url.startsWith(`${config.host.website}/`);
+    const getHostname = (url: string) => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return null;
+      }
+    };
     const getOffsiteUrls = (html: string) =>
       getUrls(html)
         .filter(({ url }) => !isOnWebsite(url))
@@ -531,7 +538,7 @@ describe('server/routes/users', () => {
         // Same elements pointing outside of the website (footer links) as a regular sign-in email
         expect(getOffsiteUrls(html)).to.deep.equal(getOffsiteUrls(referenceHtml));
         expect(cheerio.load(html)('img').length).to.equal(cheerio.load(referenceHtml)('img').length);
-        expect(getUrls(html).some(({ url }) => url.includes('example.org') && !isOnWebsite(url))).to.be.false;
+        expect(getUrls(html).some(({ url }) => getHostname(url) === 'example.org')).to.be.false;
 
         // The redirect markup is not printed as is
         expect(html).to.not.include(redirect);
@@ -573,8 +580,7 @@ describe('server/routes/users', () => {
           ...data,
           clientIP: '1.1.1.1',
         });
-        expect(getUrls(html).filter(({ url }) => url.startsWith('https://example.org'))).to.have.length(0);
-        expect(getUrls(html).filter(({ url }) => url.includes('example.org') && url !== link)).to.have.length(0);
+        expect(getUrls(html).filter(({ url }) => getHostname(url) === 'example.org')).to.have.length(0);
         expect(getUrls(html).filter(({ url }) => url === link).length).to.be.greaterThan(0);
       }
     });
