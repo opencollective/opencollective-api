@@ -58,7 +58,7 @@ import {
 } from '../../lib/currency';
 import { simulateDBEntriesDiff } from '../../lib/data';
 import { getExpenseUrl } from '../../lib/email-urls';
-import { getExpenseHost } from '../../lib/expenses';
+import { getApprovedHost, getExpenseHost } from '../../lib/expenses';
 import { formatAddress } from '../../lib/format-address';
 import { handleExpensePayoutMethodChange } from '../../lib/kyc/expenses/kyc-expenses-check';
 import logger from '../../lib/logger';
@@ -105,6 +105,7 @@ import {
   Unauthorized,
   ValidationFailed,
 } from '../errors';
+import collectiveLoaders from '../loaders/collective';
 import { CurrencyExchangeRateSourceTypeEnum } from '../v2/enum/CurrencyExchangeRateSourceType';
 import { fetchAccountingCategoryWithReference } from '../v2/input/AccountingCategoryInput';
 import { fetchAccountWithReference } from '../v2/input/AccountReferenceInput';
@@ -114,6 +115,7 @@ import { GraphQLCurrencyExchangeRateInputType } from '../v2/input/CurrencyExchan
 import { checkIsValidBalanceAccountingCategory } from './balance-accounting-categories';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from './context-permissions';
 import { checkRemoteUserCanRoot, checkScope } from './scope-check';
+import { canSeeTransactionsImportRow } from './transactions-import';
 import { hasProtectedUrlPermission } from './uploaded-file';
 
 /**
@@ -147,6 +149,32 @@ const loadHostForExpense = async (req: express.Request, expense: Expense): Promi
   });
 
   return expense.host;
+};
+
+/**
+ * Whether the host that paid the expense is still the approved host of its account. Without a recorded host,
+ * `loadHostForExpense` already resolves the current host.
+ */
+const isPaidByCurrentHost = async (req: express.Request, expense: Expense): Promise<boolean> => {
+  if (!expense.HostCollectiveId) {
+    return true;
+  }
+
+  const loadCollectiveById = (id: number): Promise<Collective | null> =>
+    req.loaders ? req.loaders.Collective.byId.load(id) : Collective.findByPk(id);
+
+  expense.collective = expense.collective || (await loadCollectiveById(expense.CollectiveId));
+  if (!expense.collective) {
+    return false;
+  }
+
+  const isApprovedLoader = req.loaders ? req.loaders.Collective.isApproved : collectiveLoaders.isApproved();
+  const currentHost = await getApprovedHost(expense.collective, {
+    getCollectiveById: loadCollectiveById,
+    isApproved: id => isApprovedLoader.load(id),
+  });
+
+  return currentHost?.id === expense.HostCollectiveId;
 };
 
 const isOwner = async (req: express.Request, expense: Expense): Promise<boolean> => {
@@ -306,7 +334,21 @@ const isAdminOfCollectiveWithPermissivePayoutMethodPermissions = async (
     { loaders: req.loaders },
   );
 
-  return Boolean(loosePermissionsPolicy);
+  if (!loosePermissionsPolicy) {
+    return false;
+  }
+
+  // The policy is set by the host that approved the account (or its parent, where the policy is read from): it
+  // only applies to expenses managed by that host.
+  const policyAccount = expense.collective.ParentCollectiveId
+    ? await req.loaders.Collective.byId.load(expense.collective.ParentCollectiveId)
+    : expense.collective;
+  if (!policyAccount?.HostCollectiveId || !(await req.loaders.Collective.isApproved.load(policyAccount.id))) {
+    return false;
+  }
+
+  const host = await loadHostForExpense(req, expense);
+  return Boolean(host && host.id === policyAccount.HostCollectiveId);
 };
 
 const isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated = async (
@@ -589,11 +631,13 @@ export const canSeeExpenseDraftPrivateDetails: ExpensePermissionEvaluator = asyn
 };
 
 export const canSeeExpenseTransactionImportRow: ExpensePermissionEvaluator = async (req: express.Request, expense) => {
-  if (!validateExpenseScope(req)) {
+  if (!validateExpenseScope(req) || !req.remoteUser) {
     return false;
   } else {
-    // Mirrors canSeeOrderTransactionImportRow: host admins and accountants can see import rows.
-    return (await isHostAdmin(req, expense)) || (await isHostAccountant(req, expense));
+    // Mirrors canSeeOrderTransactionImportRow: only admins and accountants of the account that owns
+    // the transactions import can see the linked row, regardless of the expense's current host.
+    const row = await req.loaders.TransactionsImportRow.byExpenseId.load(expense.id);
+    return canSeeTransactionsImportRow(req, row);
   }
 };
 
@@ -1506,7 +1550,22 @@ export const canMarkAsUnpaid: ExpensePermissionEvaluator = async (
     return remoteUserMeetsOneCondition(req, expense, [isPlatformAdmin], options);
   }
 
-  return remoteUserMeetsOneCondition(req, expense, [isHostAdmin], options);
+  if (!(await remoteUserMeetsOneCondition(req, expense, [isHostAdmin], options))) {
+    return false;
+  }
+
+  // Marking as unpaid refunds the account: only its current host can do it for the expenses it paid
+  if (!(await isPaidByCurrentHost(req, expense)) && !(req.remoteUser?.isRoot() && checkScope(req, 'root'))) {
+    if (options?.throw) {
+      throw new Forbidden(
+        'Only the current host of the account can mark this expense as unpaid',
+        EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+      );
+    }
+    return false;
+  }
+
+  return true;
 };
 
 /**
@@ -2047,6 +2106,24 @@ export const validateExpenseCustomData = (value: Record<string, unknown> | null)
   }
 };
 
+/**
+ * Expenses to a payee hosted by another fiscal host are paid to a payout method of the payee's host.
+ * Payees without a host (or with only a pending host application) and payees on the same host are not affected.
+ */
+const checkPayoutMethodForPayeeOnAnotherHost = async (
+  req: express.Request,
+  host: Collective,
+  payee: Collective | null | undefined,
+  payoutMethod: PayoutMethod | null | undefined,
+): Promise<void> => {
+  const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
+  if (payeeHost && payeeHost.id !== host.id && payoutMethod?.CollectiveId !== payeeHost.id) {
+    throw new ValidationFailed(
+      'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
+    );
+  }
+};
+
 export const scheduleExpenseForPayment = async (
   req: express.Request,
   expense: Expense,
@@ -2073,6 +2150,8 @@ export const scheduleExpenseForPayment = async (
 
     expense.PayoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
     await checkHasBalanceToPayExpense(host, expense, expense.PayoutMethod);
+    const payee = expense.fromCollective || (await req.loaders.Collective.byId.load(expense.FromCollectiveId));
+    await checkPayoutMethodForPayeeOnAnotherHost(req, host, payee, expense.PayoutMethod);
     // Scheduling a PayPal payout is what authorizes it: the hourly cron pays it without anyone else involved. A Wise
     // payout only moves money when the batch is paid, which counts it towards the rolling limit at that point.
     const countedTowards2FARollingLimit = await enforcePayout2FA(req, host, expense, {
@@ -2981,6 +3060,9 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     } else if (transactionsImport.CollectiveId !== collective.host.id) {
       throw new ValidationFailed('This import does not belong to the host');
     }
+
+    // The expense is marked as paid right away
+    await checkPayoutMethodForPayeeOnAnotherHost(req, collective.host, fromCollective, payoutMethod);
 
     if (!balanceAccountingCategoryId) {
       balanceAccountingCategoryId = getBalanceAccountingCategoryIdForImportRow(
@@ -4624,6 +4706,11 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
         ])
       ),
     });
+
+    // Paying a payee on the Open Collective balance has its own same-host check below
+    if (forceManual || payoutMethodType !== PayoutMethodTypes.ACCOUNT_BALANCE) {
+      await checkPayoutMethodForPayeeOnAnotherHost(req, host, expense.fromCollective, payoutMethod);
+    }
 
     // 2FA for payouts
     const isTwoFactorAuthenticationRequiredForPayoutMethod = [

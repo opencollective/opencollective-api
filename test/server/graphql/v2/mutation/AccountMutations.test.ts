@@ -1607,6 +1607,47 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(collective.data.policies[POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]).to.be.true;
     });
 
+    describe('host-only policies', () => {
+      const policies = { [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true };
+
+      it('can be set by the admin of the host that approved the account, not by the account admins', async () => {
+        const hostAdmin = await fakeUser();
+        const collectiveAdmin = await fakeUser();
+        const host = await fakeActiveHost({ admin: hostAdmin });
+        const account = await fakeCollective({ admin: collectiveAdmin, HostCollectiveId: host.id });
+        const mutationParams = { account: { legacyId: account.id }, policies };
+
+        const resultCollectiveAdmin = await graphqlQueryV2(setPoliciesMutation, mutationParams, collectiveAdmin);
+        expect(resultCollectiveAdmin.errors).to.have.lengthOf(1);
+        expect(resultCollectiveAdmin.errors[0].message).to.include(
+          'You are not allowed to edit the following policies',
+        );
+
+        const result = await graphqlQueryV2(setPoliciesMutation, mutationParams, hostAdmin);
+        expect(result.errors).to.not.exist;
+        await account.reload();
+        expect(account.data.policies[POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]).to.be.true;
+      });
+
+      it('cannot be set by the admin of a host that has not approved the account yet', async () => {
+        const hostAdmin = await fakeUser();
+        const collectiveAdmin = await fakeUser();
+        const host = await fakeActiveHost({ admin: hostAdmin });
+        const account = await fakeCollective({ admin: collectiveAdmin, HostCollectiveId: host.id });
+        await account.update({ isActive: false, approvedAt: null });
+
+        const mutationParams = { account: { legacyId: account.id }, policies };
+        const result = await graphqlQueryV2(setPoliciesMutation, mutationParams, hostAdmin);
+        expect(result.errors).to.have.lengthOf(1);
+        expect(result.errors[0].message).to.include(
+          'You are not allowed to edit the following policies: COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS',
+        );
+
+        await account.reload();
+        expect(account.data?.policies?.[POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]).to.not.exist;
+      });
+    });
+
     describe('should fail for a user who is not an admin, even when the policies do not change', () => {
       const countEditedActivities = () =>
         models.Activity.count({ where: { type: ACTIVITY.COLLECTIVE_EDITED, CollectiveId: collective.id } });

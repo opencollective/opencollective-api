@@ -22,6 +22,7 @@ import { TaxInput } from '../v2/input/TaxInput';
 
 import { checkIsValidBalanceAccountingCategory } from './balance-accounting-categories';
 import { checkScope } from './scope-check';
+import { canSeeTransactionsImportRow } from './transactions-import';
 
 type AddFundsInput = {
   totalAmount: number;
@@ -399,11 +400,16 @@ export const validateOrderScope = (req: express.Request, options: { throw?: bool
   return true;
 };
 
+/**
+ * Only admins and accountants of the account that owns the transactions import can see the linked row,
+ * regardless of the order's current host.
+ */
 export const canSeeOrderTransactionImportRow = async (req: express.Request, order: Order): Promise<boolean> => {
-  if (!validateOrderScope(req)) {
+  if (!validateOrderScope(req) || !req.remoteUser) {
     return false;
   } else {
-    return isOrderHostAdminOrAccountant(req, order);
+    const row = await req.loaders.TransactionsImportRow.byOrderId.load(order.id);
+    return canSeeTransactionsImportRow(req, row);
   }
 };
 

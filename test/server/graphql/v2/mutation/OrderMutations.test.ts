@@ -7,6 +7,7 @@ import { createSandbox, useFakeTimers } from 'sinon';
 
 import { run as runBatchSubscriptionsUpdateCron } from '../../../../../cron/10mn/00-handle-batch-subscriptions-update';
 import { activities, roles } from '../../../../../server/constants';
+import { CollectiveType } from '../../../../../server/constants/collectives';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../../../server/constants/platform';
@@ -4833,6 +4834,98 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         expect(result.errors).to.not.exist;
         expect(result.data).to.have.nested.property('processPendingOrder.status').equal('PAID');
+      });
+
+      describe('pending contributions from hosted accounts', () => {
+        const markAsPaid = (pendingOrder, user) =>
+          graphqlQueryV2(
+            processPendingOrderMutation,
+            { order: { id: idEncode(pendingOrder.id, 'order') }, action: 'MARK_AS_PAID' },
+            user,
+          );
+
+        const fakePendingContribution = FromCollectiveId =>
+          fakeOrder({
+            CreatedByUserId: hostAdminUser.id,
+            FromCollectiveId,
+            CollectiveId: collective.id,
+            status: OrderStatuses.PENDING,
+            frequency: 'ONETIME',
+            totalAmount: 10000,
+            currency: 'USD',
+            data: { isPendingContribution: true },
+          } as any);
+
+        it('marks as paid a pending contribution from a user', async () => {
+          const pendingOrder = await fakePendingContribution(randomUser.CollectiveId);
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.not.exist;
+          expect(result.data.processPendingOrder.status).to.eq('PAID');
+        });
+
+        it('marks as paid a pending contribution from an account of the same host', async () => {
+          const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+          const pendingOrder = await fakePendingContribution(source.id);
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.not.exist;
+          expect(result.data.processPendingOrder.status).to.eq('PAID');
+        });
+
+        it('only root can mark as paid a pending contribution from an account that moved to another host', async () => {
+          const otherHost = await fakeActiveHost({ currency: 'USD' });
+          const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+          const pendingOrder = await fakePendingContribution(source.id);
+          await source.update({ HostCollectiveId: otherHost.id, approvedAt: new Date() });
+
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq(
+            "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
+          );
+          await pendingOrder.reload();
+          expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+          expect(await models.Transaction.count({ where: { OrderId: pendingOrder.id } })).to.eq(0);
+
+          const rootUser = await fakeUser({ data: { isRoot: true } });
+          const platform = await models.Collective.findByPk(PlatformConstants.PlatformCollectiveId);
+          await platform.addUserWithRole(rootUser, roles.ADMIN);
+          await host.addUserWithRole(rootUser, roles.ADMIN);
+          await rootUser.populateRoles();
+          const rootResult = await markAsPaid(pendingOrder, rootUser);
+          expect(rootResult.errors).to.not.exist;
+          expect(rootResult.data.processPendingOrder.status).to.eq('PAID');
+        });
+
+        it('only root can mark as paid a pending contribution from an account the host has not approved', async () => {
+          const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+          const pendingOrder = await fakePendingContribution(source.id);
+          await source.update({ approvedAt: null, isActive: false });
+
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq(
+            "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
+          );
+          await pendingOrder.reload();
+          expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+        });
+
+        for (const type of [CollectiveType.COLLECTIVE, CollectiveType.ORGANIZATION]) {
+          it(`only root can mark as paid a pending contribution from a ${type} that left the host`, async () => {
+            const source = await fakeCollective({ type, HostCollectiveId: host.id, currency: 'USD' });
+            const pendingOrder = await fakePendingContribution(source.id);
+            await source.update({ HostCollectiveId: null, approvedAt: null, isActive: false });
+
+            const result = await markAsPaid(pendingOrder, hostAdminUser);
+            expect(result.errors).to.exist;
+            expect(result.errors[0].message).to.eq(
+              "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
+            );
+            await pendingOrder.reload();
+            expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+            expect(await models.Transaction.count({ where: { OrderId: pendingOrder.id } })).to.eq(0);
+          });
+        }
       });
 
       it('should stamp the balance accounting category from the manual payment provider when marked as paid', async () => {

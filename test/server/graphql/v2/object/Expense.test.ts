@@ -14,6 +14,7 @@ import {
   fakeKYCVerification,
   fakeMember,
   fakeOrganization,
+  fakeTransactionsImport,
   fakeTransactionsImportRow,
   fakeUser,
 } from '../../../../test-helpers/fake-data';
@@ -326,12 +327,109 @@ describe('server/graphql/v2/object/Expense', () => {
       });
       const collective = await fakeCollective({ HostCollectiveId: host.id });
       const expense = await fakeExpense({ CollectiveId: collective.id, status: 'PENDING' });
-      await fakeTransactionsImportRow({ ExpenseId: expense.id });
+      const transactionsImport = await fakeTransactionsImport({ CollectiveId: host.id });
+      await fakeTransactionsImportRow({ TransactionsImportId: transactionsImport.id, ExpenseId: expense.id });
 
       const result = await graphqlQueryV2(transactionImportRowQuery, { id: expense.id }, hostAccountant);
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       expect(result.data.expense.transactionImportRow).to.not.be.null;
+    });
+
+    describe('when the account moves to another host', () => {
+      const transactionImportRowWithImportQuery = gql`
+        query Expense($id: Int!) {
+          expense(expense: { legacyId: $id }) {
+            id
+            transactionImportRow {
+              id
+              publicId
+              rawValue
+              transactionsImport {
+                id
+                rows {
+                  totalCount
+                  nodes {
+                    id
+                    rawValue
+                  }
+                }
+              }
+            }
+          }
+        }
+      `;
+
+      let importOwnerAdmin, importOwnerAccountant, newHostAdmin, newHostAccountant, expense, row;
+
+      before(async () => {
+        [importOwnerAdmin, importOwnerAccountant, newHostAdmin, newHostAccountant] = await Promise.all([
+          fakeUser(),
+          fakeUser(),
+          fakeUser(),
+          fakeUser(),
+        ]);
+        const importOwner = await fakeActiveHost({ admin: importOwnerAdmin.collective });
+        await fakeMember({
+          CollectiveId: importOwner.id,
+          MemberCollectiveId: importOwnerAccountant.CollectiveId,
+          role: roles.ACCOUNTANT,
+        });
+        const newHost = await fakeActiveHost({ admin: newHostAdmin.collective });
+        await fakeMember({
+          CollectiveId: newHost.id,
+          MemberCollectiveId: newHostAccountant.CollectiveId,
+          role: roles.ACCOUNTANT,
+        });
+
+        const collective = await fakeCollective({ HostCollectiveId: importOwner.id, approvedAt: new Date() });
+        expense = await fakeExpense({ CollectiveId: collective.id, status: 'PENDING' });
+        const transactionsImport = await fakeTransactionsImport({ CollectiveId: importOwner.id });
+        row = await fakeTransactionsImportRow({
+          TransactionsImportId: transactionsImport.id,
+          ExpenseId: expense.id,
+          rawValue: { counterparty: 'Linked counterparty' },
+        });
+        await fakeTransactionsImportRow({
+          TransactionsImportId: transactionsImport.id,
+          rawValue: { counterparty: 'Other counterparty' },
+        });
+
+        // Admins and accountants of the import owner can see the row while it hosts the account
+        for (const user of [importOwnerAdmin, importOwnerAccountant]) {
+          const result = await graphqlQueryV2(transactionImportRowWithImportQuery, { id: expense.id }, user);
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expense.transactionImportRow.publicId).to.eq(row.publicId);
+        }
+
+        await collective.update({ HostCollectiveId: newHost.id, approvedAt: new Date() });
+      });
+
+      it('admins and accountants of the new host cannot see the row of an import owned by the previous host', async () => {
+        for (const user of [newHostAdmin, newHostAccountant]) {
+          const result = await graphqlQueryV2(transactionImportRowWithImportQuery, { id: expense.id }, user);
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expense.transactionImportRow).to.be.null;
+        }
+      });
+
+      it('admins and accountants of the import owner can see the row and its import', async () => {
+        for (const user of [importOwnerAdmin, importOwnerAccountant]) {
+          const result = await graphqlQueryV2(transactionImportRowWithImportQuery, { id: expense.id }, user);
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          const importRow = result.data.expense.transactionImportRow;
+          expect(importRow.publicId).to.eq(row.publicId);
+          expect(importRow.rawValue).to.deep.eq({ counterparty: 'Linked counterparty' });
+          expect(importRow.transactionsImport.rows.totalCount).to.eq(2);
+          expect(importRow.transactionsImport.rows.nodes.map(node => node.rawValue.counterparty)).to.have.members([
+            'Linked counterparty',
+            'Other counterparty',
+          ]);
+        }
+      });
     });
   });
 });
