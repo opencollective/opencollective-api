@@ -3,6 +3,7 @@ import moment from 'moment';
 import type Stripe from 'stripe';
 
 import { activities } from '../../constants';
+import type { Service } from '../../constants/connected-account';
 import { SupportedCurrency } from '../../constants/currencies';
 import ExpenseStatus from '../../constants/expense-status';
 import ExpenseType from '../../constants/expense-type';
@@ -14,10 +15,19 @@ import logger from '../../lib/logger';
 import { reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, StripeCustomToken } from '../../lib/stripe';
 import models from '../../models';
+import type Collective from '../../models/Collective';
 import VirtualCard from '../../models/VirtualCard';
 import { getOrCreateVendor, getVirtualCardForTransaction, persistVirtualCardTransaction } from '../utils';
 
-export const assignCardToCollective = async (cardNumber, expiryDate, cvv, name, collectiveId, host, userId) => {
+export const assignCardToCollective = async (
+  cardNumber: string,
+  expiryDate: string,
+  cvv: string,
+  name: string,
+  collectiveId: number,
+  host: Collective,
+  userId: number,
+) => {
   const stripe = await getStripeClient(host);
   if (!stripe) {
     throw new Error('Stripe not connected for Host');
@@ -26,7 +36,7 @@ export const assignCardToCollective = async (cardNumber, expiryDate, cvv, name, 
   const list = await stripe.issuing.cards.list({ last4: cardNumber.slice(-4) });
   const cards = list.data;
 
-  let matchingCard;
+  let matchingCard: Stripe.Issuing.Card | undefined;
 
   // Experimental: dedicated matching for Physical Cards
   for (const card of cards.filter(card => card.type === 'physical')) {
@@ -58,13 +68,13 @@ export const assignCardToCollective = async (cardNumber, expiryDate, cvv, name, 
 };
 
 export const createVirtualCard = async (
-  host,
-  collective,
-  userId,
-  name,
-  limitAmount,
+  host: Collective,
+  collective: Collective,
+  userId: number,
+  name: string,
+  limitAmount: number,
   limitInterval = VirtualCardLimitIntervals.MONTHLY,
-  virtualCardRequestId = null,
+  virtualCardRequestId: number | null = null,
 ) => {
   const stripe = await getStripeClient(host);
   if (!stripe) {
@@ -105,11 +115,11 @@ export const createVirtualCard = async (
 };
 
 export const updateVirtualCardLimit = async (
-  virtualCard,
-  limitAmount,
+  virtualCard: VirtualCard,
+  limitAmount: number,
   limitInterval = VirtualCardLimitIntervals.MONTHLY,
 ) => {
-  const host = virtualCard.host;
+  const host = virtualCard.host!;
   const stripe = await getStripeClient(host);
   if (!stripe) {
     throw new Error('Stripe not connected for Host');
@@ -147,9 +157,9 @@ const setCardStatus = async (virtualCard: VirtualCard, status: Stripe.Issuing.Ca
   return data;
 };
 
-export const deleteCard = async virtualCard => setCardStatus(virtualCard, 'canceled');
+export const deleteCard = async (virtualCard: VirtualCard) => setCardStatus(virtualCard, 'canceled');
 
-export const pauseCard = async virtualCard => setCardStatus(virtualCard, 'inactive');
+export const pauseCard = async (virtualCard: VirtualCard) => setCardStatus(virtualCard, 'inactive');
 
 export const resumeCard = async virtualCard => setCardStatus(virtualCard, 'active');
 
@@ -162,7 +172,7 @@ export const processAuthorization = async (event: Stripe.Event) => {
     return;
   }
 
-  const host = virtualCard.host;
+  const host = virtualCard.host!;
 
   const existingExpense = await models.Expense.findOne({
     where: {
@@ -176,13 +186,13 @@ export const processAuthorization = async (event: Stripe.Event) => {
     return;
   }
 
-  const currency = stripeAuthorization.pending_request.currency.toUpperCase() as SupportedCurrency;
+  const currency = stripeAuthorization.pending_request!.currency.toUpperCase() as SupportedCurrency;
   if (!isSupportedCurrency(currency)) {
     reportMessageToSentry('Unsupported currency for Stripe Virtual Card', { extra: { currency, event } });
   }
 
-  const amount = convertFromStripeAmount(currency, Math.abs(stripeAuthorization.pending_request.amount));
-  const collective = virtualCard.collective;
+  const amount = convertFromStripeAmount(currency, Math.abs(stripeAuthorization.pending_request!.amount));
+  const collective = virtualCard.collective!;
   const balance = await collective.getBalanceAmount({ currency, withBlockedFunds: true });
   const stripe = await getStripeClient(host);
   if (!stripe) {
@@ -270,7 +280,7 @@ export const processDeclinedAuthorization = async (event: Stripe.Event) => {
     return;
   }
 
-  const host = virtualCard.host;
+  const host = virtualCard.host!;
   const reason = stripeAuthorization.metadata.oc_decline_code
     ? stripeAuthorization.metadata.oc_decline_code
     : stripeAuthorization.request_history[0].reason;
@@ -349,7 +359,14 @@ export const processUpdatedTransaction = async (event: Stripe.Event) => {
   }
 };
 
-const createCard = (stripeCard, name, collectiveId, hostId, userId, VirtualCardRequestId = null) => {
+const createCard = (
+  stripeCard: Stripe.Issuing.Card,
+  name: string,
+  collectiveId: number,
+  hostId: number,
+  userId: number,
+  VirtualCardRequestId: number | null = null,
+) => {
   const cardData = {
     id: stripeCard.id,
     name,
@@ -370,7 +387,7 @@ const createCard = (stripeCard, name, collectiveId, hostId, userId, VirtualCardR
       stripeCard['spending_controls']['spending_limits'][0]['amount'],
     ),
     spendingLimitInterval: stripeCard['spending_controls']['spending_limits'][0]['interval'].toUpperCase(),
-    currency: stripeCard.currency.toUpperCase(),
+    currency: stripeCard.currency.toUpperCase() as SupportedCurrency,
   };
 
   return models.VirtualCard.create(cardData);
@@ -397,18 +414,18 @@ export const processCardUpdate = async (event: Stripe.Event) => {
   return virtualCard;
 };
 
-export const getStripeClient = async host => {
+export const getStripeClient = async (host: Collective) => {
   if (host.id === PlatformConstants.PlatformCollectiveId) {
     return stripe;
   }
 
-  const connectedAccount = await host.getAccountForPaymentProvider('stripe');
+  const connectedAccount = await host.getAccountForPaymentProvider('stripe' as Service);
 
-  return StripeCustomToken(connectedAccount.token);
+  return StripeCustomToken(connectedAccount!.token);
 };
 
-export const getWebhookSigninSecret = async host => {
-  const connectedAccount = await host.getAccountForPaymentProvider('stripe');
+export const getWebhookSigninSecret = async (host: Collective) => {
+  const connectedAccount = await host.getAccountForPaymentProvider('stripe' as Service);
   if (!connectedAccount) {
     throw new Error('Stripe not connected for Host');
   }

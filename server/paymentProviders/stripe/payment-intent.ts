@@ -22,8 +22,8 @@ const processOrder = async (order: Order): Promise<void> => {
 };
 
 async function processNewOrder(order: Order) {
-  const hostStripeAccount = await order.collective.getHostStripeAccount();
-  const host = await order.collective.getHostCollective();
+  const hostStripeAccount = await order.collective!.getHostStripeAccount();
+  const host = await order.collective!.getHostCollective();
   const isPlatformRevenueDirectlyCollected =
     host && APPLICATION_FEE_INCOMPATIBLE_CURRENCIES.includes(toUpper(host.currency))
       ? false
@@ -48,12 +48,12 @@ async function processNewOrder(order: Order) {
     paymentIntentParams.setup_future_usage = 'off_session';
   }
 
-  let stripeCustomerAccount = await order.fromCollective.getCustomerStripeAccount(hostStripeAccount.username);
+  let stripeCustomerAccount = await order.fromCollective!.getCustomerStripeAccount(hostStripeAccount.username);
   if (!stripeCustomerAccount) {
     const customer = await stripe.customers.create(
       {
-        email: order.createdByUser.email,
-        description: `${config.host.website}/${order.fromCollective.slug}`,
+        email: order.createdByUser!.email,
+        description: `${config.host.website}/${order.fromCollective!.slug}`,
       },
       !isPlatformHost
         ? {
@@ -65,7 +65,7 @@ async function processNewOrder(order: Order) {
     stripeCustomerAccount = await models.ConnectedAccount.create({
       clientId: hostStripeAccount.username,
       username: customer.id,
-      CollectiveId: order.fromCollective.id,
+      CollectiveId: order.fromCollective!.id,
       service: Service.STRIPE_CUSTOMER,
     });
 
@@ -91,8 +91,8 @@ async function processNewOrder(order: Order) {
 }
 
 async function processRecurringOrder(order: Order) {
-  const hostStripeAccount = await order.collective.getHostStripeAccount();
-  const host = await order.collective.getHostCollective();
+  const hostStripeAccount = await order.collective!.getHostStripeAccount();
+  const host = await order.collective!.getHostCollective();
   const isPlatformRevenueDirectlyCollected =
     host && APPLICATION_FEE_INCOMPATIBLE_CURRENCIES.includes(toUpper(host.currency))
       ? false
@@ -110,16 +110,16 @@ async function processRecurringOrder(order: Order) {
   }
 
   // eslint-disable-next-line camelcase
-  paymentIntentParams.payment_method_types = [order.paymentMethod?.type];
+  paymentIntentParams.payment_method_types = [order.paymentMethod?.type as string];
   // eslint-disable-next-line camelcase
   paymentIntentParams.payment_method = order.paymentMethod?.data?.stripePaymentMethodId;
   paymentIntentParams.customer = order.paymentMethod?.customerId;
   paymentIntentParams.metadata = {
-    from: order.fromCollective ? `${config.host.website}/${order.fromCollective.slug}` : undefined,
-    to: `${config.host.website}/${order.collective.slug}`,
+    from: order.fromCollective ? `${config.host.website}/${order.fromCollective!.slug}` : undefined,
+    to: `${config.host.website}/${order.collective!.slug}`,
     orderId: order.id,
-    chargeNumber: order.Subscription.chargeNumber,
-    chargeRetryCount: order.Subscription.chargeRetryCount,
+    chargeNumber: order.Subscription!.chargeNumber,
+    chargeRetryCount: order.Subscription!.chargeRetryCount,
   };
 
   try {
