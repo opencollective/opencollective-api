@@ -16,7 +16,7 @@ import roles from '../../../constants/roles';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
 import { getHostFeePercent } from '../../../lib/payments';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
-import { assertCanSeeAccount, canSeeTransaction } from '../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeeAllPrivateAccounts, canSeeTransaction } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
 import type { Activity } from '../../../models';
 import models from '../../../models';
@@ -558,7 +558,9 @@ export const GraphQLOrder: GraphQLObjectType = new GraphQLObjectType({
               !(userCollective instanceof Error) &&
               fromCollective &&
               !(fromCollective instanceof Error) &&
-              (canSeeIncognitoProfile(req, fromCollective) || hasContextPermission || isHostAdminOrAccountant)
+              (canSeeIncognitoProfile(req, fromCollective) || hasContextPermission || isHostAdminOrAccountant) &&
+              // The user is only returned to people who can see both their profile and the contributor
+              (await canSeeAllPrivateAccounts(req, [userCollective, fromCollective]))
             ) {
               return userCollective;
             }

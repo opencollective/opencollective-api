@@ -217,6 +217,66 @@ describe('server/graphql/v1/transaction', () => {
       }
     });
 
+    describe('createdByUser', () => {
+      const createdByUserQuery = gqlV1 /* GraphQL */ `
+        query AllTransactions($collectiveId: Int!) {
+          allTransactions(CollectiveId: $collectiveId) {
+            id
+            description
+            createdByUser {
+              id
+              collective {
+                id
+                slug
+              }
+            }
+          }
+        }
+      `;
+
+      let privateUser;
+
+      before(async () => {
+        privateUser = await fakeUser({}, { isPrivate: true });
+        const publicOrg = await fakeOrganization({ admin: privateUser });
+        await fakeTransaction({
+          kind: TransactionKind.CONTRIBUTION,
+          amount: 1000,
+          description: 'Created by a user with a private profile',
+          CollectiveId: publicCollective.id,
+          FromCollectiveId: publicOrg.id,
+          HostCollectiveId: publicCollective.HostCollectiveId,
+          CreatedByUserId: privateUser.id,
+        });
+      });
+
+      const fetchCreatedByUsers = async (remoteUser = null) => {
+        const variables = { collectiveId: publicCollective.id };
+        const result = await utils.graphqlQuery(createdByUserQuery, variables, remoteUser);
+        expect(result.errors).to.not.exist;
+        const getCreatedByUser = description =>
+          result.data.allTransactions.find(t => t.description === description).createdByUser;
+        return {
+          private: getCreatedByUser('Created by a user with a private profile'),
+          public: getCreatedByUser(`Gift card from ${publicEmitter.slug}`),
+        };
+      };
+
+      it('only returns the profile of the user to people who can see it', async () => {
+        for (const remoteUser of [null, randomUser]) {
+          const createdByUsers = await fetchCreatedByUsers(remoteUser);
+          expect(createdByUsers.private.collective).to.be.null;
+          expect(createdByUsers.public.collective.slug).to.eq(contributorUser.collective.slug);
+        }
+      });
+
+      it('returns their own profile to the user', async () => {
+        const createdByUsers = await fetchCreatedByUsers(privateUser);
+        expect(createdByUsers.private.collective.slug).to.eq(privateUser.collective.slug);
+        expect(createdByUsers.public.collective.slug).to.eq(contributorUser.collective.slug);
+      });
+    });
+
     describe('usingGiftCardFromCollective', () => {
       const giftCardEmitterQuery = gqlV1 /* GraphQL */ `
         query AllTransactions($collectiveId: Int!) {

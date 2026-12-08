@@ -178,6 +178,80 @@ describe('server/graphql/v2/object/Order', () => {
         expect(result.data.order.createdByAccount).to.be.null;
       });
     });
+
+    describe('contributions involving private accounts', () => {
+      let privateOrgAdmin: User, otherPrivateOrgAdmin: User, hostAdmin: User, randomUser: User, privateUser: User;
+      let orderFromPrivateOrg, orderFromPrivateUser, orderCreatedByPrivateUser, publicOrder;
+
+      before(async () => {
+        privateOrgAdmin = await fakeUser();
+        otherPrivateOrgAdmin = await fakeUser();
+        hostAdmin = await fakeUser();
+        randomUser = await fakeUser();
+        privateUser = await fakeUser({}, { isPrivate: true });
+        const host = await fakeActiveHost({ admin: hostAdmin });
+        const collective = await fakeCollective({ HostCollectiveId: host.id });
+        const privateOrg = await fakePrivateOrganization({ admin: [privateOrgAdmin, otherPrivateOrgAdmin] });
+        const publicOrg = await fakeCollective({ HostCollectiveId: null, admin: privateUser });
+        orderFromPrivateOrg = await fakeOrder({
+          CollectiveId: collective.id,
+          FromCollectiveId: privateOrg.id,
+          CreatedByUserId: privateOrgAdmin.id,
+        });
+        orderFromPrivateUser = await fakeOrder({
+          CollectiveId: collective.id,
+          FromCollectiveId: privateUser.CollectiveId,
+          CreatedByUserId: privateUser.id,
+        });
+        orderCreatedByPrivateUser = await fakeOrder({
+          CollectiveId: collective.id,
+          FromCollectiveId: publicOrg.id,
+          CreatedByUserId: privateUser.id,
+        });
+        publicOrder = await fakeOrder({ CollectiveId: collective.id, CreatedByUserId: randomUser.id });
+      });
+
+      const fetchCreatedByAccount = async (order, remoteUser: User | null) => {
+        const result = await graphqlQueryV2(createdByAccountQuery, { legacyId: order.id }, remoteUser);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        return result.data.order.createdByAccount;
+      };
+
+      it('is only returned to people who can see the contributor', async () => {
+        for (const remoteUser of [null, randomUser, hostAdmin]) {
+          expect(await fetchCreatedByAccount(orderFromPrivateOrg, remoteUser)).to.be.null;
+          expect(await fetchCreatedByAccount(orderFromPrivateUser, remoteUser)).to.be.null;
+        }
+      });
+
+      it('is only returned to people who can see the profile of the user who created the order', async () => {
+        for (const remoteUser of [null, randomUser, hostAdmin]) {
+          expect(await fetchCreatedByAccount(orderCreatedByPrivateUser, remoteUser)).to.be.null;
+        }
+      });
+
+      it('is returned to the user who created the order', async () => {
+        const createdByAccount = await fetchCreatedByAccount(orderFromPrivateOrg, privateOrgAdmin);
+        expect(createdByAccount.slug).to.eq(privateOrgAdmin.collective.slug);
+        for (const order of [orderFromPrivateUser, orderCreatedByPrivateUser]) {
+          const createdByAccount = await fetchCreatedByAccount(order, privateUser);
+          expect(createdByAccount.slug).to.eq(privateUser.collective.slug);
+        }
+      });
+
+      it('is returned to the other admins of the contributor', async () => {
+        const createdByAccount = await fetchCreatedByAccount(orderFromPrivateOrg, otherPrivateOrgAdmin);
+        expect(createdByAccount.slug).to.eq(privateOrgAdmin.collective.slug);
+      });
+
+      it('is returned to everyone when all accounts are public', async () => {
+        for (const remoteUser of [null, randomUser, hostAdmin]) {
+          const createdByAccount = await fetchCreatedByAccount(publicOrder, remoteUser);
+          expect(createdByAccount.slug).to.eq(randomUser.collective.slug);
+        }
+      });
+    });
   });
 
   describe('fromAccount', () => {
