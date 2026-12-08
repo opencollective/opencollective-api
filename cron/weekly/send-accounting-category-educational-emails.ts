@@ -203,6 +203,10 @@ export const groupMisclassifiedExpensesByAccount = async (
   for (const { expense, collectiveIdsToCheck } of toCheck) {
     for (const [collectiveId, role] of Object.entries(collectiveIdsToCheck)) {
       const user = collectiveIdToUser[collectiveId];
+      if (!user) {
+        continue; // The profile can be an admin or a payee without having a user anymore
+      }
+
       const selectedCategoryId = getLastAccountingCategoryPick(user.id, expense);
       if (selectedCategoryId && selectedCategoryId !== expense.AccountingCategoryId) {
         result[collectiveId] = uniqBy(

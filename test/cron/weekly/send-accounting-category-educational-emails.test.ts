@@ -397,6 +397,29 @@ describe('cron/weekly/send-accounting-category-educational-emails', () => {
     });
   });
 
+  describe('groupMisclassifiedExpensesByAccount with a missing user', () => {
+    it('skips admin profiles that have no user anymore', async () => {
+      const formerAdmin = await fakeUser();
+      const otherCollective = await fakeCollective({ isActive: true, HostCollectiveId: host.id });
+      await otherCollective.addUserWithRole(formerAdmin, 'ADMIN');
+      await fakeExpenseWithAccountingCategories({
+        CollectiveId: otherCollective.id,
+        status: 'PAID',
+        AccountingCategoryId: accountingCategoryGeneric2.id,
+        editors: [
+          { role: 'collectiveAdmin', user: formerAdmin, category: accountingCategoryGeneric1 },
+          { role: 'hostAdmin', user: hostAdmin, category: accountingCategoryGeneric2 },
+        ],
+      });
+      await formerAdmin.destroy();
+
+      const grouped = await groupMisclassifiedExpensesByAccount(await getRecentMisclassifiedExpenses());
+      const userIds = Array.from(grouped.keys()).map(user => user.id);
+      expect(userIds).to.include(submitter.id);
+      expect(userIds).to.not.include(formerAdmin.id);
+    });
+  });
+
   describe('run', () => {
     it('should send bundled emails and mark them sent', async () => {
       const sendMessageStub = sandbox.stub(emailLib, 'sendMessage');
