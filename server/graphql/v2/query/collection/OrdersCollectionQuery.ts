@@ -469,6 +469,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
   // Seeing a private host does not give access to the orders of all the accounts it hosts
   if (
     account?.isPrivate &&
+    account.hasMoneyManagement &&
     (hostContext === 'ALL' || hostContext === 'HOSTED' || !isEmpty(hostedAccounts)) &&
     !isRemoteUserRoot(req) &&
     !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, account.id)

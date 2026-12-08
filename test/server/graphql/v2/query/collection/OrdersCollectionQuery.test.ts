@@ -2662,6 +2662,22 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
           }
         });
 
+        it('does not apply to an account that is not a host', async () => {
+          const variables = { account: { legacyId: privateCollective2.id }, hostContext: 'ALL' };
+          for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.not.exist;
+            const descriptions = result.data.orders.nodes.map(n => n.description);
+            expect(descriptions).to.include('Order from private collective 2');
+          }
+
+          for (const user of [privateCollectiveAdminUser, randomUser, null]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.exist;
+            expect(result.data?.orders ?? null).to.be.null;
+          }
+        });
+
         it('is available to everyone for a public host', async () => {
           const variables = { account: { legacyId: publicCollective.HostCollectiveId }, hostContext: 'ALL' };
           for (const user of [null, randomUser]) {
