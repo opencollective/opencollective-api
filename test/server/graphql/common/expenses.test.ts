@@ -447,6 +447,76 @@ describe('server/graphql/common/expenses', () => {
     });
   });
 
+  describe('canSeeExpensePayoutMethodPrivateDetails: COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS policy', () => {
+    const policyData = { policies: { [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true } };
+
+    /** Creates an account with the policy enabled, and returns a fresh request for its admin */
+    const setup = async (accountValues = {}) => {
+      const host = await fakeHost();
+      const collectiveAdmin = await fakeUser();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, data: policyData, ...accountValues });
+      await collective.addUserWithRole(collectiveAdmin, 'ADMIN');
+      await collectiveAdmin.populateRoles();
+      return { host, collective, collectiveAdmin, getReq: () => makeRequest(collectiveAdmin) };
+    };
+
+    it('lets collective admins see payout details of the expenses managed by the host that approved the account', async () => {
+      const { host, collective, getReq } = await setup();
+      const pendingExpense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        status: expenseStatus.PENDING,
+      });
+      const paidExpense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        status: expenseStatus.PAID,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), pendingExpense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), paidExpense)).to.be.true;
+    });
+
+    it('lets collective admins see payout details of the expenses of projects and events', async () => {
+      const { collective, collectiveAdmin } = await setup();
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
+      const event = await fakeEvent({ ParentCollectiveId: collective.id });
+      const projectExpense = await fakeExpense({ CollectiveId: project.id, status: expenseStatus.PENDING });
+      const eventExpense = await fakeExpense({ CollectiveId: event.id, status: expenseStatus.PENDING });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), projectExpense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), eventExpense)).to.be.true;
+    });
+
+    it('does not apply while the host application is still pending', async () => {
+      const { collective, getReq } = await setup({ isActive: false, approvedAt: null });
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        status: expenseStatus.PENDING,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), expense)).to.be.false;
+    });
+
+    it('does not apply to expenses paid by a previous host', async () => {
+      const { collective, getReq } = await setup();
+      const previousHost = await fakeHost();
+      const previousHostAdmin = await fakeUser();
+      await previousHost.addUserWithRole(previousHostAdmin, 'ADMIN');
+      await previousHostAdmin.populateRoles();
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: previousHost.id,
+        status: expenseStatus.PAID,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), expense)).to.be.false;
+      // The host that paid the expense keeps its access
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(previousHostAdmin), expense)).to.be.true;
+    });
+  });
+
   describe('canSeeExpenseInvoiceInfo', () => {
     it('can see only with the allowed roles', async () => {
       await runForAllContexts(async context => {

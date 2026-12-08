@@ -22,7 +22,7 @@ import emailLib from '../../../lib/email';
 import * as github from '../../../lib/github';
 import { OSCValidator, ValidatedRepositoryInfo } from '../../../lib/osc-validator';
 import { isBlockedForUnpaidPlatformBilling } from '../../../lib/platform-subscriptions';
-import { getPolicy } from '../../../lib/policies';
+import { getPolicy, POLICIES_EDITABLE_BY_HOST_ONLY } from '../../../lib/policies';
 import { sanitizeHostApplicationData, sanitizeHostApplicationMessage, stripHTML } from '../../../lib/sanitize-html';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
@@ -458,8 +458,19 @@ const approveApplication = async (host: Collective, collective: Collective, req:
       },
     );
 
-    // Approve the collective
-    await collective.update(newAccountData, { transaction });
+    // Approve the collective. Host-only policies belong to the approving host, so any value set before is dropped.
+    await collective.update(
+      {
+        ...newAccountData,
+        ...(collective.data && {
+          data: omit(
+            collective.data,
+            POLICIES_EDITABLE_BY_HOST_ONLY.map(policy => `policies.${policy}`),
+          ),
+        }),
+      },
+      { transaction },
+    );
 
     // If collective does not have enough admins, block it from receiving Contributions
     const policy = await getPolicy(host, POLICIES.COLLECTIVE_MINIMUM_ADMINS, { transaction });

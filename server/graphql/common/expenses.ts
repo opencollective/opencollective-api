@@ -334,7 +334,21 @@ const isAdminOfCollectiveWithPermissivePayoutMethodPermissions = async (
     { loaders: req.loaders },
   );
 
-  return Boolean(loosePermissionsPolicy);
+  if (!loosePermissionsPolicy) {
+    return false;
+  }
+
+  // The policy is set by the host that approved the account (or its parent, where the policy is read from): it
+  // only applies to expenses managed by that host.
+  const policyAccount = expense.collective.ParentCollectiveId
+    ? await req.loaders.Collective.byId.load(expense.collective.ParentCollectiveId)
+    : expense.collective;
+  if (!policyAccount?.HostCollectiveId || !(await req.loaders.Collective.isApproved.load(policyAccount.id))) {
+    return false;
+  }
+
+  const host = await loadHostForExpense(req, expense);
+  return Boolean(host && host.id === policyAccount.HostCollectiveId);
 };
 
 const isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated = async (

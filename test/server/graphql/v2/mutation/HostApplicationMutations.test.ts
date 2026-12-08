@@ -549,6 +549,50 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         expect(body).to.include(`Hey ${collective.name} 👋`);
         expect(body).to.include(`Thanks for joining Open Source Collective`);
       });
+
+      it('clears host-only policies set before the approval and keeps the other policies and data', async () => {
+        const otherPolicy = {
+          enabled: true,
+          amountInCents: 0,
+          appliesToHostedCollectives: false,
+          appliesToSingleAdminCollectives: false,
+        };
+        const collective = await fakeCollective({
+          HostCollectiveId: host.id,
+          admin: await fakeUser(),
+          isActive: false,
+          approvedAt: null,
+          data: {
+            someOtherKey: 'value',
+            policies: {
+              [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true,
+              [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: otherPolicy,
+            },
+          },
+        });
+        await fakeHostApplication({
+          CollectiveId: collective.id,
+          HostCollectiveId: host.id,
+          status: HostApplicationStatus.PENDING,
+        });
+
+        const result = await graphqlQueryV2(
+          PROCESS_HOST_APPLICATION_MUTATION,
+          { host: { slug: host.slug }, account: { slug: collective.slug }, action: 'APPROVE' },
+          hostAdmin,
+        );
+        expect(result.errors).to.not.exist;
+
+        await collective.reload();
+        expect(collective.approvedAt).to.not.be.null;
+        expect(collective.data.someOtherKey).to.eq('value');
+        expect(collective.data.policies).to.deep.eq({
+          [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: otherPolicy,
+        });
+
+        // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+        await waitForCondition(() => sendEmailSpy.callCount === 1);
+      });
     });
 
     describe('REJECT', () => {
