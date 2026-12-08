@@ -12,7 +12,7 @@ import roles from '../../../constants/roles';
 import { assertSettingsChangeAllowed } from '../../../lib/account-settings';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import * as github from '../../../lib/github';
-import { canSeePrivateAccount } from '../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeePrivateAccount } from '../../../lib/private-accounts';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { formatCurrency } from '../../../lib/utils';
@@ -74,6 +74,7 @@ export async function createCollective(_, args, req: express.Request) {
   collectiveData.isActive = false;
   if (args.collective.ParentCollectiveId) {
     parentCollective = await req.loaders.Collective.byId.load(args.collective.ParentCollectiveId);
+    await assertCanSeeAccount(req, parentCollective);
     if (!parentCollective) {
       return Promise.reject(new Error(`Parent collective with id ${args.collective.ParentCollectiveId} not found`));
     } else if (!req.remoteUser.hasRole([roles.ADMIN], parentCollective.id)) {
@@ -249,10 +250,11 @@ export function editCollective(_, args, req) {
   return (
     req.loaders.Collective.byId
       .load(args.collective.id)
-      .then(c => {
+      .then(async c => {
         if (!c) {
           throw new Error(`Collective with id ${args.collective.id} not found`);
         }
+        await assertCanSeeAccount(req, c);
         originalCollective = cloneDeep(c);
         collective = c;
       })
@@ -270,8 +272,9 @@ export function editCollective(_, args, req) {
       .then(() => {
         return req.remoteUser.isAdminOfCollective(collective);
       })
-      .then(canEditCollective => {
+      .then(async canEditCollective => {
         if (!canEditCollective) {
+          await assertCanSeeAccount(req, parentCollective);
           let errorMsg;
           switch (collective.type) {
             case CollectiveType.EVENT:
@@ -317,6 +320,7 @@ export function editCollective(_, args, req) {
           const newHost =
             newCollectiveData.HostCollectiveId &&
             (await req.loaders.Collective.byId.load(newCollectiveData.HostCollectiveId));
+          await assertCanSeeAccount(req, newHost);
           await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, [collective, newHost].filter(Boolean), {
             alwaysAskForToken: true,
           });

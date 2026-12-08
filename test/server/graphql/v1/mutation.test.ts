@@ -10,7 +10,14 @@ import roles from '../../../../server/constants/roles';
 import { createOrder } from '../../../../server/graphql/v1/mutations/orders';
 import models, { Collective, sequelize, User } from '../../../../server/models';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
-import { fakeActiveHost, fakeCollective, fakeProject, fakeUser } from '../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeEvent,
+  fakeOrganization,
+  fakeProject,
+  fakeUser,
+} from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
 let host: User, user1: User, user2: User, user3: User, collective1: Collective;
@@ -276,6 +283,146 @@ describe('server/graphql/v1/mutation', () => {
         expect(r3.errors[0].message).to.equal(
           'You must be logged in as admin of the scouts collective to edit this Event.',
         );
+      });
+    });
+  });
+
+  describe('createCollective and editCollective with private accounts', () => {
+    const PRIVATE_ACCOUNT_MESSAGE = 'This account is private. You must be a member to view it.';
+    const createCollectiveMutation = gqlV1 /* GraphQL */ `
+      mutation CreateCollective($collective: CollectiveInputType!) {
+        createCollective(collective: $collective) {
+          id
+          slug
+        }
+      }
+    `;
+    const editCollectiveMutation = gqlV1 /* GraphQL */ `
+      mutation EditCollective($collective: CollectiveInputType!) {
+        editCollective(collective: $collective) {
+          id
+          tags
+        }
+      }
+    `;
+
+    let privateCollectiveAdmin, privateCollective, privateEvent;
+
+    beforeEach(async () => {
+      privateCollectiveAdmin = await fakeUser();
+      const privateHost = await fakeActiveHost({ isPrivate: true });
+      privateCollective = await fakeCollective({
+        HostCollectiveId: privateHost.id,
+        isPrivate: true,
+        approvedAt: new Date(),
+        admin: privateCollectiveAdmin,
+      });
+      privateEvent = await fakeEvent({ ParentCollectiveId: privateCollective.id, isPrivate: true });
+    });
+
+    describe('createCollective', () => {
+      const getProjectData = () => ({
+        name: 'A project',
+        type: 'PROJECT',
+        slug: 'a-project-slug',
+        ParentCollectiveId: privateCollective.id,
+      });
+
+      it('does not name a private parent account that the user cannot see', async () => {
+        const result = await utils.graphqlQuery(createCollectiveMutation, { collective: getProjectData() }, user3);
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('lets the admins of a private parent account create an account under it', async () => {
+        const result = await utils.graphqlQuery(
+          createCollectiveMutation,
+          { collective: getProjectData() },
+          privateCollectiveAdmin,
+        );
+        result.errors && console.error(result.errors[0]);
+        expect(result.errors).to.not.exist;
+        const project = await models.Collective.findByPk(result.data.createCollective.id);
+        expect(project.ParentCollectiveId).to.equal(privateCollective.id);
+        expect(project.isPrivate).to.be.true;
+      });
+    });
+
+    describe('editCollective', () => {
+      it('does not name the parent of a private account that the user cannot see', async () => {
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: privateEvent.id, tags: ['new'] } },
+          user3,
+        );
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('does not describe a private account that the user cannot see', async () => {
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: privateCollective.id, tags: ['new'] } },
+          user3,
+        );
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('does not name the parent of a private event to people who can see the event only', async () => {
+        const eventAccountant = await fakeUser();
+        await privateEvent.addUserWithRole(eventAccountant, roles.ACCOUNTANT);
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: privateEvent.id, tags: ['new'] } },
+          eventAccountant,
+        );
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('lets the admins of a private account edit it and its events', async () => {
+        for (const account of [privateCollective, privateEvent]) {
+          const result = await utils.graphqlQuery(
+            editCollectiveMutation,
+            { collective: { id: account.id, tags: ['new'] } },
+            privateCollectiveAdmin,
+          );
+          result.errors && console.error(result.errors[0]);
+          expect(result.errors).to.not.exist;
+          expect(result.data.editCollective.tags).to.deep.eq(['new']);
+        }
+      });
+
+      describe('with a private account as the new host', () => {
+        let collectiveWithoutHost, privateOrganization;
+
+        const applyToPrivateOrganization = () =>
+          utils.graphqlQuery(
+            editCollectiveMutation,
+            { collective: { id: collectiveWithoutHost.id, HostCollectiveId: privateOrganization.id } },
+            user1,
+          );
+
+        beforeEach(async () => {
+          collectiveWithoutHost = await fakeCollective({ HostCollectiveId: null, admin: user1 });
+          privateOrganization = await fakeOrganization({ isPrivate: true });
+        });
+
+        it('does not name it when the user cannot see it', async () => {
+          const result = await applyToPrivateOrganization();
+          expect(result.errors).to.have.length(1);
+          expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+        });
+
+        it('goes on with the usual checks when the user can see it', async () => {
+          await privateOrganization.addUserWithRole(user1, roles.ACCOUNTANT);
+          const result = await applyToPrivateOrganization();
+          expect(result.errors).to.have.length(1);
+          expect(result.errors[0].message).to.equal(
+            `You need to be an admin of ${privateOrganization.name} to turn it into a host`,
+          );
+        });
       });
     });
   });

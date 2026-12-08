@@ -43,6 +43,7 @@ import {
   syncBackerMembershipTier,
 } from '../../../lib/order-tier-change';
 import { isBalanceOnlyCollectiveType } from '../../../lib/payments';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../../lib/sanitize-html';
 import { checkGuestContribution, checkOrdersLimit } from '../../../lib/security/limit';
 import { orderFraudProtection } from '../../../lib/security/order';
@@ -78,6 +79,7 @@ import {
   ValidationFailed,
 } from '../../errors';
 import {
+  assertCanSeeOrderRecipient,
   confirmOrder as confirmOrderLegacy,
   createOrder as createOrderLegacy,
   getOrderTaxInfoFromTaxInput,
@@ -366,6 +368,7 @@ const orderMutations = {
       const tier = order.tier && (await fetchTierWithReference(order.tier, loadersParams));
       const fromCollective = order.fromAccount && (await loadAccount(order.fromAccount));
       const collective = await loadAccount(order.toAccount);
+      await assertCanSeeOrderRecipient(req, collective, { fromCollective, isBalanceTransfer: order.isBalanceTransfer });
       const expectedCurrency = (tier && tier.currency) || collective.currency;
 
       let paymentMethod;
@@ -963,6 +966,7 @@ const orderMutations = {
       let order = (await fetchOrderWithReference(args.order))!;
       const fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
       const toAccount = await req.loaders.Collective.byId.load(order.CollectiveId);
+      await assertCanSeeAccount(req, toAccount);
       if (toAccount.deactivatedAt) {
         throw new ValidationFailed(`${toAccount.name} has been archived`);
       }
@@ -1481,6 +1485,7 @@ const orderMutations = {
       const paymentIntentInput = args.stripePaymentIntent;
 
       const toAccount = await fetchAccountWithReference(paymentIntentInput.toAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req, toAccount);
       const hostStripeAccount = await toAccount.getHostStripeAccount();
       if (
         !['ACTIVE', 'AVAILABLE'].includes(

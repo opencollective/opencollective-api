@@ -18,14 +18,17 @@ import type Stripe from 'stripe';
 import { v4 as uuid } from 'uuid';
 
 import ActivityTypes from '../../../constants/activities';
+import { CollectiveType } from '../../../constants/collectives';
 import { Service } from '../../../constants/connected-account';
 import expenseStatus from '../../../constants/expense-status';
 import logger from '../../../lib/logger';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit from '../../../lib/rate-limit';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import stripe, { convertToStripeAmount } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication/lib';
+import { canUserUseVendor } from '../../../lib/vendor-visibility';
 import models, { sequelize } from '../../../models';
 import type Collective from '../../../models/Collective';
 import { CommentType } from '../../../models/Comment';
@@ -151,6 +154,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       const fromCollective = await fetchAccountWithReference(args.expense.payee, { throwIfMissing: true });
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      await assertCanSeeAccount(req, collective);
       const host = await collective.getHostCollective({ loaders: req.loaders });
       const accountsFor2FA = [fromCollective, collective, host].filter(Boolean) as Collective[];
       await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA as Collective[]);
@@ -727,6 +731,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       if (!collective) {
         throw new ValidationFailed('Collective not found');
       }
+      await assertCanSeeAccount(req, collective);
 
       collective = (await models.Collective.findByPk(collective.id, {
         include: [
@@ -766,12 +771,23 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       let payee;
       if (expenseData.payee?.legacyId || expenseData.payee?.id) {
-        payee = (
-          await fetchAccountWithReference(
-            { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
-            { throwIfMissing: true },
-          )
-        )?.minimal;
+        const payeeAccount = await fetchAccountWithReference(
+          { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
+          { throwIfMissing: true },
+        );
+        // The payee must be visible to the user. The only other accepted payee is a vendor of the
+        // account's fiscal host that the user is allowed to use on this account.
+        const host = collective.host;
+        const isHostVendorUsableByUser =
+          payeeAccount.isPrivate &&
+          payeeAccount.type === CollectiveType.VENDOR &&
+          Boolean(host) &&
+          payeeAccount.ParentCollectiveId === host!.id &&
+          (await canUserUseVendor({ remoteUser, vendor: payeeAccount, collective, host: host!, loaders: req.loaders }));
+        if (!isHostVendorUsableByUser) {
+          await assertCanSeeAccount(req, payeeAccount);
+        }
+        payee = payeeAccount.minimal;
       } else {
         payee = expenseData.payee;
       }

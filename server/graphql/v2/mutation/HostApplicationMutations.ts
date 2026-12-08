@@ -23,6 +23,7 @@ import * as github from '../../../lib/github';
 import { OSCValidator, ValidatedRepositoryInfo } from '../../../lib/osc-validator';
 import { isBlockedForUnpaidPlatformBilling } from '../../../lib/platform-subscriptions';
 import { getPolicy } from '../../../lib/policies';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { sanitizeHostApplicationData, sanitizeHostApplicationMessage, stripHTML } from '../../../lib/sanitize-html';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
@@ -132,6 +133,7 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
       await twoFactorAuthLib.enforceForAccount(req, collective);
 
       const host = await fetchAccountWithReference(args.host);
+      await assertCanSeeAccount(req, host);
       if (!host) {
         throw new NotFound('Host not found');
       } else if (collective.hasActiveHost() && collective.HostCollectiveId !== host.id) {
@@ -261,6 +263,7 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
         host = await hostApplication!.getHost();
       } else {
         account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+        await assertCanSeeAccount(req, account);
         host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
       }
 
@@ -339,6 +342,7 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
       checkRemoteUserCanUseHost(req);
 
       const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+      await assertCanSeeAccount(req, account);
       if (account.ParentCollectiveId) {
         throw new ValidationFailed(`Cannot unhost projects/events with a parent. Please unhost the parent instead.`);
       }

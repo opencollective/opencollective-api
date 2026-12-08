@@ -2,6 +2,7 @@ import express from 'express';
 import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 
 import Channels from '../../../constants/channels';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import models from '../../../models';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
 import { GraphQLActivityAndClassesType } from '../enum/ActivityType';
@@ -25,6 +26,7 @@ const notificationMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       const collective =
         args.account && (await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true }));
+      await assertCanSeeAccount(req, collective);
 
       if (args.active) {
         return models.Notification.subscribe(args.type, Channels.EMAIL, req.remoteUser.id, collective?.id || null);
