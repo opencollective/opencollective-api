@@ -220,7 +220,7 @@ const parseError = (
     // Wise reports which recipient fields are invalid (e.g. `address.city`), so the frontend can point at them
     fields = error.response.data?.errors
       ?.filter(e => typeof e.path === 'string' && e.path)
-      .map(e => ({ path: e.path as string, message: e.message as string }));
+      .map(e => ({ path: e.path as string, message: (e.message as string) || 'Invalid value' }));
   }
 
   // eslint-disable-next-line custom-errors/no-unthrown-errors

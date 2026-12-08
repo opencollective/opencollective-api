@@ -182,6 +182,7 @@ describe('server/lib/transferwise', () => {
                 { code: 'NOT_VALID', message: 'Please select a country.', path: 'address.country', arguments: ['XX'] },
                 { code: 'NOT_VALID', message: 'Please enter a city.', path: 'address.city' },
                 { code: 'NOT_VALID', message: 'Something without a path.' },
+                { code: 'NOT_VALID', path: 'IBAN' },
               ],
             },
           },
@@ -195,6 +196,7 @@ describe('server/lib/transferwise', () => {
         expect(error.extensions.fields).to.deep.equal([
           { path: 'address.country', message: 'Please select a country.' },
           { path: 'address.city', message: 'Please enter a city.' },
+          { path: 'IBAN', message: 'Invalid value' },
         ]);
       });
 
