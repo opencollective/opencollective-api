@@ -350,7 +350,14 @@ const TransactionFields = () => {
           return {};
         }
 
-        return req.loaders.User.byId.load(transaction.CreatedByUserId);
+        // Only return the user to people who can see their profile
+        const user = await req.loaders.User.byId.load(transaction.CreatedByUserId);
+        const userCollective = user?.CollectiveId && (await req.loaders.Collective.byId.load(user.CollectiveId));
+        if (userCollective && !(await canSeePrivateAccount(req, userCollective))) {
+          return {};
+        }
+
+        return user;
       },
     },
     fromCollective: {

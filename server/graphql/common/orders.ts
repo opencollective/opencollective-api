@@ -337,9 +337,14 @@ export const isOrderAccessibleForPrivateCollective = async (req: express.Request
     return true;
   }
 
-  // When the contributor profile is private too, the people who can see it can see its orders
+  // When the contributor profile is private too, the admins/accountants of its host or parent can see its orders
   const fromCollective = await req.loaders.Collective.byId.load(order.FromCollectiveId);
-  return Boolean(fromCollective?.isPrivate) && (await canSeePrivateAccount(req, fromCollective));
+  return (
+    Boolean(fromCollective?.isPrivate) &&
+    [fromCollective.HostCollectiveId, fromCollective.ParentCollectiveId].some(
+      id => id && req.remoteUser.hasRole(MemberRolesForPrivateAccounts, id),
+    )
+  );
 };
 
 /**

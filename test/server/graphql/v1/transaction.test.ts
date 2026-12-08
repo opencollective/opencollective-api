@@ -270,6 +270,35 @@ describe('server/graphql/v1/transaction', () => {
         }
       });
 
+      it('only returns the memberships of the user to people who can see their profile', async () => {
+        const membershipsQuery = gqlV1 /* GraphQL */ `
+          query AllTransactions($collectiveId: Int!) {
+            allTransactions(CollectiveId: $collectiveId) {
+              id
+              createdByUser {
+                id
+                memberOf {
+                  id
+                  member {
+                    id
+                    slug
+                  }
+                }
+              }
+            }
+          }
+        `;
+
+        const variables = { collectiveId: publicCollective.id };
+        for (const remoteUser of [null, randomUser]) {
+          const result = await utils.graphqlQuery(membershipsQuery, variables, remoteUser);
+          expect(JSON.stringify(result.data)).to.not.include(privateUser.collective.slug);
+        }
+
+        const resultForUser = await utils.graphqlQuery(membershipsQuery, variables, privateUser);
+        expect(JSON.stringify(resultForUser.data)).to.include(privateUser.collective.slug);
+      });
+
       it('returns their own profile to the user', async () => {
         const createdByUsers = await fetchCreatedByUsers(privateUser);
         expect(createdByUsers.private.collective.slug).to.eq(privateUser.collective.slug);

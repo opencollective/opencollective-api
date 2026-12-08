@@ -161,7 +161,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Debit.oppositeAccount': 'parent-gate',
   'Debit.fromAccount': 'parent-gate',
   'Debit.toAccount': 'parent-gate',
-  'Debit.giftCardEmitterAccount': 'parent-gate',
+  'Debit.giftCardEmitterAccount': 'entry-gate',
 
   // ---- Event nested fields ----
   'Event.parentAccount': 'parent-gate',
@@ -225,10 +225,10 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Credit.oppositeAccount': 'parent-gate',
   'Credit.fromAccount': 'parent-gate',
   'Credit.toAccount': 'parent-gate',
-  'Credit.giftCardEmitterAccount': 'parent-gate',
+  'Credit.giftCardEmitterAccount': 'entry-gate',
 
   // ---- PaymentMethod ----
-  'PaymentMethod.account': 'admin-only',
+  'PaymentMethod.account': 'entry-gate',
   'PaymentMethod.limitedToHosts': 'admin-only',
 
   // ---- ConnectedAccount ----
@@ -240,10 +240,10 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'ActivitySubscription.individual': 'admin-only',
 
   // ---- Activity ----
-  'Activity.fromAccount': 'parent-gate',
-  'Activity.account': 'parent-gate',
-  'Activity.host': 'parent-gate',
-  'Activity.individual': 'parent-gate',
+  'Activity.fromAccount': 'entry-gate',
+  'Activity.account': 'entry-gate',
+  'Activity.host': 'entry-gate',
+  'Activity.individual': 'entry-gate',
 
   // ---- CommunityAssociatedAccount ----
   'CommunityAssociatedAccount.account': 'parent-gate',
@@ -300,7 +300,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   // ---- Order ----
   'Order.fromAccount': 'entry-gate',
   'Order.toAccount': 'parent-gate',
-  'Order.createdByAccount': 'parent-gate',
+  'Order.createdByAccount': 'entry-gate',
 
   // ---- Transaction interface ----
   'Transaction.host': 'parent-gate',
@@ -308,7 +308,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Transaction.oppositeAccount': 'parent-gate',
   'Transaction.fromAccount': 'parent-gate',
   'Transaction.toAccount': 'parent-gate',
-  'Transaction.giftCardEmitterAccount': 'parent-gate',
+  'Transaction.giftCardEmitterAccount': 'entry-gate',
 
   // ---- Expense ----
   'Expense.approvedBy': 'admin-only',
