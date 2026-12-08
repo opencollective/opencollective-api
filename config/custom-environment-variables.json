@@ -87,7 +87,16 @@
       "jwtSecret": "JWT_SECRET",
       "emailUnsubscribeSecret": "EMAIL_UNSUBSCRIBE_SECRET",
       "hashidSalt": "HASHID_SALT",
-      "pdfApiKey": "PDF_SERVICE_API_KEY"
+      "pdfApiKey": "PDF_SERVICE_API_KEY",
+      "serviceSecrets": {
+        "frontend": "FRONTEND_OC_SECRET",
+        "frontend-vercel": "VERCEL_FRONTEND_OC_SECRET",
+        "images": "IMAGES_OC_SECRET",
+        "rest": "REST_OC_SECRET",
+        "pdf": "PDF_OC_SECRET",
+        "contributors-svg": "CONTRIBUTORS_SVG_OC_SECRET"
+      },
+      "workersSecret": "WORKERS_OC_SECRET"
     }
   },
   "log": {

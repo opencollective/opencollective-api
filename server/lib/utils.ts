@@ -403,6 +403,7 @@ export const redactSensitiveFields = fastRedact({
     'accessTokenSignature',
     'refreshToken',
     '["Personal-Token"]',
+    '["oc-secret"]',
     'password',
     'newPassword',
     'currentPassword',

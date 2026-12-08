@@ -1,5 +1,6 @@
 import { URLSearchParams } from 'url';
 
+import hyperwatch from '@hyperwatch/hyperwatch';
 import * as Sentry from '@sentry/node';
 import config from 'config';
 import debugLib from 'debug';
@@ -13,6 +14,7 @@ import { v4 as uuid } from 'uuid';
 import * as connectedAccounts from '../controllers/connectedAccounts';
 import { verifyJwt } from '../lib/auth';
 import { sessionCache } from '../lib/cache';
+import { timingSafeEqualString } from '../lib/encryption';
 import errors from '../lib/errors';
 import logger from '../lib/logger';
 import RateLimit from '../lib/rate-limit';
@@ -30,6 +32,11 @@ const { User, UserToken } = models;
 const { CustomError, Unauthorized } = errors;
 
 const debug = debugLib('auth');
+
+// The user agent parser of Hyperwatch (`modules.get` isn't typed per module)
+const { lookup: lookupAgent } = hyperwatch.modules.get('agent') as unknown as {
+  lookup: (userAgent: string) => Promise<{ family?: string | null }>;
+};
 
 /**
  * Middleware related to authentication.
@@ -553,6 +560,58 @@ export function authorizeClient(req: Request, res: Response, next: NextFunction)
     debug('Missing API key');
     next();
   }
+}
+
+/**
+ * Recognizes which of our own services (frontend, images, rest, pdf…) makes the request, and
+ * sets `req.service`. It doesn't authenticate a user. Two levels:
+ * - verified: the service sends its secret in the `oc-secret` header (`OC_SECRET` on its side,
+ *   `keys.opencollective.serviceSecrets` here). The secret alone names the service.
+ * - not verified: without a known secret, the user agent our services set on their calls
+ *   (`opencollective-frontend/1.0`, `contributors-svg/1.0`…). Anyone can send it: enough to
+ *   name a client, never to grant something.
+ *
+ * The GraphQL context is the request, so a resolver can restrict itself to some services with
+ * `req.service?.verified && req.service.name`.
+ */
+export async function identifyService(req: Request, res: Response, next: NextFunction) {
+  const serviceSecrets: Record<string, string | null> = config.keys.opencollective.serviceSecrets;
+  const services = Object.keys(serviceSecrets);
+  const secret = req.get('oc-secret');
+  const verified = secret && services.find(service => timingSafeEqualString(secret, serviceSecrets[service]));
+  if (verified) {
+    req.service = { name: verified, verified: true };
+  } else if (req.get('user-agent')) {
+    // The Hyperwatch parser (cached), so the name is the one Hyperwatch and Watch give to the agent
+    const agent = await lookupAgent(req.get('user-agent'));
+    const claimed = agent?.family?.replace(/^opencollective-/, '');
+    if (services.includes(claimed)) {
+      req.service = { name: claimed, verified: false };
+    }
+  }
+  next();
+}
+
+/**
+ * Whether the request is exempt from the GraphQL rate limit:
+ * - the ones made by our own services, verified;
+ * - the ones forwarded by our Cloudflare workers (opencollective.com/api), which send their own
+ *   secret as `oc-secret` (`keys.opencollective.workersSecret`). The workers aren't a service:
+ *   they forward the requests of any visitor, already rate limited by Cloudflare.
+ * A personal token keeps its own limit, also when one of our services or the workers forward it.
+ */
+export function isRateLimitExempt(req: Request): boolean {
+  // The API key shared by all our services and the workers, being replaced by their own secrets
+  const apiKey = req.query?.api_key || req.body?.api_key;
+  if (apiKey === config.keys.opencollective.apiKey) {
+    return true;
+  } else if (req.personalToken) {
+    return false;
+  }
+  return (
+    Boolean(req.service?.verified) ||
+    timingSafeEqualString(req.get('oc-secret'), config.keys.opencollective.workersSecret)
+  );
 }
 
 /**

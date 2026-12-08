@@ -54,5 +54,17 @@
         "perMinutePerIp": 100000
       }
     }
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg"
+      },
+      "workersSecret": "public-workers"
+    }
   }
 }
