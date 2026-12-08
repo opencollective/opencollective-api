@@ -43,7 +43,6 @@ import {
   syncBackerMembershipTier,
 } from '../../../lib/order-tier-change';
 import { isBalanceOnlyCollectiveType } from '../../../lib/payments';
-import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../../lib/sanitize-html';
 import { checkGuestContribution, checkOrdersLimit } from '../../../lib/security/limit';
 import { orderFraudProtection } from '../../../lib/security/order';
@@ -86,7 +85,6 @@ import {
 import { getIntervalFromContributionFrequency } from '../enum/ContributionFrequency';
 import { GraphQLProcessOrderAction } from '../enum/ProcessOrderAction';
 import { TierFrequencyKey } from '../enum/TierFrequency';
-import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 import {
   fetchAccountingCategoryWithReference,
   GraphQLAccountingCategoryReferenceInput,
@@ -112,6 +110,7 @@ import {
 import {
   fetchOrdersWithReferences,
   fetchOrderWithReference,
+  getDatabaseIdFromOrderReference,
   GraphQLOrderReferenceInput,
   type OrderReferenceInputGraphQLType,
 } from '../input/OrderReferenceInput';
@@ -628,9 +627,7 @@ const orderMutations = {
     async resolve(_: void, args: UpdateOrderArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
-      const decodedId = isEntityPublicId(args.order.id, EntityShortIdPrefix.Order)
-        ? await req.loaders.Order.idByPublicId.load(args.order.id)
-        : idDecode(args.order.id, IDENTIFIER_TYPES.ORDER);
+      const decodedId = await getDatabaseIdFromOrderReference(args.order, { loaders: req.loaders });
       const haveDetailsChanged = !isUndefined(args.amount) || !isUndefined(args.tier) || !isNil(args.platformTipAmount);
       const hasPaymentMethodChanged = !isUndefined(args.paymentMethod) || Boolean(args.paypalSubscriptionId);
 
