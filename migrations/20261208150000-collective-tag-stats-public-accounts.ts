@@ -36,15 +36,21 @@ const getViewQuery = ({ onlyPublicAccountsInPlatformStats }: { onlyPublicAccount
   ORDER BY count DESC
 `;
 
+// The view is dropped and created in the same transaction, to keep the existing one if its replacement fails
+const recreateView = async (queryInterface: QueryInterface, onlyPublicAccountsInPlatformStats: boolean) => {
+  await queryInterface.sequelize.transaction(async transaction => {
+    await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CollectiveTagStats"`, { transaction });
+    await queryInterface.sequelize.query(getViewQuery({ onlyPublicAccountsInPlatformStats }), { transaction });
+  });
+};
+
 module.exports = {
+  // Remember that this view is refreshed by `cron/hourly/50-refresh-materialized-views.ts`
   async up(queryInterface: QueryInterface) {
-    // Remember that this view is refreshed by `cron/hourly/50-refresh-materialized-views.ts`
-    await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CollectiveTagStats"`);
-    await queryInterface.sequelize.query(getViewQuery({ onlyPublicAccountsInPlatformStats: true }));
+    await recreateView(queryInterface, true);
   },
 
   async down(queryInterface: QueryInterface) {
-    await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CollectiveTagStats"`);
-    await queryInterface.sequelize.query(getViewQuery({ onlyPublicAccountsInPlatformStats: false }));
+    await recreateView(queryInterface, false);
   },
 };
