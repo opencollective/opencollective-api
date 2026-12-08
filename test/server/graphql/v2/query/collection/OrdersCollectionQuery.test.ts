@@ -2591,4 +2591,54 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       expect(resultAsRandomUser.data.orders.createdByUsers.nodes).to.be.empty;
     });
   });
+
+  describe('amount argument', () => {
+    const amountQuery = gql`
+      query OrdersByAmount($account: AccountReferenceInput!, $amount: AmountRangeInput!) {
+        orders(account: $account, amount: $amount) {
+          nodes {
+            legacyId
+          }
+        }
+      }
+    `;
+
+    let collective: Collective, freeOrderId: number, smallOrderId: number, bigOrderId: number;
+
+    before(async () => {
+      collective = await fakeCollective({ currency: 'USD' });
+      const createOrder = (totalAmount: number) =>
+        fakeOrder({ CollectiveId: collective.id, currency: 'USD', totalAmount, status: OrderStatuses.PAID });
+      freeOrderId = (await createOrder(0)).id;
+      smallOrderId = (await createOrder(1000)).id;
+      bigOrderId = (await createOrder(10000)).id;
+    });
+
+    const fetchOrderIds = async (amount: Record<string, unknown>) => {
+      const result = await graphqlQueryV2(amountQuery, { account: { legacyId: collective.id }, amount });
+      expect(result.errors).to.not.exist;
+      return result.data.orders.nodes.map(node => node.legacyId);
+    };
+
+    it('filters on a bound given as a value', async () => {
+      expect(await fetchOrderIds({ gte: { value: 50, currency: 'USD' } })).to.have.members([bigOrderId]);
+    });
+
+    it('filters on a zero upper bound', async () => {
+      expect(await fetchOrderIds({ lte: { valueInCents: 0, currency: 'USD' } })).to.have.members([freeOrderId]);
+    });
+
+    it('accepts a zero lower bound', async () => {
+      expect(await fetchOrderIds({ gte: { valueInCents: 0, currency: 'USD' } })).to.have.members([
+        freeOrderId,
+        smallOrderId,
+        bigOrderId,
+      ]);
+    });
+
+    it('filters on a range starting at zero', async () => {
+      const amount = { gte: { valueInCents: 0, currency: 'USD' }, lte: { valueInCents: 1000, currency: 'USD' } };
+      expect(await fetchOrderIds(amount)).to.have.members([freeOrderId, smallOrderId]);
+    });
+  });
 });

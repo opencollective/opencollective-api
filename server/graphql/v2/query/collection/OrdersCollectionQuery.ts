@@ -14,7 +14,7 @@ import {
   SqlBool,
 } from 'kysely';
 import { KyselifyModel } from 'kysely-sequelize';
-import { compact, isEmpty, isNil, memoize, uniq } from 'lodash';
+import { compact, isEmpty, isNil, isNumber, memoize, uniq } from 'lodash';
 import moment from 'moment';
 import { Includeable, WhereOptions } from 'sequelize';
 
@@ -863,7 +863,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
             });
         });
     })
-    .$if(!!args.amount?.gte?.valueInCents || !!args.amount?.lte?.valueInCents, qb => {
+    .$if(!!(args.amount?.gte || args.amount?.lte), qb => {
       if (args.amount!.gte && args.amount!.lte) {
         assert(args.amount!.gte.currency === args.amount!.lte.currency, 'Amount range must have the same currency');
       }
@@ -888,17 +888,17 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         if (gte === lte) {
           return eb(converted, '=', gte!);
         }
-        if (gte && lte) {
+        if (isNumber(gte) && isNumber(lte)) {
           return sql`${converted} between ${gte} and ${lte}`;
         }
-        if (gte) {
+        if (isNumber(gte)) {
           return eb(converted, '>=', gte);
         }
 
         return eb(converted, '<=', lte!);
       });
     })
-    .$if(!(!!args.amount?.gte?.valueInCents || !!args.amount?.lte?.valueInCents), qb =>
+    .$if(!(args.amount?.gte || args.amount?.lte), qb =>
       qb
         .$if(!!args.minAmount, qb => qb.where('totalAmount', '>=', args.minAmount!))
         .$if(!!args.maxAmount, qb => qb.where('totalAmount', '<=', args.maxAmount!)),
