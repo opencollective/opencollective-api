@@ -350,31 +350,30 @@ async function getAccountIdsWithPrivateInfoAccess(
 
 /**
  * Returns the user profile ids (from `userProfileIds`) that are part of the team of an account the remote user can
- * see through one of its roles: the profile has an admin or accountant role - or a pending invitation for one - on
- * an account in `privilegedCollectiveIds`, on an account hosted by one of them or on one of their projects/events.
+ * see through one of its roles: the profile has an admin or accountant role on an account in
+ * `privilegedCollectiveIds`, on an account hosted by one of them or on one of their projects/events. People invited
+ * to one of these roles count too when the inviting account is private.
  */
 async function getTeammateProfileIds(
   userProfileIds: number[],
   privilegedCollectiveIds: ReadonlySet<number>,
 ): Promise<Set<number>> {
   const accountIds = [...privilegedCollectiveIds];
-  const query = {
+  const teamAccounts = {
+    [Op.or]: [{ id: accountIds }, { HostCollectiveId: accountIds }, { ParentCollectiveId: accountIds }],
+  };
+  const getQuery = (collectiveWhere: Record<string | symbol, unknown>) => ({
     attributes: ['MemberCollectiveId'],
     group: ['MemberCollectiveId'],
     raw: true,
     where: { MemberCollectiveId: userProfileIds, role: Array.from(MemberRolesForPrivateAccounts) },
-    include: {
-      association: 'collective',
-      required: true,
-      attributes: [],
-      where: { [Op.or]: [{ id: accountIds }, { HostCollectiveId: accountIds }, { ParentCollectiveId: accountIds }] },
-    },
-  };
+    include: { association: 'collective', required: true, attributes: [], where: collectiveWhere },
+  });
 
   // Soft-deleted memberships and invitations are excluded by default
   const [members, invitations] = await Promise.all([
-    models.Member.findAll(query),
-    models.MemberInvitation.findAll(query),
+    models.Member.findAll(getQuery(teamAccounts)),
+    models.MemberInvitation.findAll(getQuery({ ...teamAccounts, isPrivate: true })),
   ]);
   return new Set([...members, ...invitations].map(row => row.MemberCollectiveId));
 }
@@ -536,8 +535,9 @@ const collectiveLoaders = {
    * - the account is a fiscal host and the remote user has ADMIN or ACCOUNTANT role on any of its hosted accounts
    * - the remote user has been invited as ADMIN or ACCOUNTANT to the account
    * - the account IS the remote user itself (i.e. the user is trying to access their own private account)
-   * - the account is a user profile with an ADMIN or ACCOUNTANT role (or a pending invitation for one) on an account
-   *   where the remote user has ADMIN or ACCOUNTANT role: on the account itself, its fiscal host or its parent
+   * - the account is a user profile with an ADMIN or ACCOUNTANT role (or a pending invitation for one, on a private
+   *   account) on an account where the remote user has ADMIN or ACCOUNTANT role: on the account itself, its fiscal
+   *   host or its parent
    */
   canSeePrivateAccount: (req: express.Request): DataLoader<number, boolean> => {
     return new DataLoader(async (collectiveIds: readonly number[]) => {

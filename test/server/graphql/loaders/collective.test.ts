@@ -1003,6 +1003,22 @@ describe('server/graphql/loaders/collective', () => {
         expect(await canSee(collectiveAdmin, invitedAdmin)).to.be.true;
       });
 
+      it('people invited to a public account are not visible to its admins before they accept', async () => {
+        const publicCollectiveAdmin = await fakeUser();
+        const publicCollective = await fakeCollective({ admin: publicCollectiveAdmin });
+        const invitee = await fakeUserWithPrivateProfile();
+        const invitation = await fakeMemberInvitation({
+          CollectiveId: publicCollective.id,
+          MemberCollectiveId: invitee.CollectiveId,
+          role: MemberRoles.ADMIN,
+        });
+        expect(await canSee(publicCollectiveAdmin, invitee)).to.be.false;
+
+        // Once accepted, they are teammates
+        await invitation.accept();
+        expect(await canSee(publicCollectiveAdmin, invitee)).to.be.true;
+      });
+
       it('admins of a private collective can see the admins of its projects', async () => {
         const projectAdmin = await fakeUserWithPrivateProfile();
         const project = await fakeCollective({
