@@ -178,6 +178,23 @@ describe('server/lib/private-accounts', () => {
       expect(await canSeeTransaction(mockTransactionReq(), transaction as never)).to.be.true;
     });
 
+    it('returns false when an account failed to load', async () => {
+      const FAILING_ACCOUNT = 500;
+      accountsById[FAILING_ACCOUNT] = new Error('Failed to load') as never;
+      try {
+        const transaction = {
+          CollectiveId: PUBLIC_COLLECTIVE,
+          FromCollectiveId: FAILING_ACCOUNT,
+          HostCollectiveId: null,
+        };
+        expect(await canSeeTransaction(mockTransactionReq(), transaction as never)).to.be.false;
+        expect(await canSeeTransaction(mockTransactionReq({ rolesOn: [PUBLIC_COLLECTIVE] }), transaction as never)).to
+          .be.false;
+      } finally {
+        delete accountsById[FAILING_ACCOUNT];
+      }
+    });
+
     it('returns false when an account is private and the user is not logged in or has no role on any account', async () => {
       expect(await canSeeTransaction(mockTransactionReq(), transactionFromPrivateOrganization as never)).to.be.false;
       expect(await canSeeTransaction(mockTransactionReq({}), transactionFromPrivateOrganization as never)).to.be.false;

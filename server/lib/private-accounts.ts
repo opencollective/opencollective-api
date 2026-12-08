@@ -55,7 +55,9 @@ export async function canSeeTransaction(
     Boolean,
   );
   const accounts = await req.loaders.Collective.byId.loadMany(accountIds);
-  if (!accounts.some(account => !(account instanceof Error) && account?.isPrivate)) {
+  if (accounts.some(account => account instanceof Error)) {
+    return false; // The privacy of an account that could not be loaded is unknown
+  } else if (!accounts.some(account => !(account instanceof Error) && account?.isPrivate)) {
     return true;
   } else if (!req.remoteUser) {
     return false;
