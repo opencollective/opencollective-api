@@ -518,7 +518,7 @@ export const getOrganizationFields = (): GraphQLFieldConfigMap<Collective, expre
       ...getCollectionArgs({ limit: 100, offset: 0 }),
     },
     async resolve(host, args, req) {
-      const isAdmin = req.remoteUser.isAdminOfCollective(host);
+      const isAdmin = req.remoteUser?.isAdminOfCollective(host);
       if (!isAdmin) {
         throw new Unauthorized('You need to be logged in as an admin of the host to see its potential vendors');
       }
