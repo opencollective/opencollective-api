@@ -1441,6 +1441,46 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(pendingIds).to.not.include(expenseVerified.id);
     });
 
+    it('only returns expenses of the host when filtering by kycStatus', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin.collective });
+      const otherHost = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, approvedAt: new Date() });
+      const otherHostCollective = await fakeCollective({ HostCollectiveId: otherHost.id, approvedAt: new Date() });
+
+      const expensesByStatus: Record<string, Expense> = {};
+      for (const status of [KYCVerificationStatus.PENDING, KYCVerificationStatus.VERIFIED]) {
+        const org = await fakeOrganization();
+        const admin = (await fakeUser()).collective;
+        await fakeMember({ CollectiveId: org.id, MemberCollectiveId: admin.id, role: roles.ADMIN });
+        await fakeKYCVerification({
+          provider: KYCProviderName.MANUAL,
+          CollectiveId: admin.id,
+          RequestedByCollectiveId: host.id,
+          status,
+        });
+        const hostExpense = await fakeExpense({
+          CollectiveId: collective.id,
+          FromCollectiveId: org.id,
+          status: 'APPROVED',
+        });
+        await fakeExpense({ CollectiveId: otherHostCollective.id, FromCollectiveId: org.id, status: 'APPROVED' });
+        expensesByStatus[status] = hostExpense;
+      }
+
+      for (const kycStatus of ['PENDING', 'VERIFIED']) {
+        const result = await graphqlQueryV2(
+          expensesKycQuery,
+          { host: { legacyId: host.id }, status: 'APPROVED', kycStatus },
+          hostAdmin,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.totalCount).to.eq(1);
+        expect(result.data.expenses.nodes.map(n => n.legacyId)).to.deep.eq([expensesByStatus[kycStatus].id]);
+      }
+    });
+
     it('filters expenses by kycStatus argument for host admins', async () => {
       const hostAdmin = await fakeUser();
       const host = await fakeActiveHost({ admin: hostAdmin.collective });
