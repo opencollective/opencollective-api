@@ -5,7 +5,7 @@ import { InferCreationAttributes } from 'sequelize';
 import { CollectiveType } from '../../constants/collectives';
 import { SupportedCurrency } from '../../constants/currencies';
 import status from '../../constants/order-status';
-import roles from '../../constants/roles';
+import roles, { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { getBalanceAccountingCategoryIdForImportRow } from '../../lib/accounting/categorization/balance-accounts';
 import { purgeCacheForCollective } from '../../lib/cache';
 import { roundCentsAmount } from '../../lib/currency';
@@ -314,25 +314,42 @@ export async function addFunds(order: AddFundsInput, req: express.Request) {
 }
 
 /**
- * Blocks viewing an order when its destination account is private, unless the viewer may see that account
- * or has a direct stake in the order (contributor, creator, fiscal host admin).
+ * Whether the viewer can see an order regarding the privacy of its destination account. Orders sent to a private
+ * account are only visible to people who can see that account or who have a direct stake in the order (the user
+ * who created it, the contributor profile and its admins/accountants).
  */
-export async function assertOrderAccessibleForPrivateCollective(req: express.Request, order: Order): Promise<void> {
+const isOrderAccessibleForPrivateCollective = async (req: express.Request, order: Order): Promise<boolean> => {
   const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
   if (!collective?.isPrivate) {
-    return;
+    return true;
   } else if (!req.remoteUser) {
-    throw new Forbidden('This account is private. You must be a member to view it.');
+    return false;
   } else if (await canSeePrivateAccount(req, collective)) {
-    return;
+    return true;
   }
 
+  // The user who created the order, the contributor profile itself and its admins/accountants
+  if (
+    order.CreatedByUserId === req.remoteUser.id ||
+    order.FromCollectiveId === req.remoteUser.CollectiveId ||
+    req.remoteUser.hasRole(MemberRolesForPrivateAccounts, order.FromCollectiveId)
+  ) {
+    return true;
+  }
+
+  // When the contributor profile is private too, the people who can see it can see its orders
   const fromCollective = await req.loaders.Collective.byId.load(order.FromCollectiveId);
-  if (await canSeePrivateAccount(req, fromCollective)) {
-    return;
-  }
+  return Boolean(fromCollective?.isPrivate) && (await canSeePrivateAccount(req, fromCollective));
+};
 
-  throw new Forbidden('This account is private. You must be a member to view it.');
+/**
+ * Blocks viewing an order when its destination account is private, unless the viewer may see that account
+ * or has a direct stake in the order (contributor, creator).
+ */
+export async function assertOrderAccessibleForPrivateCollective(req: express.Request, order: Order): Promise<void> {
+  if (!(await isOrderAccessibleForPrivateCollective(req, order))) {
+    throw new Forbidden('This account is private. You must be a member to view it.');
+  }
 }
 
 export const isOrderHostAdmin = async (req: express.Request, order: Order): Promise<boolean> => {
