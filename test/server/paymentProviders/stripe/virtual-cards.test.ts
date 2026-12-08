@@ -272,4 +272,10 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       expect(querySpy.firstCall.args[0]).to.include(`"Transaction"."data" ->> 'refundTransactionId' = 'ipi_a'`);
     });
   });
+  describe('transactions of unknown cards', () => {
+    it('ignores them', async () => {
+      const transaction = { id: 'ipi_unknown', card: 'card_unknown' } as unknown as Stripe.Issuing.Transaction;
+      expect(await processTransaction(transaction)).to.be.undefined;
+    });
+  });
 });

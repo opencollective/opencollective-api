@@ -302,9 +302,8 @@ export const processTransaction = async (stripeTransaction: Stripe.Issuing.Trans
       `Stripe: could not find virtual card ${
         typeof stripeTransaction.card === 'string' ? stripeTransaction.card : stripeTransaction.card.id
       }`,
-      event,
     );
-    reportMessageToSentry('Stripe: could not find virtual card', { extra: { stripeTransaction, event } });
+    reportMessageToSentry('Stripe: could not find virtual card', { extra: { stripeTransaction } });
     return;
   }
 
