@@ -1,7 +1,7 @@
 import type { Request } from 'express';
 import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull } from 'graphql';
 import { intersection, isNil, isUndefined, uniq } from 'lodash';
-import { QueryTypes } from 'sequelize';
+import { IncludeOptions, QueryTypes, WhereOptions } from 'sequelize';
 
 import { CollectiveType } from '../../../constants/collectives';
 import type { SupportedCurrency } from '../../../constants/currencies';
@@ -66,6 +66,19 @@ const getContributedTotalsByCurrency = memoize(
   { key: 'membersContributedTotalsByCurrency', maxAge: 10 * 60 },
 );
 
+type HasMembersArgs = {
+  limit: number;
+  offset: number;
+  role?: MemberRoles[];
+  accountType?: (keyof typeof AccountTypeToModelMapping)[];
+  email?: string;
+  orderBy: { field: string; direction: 'ASC' | 'DESC' };
+  orderByTotalContributed?: 'ASC' | 'DESC';
+  isActive?: boolean;
+  includeInherited?: boolean;
+  tier?: { id?: string; legacyId?: number } | null;
+};
+
 /**
  * Orders the members by the total amount they contributed (same amount as `Member.totalDonations`: refunds and fee
  * kinds excluded, each currency converted to the currency of the account the membership is on).
@@ -77,13 +90,16 @@ const getContributedTotalsByCurrency = memoize(
  */
 const getMembersOrderedByTotalContributed = async (
   collective: Collective,
-  args: {
-    limit: number;
-    offset: number;
-    orderByTotalContributed: 'ASC' | 'DESC';
-    orderBy: { field: string; direction: string };
+  args: HasMembersArgs,
+  {
+    where,
+    memberCollectiveInclude,
+    inheritedAttribute,
+  }: {
+    where: WhereOptions;
+    memberCollectiveInclude: IncludeOptions;
+    inheritedAttribute: [ReturnType<typeof sequelize.literal>, string];
   },
-  { where, memberCollectiveInclude, inheritedAttribute },
   req: Request,
 ) => {
   const tieBreakField = args.orderBy.field;
@@ -194,7 +210,7 @@ export const HasMembersFields = {
         description: 'Filter members by tier. Pass null to filter for members without any tier.',
       },
     },
-    async resolve(collective: Collective, args, req: Request) {
+    async resolve(collective: Collective, args: HasMembersArgs, req: Request) {
       await assertCanSeeAccount(req, collective);
 
       // Check Pagination arguments
@@ -260,7 +276,7 @@ export const HasMembersFields = {
       // Filter by tier using TierReferenceInput
       if (!isUndefined(args.tier)) {
         if (args.tier) {
-          const tier = await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true });
+          const tier = (await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true }))!;
           if (tier.CollectiveId !== collective.id) {
             throw new BadRequest('Tier does not belong to this collective');
           }

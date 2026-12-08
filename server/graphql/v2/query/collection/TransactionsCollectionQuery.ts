@@ -6,7 +6,14 @@ import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString 
 import { GraphQLDateTime } from 'graphql-scalars';
 import { Expression, sql, SqlBool } from 'kysely';
 import { castArray, cloneDeep, flatten, intersection, isEmpty, isNil, isPlainObject, pick, pickBy, uniq } from 'lodash';
-import { Op, type Order as SequelizeOrder, Utils as SequelizeUtils, WhereOptions } from 'sequelize';
+import {
+  type Includeable,
+  Op,
+  type Order as SequelizeOrder,
+  Utils as SequelizeUtils,
+  type WhereAttributeHash,
+  WhereOptions,
+} from 'sequelize';
 
 import { CollectiveType } from '../../../../constants/collectives';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../constants/paymentMethods';
@@ -21,6 +28,7 @@ import { buildSearchArms, buildSearchConditions } from '../../../../lib/sql-sear
 import { getTransactionKindPriorityCase } from '../../../../lib/transactions/kind-priority';
 import { md5, parseToBoolean } from '../../../../lib/utils';
 import { AccountingCategory, Collective, Expense, PaymentMethod, sequelize } from '../../../../models';
+import type { ExpenseType } from '../../../../models/Expense';
 import Order from '../../../../models/Order';
 import Transaction, { MERCHANT_ID_PATHS } from '../../../../models/Transaction';
 import { checkScope, enforceScope, isRemoteUserRoot } from '../../../common/scope-check';
@@ -37,22 +45,31 @@ import { getSupportedPaymentMethodType, GraphQLPaymentMethodType } from '../../e
 import { GraphQLTransactionKind } from '../../enum/TransactionKind';
 import { GraphQLTransactionType } from '../../enum/TransactionType';
 import {
+  type AccountReferenceInput,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
   GraphQLAccountReferenceInput,
 } from '../../input/AccountReferenceInput';
 import { getValueInCentsFromAmountInput } from '../../input/AmountInput';
-import { GraphQLAmountRangeInput } from '../../input/AmountRangeInput';
+import { type AmountRangeInputType, GraphQLAmountRangeInput } from '../../input/AmountRangeInput';
 import {
   CHRONOLOGICAL_ORDER_INPUT_DEFAULT_VALUE,
   GraphQLChronologicalOrderInput,
 } from '../../input/ChronologicalOrderInput';
-import { fetchExpenseWithReference, GraphQLExpenseReferenceInput } from '../../input/ExpenseReferenceInput';
+import {
+  type ExpenseReferenceInputFields,
+  fetchExpenseWithReference,
+  GraphQLExpenseReferenceInput,
+} from '../../input/ExpenseReferenceInput';
 import {
   fetchManualPaymentProvidersWithReferences,
   GraphQLManualPaymentProviderReferenceInput,
 } from '../../input/ManualPaymentProviderInput';
-import { getDatabaseIdFromOrderReference, GraphQLOrderReferenceInput } from '../../input/OrderReferenceInput';
+import {
+  getDatabaseIdFromOrderReference,
+  GraphQLOrderReferenceInput,
+  type OrderReferenceInputGraphQLType,
+} from '../../input/OrderReferenceInput';
 import {
   fetchPaymentMethodWithReferences,
   GraphQLPaymentMethodReferenceInput,
@@ -255,8 +272,52 @@ export const TransactionsCollectionArgs = {
   },
 };
 
+type TransactionsCollectionArgsType = {
+  limit: number;
+  offset: number;
+  /** A single reference when called from `Account.transactions` */
+  account?: AccountReferenceInput | AccountReferenceInput[];
+  type?: 'CREDIT' | 'DEBIT';
+  paymentMethodType?: (PAYMENT_METHOD_TYPE | null)[];
+  paymentMethodService?: PAYMENT_METHOD_SERVICE[];
+  excludeAccount?: AccountReferenceInput[];
+  fromAccount?: AccountReferenceInput;
+  host?: AccountReferenceInput;
+  orderBy: { field: 'createdAt' | 'clearedAt'; direction: 'ASC' | 'DESC' };
+  amount?: AmountRangeInputType;
+  minAmount?: number;
+  maxAmount?: number;
+  dateFrom?: Date;
+  dateTo?: Date;
+  clearedFrom?: Date;
+  clearedTo?: Date;
+  searchTerm?: string;
+  hasDebt?: boolean;
+  hasExpense?: boolean;
+  expense?: ExpenseReferenceInputFields;
+  expenseType?: ExpenseType[];
+  hasOrder?: boolean;
+  order?: OrderReferenceInputGraphQLType;
+  manualPaymentProvider?: { id?: string }[];
+  includeHost: boolean;
+  includeRegularTransactions: boolean;
+  includeIncognitoTransactions: boolean;
+  includeChildrenTransactions: boolean;
+  includeGiftCardTransactions: boolean;
+  includeDebts: boolean;
+  includeEditedReversedTransactions: boolean;
+  kind?: TransactionKind[];
+  group?: string[];
+  virtualCard?: { id?: string }[];
+  isRefund?: boolean;
+  merchantId?: string[];
+  accountingCategory?: string[];
+  paymentMethod?: Parameters<typeof fetchPaymentMethodWithReferences>[0];
+  payoutMethod?: Parameters<typeof fetchPayoutMethodWithReference>[0];
+};
+
 export const TransactionsCollectionResolver = async (
-  args,
+  args: TransactionsCollectionArgsType,
   req: express.Request,
 ): Promise<GraphQLTransactionsCollectionReturnType> => {
   enforceScope(req, 'transactions');
@@ -300,7 +361,7 @@ export const TransactionsCollectionResolver = async (
     ? await getCollectiveIdsWithGiftCardTransactions()
     : [];
 
-  let accountsToCheckForPrivateVisibility = [fromAccount, host].filter(Boolean);
+  let accountsToCheckForPrivateVisibility = [fromAccount, host].filter(Boolean) as Collective[];
 
   if (fromAccount) {
     const fromAccountCondition = [];
@@ -310,7 +371,9 @@ export const TransactionsCollectionResolver = async (
     }
 
     if (args.includeChildrenTransactions) {
-      const childIds = await fromAccount.getChildren().then(children => children.map(child => child.id));
+      const childIds = await fromAccount
+        .getChildren()
+        .then((children: Collective[]) => children.map(child => child.id));
       fromAccountCondition.push(...childIds);
     }
 
@@ -338,12 +401,12 @@ export const TransactionsCollectionResolver = async (
     }
   }
 
-  let accountsFromAccountParam: Collective[];
+  let accountsFromAccountParam: Collective[] | undefined;
   let searchScopeAccountIds: number[] | null = null; // Set when all results are transactions of these accounts
   if (args.account) {
     const accountCondition = [];
     const attributes = ['id', 'HostCollectiveId', 'isPrivate']; // Include isPrivate for privacy checks
-    const fetchAccountsParams = { throwIfMissing: true, attributes };
+    const fetchAccountsParams: Parameters<typeof fetchAccountsWithReferences>[1] = { throwIfMissing: true, attributes };
     if (args.includeChildrenTransactions) {
       fetchAccountsParams['include'] = [
         { association: 'children', required: false, attributes, where: { type: { [Op.ne]: CollectiveType.VENDOR } } },
@@ -410,13 +473,13 @@ export const TransactionsCollectionResolver = async (
   }
   if (!isEmpty(args.excludeAccount)) {
     const attributes = ['id', 'HostCollectiveId']; // We only need IDs
-    const fetchAccountsParams = { throwIfMissing: true, attributes };
+    const fetchAccountsParams: Parameters<typeof fetchAccountsWithReferences>[1] = { throwIfMissing: true, attributes };
     if (args.includeChildrenTransactions) {
       fetchAccountsParams['include'] = [{ association: 'children', required: false, attributes }];
     }
 
     // Fetch accounts (and optionally their children)
-    const excludedAccounts = await fetchAccountsWithReferences(args.excludeAccount, fetchAccountsParams);
+    const excludedAccounts = await fetchAccountsWithReferences(args.excludeAccount!, fetchAccountsParams);
     const exludedAccountsIds = uniq(
       flatten(
         excludedAccounts.map(account => {
@@ -433,7 +496,7 @@ export const TransactionsCollectionResolver = async (
     if (args.includeHost === false) {
       const hostChildrenIds = await host
         .getChildren({ attributes: ['id'] })
-        .then(children => children.map(child => child.id));
+        .then((children: Collective[]) => children.map(child => child.id));
       const hostAccountsIds = [host.id, ...hostChildrenIds];
 
       where.push({ CollectiveId: { [Op.notIn]: hostAccountsIds } });
@@ -521,9 +584,9 @@ export const TransactionsCollectionResolver = async (
       isRemoteUserRoot(req) || // Root users can see all transactions
       args.expense || // We already checked above that remote user could see all parties (fromCollective/collective)
       (host && req.remoteUser.hasRole(MemberRolesForPrivateAccounts, host.id)) || // Host admins can see external transactions from/to private accounts
-      (fromAccount && req.remoteUser.hasRole(MemberRolesForPrivateAccounts, fromAccount.id)) ||
+      (fromAccount && req.remoteUser!.hasRole(MemberRolesForPrivateAccounts, fromAccount.id)) ||
       (accountsFromAccountParam?.length &&
-        accountsFromAccountParam.every(account => req.remoteUser.hasRole(MemberRolesForPrivateAccounts, account.id)))
+        accountsFromAccountParam.every(account => req.remoteUser!.hasRole(MemberRolesForPrivateAccounts, account.id)))
     )
   ) {
     if (!hasCollectiveInclude) {
@@ -734,7 +797,7 @@ export const TransactionsCollectionResolver = async (
       model: Expense,
       required: true,
       where: {
-        VirtualCardId: uniq(args.virtualCard.map(vc => vc.id)),
+        VirtualCardId: uniq(args.virtualCard!.map(vc => vc.id)),
       },
     });
   }
@@ -839,7 +902,7 @@ export const TransactionsCollectionResolver = async (
   };
 };
 
-const getCacheKey = (resource, condition) => {
+const getCacheKey = (resource: string, condition: WhereAttributeHash) => {
   if (
     Object.keys(condition).length === 1 &&
     condition.HostCollectiveId &&
@@ -855,7 +918,7 @@ const getCacheKey = (resource, condition) => {
   }
 };
 
-const fetchWithCache = async <T>(cacheKey: string | undefined, fetchFunction: () => Promise<T>): Promise<T> => {
+const fetchWithCache = async <T>(cacheKey: string | null | undefined, fetchFunction: () => Promise<T>): Promise<T> => {
   if (cacheKey) {
     const fromCache = await cache.get(cacheKey);
     if (fromCache) {
@@ -892,7 +955,7 @@ const serializeConditions = (value: unknown): unknown => {
     return Object.fromEntries(
       Reflect.ownKeys(value as object).map(key => [
         typeof key === 'symbol' ? `Op.${key.description}` : key,
-        serializeConditions(value[key]),
+        serializeConditions((value as Record<string | symbol, unknown>)[key]),
       ]),
     );
   } else {
@@ -907,7 +970,7 @@ const serializeConditions = (value: unknown): unknown => {
  */
 const getFilterOptionsCacheKey = (resource: string, conditions: WhereOptions[]): string | undefined => {
   if (conditions.length === 1) {
-    const cacheKey = getCacheKey(resource, conditions[0]);
+    const cacheKey = getCacheKey(resource, conditions[0] as WhereAttributeHash);
     if (cacheKey) {
       return cacheKey;
     }
@@ -917,22 +980,22 @@ const getFilterOptionsCacheKey = (resource: string, conditions: WhereOptions[]):
   }
 };
 
-const fetchTransactionsKinds = async (whereKinds): Promise<TransactionKind[]> => {
+const fetchTransactionsKinds = async (whereKinds: WhereOptions[]): Promise<TransactionKind[]> => {
   return fetchWithCache(getFilterOptionsCacheKey('kinds', whereKinds), () =>
     Transaction.findAll({
       attributes: ['kind'],
-      where: whereKinds,
+      where: whereKinds as WhereOptions<Transaction>,
       group: ['kind'],
       raw: true,
     }).then(results => results.map(m => m.kind).filter(kind => !!kind)),
   );
 };
 
-const fetchTransactionsPaymentMethodTypes = async (whereKinds): Promise<AnyPaymentMethodType[]> => {
+const fetchTransactionsPaymentMethodTypes = async (whereKinds: WhereOptions[]): Promise<AnyPaymentMethodType[]> => {
   return fetchWithCache(getFilterOptionsCacheKey('paymentMethodTypes', whereKinds), () =>
     Transaction.findAll({
       attributes: ['PaymentMethod.type'],
-      where: whereKinds,
+      where: whereKinds as WhereOptions<Transaction>,
       include: [{ model: PaymentMethod, required: false, attributes: [] }],
       group: ['PaymentMethod.type'],
       raw: true,
@@ -945,10 +1008,13 @@ const fetchTransactionsPaymentMethodTypes = async (whereKinds): Promise<AnyPayme
   );
 };
 
-const fetchTransactionsCount = async (queryParameters): Promise<number> => {
+const fetchTransactionsCount = async (queryParameters: {
+  where: { [Op.and]: WhereOptions[] };
+  include: Includeable[];
+}): Promise<number> => {
   const condition = queryParameters.where[Op.and].length === 1 ? queryParameters.where[Op.and][0] : null;
 
-  return fetchWithCache(condition && getCacheKey('count', condition), () =>
+  return fetchWithCache(condition && getCacheKey('count', condition as WhereAttributeHash), () =>
     Transaction.count(pick(queryParameters, ['where', 'include'])),
   );
 };
@@ -975,7 +1041,11 @@ const TransactionsCollectionQuery = {
     ...TransactionsCollectionArgs,
   },
   extensions: TRANSACTIONS_COLLECTION_COST_EXTENSIONS,
-  async resolve(_: void, args, req: express.Request): Promise<GraphQLTransactionsCollectionReturnType> {
+  async resolve(
+    _: void,
+    args: TransactionsCollectionArgsType,
+    req: express.Request,
+  ): Promise<GraphQLTransactionsCollectionReturnType> {
     return TransactionsCollectionResolver(args, req);
   },
 };

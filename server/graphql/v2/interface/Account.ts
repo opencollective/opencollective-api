@@ -1,10 +1,19 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLInt, GraphQLInterfaceType, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import {
+  GraphQLBoolean,
+  type GraphQLInputObjectType,
+  GraphQLInt,
+  GraphQLInterfaceType,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLString,
+} from 'graphql';
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
 import { assign, get, invert, isEmpty, isNil, omit, orderBy } from 'lodash';
 import moment from 'moment';
-import { Order, QueryTypes, Sequelize, WhereOptions } from 'sequelize';
+import { Includeable, Order, QueryTypes, Sequelize, WhereOptions } from 'sequelize';
 
+import type { ActivityClasses } from '../../../constants/activities';
 import ActivityTypes from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import { Service } from '../../../constants/connected-account';
@@ -21,7 +30,8 @@ import { getAccountReportNodesFromQueryResult } from '../../../lib/transaction-r
 import { canSeeLegalName } from '../../../lib/user-permissions';
 import models, { Collective, Op, PayoutMethod, sequelize } from '../../../models';
 import Application from '../../../models/Application';
-import { KYCVerification } from '../../../models/KYCVerification';
+import { KYCVerification, type KYCVerificationStatus } from '../../../models/KYCVerification';
+import type { LEGAL_DOCUMENT_TYPE } from '../../../models/LegalDocument';
 import { PayoutMethodTypes } from '../../../models/PayoutMethod';
 import { GraphQLCollectiveFeatures } from '../../common/CollectiveFeatures';
 import { getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
@@ -70,10 +80,11 @@ import { GraphQLLegalDocumentType } from '../enum/LegalDocumentType';
 import { GraphQLOrderDirectionType } from '../enum/OrderDirectionType';
 import { GraphQLPaymentMethodService } from '../enum/PaymentMethodService';
 import { GraphQLPaymentMethodType } from '../enum/PaymentMethodType';
-import { GraphQLTimeUnit } from '../enum/TimeUnit';
+import { GraphQLTimeUnit, type TimeUnit } from '../enum/TimeUnit';
 import { GraphQLVirtualCardStatusEnum } from '../enum/VirtualCardStatus';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 import {
+  type AccountReferenceInput,
   fetchAccountsIdsWithReference,
   fetchAccountWithReference,
   GraphQLAccountReferenceInput,
@@ -157,7 +168,7 @@ const accountFieldsDefinition = () => ({
   legalName: {
     type: GraphQLString,
     description: 'Private, legal name. Used for expense receipts, taxes, etc. Scope: "account".',
-    resolve: async (account: Collective, _, req) => {
+    resolve: async (account: Collective, _: unknown, req: express.Request) => {
       if (!checkScope(req, 'account')) {
         return null;
       }
@@ -182,7 +193,7 @@ const accountFieldsDefinition = () => ({
   isUSEntity: {
     type: GraphQLBoolean,
     description: 'Whether the account is a US person or entity. Scope: "account".',
-    resolve: async (account: Collective, _, req) => {
+    resolve: async (account: Collective, _: unknown, req: express.Request) => {
       if (!checkScope(req, 'account')) {
         return null;
       }
@@ -208,7 +219,7 @@ const accountFieldsDefinition = () => ({
     type: GraphQLString,
     description:
       'The country the account is taxable in (residence for individuals, incorporation for organizations), set from the US tax form (W-9 / W-8BEN / W-8BEN-E) submitted by the account. Scope: "account".',
-    resolve: async (account: Collective, _, req) => {
+    resolve: async (account: Collective, _: unknown, req: express.Request) => {
       if (!checkScope(req, 'account')) {
         return null;
       }
@@ -258,7 +269,7 @@ const accountFieldsDefinition = () => ({
   socialLinks: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLSocialLink))),
     extensions: { cost: { listSize: 20 } },
-    async resolve(collective: Collective, _, req) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       return req.loaders.SocialLink.byCollectiveId.load(collective.id);
     },
   },
@@ -289,7 +300,7 @@ const accountFieldsDefinition = () => ({
     type: GraphQLAccount,
     description:
       'For an incognito account, returns the main profile. Only visible to users with the right permissions. Scope: "account".',
-    resolve: async (account: Collective, _, req: express.Request) => {
+    resolve: async (account: Collective, _: unknown, req: express.Request) => {
       const isIncognito = account.isIncognito;
       if (!isIncognito) {
         return null;
@@ -344,7 +355,7 @@ const accountFieldsDefinition = () => ({
         description: 'The host account this collective was hosted by',
       },
     },
-    async resolve(collective: Collective, args, req) {
+    async resolve(collective: Collective, args: { host: AccountReferenceInput }, req: express.Request) {
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
       const activity = await models.Activity.findOne({
         order: [['createdAt', 'DESC']],
@@ -389,7 +400,7 @@ const accountFieldsDefinition = () => ({
   parentAccount: {
     type: GraphQLAccount,
     deprecationReason: '2022-12-16: use parent on AccountWithParent instead',
-    async resolve(collective: Collective, _, req) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       if (!collective.ParentCollectiveId) {
         return null;
       } else {
@@ -455,11 +466,11 @@ const accountFieldsDefinition = () => ({
         description: 'Filter by type',
       },
     },
-    async resolve(collective: Collective, args, req) {
+    async resolve(collective: Collective, args: { type?: LEGAL_DOCUMENT_TYPE[] }, req: express.Request) {
       if (!req.remoteUser?.isAdminOfCollective(collective)) {
         return null;
       } else {
-        const where = { CollectiveId: collective.id };
+        const where: { CollectiveId: number; documentType?: LEGAL_DOCUMENT_TYPE[] } = { CollectiveId: collective.id };
         if (args.type) {
           where['documentType'] = args.type;
         }
@@ -584,13 +595,13 @@ const accountFieldsDefinition = () => ({
   supportedExpenseTypes: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLExpenseType))),
     description: 'The list of expense types supported by this account',
-    async resolve(collective: Collective, _, req) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       return getSupportedExpenseTypes(collective, { loaders: req.loaders });
     },
   },
   transferwise: {
     type: GraphQLTransferWise,
-    async resolve(collective: Collective, _, req: Express.Request) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       const connectedAccounts = await req.loaders.Collective.connectedAccounts.load(collective.id);
       if (connectedAccounts.some(connectedAccount => connectedAccount.service === Service.TRANSFERWISE)) {
         return collective;
@@ -659,7 +670,7 @@ const accountFieldsDefinition = () => ({
     args: {
       ...CollectionArgs,
     },
-    async resolve(collective: Collective, args, req) {
+    async resolve(collective: Collective, args: { limit: number; offset: number }, req: express.Request) {
       if (!req.remoteUser?.isAdminOfCollective(collective) || !checkScope(req, 'applications')) {
         return null;
       }
@@ -729,8 +740,26 @@ const accountFieldsDefinition = () => ({
     },
     async resolve(
       collective: Collective,
-      { limit, offset, onlyPublishedUpdates, isDraft, onlyChangelogUpdates, orderBy, searchTerm, includeChildren },
-      req,
+      {
+        limit,
+        offset,
+        onlyPublishedUpdates,
+        isDraft,
+        onlyChangelogUpdates,
+        orderBy,
+        searchTerm,
+        includeChildren,
+      }: {
+        limit: number;
+        offset: number;
+        onlyPublishedUpdates?: boolean;
+        isDraft?: boolean;
+        onlyChangelogUpdates?: boolean;
+        orderBy: { field: string; direction: string };
+        searchTerm?: string;
+        includeChildren: boolean;
+      },
+      req: express.Request,
     ) {
       let collectiveIds: number | { [Op.in]: number[] } = collective.id;
       if (includeChildren) {
@@ -738,7 +767,7 @@ const accountFieldsDefinition = () => ({
         collectiveIds = { [Op.in]: [collective.id, ...childIds] };
       }
 
-      let where = {
+      let where: { CollectiveId: typeof collectiveIds; [Op.and]: unknown[] } = {
         CollectiveId: collectiveIds,
         [Op.and]: [],
       };
@@ -817,27 +846,55 @@ const accountFieldsDefinition = () => ({
       },
       orderBy: {
         type: GraphQLChronologicalOrderInput,
-        defaultValue: GraphQLChronologicalOrderInput['defaultValue'],
+        defaultValue: (GraphQLChronologicalOrderInput as GraphQLInputObjectType & { defaultValue?: unknown })[
+          'defaultValue'
+        ],
       },
     },
-    async resolve(account: Collective, args, req) {
+    async resolve(
+      account: Collective,
+      args: {
+        limit: number;
+        offset: number;
+        state?: string;
+        status?: string[];
+        merchantAccount?: AccountReferenceInput;
+        dateFrom?: Date;
+        dateTo?: Date;
+        orderBy?: { field: string; direction: string } | null;
+      },
+      req: express.Request,
+    ) {
       if (!req.remoteUser?.isAdminOfCollective(account) || !checkScope(req, 'virtualCards')) {
         return null;
       }
 
       let merchantId;
       if (!isEmpty(args.merchantAccount)) {
-        merchantId = (await fetchAccountWithReference(args.merchantAccount, { throwIfMissing: true })).id;
+        merchantId = (await fetchAccountWithReference(args.merchantAccount!, { throwIfMissing: true })).id;
       }
 
-      const query = {
+      const orderBy = args.orderBy || (CHRONOLOGICAL_ORDER_INPUT_DEFAULT_VALUE as { field: string; direction: string });
+
+      const query: {
+        group: string;
+        where: {
+          CollectiveId: number;
+          createdAt?: { [Op.gte]?: Date; [Op.lte]?: Date };
+          data?: { state?: string; status?: { [Op.in]: string[] }; type?: string };
+        };
+        limit: number;
+        offset: number;
+        order: Order;
+        include?: Includeable[];
+      } = {
         group: 'VirtualCard.id',
         where: {
           CollectiveId: account.id,
         },
         limit: args.limit,
         offset: args.offset,
-        order: [[args.orderBy.field, args.orderBy.direction]] as Order,
+        order: [[orderBy.field, orderBy.direction]] as Order,
       };
 
       if (args.dateFrom) {
@@ -894,7 +951,7 @@ const accountFieldsDefinition = () => ({
       limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 100 },
       offset: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 0 },
     },
-    async resolve(account: Collective, args, req) {
+    async resolve(account: Collective, args: { limit: number; offset: number }, req: express.Request) {
       if (!req.remoteUser?.isAdminOfCollective(account) || !checkScope(req, 'virtualCards')) {
         return null;
       }
@@ -951,12 +1008,28 @@ const accountFieldsDefinition = () => ({
       },
     },
     extensions: { cost: { maxLimit: 100 } },
-    async resolve(account: Collective, args) {
+    async resolve(
+      account: Collective,
+      args: {
+        limit: number;
+        offset: number;
+        isActive?: boolean;
+        accountType?: (keyof typeof AccountTypeToModelMapping)[];
+        searchTerm?: string;
+        orderBy?: { field: ORDER_BY_PSEUDO_FIELDS; direction: string };
+      },
+    ) {
       if (args.limit > 100) {
         throw new BadRequest('Cannot fetch more than 100 accounts at the same time, please adjust the limit');
       }
 
-      const where = {
+      const where: {
+        ParentCollectiveId: number;
+        data: { isSuspended: { [Op.not]: boolean } };
+        isActive?: boolean;
+        type?: { [Op.in]: CollectiveType[] } | { [Op.ne]: CollectiveType };
+        searchTsVector?: { [Op.match]: ReturnType<typeof Sequelize.fn> };
+      } = {
         ParentCollectiveId: account.id,
         data: { isSuspended: { [Op.not]: true } },
       };
@@ -1043,13 +1116,16 @@ const accountFieldsDefinition = () => ({
         type: GraphQLActivityChannel,
       },
     },
-    async resolve(collective: Collective, args, req) {
+    async resolve(collective: Collective, args: { channel?: string }, req: express.Request) {
       if (!req.remoteUser) {
         return null;
       }
       checkRemoteUserCanUseAccount(req);
 
-      const where = { UserId: req.remoteUser.id, CollectiveId: collective.id };
+      const where: { UserId: number; CollectiveId: number; channel?: string } = {
+        UserId: req.remoteUser.id,
+        CollectiveId: collective.id,
+      };
       if (args.channel) {
         where['channel'] = args.channel;
       }
@@ -1095,7 +1171,11 @@ const accountFieldsDefinition = () => ({
         description: 'The classes of activity types to filter for',
       },
     },
-    async resolve(collective: Collective, args, req) {
+    async resolve(
+      collective: Collective,
+      args: { dateTo?: Date; limit: number; classes?: ActivityClasses[] },
+      req: express.Request,
+    ) {
       if (!req.remoteUser?.isAdminOfCollective(collective) && !isRemoteUserRoot(req)) {
         throw new Unauthorized('You need to be logged in as an admin of this collective to see its activity');
       }
@@ -1121,9 +1201,9 @@ const accountFieldsDefinition = () => ({
   duplicatedFromAccount: {
     type: GraphQLAccount,
     description: 'If created by duplication, the account from which this one was duplicated',
-    async resolve(collective: Collective, _, req) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       if (collective.data?.duplicatedFromCollectiveId) {
-        return req.loaders.Collective.byId.load(collective.data.duplicatedFromCollectiveId);
+        return req.loaders.Collective.byId.load(collective.data.duplicatedFromCollectiveId as number);
       }
     },
   },
@@ -1134,7 +1214,7 @@ const accountFieldsDefinition = () => ({
       limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 100 },
       offset: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 0 },
     },
-    async resolve(collective: Collective, args) {
+    async resolve(collective: Collective, args: { limit: number; offset: number }) {
       const { limit, offset } = args;
       if (!collective.data?.duplicatedToCollectiveIds) {
         return { nodes: [], totalCount: 0, limit, offset };
@@ -1165,7 +1245,7 @@ const accountFieldsDefinition = () => ({
         type: GraphQLDateTime,
       },
     },
-    resolve: async (collective: Collective, args) => {
+    resolve: async (collective: Collective, args: { timeUnit: TimeUnit; dateFrom?: Date; dateTo?: Date }) => {
       if (args.timeUnit !== 'MONTH' && args.timeUnit !== 'QUARTER' && args.timeUnit !== 'YEAR') {
         throw new Error('Only monthly, quarterly and yearly reports are supported.');
       }
@@ -1271,7 +1351,7 @@ const accountFieldsDefinition = () => ({
         description: 'The fiscal host the note belongs to',
       },
     },
-    async resolve(account: Collective, args, req: express.Request) {
+    async resolve(account: Collective, args: { host: AccountReferenceInput }, req: express.Request) {
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
       if (!checkScope(req, 'host') || !req.remoteUser?.isAdminOfCollective(host)) {
         return null;
@@ -1312,7 +1392,7 @@ const accountFieldsDefinition = () => ({
         type: new GraphQLNonNull(GraphQLAccountReferenceInput),
       },
     },
-    async resolve(account: Collective, args, req: express.Request) {
+    async resolve(account: Collective, args: { host: AccountReferenceInput }, req: express.Request) {
       if (args.host) {
         const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
         if (!req.remoteUser?.isAdminOfCollective(host)) {
@@ -1342,7 +1422,16 @@ const accountFieldsDefinition = () => ({
         description: 'If set, returns only verification requests made to these accounts',
       },
     },
-    async resolve(account, args, req: Express.Request) {
+    async resolve(
+      account: Collective,
+      args: {
+        limit: number;
+        offset: number;
+        status?: KYCVerificationStatus[];
+        accounts?: AccountReferenceInput[];
+      },
+      req: express.Request,
+    ) {
       checkRemoteUserCanUseKYC(req);
 
       const isAccountAdmin = req.remoteUser.isAdminOfCollective(account);
@@ -1360,7 +1449,7 @@ const accountFieldsDefinition = () => ({
         RequestedByCollectiveId: account.id,
       };
 
-      if (args.status?.length > 0) {
+      if ((args.status?.length as number) > 0) {
         where['status'] = { [Op.in]: args.status };
       }
 
@@ -1385,7 +1474,7 @@ const accountFieldsDefinition = () => ({
   },
 });
 
-export const GraphQLAccount = new GraphQLInterfaceType({
+export const GraphQLAccount: GraphQLInterfaceType = new GraphQLInterfaceType({
   name: 'Account',
   description: 'Account interface shared by all kind of accounts (Bot, Collective, Event, User, Organization)',
   fields: accountFieldsDefinition,
@@ -1397,7 +1486,11 @@ const accountTransactions = {
     ...omit(TransactionsCollectionArgs, ['account']),
   },
   extensions: TRANSACTIONS_COLLECTION_COST_EXTENSIONS,
-  async resolve(collective: Collective, args, req) {
+  async resolve(
+    collective: Collective,
+    args: Parameters<typeof TransactionsCollectionResolver>[0],
+    req: express.Request,
+  ) {
     return TransactionsCollectionResolver({ ...args, account: { legacyId: collective.id } }, req);
   },
 };
@@ -1407,7 +1500,7 @@ const accountOrders = {
   args: {
     ...omit(OrdersCollectionArgs, ['account']),
   },
-  async resolve(collective: Collective, args, req) {
+  async resolve(collective: Collective, args: Parameters<typeof OrdersCollectionResolver>[0], req: express.Request) {
     return OrdersCollectionResolver({ ...args, account: { legacyId: collective.id } }, req);
   },
 };
@@ -1417,7 +1510,7 @@ const accountWebhooks = {
   args: {
     ...omit(WebhookCollectionArgs, ['account']),
   },
-  async resolve(collective: Collective, args, req) {
+  async resolve(collective: Collective, args: Parameters<typeof WebhookCollectionResolver>[0], req: express.Request) {
     return WebhookCollectionResolver({ ...args, account: { legacyId: collective.id } }, req);
   },
 };
@@ -1454,7 +1547,7 @@ export const AccountFields = {
         type: GraphQLImageFormat,
       },
     },
-    resolve(collective: Collective, args) {
+    resolve(collective: Collective, args: { height?: number; format?: string }) {
       return collective.getImageUrl(args);
     },
   },
@@ -1466,7 +1559,7 @@ export const AccountFields = {
         type: GraphQLImageFormat,
       },
     },
-    resolve(collective: Collective, args) {
+    resolve(collective: Collective, args: { height?: number; format?: string }) {
       return collective.getBackgroundImageUrl(args);
     },
   },
@@ -1500,7 +1593,7 @@ export const AccountFields = {
   hasPublicProfile: {
     type: new GraphQLNonNull(GraphQLBoolean),
     description: 'Whether this account has a public profile that can be linked to',
-    async resolve(collective: Collective, _, req) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       const status = await getFeatureStatusResolver(FEATURE.PUBLIC_PROFILE)(collective, _, req);
       return status === FEATURE_STATUS.ACTIVE;
     },
@@ -1516,7 +1609,7 @@ export const AccountFields = {
   isAdmin: {
     type: new GraphQLNonNull(GraphQLBoolean),
     description: 'Returns true if the remote user is an admin of this account',
-    resolve(collective: Collective, _, req) {
+    resolve(collective: Collective, _: unknown, req: express.Request) {
       return Boolean(req.remoteUser?.isAdminOfCollective(collective));
     },
   },
@@ -1526,7 +1619,7 @@ export const AccountFields = {
     type: new GraphQLList(new GraphQLNonNull(GraphQLEmailAddress)),
     description:
       'Returns the emails of the account. Individuals only have one, but organizations can have multiple emails. Scope: "email".',
-    async resolve(collective: Collective, _, req) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       if (!checkScope(req, 'email') || !(await req.loaders.Collective.canSeePrivateProfileInfo.load(collective.id))) {
         return null;
       }
@@ -1545,8 +1638,16 @@ export const AccountFields = {
       },
       ...ExpensesCollectionQueryArgs,
     },
-    resolve(collective: Collective, args, req) {
-      const accountConditions = {};
+    resolve(
+      collective: Collective,
+      args: Parameters<typeof ExpensesCollectionQueryResolver>[1] & { direction?: string },
+      req: express.Request,
+    ) {
+      const accountConditions: {
+        fromAccount?: { legacyId: number };
+        account?: { legacyId: number };
+        includeSubmittedByAccount?: boolean;
+      } = {};
       if (args.direction === 'SUBMITTED') {
         accountConditions['fromAccount'] = { legacyId: collective.id };
       } else if (args.direction === 'RECEIVED') {
@@ -1571,8 +1672,13 @@ export const AccountFields = {
         description: 'Only return conversations matching this tag',
       },
     },
-    async resolve(collective: Collective, { limit, offset, tag }) {
-      const query = { where: { CollectiveId: collective.id }, order: [['createdAt', 'DESC']] as Order };
+    async resolve(collective: Collective, { limit, offset, tag }: { limit: number; offset: number; tag?: string }) {
+      const query: {
+        where: { CollectiveId: number; tags?: { [Op.contains]: string[] } };
+        order: Order;
+        limit?: number;
+        offset?: number;
+      } = { where: { CollectiveId: collective.id }, order: [['createdAt', 'DESC']] as Order };
       if (limit) {
         query['limit'] = limit;
       }
@@ -1592,7 +1698,7 @@ export const AccountFields = {
     args: {
       limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 30 },
     },
-    async resolve(collective: Collective, { limit }) {
+    async resolve(collective: Collective, { limit }: { limit: number }) {
       return models.Conversation.getMostPopularTagsForCollective(collective.id, limit);
     },
   },
@@ -1603,7 +1709,7 @@ export const AccountFields = {
     args: {
       limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 30 },
     },
-    async resolve(collective: Collective, { limit }) {
+    async resolve(collective: Collective, { limit }: { limit: number }) {
       return models.Expense.getMostPopularExpenseTagsForCollective(collective.id, limit);
     },
   },
@@ -1619,7 +1725,7 @@ export const AccountFields = {
         description: 'Whether to include archived payout methods',
       },
     },
-    async resolve(collective: Collective, args, req) {
+    async resolve(collective: Collective, args: { includeArchived?: boolean }, req: express.Request) {
       if (!req.remoteUser?.isAdminOfCollective(collective) || !checkScope(req, 'expenses')) {
         return null;
       }
@@ -1661,7 +1767,11 @@ export const AccountFields = {
     },
     description:
       'The list of payment methods that this collective can use to pay for Orders. Admin or Host only. Scope: "orders".',
-    async resolve(collective: Collective, args, req) {
+    async resolve(
+      collective: Collective,
+      args: { type?: string[]; enumType?: string[]; service?: string[]; includeExpired?: boolean },
+      req: express.Request,
+    ) {
       if (!req.remoteUser?.isAdminOfCollectiveOrHost(collective) || !checkScope(req, 'orders')) {
         return null;
       }
@@ -1696,7 +1806,7 @@ export const AccountFields = {
     extensions: { cost: { listSize: 10 } },
     description:
       'The list of payment methods for this account that are pending a client confirmation (3D Secure / SCA)',
-    async resolve(collective, _, req) {
+    async resolve(collective: Collective, _: unknown, req: express.Request) {
       if (!req.remoteUser?.isAdminOfCollective(collective)) {
         return null;
       }
@@ -1732,7 +1842,7 @@ export const AccountFields = {
         description: 'Filter connected accounts by service',
       },
     },
-    async resolve(collective: Collective, args, req: Express.Request) {
+    async resolve(collective: Collective, args: { service?: string }, req: express.Request) {
       if (!req.remoteUser?.isAdminOfCollective(collective) || !checkScope(req, 'connectedAccounts')) {
         return null;
       }
@@ -1746,7 +1856,7 @@ export const AccountFields = {
   },
   categories: {
     type: new GraphQLNonNull(new GraphQLList(GraphQLString)),
-    resolve(collective) {
+    resolve(collective: Collective) {
       return get(collective.data, 'categories', []);
     },
   },
@@ -1771,7 +1881,11 @@ export const AccountFields = {
         description: 'Filter applications by status',
       },
     },
-    async resolve(account: Collective, args, req: Express.Request) {
+    async resolve(
+      account: Collective,
+      args: { limit: number; offset: number; orderBy: { field: string; direction: string }; status?: string },
+      req: express.Request,
+    ) {
       checkRemoteUserCanUseApplications(req);
       if (!req.remoteUser?.isAdmin(account.id)) {
         throw new Unauthorized(

@@ -9,11 +9,12 @@ import {
   expressionBuilder,
   OrderByExpression,
   OrderByModifiers,
+  type RawBuilder,
   sql,
   SqlBool,
 } from 'kysely';
 import { KyselifyModel } from 'kysely-sequelize';
-import { compact, isEmpty, isNil, memoize, uniq } from 'lodash';
+import { compact, isEmpty, isNil, isNumber, memoize, uniq } from 'lodash';
 import moment from 'moment';
 import { Includeable, WhereOptions } from 'sequelize';
 
@@ -418,9 +419,9 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
 
   const fetchAccountParams = { loaders: req.loaders, throwIfMissing: true };
   const host = args.host && (await fetchAccountWithReference(args.host, fetchAccountParams));
-  let account: Collective,
-    oppositeAccount: Collective,
-    hostedAccounts: Collective[],
+  let account: Collective | undefined,
+    oppositeAccount: Collective | undefined,
+    hostedAccounts: Collective[] | undefined,
     hostContext: OrdersCollectionArgsType['hostContext'];
 
   // Use deprecated includeHostedAccounts argument
@@ -460,7 +461,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
 
   // No need to check `hostedAccounts`, becauser we already check host and there's a check above to make sure all `hostedAccounts`
   // do belong to the host.
-  const allAccounts = [host, account, oppositeAccount].filter(Boolean);
+  const allAccounts = [host, account, oppositeAccount].filter(Boolean) as Collective[];
   if (allAccounts.length > 0) {
     await assertCanSeeAllAccounts(req, allAccounts);
   }
@@ -533,17 +534,17 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     }
   }
 
-  let tierIds: number[] | null = null;
-  if (args.tier?.length > 0) {
+  let tierIds: (number | null)[] | null = null;
+  if ((args.tier?.length as number) > 0) {
     tierIds = await Promise.all(
-      args.tier.map(input => getDatabaseIdFromTierReference(input, { loaders: req.loaders })),
+      args.tier!.map(input => getDatabaseIdFromTierReference(input, { loaders: req.loaders })),
     );
   }
 
   let createdByUsers: User[] = [];
   if (!isEmpty(args.createdBy)) {
-    assert(args.createdBy.length <= 1000, '"Created by" is limited to 1000 users');
-    const createdByAccounts = await fetchAccountsWithReferences(args.createdBy, fetchAccountParams);
+    assert(args.createdBy!.length <= 1000, '"Created by" is limited to 1000 users');
+    const createdByAccounts = await fetchAccountsWithReferences(args.createdBy!, fetchAccountParams);
     createdByUsers = await models.User.findAll({
       attributes: ['id'],
       where: { CollectiveId: { [Op.in]: uniq(createdByAccounts.map(a => a.id)) } },
@@ -586,7 +587,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
   // is selective, look for the matching contributions first, then apply the other filters to them.
   const searchArms = !hasSearchTerm
     ? null
-    : await buildSearchArms(args.searchTerm, {
+    : await buildSearchArms(args.searchTerm!, {
         table: 'Orders',
         accountIdFields: ['Orders.CollectiveId', 'Orders.FromCollectiveId'],
         userIdFields: isHostAdminEmailSearch ? ['Orders.CreatedByUserId'] : [],
@@ -610,13 +611,13 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         .selectFrom('Collectives')
         .select('id')
         .where('Collectives.deletedAt', 'is', null)
-        .$if(account && !isEmpty(hostedAccounts), qb => {
+        .$if((account && !isEmpty(hostedAccounts)) as boolean, qb => {
           return qb.where(({ or, eb }) => {
             const ors: Expression<SqlBool>[] = [];
-            ors.push(eb('id', 'in', uniq(hostedAccounts.map(h => h.id))));
+            ors.push(eb('id', 'in', uniq(hostedAccounts!.map(h => h.id))));
             if (args.includeChildrenAccounts) {
               ors.push(
-                eb('ParentCollectiveId', 'in', uniq(hostedAccounts.map(h => h.id))).and(
+                eb('ParentCollectiveId', 'in', uniq(hostedAccounts!.map(h => h.id))).and(
                   eb('type', '!=', CollectiveType.VENDOR),
                 ),
               );
@@ -625,9 +626,9 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
             if (
               !args.includeChildrenAccounts &&
               hostContext === 'INTERNAL' &&
-              hostedAccounts.some(h => h.id === account.id)
+              hostedAccounts!.some(h => h.id === account!.id)
             ) {
-              ors.push(eb('ParentCollectiveId', '=', account.id).and(eb('type', '!=', CollectiveType.VENDOR)));
+              ors.push(eb('ParentCollectiveId', '=', account!.id).and(eb('type', '!=', CollectiveType.VENDOR)));
             }
 
             return or(ors);
@@ -659,7 +660,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         return or(ors);
       });
     })
-    .$if(account && !isEmpty(hostedAccounts), qb => {
+    .$if((account && !isEmpty(hostedAccounts)) as boolean, qb => {
       return qb.where(({ or, eb }) => {
         const ors: Expression<SqlBool>[] = [];
         ors.push(eb('Orders.CollectiveId', 'in', eb.selectFrom('filterByAccounts').select('id')));
@@ -681,7 +682,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
               ),
             );
           }
-          if (args.accountingCategory.includes(UncategorizedValue)) {
+          if (args.accountingCategory!.includes(UncategorizedValue)) {
             ors.push(eb('Orders.AccountingCategoryId', 'is', null));
           }
           return or(ors);
@@ -690,13 +691,13 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     .$if(!!account && !!oppositeAccount, qb => {
       return qb.where(({ eb, or }) => {
         const ors: Expression<SqlBool>[] = [];
-        ors.push(eb('Orders.CollectiveId', '=', oppositeAccount.id));
-        ors.push(eb('Orders.FromCollectiveId', '=', oppositeAccount.id));
+        ors.push(eb('Orders.CollectiveId', '=', oppositeAccount!.id));
+        ors.push(eb('Orders.FromCollectiveId', '=', oppositeAccount!.id));
         return or(ors);
       });
     })
     .$if(!!host, qb => {
-      return qb.where('collective.HostCollectiveId', '=', host.id).where(isApproved('collective'));
+      return qb.where('collective.HostCollectiveId', '=', host!.id).where(isApproved('collective'));
     })
     .$if(!!account, qb => {
       function accountConditionOrs(
@@ -710,33 +711,33 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
 
         switch (hostContext) {
           case 'ALL':
-            if (account.hasMoneyManagement) {
-              ors.push(eb(`${join}.HostCollectiveId`, '=', account.id).and(isApproved(join)));
+            if (account!.hasMoneyManagement) {
+              ors.push(eb(`${join}.HostCollectiveId`, '=', account!.id).and(isApproved(join)));
             } else {
-              ors.push(eb(`${join}.id`, '=', account.id));
+              ors.push(eb(`${join}.id`, '=', account!.id));
             }
             break;
           case 'INTERNAL':
-            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account.id));
+            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account!.id));
             ors.push(
-              eb(`${join}.ParentCollectiveId`, '=', account.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
+              eb(`${join}.ParentCollectiveId`, '=', account!.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
             );
             break;
           case 'HOSTED':
             ors.push(
-              eb(`${join}.HostCollectiveId`, '=', account.id)
-                .and(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '!=', account.id))
+              eb(`${join}.HostCollectiveId`, '=', account!.id)
+                .and(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '!=', account!.id))
                 .and(isApproved(join))
                 .and(
-                  eb(`${join}.ParentCollectiveId`, '!=', account.id).or(eb(`${join}.ParentCollectiveId`, 'is', null)),
+                  eb(`${join}.ParentCollectiveId`, '!=', account!.id).or(eb(`${join}.ParentCollectiveId`, 'is', null)),
                 ),
             );
             break;
           default:
-            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account.id));
+            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account!.id));
             if (args.includeChildrenAccounts) {
               ors.push(
-                eb(`${join}.ParentCollectiveId`, '=', account.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
+                eb(`${join}.ParentCollectiveId`, '=', account!.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
               );
             }
 
@@ -764,17 +765,19 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
       });
     })
     .$if(!!searchArms, qb => qb.where('Orders.id', 'in', searchArms))
-    .$if(isHostAdminEmailSearch && hasSearchTerm && !searchArms, qb =>
+    .$if((isHostAdminEmailSearch && hasSearchTerm && !searchArms) as boolean, qb =>
       qb.leftJoin('Users', join =>
         join.onRef('Users.id', '=', 'Orders.CreatedByUserId').on('Users.deletedAt', 'is', null),
       ),
     )
     .$if(hasSearchTerm && !searchArms, qb =>
-      buildKyselySearchConditions(args.searchTerm, {
+      buildKyselySearchConditions(args.searchTerm!, {
         idFields: searchIdFields,
         slugFields: ['collective.slug', 'fromCollective.slug'],
         textFields: ['collective.name', 'fromCollective.name', ...searchTextFields],
-        emailFields: [...searchEmailFields, isHostAdminEmailSearch && 'Users.email'].filter(Boolean),
+        emailFields: [...searchEmailFields, isHostAdminEmailSearch && 'Users.email'].filter(Boolean) as (
+          string | RawBuilder<string>
+        )[],
         stringArrayFields: searchStringArrayFields,
         stringArrayTransformFn: searchStringArrayTransformFn,
         publicIdFields: [
@@ -860,14 +863,14 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
             });
         });
     })
-    .$if(!!args.amount?.gte?.valueInCents || !!args.amount?.lte?.valueInCents, qb => {
-      if (args.amount.gte && args.amount.lte) {
-        assert(args.amount.gte.currency === args.amount.lte.currency, 'Amount range must have the same currency');
+    .$if(!!(args.amount?.gte || args.amount?.lte), qb => {
+      if (args.amount!.gte && args.amount!.lte) {
+        assert(args.amount!.gte.currency === args.amount!.lte.currency, 'Amount range must have the same currency');
       }
 
-      const currency = args.amount.gte?.currency || args.amount.lte?.currency;
-      const gte = args.amount.gte && getValueInCentsFromAmountInput(args.amount.gte);
-      const lte = args.amount.lte && getValueInCentsFromAmountInput(args.amount.lte);
+      const currency = args.amount!.gte?.currency || args.amount!.lte?.currency;
+      const gte = args.amount!.gte && getValueInCentsFromAmountInput(args.amount!.gte);
+      const lte = args.amount!.lte && getValueInCentsFromAmountInput(args.amount!.lte);
 
       return qb.where(({ eb }) => {
         const converted = eb
@@ -883,25 +886,25 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
           .end();
 
         if (gte === lte) {
-          return eb(converted, '=', gte);
+          return eb(converted, '=', gte!);
         }
-        if (gte && lte) {
+        if (isNumber(gte) && isNumber(lte)) {
           return sql`${converted} between ${gte} and ${lte}`;
         }
-        if (gte) {
+        if (isNumber(gte)) {
           return eb(converted, '>=', gte);
         }
 
-        return eb(converted, '<=', lte);
+        return eb(converted, '<=', lte!);
       });
     })
-    .$if(!(!!args.amount?.gte?.valueInCents || !!args.amount?.lte?.valueInCents), qb =>
+    .$if(!(args.amount?.gte || args.amount?.lte), qb =>
       qb
-        .$if(!!args.minAmount, qb => qb.where('totalAmount', '>=', args.minAmount))
-        .$if(!!args.maxAmount, qb => qb.where('totalAmount', '<=', args.maxAmount)),
+        .$if(!!args.minAmount, qb => qb.where('totalAmount', '>=', args.minAmount!))
+        .$if(!!args.maxAmount, qb => qb.where('totalAmount', '<=', args.maxAmount!)),
     )
-    .$if(!!args.dateFrom, qb => qb.where('Orders.createdAt', '>=', args.dateFrom))
-    .$if(!!args.dateTo, qb => qb.where('Orders.createdAt', '<=', args.dateTo))
+    .$if(!!args.dateFrom, qb => qb.where('Orders.createdAt', '>=', args.dateFrom!))
+    .$if(!!args.dateTo, qb => qb.where('Orders.createdAt', '<=', args.dateTo!))
     .$if(!!args.expectedDateFrom, qb => qb.where(sql`"Orders".data->>'expectedAt'"`, '>=', args.expectedDateFrom))
     .$if(!!args.expectedDateTo, qb => qb.where(sql`"Orders".data->>'expectedAt'"`, '<=', args.expectedDateTo))
 
@@ -982,7 +985,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     })
 
     .$if(!isEmpty(args.status), qb => qb.where('status', 'in', args.status as OrderStatuses[]))
-    .$if(!isEmpty(args.status) && args.status.includes(OrderStatuses.PAUSED) && !isEmpty(args.pausedBy), qb =>
+    .$if(!isEmpty(args.status) && args.status!.includes(OrderStatuses.PAUSED) && !isEmpty(args.pausedBy), qb =>
       qb.where(sql`"Orders".data->>'pausedBy'`, 'in', args.pausedBy),
     )
     .$if(!isEmpty(tierIds), qb => {
@@ -991,7 +994,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         .where('Tiers.id', 'in', tierIds)
         .where('Tiers.deletedAt', 'is', null);
     })
-    .$if(!!tier, qb => qb.where('TierId', '=', tier.id))
+    .$if(!!tier, qb => qb.where('TierId', '=', tier!.id))
     .leftJoin('Subscriptions', join =>
       join.onRef('Orders.SubscriptionId', '=', 'Subscriptions.id').on('Subscriptions.deletedAt', 'is', null),
     )
@@ -999,13 +1002,13 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
       return qb.where(({ eb, or }) => {
         const ors: Expression<SqlBool>[] = [];
 
-        if (args.frequency.includes('ONETIME')) {
+        if (args.frequency!.includes('ONETIME')) {
           ors.push(eb('SubscriptionId', 'is', null));
         }
 
         const intervals = compact([
-          args.frequency.includes('MONTHLY') && 'month',
-          args.frequency.includes('YEARLY') && 'year',
+          args.frequency!.includes('MONTHLY') && 'month',
+          args.frequency!.includes('YEARLY') && 'year',
         ]);
 
         if (intervals.length) {
@@ -1015,7 +1018,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         return or(ors);
       });
     })
-    .$if(args.onlySubscriptions, qb => {
+    .$if(args.onlySubscriptions as boolean, qb => {
       return qb.where(({ eb, or }) => {
         const ors: Expression<SqlBool>[] = [];
 
@@ -1025,7 +1028,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         return or(ors);
       });
     })
-    .$if(args.onlyActiveSubscriptions, qb => {
+    .$if(args.onlyActiveSubscriptions as boolean, qb => {
       return qb.where('Subscriptions.isActive', '=', true);
     })
     .$if(!!args.expectedFundsFilter, qb => {
@@ -1068,7 +1071,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
       .selectFrom(
         query
           .select(sql<number>`1`.as('one'))
-          .limit(maxTotalCount + 1)
+          .limit(maxTotalCount! + 1)
           .as('countedOrders'),
       )
       .select(kysely.fn.countAll<number>().as('totalCount'))
@@ -1275,7 +1278,7 @@ const getOrdersCollectionQuery = () => ({
     },
     ...OrdersCollectionArgs,
   },
-  async resolve(_: void, args, req: express.Request): Promise<CollectionReturnType> {
+  async resolve(_: void, args: OrdersCollectionArgsType, req: express.Request): Promise<CollectionReturnType> {
     return OrdersCollectionResolver(args as OrdersCollectionArgsType, req);
   },
 });

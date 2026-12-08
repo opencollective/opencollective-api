@@ -353,7 +353,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
 
           const years = Number(moment(dateTo).diff(moment(), 'years').toFixed(0));
           const months = Number(moment(dateTo).diff(moment(), 'month').toFixed(0));
-          const projectedPledges = [];
+          const projectedPledges: (Omit<ActivePledgeRow, 'nextChargeAt'> & { nextChargeAt: string })[] = [];
           activePledges.forEach(pledge => {
             if (pledge.interval === 'year') {
               for (let i = 0; i <= years; i++) {
@@ -690,7 +690,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           });
           const stats = await loader.load(collective.id);
           return {
-            value: stats[key],
+            value: stats[key as 'monthly' | 'yearly'],
             currency: collective.currency,
           };
         },
@@ -722,9 +722,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             currency,
           });
           const stats = await loader.load(collective.id);
-          const getStatsForInterval = interval => ({
+          const getStatsForInterval = (interval: 'monthly' | 'yearly') => ({
             label: interval,
-            count: stats[`${interval}Count`],
+            count: stats[`${interval}Count` as const],
             amount: stats[interval],
             currency,
           });
@@ -732,7 +732,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           if (interval) {
             return [getStatsForInterval(interval)];
           } else {
-            return ['monthly', 'yearly'].map(getStatsForInterval);
+            return (['monthly', 'yearly'] as const).map(getStatsForInterval);
           }
         },
       },
@@ -757,7 +757,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             includeChildren,
           });
 
-          return tags.reduce((acc, t, i) => {
+          return tags.reduce<typeof tags>((acc, t, i) => {
             if (i < args.truncate - 1) {
               return [...acc, t];
             } else {

@@ -16,7 +16,7 @@ import { getCollectionArgs } from '../interface/Collection';
 import { GraphQLAmount } from './Amount';
 import { GraphQLTierStats } from './TierStats';
 
-export const GraphQLTier = new GraphQLObjectType({
+export const GraphQLTier: GraphQLObjectType = new GraphQLObjectType({
   name: 'Tier',
   description: 'Tier model',
   fields: () => {

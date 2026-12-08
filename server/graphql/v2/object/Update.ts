@@ -93,7 +93,7 @@ const GraphQLUpdate: GraphQLObjectType = new GraphQLObjectType({
           }
 
           const audience = args.audience || update.notificationAudience || 'ALL';
-          let membersStats = {};
+          let membersStats: Record<string, number> = {};
           let hostedCollectivesCount = 0;
 
           if (audience === 'NO_ONE') {

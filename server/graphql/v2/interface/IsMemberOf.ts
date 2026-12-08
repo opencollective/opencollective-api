@@ -1,8 +1,10 @@
 import type { Request } from 'express';
 import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { cloneDeep, invert, isEmpty, isNil, isUndefined } from 'lodash';
+import type { OrderItem, ProjectionAlias } from 'sequelize';
 
 import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
+import type MemberRoles from '../../../constants/roles';
 import { MemberRolesForPrivateAccounts } from '../../../constants/roles';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
@@ -15,7 +17,11 @@ import { GraphQLMemberOfCollection } from '../collection/MemberCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType } from '../enum/AccountType';
 import { GraphQLHostFeeStructure } from '../enum/HostFeeStructure';
 import { GraphQLMemberRole } from '../enum/MemberRole';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLOrderByInput, ORDER_BY_PSEUDO_FIELDS } from '../input/OrderByInput';
 import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
 
@@ -99,7 +105,28 @@ export const IsMemberOfFields = {
           'Only return active (true) or inactive (false) memberships, as defined by `Member.isActive`: memberships of a monthly or yearly tier need a recent contribution.',
       },
     },
-    async resolve(collective: Collective, args, req: Request) {
+    async resolve(
+      collective: Collective,
+      args: {
+        limit: number;
+        offset: number;
+        role?: MemberRoles[];
+        accountType?: (keyof typeof AccountTypeToModelMapping)[];
+        account?: AccountReferenceInput;
+        isHostAccount?: boolean;
+        isApproved?: boolean;
+        isArchived?: boolean;
+        isFrozen?: boolean;
+        includeIncognito?: boolean;
+        searchTerm?: string;
+        hostFeesStructure?: HOST_FEE_STRUCTURE;
+        orderBy: { field: ORDER_BY_PSEUDO_FIELDS; direction: 'ASC' | 'DESC' };
+        orderByRoles?: boolean;
+        tier?: { id?: string; legacyId?: number } | null;
+        isActive?: boolean;
+      },
+      req: Request,
+    ) {
       // Check Pagination arguments
       if (isNil(args.limit) || args.limit < 0) {
         args.limit = 100;
@@ -168,7 +195,7 @@ export const IsMemberOfFields = {
 
       if (!isUndefined(args.tier)) {
         if (args.tier) {
-          const tier = await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true });
+          const tier = (await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true }))!;
           // The tier belongs to the account the membership is on, not to the account whose memberships are listed:
           // we can only assert it when the query is scoped to a single account.
           if (scopedAccount && tier.CollectiveId !== scopedAccount.id) {
@@ -206,8 +233,8 @@ export const IsMemberOfFields = {
         collectiveConditions.data = { [Op.and]: collectiveDataConditions };
       }
 
-      const order = [];
-      const collectiveAttributesInclude = [];
+      const order: OrderItem[] = [];
+      const collectiveAttributesInclude: ProjectionAlias[] = [];
       if (args.orderByRoles && args.role) {
         order.push(...args.role.map(r => sequelize.literal(`role='${r}' DESC`)));
       }
@@ -314,7 +341,7 @@ export const IsMemberOfFields = {
           }).then(results =>
             results.map((m: Member & { type?: string }) => ({
               role: m.role,
-              type: invert(AccountTypeToModelMapping)[m.type],
+              type: invert(AccountTypeToModelMapping)[m.type!],
             })),
           ),
       };

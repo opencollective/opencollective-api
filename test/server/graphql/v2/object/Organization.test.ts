@@ -733,4 +733,24 @@ describe('server/graphql/v2/object/Organization', () => {
       }
     });
   });
+
+  describe('potentialVendors when signed out', () => {
+    it('returns an unauthorized error', async () => {
+      const host = await fakeActiveHost();
+      const query = gql`
+        query PotentialVendorsSignedOut($slug: String!) {
+          organization(slug: $slug) {
+            potentialVendors {
+              totalCount
+            }
+          }
+        }
+      `;
+
+      const result = await graphqlQueryV2(query, { slug: host.slug });
+      expect(result.errors![0].message).to.equal(
+        'You need to be logged in as an admin of the host to see its potential vendors',
+      );
+    });
+  });
 });

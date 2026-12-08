@@ -19,7 +19,7 @@ const OffPlatformTransactionsInstitutionsQuery = {
       description: 'The provider to use for fetching institutions',
     },
   },
-  async resolve(_, args) {
+  async resolve(_: void, args: { country: string; provider: string }) {
     const { country, provider } = args;
 
     if (provider === 'GOCARDLESS') {

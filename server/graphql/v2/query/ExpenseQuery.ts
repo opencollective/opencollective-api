@@ -1,10 +1,15 @@
+import type express from 'express';
 import { GraphQLString } from 'graphql';
 
 import expenseStatus from '../../../constants/expense-status';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import { assertExpenseAccessibleForPrivateCollective } from '../../common/expenses';
 import { BadRequest } from '../../errors';
-import { fetchExpenseWithReference, GraphQLExpenseReferenceInput } from '../input/ExpenseReferenceInput';
+import {
+  type ExpenseReferenceInputFields,
+  fetchExpenseWithReference,
+  GraphQLExpenseReferenceInput,
+} from '../input/ExpenseReferenceInput';
 import { GraphQLExpense } from '../object/Expense';
 
 const ExpenseQuery = {
@@ -24,7 +29,11 @@ const ExpenseQuery = {
       description: 'Submit-on-behalf key to access drafted Expenses',
     },
   },
-  async resolve(_, args, req) {
+  async resolve(
+    _: void,
+    args: { id?: string; expense?: ExpenseReferenceInputFields; draftKey?: string },
+    req: express.Request,
+  ) {
     let expense;
     if (args.expense) {
       expense = await fetchExpenseWithReference(args.expense, req);

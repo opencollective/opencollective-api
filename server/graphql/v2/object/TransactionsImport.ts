@@ -1,5 +1,6 @@
 import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLDateTime, GraphQLJSON, GraphQLNonEmptyString } from 'graphql-scalars';
+import type { WhereOptions } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { buildSearchConditions } from '../../../lib/sql-search';
@@ -21,7 +22,7 @@ import { GraphQLPlaidAccount } from './PlaidAccount';
 import { GraphQLTransactionsImportAccount } from './TransactionsImportAccount';
 import { GraphQLTransactionsImportAssignment } from './TransactionsImportAssignment';
 
-export const GraphQLTransactionsImport = new GraphQLObjectType({
+export const GraphQLTransactionsImport: GraphQLObjectType = new GraphQLObjectType({
   name: 'TransactionsImport',
   fields: () => ({
     id: {
@@ -189,7 +190,7 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
         },
         req,
       ) => {
-        const where: Parameters<typeof TransactionsImportRow.findAll>[0]['where'] = {
+        const where: { [Op.and]: WhereOptions[] } = {
           [Op.and]: [{ TransactionsImportId: importInstance.id }],
         };
 

@@ -20,7 +20,7 @@ import { GraphQLIndividual } from './Individual';
 import { GraphQLOrder } from './Order';
 import GraphQLUpdate from './Update';
 
-export const GraphQLActivity = new GraphQLObjectType({
+export const GraphQLActivity: GraphQLObjectType = new GraphQLObjectType({
   name: 'Activity',
   description: 'An activity describing something that happened on the platform',
   fields: () => ({
@@ -50,7 +50,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     fromAccount: {
       type: GraphQLAccount,
       description: 'The account that authored by this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | undefined> => {
         if (activity.FromCollectiveId) {
           return req.loaders.Collective.byId.load(activity.FromCollectiveId);
         }
@@ -59,7 +59,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     account: {
       type: GraphQLAccount,
       description: 'The account targeted by this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | undefined> => {
         if (activity.CollectiveId) {
           return req.loaders.Collective.byId.load(activity.CollectiveId);
         }
@@ -68,7 +68,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     host: {
       type: GraphQLHost,
       description: 'The host under which this activity happened, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | undefined> => {
         if (activity.HostCollectiveId) {
           return req.loaders.Collective.byId.load(activity.HostCollectiveId);
         }
@@ -77,7 +77,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     individual: {
       type: GraphQLIndividual,
       description: 'The person who triggered the action, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | null> => {
         if (!activity.UserId) {
           return null;
         }
@@ -106,7 +106,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     expense: {
       type: GraphQLExpense,
       description: 'The expense related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Expense> => {
+      resolve: async (activity, _, req: express.Request): Promise<Expense | undefined> => {
         if (activity.ExpenseId) {
           return req.loaders.Expense.byId.load(activity.ExpenseId);
         }
@@ -115,7 +115,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     order: {
       type: GraphQLOrder,
       description: 'The order related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Order> => {
+      resolve: async (activity, _, req: express.Request): Promise<Order | undefined> => {
         if (activity.OrderId) {
           return req.loaders.Order.byId.load(activity.OrderId);
         }
@@ -142,7 +142,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     conversation: {
       type: GraphQLConversation,
       description: 'The conversation related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Conversation> => {
+      resolve: async (activity, _, req: express.Request): Promise<Conversation | undefined> => {
         const conversationId = activity.data?.ConversationId || activity.data?.conversation?.id;
         if (conversationId) {
           return req.loaders.Conversation.byId.load(conversationId);
@@ -152,7 +152,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     transaction: {
       type: GraphQLTransaction,
       description: 'The transaction related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Transaction> => {
+      resolve: async (activity, _, req: express.Request): Promise<Transaction | undefined> => {
         if (activity.TransactionId) {
           return req.loaders.Transaction.byId.load(activity.TransactionId);
         }

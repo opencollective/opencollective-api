@@ -58,7 +58,7 @@ export const GraphQLActivitySubscription = new GraphQLObjectType({
     individual: {
       type: new GraphQLNonNull(GraphQLIndividual),
       description: 'The user who defined the setting',
-      resolve: async (notification, _, req: express.Request): Promise<Collective> => {
+      resolve: async (notification, _, req: express.Request): Promise<Collective | undefined> => {
         if (notification.UserId) {
           const collective = await req.loaders.Collective.byUserId.load(notification.UserId);
           if (!collective?.isIncognito) {

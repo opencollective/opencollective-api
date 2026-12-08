@@ -53,7 +53,7 @@ export const GraphQLPlatformSubscription = new GraphQLObjectType({
   }),
 });
 
-export const GraphQLPlatformBilling = new GraphQLObjectType({
+export const GraphQLPlatformBilling: GraphQLObjectType = new GraphQLObjectType({
   name: 'PlatformBilling',
   fields: () => ({
     billingPeriod: {
@@ -191,7 +191,7 @@ const GraphQLPlatformBillingMonth = new GraphQLEnumType({
         (acc, billingMonth) => ({
           ...acc,
           [billingMonth]: {
-            value: BillingMonth[billingMonth],
+            value: BillingMonth[billingMonth as keyof typeof BillingMonth],
           },
         }),
         {},

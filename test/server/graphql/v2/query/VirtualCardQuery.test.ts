@@ -79,4 +79,13 @@ describe('server/graphql/v2/query/VirtualCardQuery', () => {
     expect(result.errors).to.not.exist;
     expect(result.data.virtualCard).to.be.null;
   });
+
+  it('treats an empty reference as a missing card', async () => {
+    const missing = await graphqlQueryV2(virtualCardQuery, { virtualCard: {}, throwIfMissing: true }, hostAdminUser);
+    expect(missing.errors![0].message).to.equal('Virtual Card Not Found');
+
+    const optional = await graphqlQueryV2(virtualCardQuery, { virtualCard: {}, throwIfMissing: false }, hostAdminUser);
+    expect(optional.errors).to.not.exist;
+    expect(optional.data.virtualCard).to.be.null;
+  });
 });

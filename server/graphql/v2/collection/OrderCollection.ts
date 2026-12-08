@@ -4,7 +4,7 @@ import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { CollectionArgs, CollectionFields, GraphQLCollection } from '../interface/Collection';
 import { GraphQLOrder } from '../object/Order';
 
-export const GraphQLOrderCollection = new GraphQLObjectType({
+export const GraphQLOrderCollection: GraphQLObjectType = new GraphQLObjectType({
   name: 'OrderCollection',
   interfaces: [GraphQLCollection],
   description: 'A collection of "Orders"',
