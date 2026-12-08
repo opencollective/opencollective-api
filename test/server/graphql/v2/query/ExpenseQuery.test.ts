@@ -80,7 +80,11 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       const host = await fakeActiveHost({ admin: hostAdminUser.collective });
       await host.addUserWithRole(hostAccountantUser, roles.ACCOUNTANT);
       const collective = await fakeCollective({ admin: collectiveAdminUser.collective, HostCollectiveId: host.id });
-      payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, data: { content: 'Test content' } });
+      payoutMethod = await fakePayoutMethod({
+        type: PayoutMethodTypes.OTHER,
+        data: { content: 'Test content' },
+        CollectiveId: ownerUser.collective.id,
+      });
       expense = await fakeExpense({
         FromCollectiveId: ownerUser.collective.id,
         CollectiveId: collective.id,

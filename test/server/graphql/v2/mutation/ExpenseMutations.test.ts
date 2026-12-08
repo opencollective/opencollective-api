@@ -775,7 +775,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           type: PayoutMethodTypes.BANK_ACCOUNT,
           data: { accountHolderName: 'Host Account', currency: 'USD', type: 'iban', details: { IBAN: 'BE123' } },
         });
-        const collective = await fakeCollective({ HostCollectiveId: (await fakeActiveHost()).id, currency: 'USD' });
+        const payerHost = await fakeActiveHost();
+        const collective = await fakeCollective({ HostCollectiveId: payerHost.id, currency: 'USD' });
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           HostCollectiveId: payeeHost.id,
@@ -789,24 +790,59 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           payee: { legacyId: payee.id },
           payoutMethod: { id: idEncode(payeeHostPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) },
         };
-        return graphqlQueryV2(
+        const result = await graphqlQueryV2(
           createExpenseMutation,
           { expense: expenseData, account: { legacyId: collective.id } },
           user,
         );
+        return { result, user, payeeHost, payerHost };
       };
 
       it('is allowed when the payee has been approved by the host', async () => {
-        const result = await setup({ approved: true });
+        const { result } = await setup({ approved: true });
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data.createExpense.payoutMethod.type).to.eq('BANK_ACCOUNT');
       });
 
       it('is refused when the payee only has a pending host application', async () => {
-        const result = await setup({ approved: false });
+        const { result } = await setup({ approved: false });
         expect(result.errors).to.exist;
         expect(result.errors[0].message).to.eq("You don't have the permission to use this payout method.");
+      });
+
+      it('does not reveal the host payout method details to the submitter', async () => {
+        const { result, user, payeeHost, payerHost } = await setup({ approved: true });
+        expect(result.errors).to.not.exist;
+        expect(result.data.createExpense.payoutMethod.data).to.be.null;
+
+        const expenseQuery = gql`
+          query Expense($id: String!) {
+            expense(expense: { id: $id }) {
+              id
+              payoutMethod {
+                id
+                data
+              }
+            }
+          }
+        `;
+        const getPayoutMethodData = async remoteUser => {
+          const variables = { id: result.data.createExpense.id };
+          const queryResult = await graphqlQueryV2(expenseQuery, variables, remoteUser);
+          expect(queryResult.errors).to.not.exist;
+          return queryResult.data.expense.payoutMethod.data;
+        };
+
+        expect(await getPayoutMethodData(user)).to.be.null;
+
+        // Admins of the host that owns the payout method, and of the host paying the expense, still see the details
+        const payeeHostAdmin = await fakeUser();
+        await payeeHost.addUserWithRole(payeeHostAdmin, 'ADMIN');
+        const payerHostAdmin = await fakeUser();
+        await payerHost.addUserWithRole(payerHostAdmin, 'ADMIN');
+        expect(await getPayoutMethodData(payeeHostAdmin)).to.have.property('accountHolderName', 'Host Account');
+        expect(await getPayoutMethodData(payerHostAdmin)).to.have.property('accountHolderName', 'Host Account');
       });
     });
 

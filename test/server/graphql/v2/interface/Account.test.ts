@@ -1346,7 +1346,7 @@ describe('server/graphql/v2/interface/Account', () => {
         expectCrossHostPayoutMethods(await getPayoutMethods(user));
       });
 
-      it('only returns the payout methods of the hosts that approved the user accounts, in a single request', async () => {
+      it('only returns the payout methods of the hosts that approved the user accounts', async () => {
         const user = await fakeUser();
         await fakeCollective({ admin: user, HostCollectiveId: host.id });
         await fakeCollective({ admin: user, HostCollectiveId: otherHost.id, isActive: false, approvedAt: null });
