@@ -305,11 +305,12 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
 
     it('accepts publicId when publishing an update', async () => {
       const user = await fakeUser();
+      const collective = await fakeCollective({ admin: user });
       const update = await models.Update.create({
-        CollectiveId: user.collective.id,
+        CollectiveId: collective.id,
         FromCollectiveId: user.collective.id,
         CreatedByUserId: user.id,
-        notificationAudience: 'ALL',
+        notificationAudience: 'NO_ONE',
         title: 'public-id-update',
         html: 'text',
       });
@@ -504,8 +505,9 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
 
     it('accepts publicId when deleting an update', async () => {
       const user = await fakeUser();
+      const collective = await fakeCollective({ admin: user });
       const update = await models.Update.create({
-        CollectiveId: user.collective.id,
+        CollectiveId: collective.id,
         FromCollectiveId: user.collective.id,
         CreatedByUserId: user.id,
         notificationAudience: 'ALL',
