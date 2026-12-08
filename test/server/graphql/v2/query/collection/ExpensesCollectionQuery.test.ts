@@ -1585,6 +1585,82 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(ids).to.include(expenseOnHold.id);
       expect(ids).to.not.include(expenseWithVerifiedKyc.id);
     });
+
+    it('returns exactly the host expenses that are on hold or from a payee with pending KYC when filtering by ON_HOLD', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin.collective });
+      const otherHost = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, approvedAt: new Date() });
+      const otherHostCollective = await fakeCollective({ HostCollectiveId: otherHost.id, approvedAt: new Date() });
+      const kyc = (CollectiveId: number, status: KYCVerificationStatus, RequestedByCollectiveId = host.id) =>
+        fakeKYCVerification({ provider: KYCProviderName.MANUAL, CollectiveId, RequestedByCollectiveId, status });
+      const expense = (FromCollectiveId: number, values: Partial<Expense> = {}) =>
+        fakeExpense({ CollectiveId: collective.id, FromCollectiveId, status: 'APPROVED', onHold: false, ...values });
+
+      const pendingPayee = (await fakeUser()).collective;
+      await kyc(pendingPayee.id, KYCVerificationStatus.PENDING);
+      const pendingAndVerifiedPayee = (await fakeUser()).collective;
+      await kyc(pendingAndVerifiedPayee.id, KYCVerificationStatus.PENDING);
+      await kyc(pendingAndVerifiedPayee.id, KYCVerificationStatus.VERIFIED);
+      const pendingWithOtherHostPayee = (await fakeUser()).collective;
+      await kyc(pendingWithOtherHostPayee.id, KYCVerificationStatus.PENDING, otherHost.id);
+      const orgWithPendingAdmin = await fakeOrganization();
+      const pendingAdmin = (await fakeUser()).collective;
+      await fakeMember({
+        CollectiveId: orgWithPendingAdmin.id,
+        MemberCollectiveId: pendingAdmin.id,
+        role: roles.ADMIN,
+      });
+      await kyc(pendingAdmin.id, KYCVerificationStatus.PENDING);
+      const orgWithPendingAndVerifiedAdmin = await fakeOrganization();
+      const pendingAndVerifiedAdmin = (await fakeUser()).collective;
+      await fakeMember({
+        CollectiveId: orgWithPendingAndVerifiedAdmin.id,
+        MemberCollectiveId: pendingAndVerifiedAdmin.id,
+        role: roles.ADMIN,
+      });
+      await kyc(pendingAndVerifiedAdmin.id, KYCVerificationStatus.PENDING);
+      await kyc(pendingAndVerifiedAdmin.id, KYCVerificationStatus.VERIFIED);
+      const orgWithPendingNonAdmin = await fakeOrganization();
+      const pendingNonAdmin = (await fakeUser()).collective;
+      await fakeMember({
+        CollectiveId: orgWithPendingNonAdmin.id,
+        MemberCollectiveId: pendingNonAdmin.id,
+        role: roles.MEMBER,
+      });
+      await kyc(pendingNonAdmin.id, KYCVerificationStatus.PENDING);
+      const plainPayee = (await fakeUser()).collective;
+
+      const expected = await Promise.all([
+        expense(pendingPayee.id),
+        expense(pendingPayee.id, { status: 'PAID' }),
+        expense(orgWithPendingAdmin.id),
+        expense(plainPayee.id, { onHold: true }),
+        expense(pendingPayee.id, { onHold: true }),
+      ]);
+      await Promise.all([
+        expense(pendingAndVerifiedPayee.id),
+        expense(orgWithPendingAndVerifiedAdmin.id),
+        expense(orgWithPendingNonAdmin.id),
+        expense(pendingWithOtherHostPayee.id),
+        expense(plainPayee.id),
+        expense(plainPayee.id, { onHold: true }).then(e => e.destroy()),
+        expense(pendingPayee.id).then(e => e.destroy()),
+        // Another host's expenses, from a payee pending with this host or on hold
+        expense(pendingPayee.id, { CollectiveId: otherHostCollective.id }),
+        expense(plainPayee.id, { CollectiveId: otherHostCollective.id, onHold: true }),
+      ]);
+
+      const result = await graphqlQueryV2(
+        expensesKycQuery,
+        { host: { legacyId: host.id }, status: 'ON_HOLD' },
+        hostAdmin,
+      );
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.expenses.totalCount).to.eq(expected.length);
+      expect(result.data.expenses.nodes.map(n => n.legacyId)).to.have.members(expected.map(e => e.id));
+    });
   });
 
   describe('Activity filter', () => {
