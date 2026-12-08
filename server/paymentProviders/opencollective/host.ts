@@ -49,9 +49,9 @@ const paymentMethodProvider: BasePaymentProviderService = {
   },
 
   processOrder: async (order, options) => {
-    const host = await order.collective.getHostCollective();
+    const host = await order.collective!.getHostCollective();
 
-    if (order.paymentMethod.CollectiveId !== order.collective.HostCollectiveId) {
+    if (order.paymentMethod!.CollectiveId !== order.collective!.HostCollectiveId) {
       throw new Error('Can only use the Host payment method to Add Funds to an hosted Collective.');
     }
 

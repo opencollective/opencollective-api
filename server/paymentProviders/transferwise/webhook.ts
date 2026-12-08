@@ -20,7 +20,7 @@ import { createTransactionsFromPaidExpense } from '../../lib/transactions';
 import { getQuote, getTransfer, verifyEvent } from '../../lib/transferwise';
 import { parseToBoolean } from '../../lib/utils';
 import { wiseIdsEqual } from '../../lib/wise-id';
-import models from '../../models';
+import models, { type User } from '../../models';
 import { PayoutMethodTypes } from '../../models/PayoutMethod';
 import {
   ExpenseDataQuoteV3,
@@ -61,13 +61,13 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
   const MUTEX_LOCK_KEY = `wise-webhook-${expense.id}`;
   return lockUntilResolved(MUTEX_LOCK_KEY, async () => {
     await expense.reload();
-    const connectedAccount = await expense.host.getAccountForPaymentProvider(Service.TRANSFERWISE, {
+    const connectedAccount = await expense.host!.getAccountForPaymentProvider(Service.TRANSFERWISE, {
       throwIfMissing: false,
     });
 
     let transfer;
     if (!connectedAccount) {
-      logger.error(`Wise: No connected account found for host ${expense.host.slug}.`);
+      logger.error(`Wise: No connected account found for host ${expense.host!.slug}.`);
       transfer = expense.data.transfer;
     } else {
       transfer = await getTransfer(connectedAccount, event.data.resource.id).catch(e => {
@@ -131,7 +131,7 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
         // This is simplified because we enforce sourceCurrency to be the same as hostCurrency
         feesInHostCurrency.paymentProcessorFeeInHostCurrency = roundCentsAmount(
           paymentOption.fee.total * 100,
-          expense.host.currency,
+          expense.host!.currency,
         );
       }
 
@@ -145,7 +145,7 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
       // This will detect that payoutMethodType=BANK_ACCOUNT and set service=wise AND type=bank_transfer
       await expense.setAndSavePaymentMethodIfMissing();
 
-      await createTransactionsFromPaidExpense(expense.host, expense, feesInHostCurrency, expenseToHostRate, {
+      await createTransactionsFromPaidExpense(expense.host!, expense, feesInHostCurrency, expenseToHostRate, {
         ...pick(expense.data, ['fund']),
         transfer,
         clearedAt: event.data?.occurred_at && new Date(event.data.occurred_at),
@@ -266,11 +266,11 @@ const handleTransferRefund = async (event: TransferRefundEvent): Promise<void> =
       return;
     }
 
-    const collective = expense.collective;
-    const host = collective.host;
+    const collective = expense.collective!;
+    const host = collective.host!;
 
     const refundCurrency = event.data.resource.refund_currency;
-    if (refundCurrency !== expense.data.transfer.sourceCurrency) {
+    if (refundCurrency !== expense.data.transfer!.sourceCurrency) {
       // This condition is guaranteed by Wise, but we should still check it
       // Can we recover from this? How to infer the correct FX Rate so we know if this is a partial refund or not?
       logger.warn('Wise: Refund currency does not match transfer source currency', event);
@@ -278,8 +278,8 @@ const handleTransferRefund = async (event: TransferRefundEvent): Promise<void> =
     }
 
     const refundedAmount = event.data.resource.refund_amount;
-    const sourceAmount = expense.data.transfer.sourceValue;
-    const relatedTransferTransactions = expense.Transactions.filter(t =>
+    const sourceAmount = expense.data.transfer!.sourceValue;
+    const relatedTransferTransactions = expense.Transactions!.filter(t =>
       wiseIdsEqual(t.data?.transfer?.id, transferId),
     );
     const hasTransactions = relatedTransferTransactions.some(t => t.kind === TransactionKind.EXPENSE);
@@ -290,16 +290,16 @@ const handleTransferRefund = async (event: TransferRefundEvent): Promise<void> =
         t => t.type === TransactionTypes.CREDIT && t.kind === TransactionKind.EXPENSE,
       );
       assert(creditTransaction, 'Could not find related CREDIT transaction');
-      const paymentProcessorFee = expense.data.paymentOption.fee.total;
+      const paymentProcessorFee = expense.data.paymentOption!.fee.total;
       if (refundedAmount < sourceAmount) {
         logger.verbose('Wise: Paid Expense was partially refunded', event);
         const difference = sourceAmount - refundedAmount;
-        const paymentProcessorFee = expense.data.paymentOption.fee.total;
+        const paymentProcessorFee = expense.data.paymentOption!.fee.total;
         await createRefundTransaction(
           creditTransaction,
           roundCentsAmount((paymentProcessorFee - difference) * 100, host.currency),
           pick(creditTransaction.data, ['transfer']),
-          expense.User,
+          expense.User as User | null,
         );
       } else {
         logger.verbose('Wise: Paid Expense was fully refunded', event);
@@ -307,7 +307,7 @@ const handleTransferRefund = async (event: TransferRefundEvent): Promise<void> =
           creditTransaction,
           roundCentsAmount(paymentProcessorFee * 100, host.currency),
           pick(creditTransaction.data, ['transfer']),
-          expense.User,
+          expense.User as User | null,
         );
       }
 
