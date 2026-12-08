@@ -966,6 +966,32 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         utils.expectNoErrorsFromResult(result);
         await expectCommentRole(result.data.createComment.id, CommentMainRole.PUBLIC);
       });
+
+      it('returns their own profile to an author whose profile is private', async () => {
+        const author = await fakeUser(undefined, { isPrivate: true, name: 'Private Profile' });
+        const result = await utils.graphqlQueryV2(
+          gql`
+            mutation CreateComment($comment: CommentCreateInput!) {
+              createComment(comment: $comment) {
+                id
+                fromAccount {
+                  slug
+                  name
+                }
+                account {
+                  slug
+                }
+              }
+            }
+          `,
+          { comment: { html, conversation: { legacyId: conversation.id } } },
+          author,
+        );
+        utils.expectNoErrorsFromResult(result);
+        expect(result.data.createComment.fromAccount.slug).to.eq(author.collective.slug);
+        expect(result.data.createComment.fromAccount.name).to.eq('Private Profile');
+        expect(result.data.createComment.account.slug).to.eq(convCollective.slug);
+      });
     });
   });
 
