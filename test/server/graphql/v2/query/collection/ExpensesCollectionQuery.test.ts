@@ -102,12 +102,14 @@ const expensesQuery = gql`
 const expensesVisibilityQuery = gql`
   query ExpensesVisibility(
     $account: AccountReferenceInput
+    $accounts: [AccountReferenceInput]
     $host: AccountReferenceInput
     $fromAccount: AccountReferenceInput
     $createdByAccount: AccountReferenceInput
   ) {
     expenses(
       account: $account
+      accounts: $accounts
       host: $host
       fromAccount: $fromAccount
       createdByAccount: $createdByAccount
@@ -378,6 +380,11 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     let privateCollectiveAdminUser: User;
     let privateCollective2AdminUser;
     let randomUser: User;
+    let publicHost;
+    let publicHostAdminUser: User;
+    let publicCollectiveAdminUser: User;
+    let privatePayee;
+    let privatePayeeAdminUser: User;
 
     before(async () => {
       privateHostAdminUser = await fakeUser();
@@ -396,8 +403,14 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         approvedAt: new Date(),
         admin: privateCollective2AdminUser.collective,
       });
-      const publicHost = await fakeActiveHost();
-      publicCollective = await fakeCollective({ HostCollectiveId: publicHost.id, approvedAt: new Date() });
+      publicHostAdminUser = await fakeUser();
+      publicHost = await fakeActiveHost({ admin: publicHostAdminUser.collective });
+      publicCollectiveAdminUser = await fakeUser();
+      publicCollective = await fakeCollective({
+        HostCollectiveId: publicHost.id,
+        approvedAt: new Date(),
+        admin: publicCollectiveAdminUser.collective,
+      });
       submitterUser = await fakeUser();
       randomUser = await fakeUser();
 
@@ -420,7 +433,8 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         description: 'Expense to public collective',
       });
 
-      const privatePayee = await fakePrivateOrganization();
+      privatePayeeAdminUser = await fakeUser();
+      privatePayee = await fakePrivateOrganization({ admin: privatePayeeAdminUser.collective });
       await fakeExpense({
         CollectiveId: publicCollective.id,
         FromCollectiveId: privatePayee.id,
@@ -548,15 +562,259 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         ]);
       });
 
-      it('blocks unauthenticated access to private payee on public collective expenses', async () => {
-        const result = await graphqlQueryV2(expensesQuery, { account: { legacyId: publicCollective.id } }, null);
+      it('does not list expenses with a private payee on a public collective to viewers without access', async () => {
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          const result = await graphqlQueryV2(expensesQuery, { account: { legacyId: publicCollective.id } }, user);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expenses.nodes.map(n => n.description)).to.deep.eq(['Expense to public collective']);
+          expect(result.data.expenses.totalCount).to.eq(1);
+        }
+      });
 
-        expect(result.errors).to.exist;
-        expect(
-          result.errors.some(error => error.message === 'This account is private. You must be a member to view it.'),
-        ).to.be.true;
-        // payee is non-null; resolver failure nulls the parent expense node
-        expect(result.data.expenses.nodes.some(node => node === null)).to.be.true;
+      it('lists expenses with a private payee on a public collective to viewers with access to the payee', async () => {
+        const result = await graphqlQueryV2(
+          expensesQuery,
+          { account: { legacyId: publicCollective.id } },
+          privatePayeeAdminUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.totalCount).to.eq(2);
+        const expense = result.data.expenses.nodes.find(
+          n => n.description === 'Expense from private org to public collective',
+        );
+        expect(expense.payee.slug).to.eq(privatePayee.slug);
+      });
+    });
+
+    describe('when the payee of an expense is private', () => {
+      const privatePayeeExpense = 'Expense from private org to public collective';
+      let privatePayeeAccountantUser: User;
+      let otherPublicCollective;
+
+      before(async () => {
+        privatePayeeAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privatePayee.id,
+          MemberCollectiveId: privatePayeeAccountantUser.CollectiveId,
+          role: roles.ACCOUNTANT,
+        });
+        otherPublicCollective = await fakeCollective({ HostCollectiveId: publicHost.id, approvedAt: new Date() });
+        await fakeExpense({
+          CollectiveId: otherPublicCollective.id,
+          FromCollectiveId: privatePayee.id,
+          UserId: submitterUser.id,
+          description: 'Expense from private org to other public collective',
+        });
+      });
+
+      it('is not listed to viewers without access, whatever the scope of the query', async () => {
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          for (const variables of [
+            { account: { legacyId: publicCollective.id } },
+            { accounts: [{ legacyId: publicCollective.id }, { legacyId: otherPublicCollective.id }] },
+            { host: { legacyId: publicHost.id } },
+            { createdByAccount: { legacyId: submitterUser.CollectiveId } },
+          ]) {
+            const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+            expect(result.errors).to.not.exist;
+            const descriptions = result.data.expenses.nodes.map(n => n.description);
+            expect(descriptions).to.include('Expense to public collective');
+            expect(descriptions).to.not.include(privatePayeeExpense);
+            expect(descriptions).to.not.include('Expense from private org to other public collective');
+            expectCountsToMatchNodes(result.data.expenses);
+          }
+        }
+      });
+
+      it('is listed to the admins and accountants of the payee', async () => {
+        for (const user of [privatePayeeAdminUser, privatePayeeAccountantUser]) {
+          for (const variables of [
+            { account: { legacyId: publicCollective.id } },
+            { host: { legacyId: publicHost.id } },
+            { fromAccount: { legacyId: privatePayee.id } },
+            { createdByAccount: { legacyId: submitterUser.CollectiveId } },
+          ]) {
+            const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+            expect(result.errors).to.not.exist;
+            expect(result.data.expenses.nodes.map(n => n.description)).to.include(privatePayeeExpense);
+            expectCountsToMatchNodes(result.data.expenses);
+          }
+        }
+      });
+
+      it('is listed to the admins of the paying account and of its host', async () => {
+        for (const [user, variables] of [
+          [publicCollectiveAdminUser, { account: { legacyId: publicCollective.id } }],
+          [publicCollectiveAdminUser, { host: { legacyId: publicHost.id } }],
+          [publicCollectiveAdminUser, { createdByAccount: { legacyId: submitterUser.CollectiveId } }],
+          [publicHostAdminUser, { account: { legacyId: publicCollective.id } }],
+          [publicHostAdminUser, { host: { legacyId: publicHost.id } }],
+          [publicHostAdminUser, { createdByAccount: { legacyId: submitterUser.CollectiveId } }],
+        ] as const) {
+          const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expenses.nodes.map(n => n.description)).to.include(privatePayeeExpense);
+          expectCountsToMatchNodes(result.data.expenses);
+        }
+      });
+
+      it('is only listed for the accounts on which the viewer has a role', async () => {
+        const result = await graphqlQueryV2(
+          expensesVisibilityQuery,
+          { accounts: [{ legacyId: publicCollective.id }, { legacyId: otherPublicCollective.id }] },
+          publicCollectiveAdminUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.nodes.map(n => n.description)).to.have.members([
+          'Expense to public collective',
+          privatePayeeExpense,
+        ]);
+        expectCountsToMatchNodes(result.data.expenses);
+      });
+
+      it('is listed to the admins of the parent or of the host of the payee', async () => {
+        const thirdPublicCollective = await fakeCollective();
+        const privatePayeeProject = await fakeProject({ ParentCollectiveId: privatePayee.id, isPrivate: true });
+        await fakeExpense({
+          CollectiveId: thirdPublicCollective.id,
+          FromCollectiveId: privatePayeeProject.id,
+          description: 'Expense from a project of the private org',
+        });
+        await fakeExpense({
+          CollectiveId: thirdPublicCollective.id,
+          FromCollectiveId: privateCollective.id,
+          description: 'Expense from private collective 1',
+        });
+
+        const getDescriptions = async (user: User | null) => {
+          const variables = { account: { legacyId: thirdPublicCollective.id } };
+          const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+          expect(result.errors).to.not.exist;
+          expectCountsToMatchNodes(result.data.expenses);
+          return result.data.expenses.nodes.map(n => n.description);
+        };
+
+        expect(await getDescriptions(privatePayeeAdminUser)).to.deep.eq(['Expense from a project of the private org']);
+        expect(await getDescriptions(privateHostAdminUser)).to.deep.eq(['Expense from private collective 1']);
+        expect(await getDescriptions(privateCollectiveAdminUser)).to.deep.eq(['Expense from private collective 1']);
+        expect(await getDescriptions(privateCollective2AdminUser)).to.deep.eq([]);
+        expect(await getDescriptions(randomUser)).to.deep.eq([]);
+        expect(await getDescriptions(null)).to.deep.eq([]);
+      });
+
+      it('is listed to root users', async () => {
+        const rootUser = await fakeUser({ data: { isRoot: true } });
+        await fakeMember({ CollectiveId: 1, MemberCollectiveId: rootUser.CollectiveId, role: roles.ADMIN });
+        const result = await graphqlQueryV2(
+          expensesVisibilityQuery,
+          { account: { legacyId: publicCollective.id } },
+          rootUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.nodes.map(n => n.description)).to.include(privatePayeeExpense);
+        expectCountsToMatchNodes(result.data.expenses);
+      });
+    });
+
+    describe('payees', () => {
+      let privateOnlyPayeeUser: User;
+      const getPayeeSlugs = result => result.data.expenses.payees.nodes.map(n => n.slug);
+
+      before(async () => {
+        privateOnlyPayeeUser = await fakeUser();
+        await fakeExpense({
+          CollectiveId: privateCollective2.id,
+          FromCollectiveId: privateOnlyPayeeUser.CollectiveId,
+          UserId: privateOnlyPayeeUser.id,
+          description: 'Other expense to private collective 2',
+        });
+      });
+
+      it('does not include a private payee for viewers without access', async () => {
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          for (const variables of [
+            { account: { legacyId: publicCollective.id } },
+            { host: { legacyId: publicHost.id } },
+          ]) {
+            const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+            expect(result.errors).to.not.exist;
+            expect(getPayeeSlugs(result)).to.deep.eq([submitterUser.collective.slug]);
+            expect(result.data.expenses.payees.totalCount).to.eq(1);
+          }
+        }
+      });
+
+      it('includes a private payee for viewers with access to it or to the paying account', async () => {
+        for (const user of [privatePayeeAdminUser, publicCollectiveAdminUser, publicHostAdminUser]) {
+          for (const variables of [
+            { account: { legacyId: publicCollective.id } },
+            { host: { legacyId: publicHost.id } },
+          ]) {
+            const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+            expect(result.errors).to.not.exist;
+            expect(getPayeeSlugs(result)).to.include.members([submitterUser.collective.slug, privatePayee.slug]);
+          }
+        }
+      });
+
+      it('is scoped to the payee or to the submitter of the query', async () => {
+        for (const variables of [
+          { fromAccount: { legacyId: submitterUser.CollectiveId } },
+          { createdByAccount: { legacyId: submitterUser.CollectiveId } },
+        ]) {
+          const result = await graphqlQueryV2(expensesVisibilityQuery, variables, null);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expenses.nodes.map(n => n.description)).to.deep.eq(['Expense to public collective']);
+          expect(getPayeeSlugs(result)).to.deep.eq([submitterUser.collective.slug]);
+          expect(result.data.expenses.payees.totalCount).to.eq(1);
+        }
+
+        const resultAsPayeeAdmin = await graphqlQueryV2(
+          expensesVisibilityQuery,
+          { createdByAccount: { legacyId: submitterUser.CollectiveId } },
+          privatePayeeAdminUser,
+        );
+        expect(resultAsPayeeAdmin.errors).to.not.exist;
+        expect(getPayeeSlugs(resultAsPayeeAdmin)).to.have.members([submitterUser.collective.slug, privatePayee.slug]);
+      });
+
+      it('does not include payees whose expenses are all on private accounts the viewer cannot see', async () => {
+        const variables = { fromAccount: { legacyId: privateOnlyPayeeUser.CollectiveId } };
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expenses.nodes).to.deep.eq([]);
+          expect(getPayeeSlugs(result)).to.deep.eq([]);
+          expect(result.data.expenses.payees.totalCount).to.eq(0);
+        }
+
+        for (const user of [privateOnlyPayeeUser, privateCollective2AdminUser, privateHostAdminUser]) {
+          const result = await graphqlQueryV2(expensesVisibilityQuery, variables, user);
+          expect(result.errors).to.not.exist;
+          expect(result.data.expenses.nodes.map(n => n.description)).to.deep.eq([
+            'Other expense to private collective 2',
+          ]);
+          expect(getPayeeSlugs(result)).to.deep.eq([privateOnlyPayeeUser.collective.slug]);
+        }
+      });
+
+      it('follows the same rules as the expenses when listing the payees of a host', async () => {
+        const variables = { host: { legacyId: privateHost.id } };
+        const resultAsHostAdmin = await graphqlQueryV2(expensesVisibilityQuery, variables, privateHostAdminUser);
+        expect(resultAsHostAdmin.errors).to.not.exist;
+        expect(getPayeeSlugs(resultAsHostAdmin)).to.include.members([
+          submitterUser.collective.slug,
+          privateOnlyPayeeUser.collective.slug,
+        ]);
+
+        const resultAsCollectiveAdmin = await graphqlQueryV2(
+          expensesVisibilityQuery,
+          variables,
+          privateCollectiveAdminUser,
+        );
+        expect(resultAsCollectiveAdmin.errors).to.not.exist;
+        expect(getPayeeSlugs(resultAsCollectiveAdmin)).to.include(submitterUser.collective.slug);
+        expect(getPayeeSlugs(resultAsCollectiveAdmin)).to.not.include(privateOnlyPayeeUser.collective.slug);
       });
     });
 
@@ -632,6 +890,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
           UserId: privateHostAdminUser.id,
           description: 'Expense from private host to private collective 1',
         });
+        await fakeExpense({
+          CollectiveId: (await fakeCollective()).id,
+          FromCollectiveId: privateHost.id,
+          UserId: privateHostAdminUser.id,
+          description: 'Expense from private host to another collective',
+        });
       });
 
       it('host admins list the expenses of the host account', async () => {
@@ -653,6 +917,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         expect(resultFromAccount.data.account.expenses.nodes.map(n => n.description)).to.have.members([
           'Expense to private host',
           'Expense from private host to private collective 1',
+          'Expense from private host to another collective',
         ]);
       });
 
@@ -679,16 +944,19 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         }
       });
 
-      it('admins of a hosted account still list what the host account submitted to their own account', async () => {
-        const result = await graphqlQueryV2(
-          accountExpensesVisibilityQuery,
-          { slug: privateHost.slug },
-          privateCollectiveAdminUser,
-        );
-        expect(result.errors).to.not.exist;
-        expect(result.data.account.expenses.nodes.map(n => n.description)).to.deep.eq([
-          'Expense from private host to private collective 1',
-        ]);
+      it('admins of a hosted account only list what the host account submitted to their own account', async () => {
+        for (const direction of ['SUBMITTED', null]) {
+          const result = await graphqlQueryV2(
+            accountExpensesVisibilityQuery,
+            { slug: privateHost.slug, direction },
+            privateCollectiveAdminUser,
+          );
+          expect(result.errors).to.not.exist;
+          expect(result.data.account.expenses.nodes.map(n => n.description)).to.deep.eq([
+            'Expense from private host to private collective 1',
+          ]);
+          expect(result.data.account.expenses.totalCount).to.eq(1);
+        }
       });
     });
   });
