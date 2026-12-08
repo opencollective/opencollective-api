@@ -874,6 +874,8 @@ const accountFieldsDefinition = () => ({
         merchantId = (await fetchAccountWithReference(args.merchantAccount!, { throwIfMissing: true })).id;
       }
 
+      const orderBy = args.orderBy || (CHRONOLOGICAL_ORDER_INPUT_DEFAULT_VALUE as { field: string; direction: string });
+
       const query: {
         group: string;
         where: {
@@ -892,7 +894,7 @@ const accountFieldsDefinition = () => ({
         },
         limit: args.limit,
         offset: args.offset,
-        order: [[args.orderBy.field, args.orderBy.direction]] as Order,
+        order: [[orderBy.field, orderBy.direction]] as Order,
       };
 
       if (args.dateFrom) {

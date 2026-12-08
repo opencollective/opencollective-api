@@ -935,7 +935,7 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
 
           const pageQuery = `
                 SELECT * FROM (${baseQuery}) as base
-                ORDER BY "createdAt" ${args.orderBy.direction === 'DESC' ? 'DESC' : 'ASC'}
+                ORDER BY "createdAt" ${args.orderBy?.direction === 'ASC' ? 'ASC' : 'DESC'}
                 LIMIT :limit
                 OFFSET :offset
           `;
