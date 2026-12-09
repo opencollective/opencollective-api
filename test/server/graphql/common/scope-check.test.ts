@@ -34,7 +34,7 @@ import {
 import { makeRequest } from '../../../utils';
 
 describe('server/graphql/common/scope-check', () => {
-  let req, userToken: UserToken, application, userOwningTheToken, randomUser: User;
+  let req, userToken: UserToken, application, userOwningTheToken: User, randomUser: User;
 
   before(async () => {
     application = await fakeApplication({ type: 'oAuth' });
@@ -308,41 +308,41 @@ describe('server/graphql/common/scope-check', () => {
     before(async () => {
       expense = await fakeExpense({
         status: 'APPROVED',
-        FromCollectiveId: userOwningTheToken.collective.id,
+        FromCollectiveId: userOwningTheToken.collective!.id,
         amount: 8000,
         currency: 'USD',
-        CollectiveId: randomUser.collective.id,
+        CollectiveId: randomUser.collective!.id,
       });
       update = await fakeUpdate({
-        CollectiveId: randomUser.collective.id,
+        CollectiveId: randomUser.collective!.id,
         publishedAt: new Date(),
       });
       conversation = await fakeConversation({
-        CollectiveId: randomUser.collective.id,
+        CollectiveId: randomUser.collective!.id,
       });
       order = await fakeOrder({
-        FromCollectiveId: userOwningTheToken.collective.id,
-        CollectiveId: randomUser.collective.id,
+        FromCollectiveId: userOwningTheToken.collective!.id,
+        CollectiveId: randomUser.collective!.id,
       });
       commentOnExpense = await fakeComment({
         ExpenseId: expense.id,
-        FromCollectiveId: userOwningTheToken.collective.id,
+        FromCollectiveId: userOwningTheToken.collective!.id,
         CollectiveId: expense.CollectiveId,
       });
       commentOnConversation = await fakeComment({
         ConversationId: conversation.id,
-        FromCollectiveId: userOwningTheToken.collective.id,
+        FromCollectiveId: userOwningTheToken.collective!.id,
         CollectiveId: conversation.CollectiveId,
       });
       commentOnUpdate = await fakeComment({
         UpdateId: update.id,
-        FromCollectiveId: userOwningTheToken.collective.id,
+        FromCollectiveId: userOwningTheToken.collective!.id,
         CollectiveId: update.CollectiveId,
       });
       commentOnOrder = await fakeComment({
         OrderId: order.id,
         ExpenseId: null,
-        FromCollectiveId: userOwningTheToken.collective.id,
+        FromCollectiveId: userOwningTheToken.collective!.id,
         CollectiveId: order.CollectiveId,
       });
     });

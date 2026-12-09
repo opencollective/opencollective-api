@@ -3,7 +3,7 @@ import gql from 'fake-tag';
 
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import models, { User } from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { CommentType } from '../../../../../server/models/Comment';
 import type { HostApplicationCustomData } from '../../../../../server/models/HostApplication';
 import { HostApplicationStatus } from '../../../../../server/models/HostApplication';
@@ -98,7 +98,13 @@ const tokenClients = [
 ];
 
 describe('server/graphql/v2/query/HostApplication scope', () => {
-  let hostAdmin: User, collectiveAdmin: User, stranger: User, host, collective, application, applicationRef;
+  let hostAdmin: User,
+    collectiveAdmin: User,
+    stranger: User,
+    host: Collective,
+    collective: Collective,
+    application,
+    applicationRef: { id: string };
 
   before(async () => {
     await resetTestDB();
@@ -199,7 +205,7 @@ describe('server/graphql/v2/query/HostApplication scope', () => {
       it('denies zero-scope admin tokens on all three paths', async () => {
         const direct = await client.query(DIRECT_QUERY, applicationRef, collectiveAdmin, []);
         expect(direct.errors).to.exist;
-        expect(direct.errors[0].extensions.code).to.equal('Forbidden');
+        expect(direct.errors![0].extensions.code).to.equal('Forbidden');
 
         const applicant = await client.query(
           APPLICANT_COLLECTION_QUERY,
@@ -208,23 +214,23 @@ describe('server/graphql/v2/query/HostApplication scope', () => {
           [],
         );
         expect(applicant.errors).to.exist;
-        expect(applicant.errors[0].extensions.code).to.equal('Forbidden');
+        expect(applicant.errors![0].extensions.code).to.equal('Forbidden');
 
         const hostResult = await client.query(HOST_COLLECTION_QUERY, { slug: host.slug }, hostAdmin, []);
         expect(hostResult.errors).to.exist;
-        expect(hostResult.errors[0].extensions.code).to.equal('Forbidden');
+        expect(hostResult.errors![0].extensions.code).to.equal('Forbidden');
       });
 
       it('denies tokens with the wrong scope', async () => {
         const direct = await client.query(DIRECT_QUERY, applicationRef, collectiveAdmin, [OAuthScopes.account]);
         expect(direct.errors).to.exist;
-        expect(direct.errors[0].extensions.code).to.equal('Forbidden');
+        expect(direct.errors![0].extensions.code).to.equal('Forbidden');
 
         const hostResult = await client.query(HOST_COLLECTION_QUERY, { slug: host.slug }, hostAdmin, [
           OAuthScopes.host,
         ]);
         expect(hostResult.errors).to.exist;
-        expect(hostResult.errors[0].extensions.code).to.equal('Forbidden');
+        expect(hostResult.errors![0].extensions.code).to.equal('Forbidden');
       });
 
       it('allows applicant and host admins with the applications scope', async () => {
@@ -286,7 +292,7 @@ describe('server/graphql/v2/query/HostApplication scope', () => {
       it('enforces the scope on nested message/customData returned via account.hostApplication', async () => {
         const denied = await client.query(NESTED_QUERY, { slug: collective.slug }, collectiveAdmin, []);
         expect(denied.errors).to.exist;
-        expect(denied.errors[0].extensions.code).to.equal('Forbidden');
+        expect(denied.errors![0].extensions.code).to.equal('Forbidden');
 
         const allowed = await client.query(NESTED_QUERY, { slug: collective.slug }, collectiveAdmin, [
           OAuthScopes.applications,

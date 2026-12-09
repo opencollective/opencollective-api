@@ -9,6 +9,7 @@ import models, { Collective, PaymentMethod, User } from '../../../../server/mode
 import {
   fakeActiveHost,
   fakeCollective,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   fakeUser,
@@ -108,7 +109,13 @@ describe('server/graphql/v1/paymentMethods', () => {
 });
 
 describe('server/graphql/v1/paymentMethods privacy', () => {
-  let owner: User, stranger: User, destA: Collective, destB: Collective, paymentMethod: PaymentMethod, orderA, orderB;
+  let owner: User,
+    stranger: User,
+    destA: Collective,
+    destB: Collective,
+    paymentMethod: PaymentMethod,
+    orderA: FakeOrder,
+    orderB: FakeOrder;
 
   // Each test gets its own accounts and payment methods, so they can share one clean database
   before(async () => {

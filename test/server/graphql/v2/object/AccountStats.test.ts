@@ -7,6 +7,7 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import * as identifiers from '../../../../../server/graphql/v2/identifiers';
 import * as budgetLib from '../../../../../server/lib/budget';
+import { Collective } from '../../../../../server/models';
 import { fakeCollective, fakeOrder, fakeTransaction } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -34,7 +35,7 @@ describe('server/graphql/v2/object/AccountStats', () => {
     await resetTestDB({ groupedTruncate: false });
   });
 
-  let collective, project;
+  let collective: Collective, project: Collective;
   beforeEach(async () => {
     collective = await fakeCollective({ type: CollectiveType.COLLECTIVE });
     const order1 = await fakeOrder({ CollectiveId: collective.id, amount: 100000 } as Parameters<typeof fakeOrder>[0], {
@@ -84,8 +85,8 @@ describe('server/graphql/v2/object/AccountStats', () => {
       `;
       const result = await graphqlQueryV2(query, { slug: collective.slug });
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('withBlockedFunds cannot be used together with dateTo');
-      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.equal('withBlockedFunds cannot be used together with dateTo');
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
     });
   });
 
@@ -210,7 +211,7 @@ describe('server/graphql/v2/object/AccountStats', () => {
       }
     `;
 
-    let spendCollective, spendProject;
+    let spendCollective: Collective, spendProject: Collective;
 
     beforeEach(async () => {
       spendCollective = await fakeCollective({ type: CollectiveType.COLLECTIVE, currency: 'USD' });

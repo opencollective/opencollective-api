@@ -3,6 +3,7 @@ import config from 'config';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
 
+import { Collective, User } from '../../../../../../server/models';
 import { fakeActiveHost, fakePersonalToken, fakeUser, fakeUserToken } from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
@@ -46,7 +47,7 @@ const query = gql`
 `;
 
 describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
-  let searcher, target, incognitoUser, privateUser;
+  let searcher: User, target: User, incognitoUser: User, privateUser: User;
   const uniq = `${Date.now()}`;
   const targetEmail = `exact-${uniq}@example.com`;
   const ids = result => result.data.accounts.nodes.map(n => n.legacyId);
@@ -63,18 +64,18 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
     it('finds a user by exact email, ignoring case and spaces', async () => {
       const result = await graphqlQueryV2(query, { searchTerm: `  ${targetEmail.toUpperCase()} ` }, searcher);
       expect(result.errors).to.not.exist;
-      expect(ids(result)).to.deep.eq([target.collective.id]);
+      expect(ids(result)).to.deep.eq([target.collective!.id]);
       expect(result.data.accounts.totalCount).to.eq(1);
     });
 
     it('does not match a partial email', async () => {
       const result = await graphqlQueryV2(query, { searchTerm: `exact-${uniq}@example` }, searcher);
-      expect(ids(result)).to.not.include(target.collective.id);
+      expect(ids(result)).to.not.include(target.collective!.id);
     });
 
     it('does not match when logged out', async () => {
       const result = await graphqlQueryV2(query, { searchTerm: targetEmail });
-      expect(ids(result)).to.not.include(target.collective.id);
+      expect(ids(result)).to.not.include(target.collective!.id);
     });
 
     it('does not return incognito or private users', async () => {
@@ -86,25 +87,25 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
 
     it('is not used when types exclude INDIVIDUAL', async () => {
       const result = await graphqlQueryV2(query, { searchTerm: targetEmail, type: ['ORGANIZATION'] }, searcher);
-      expect(ids(result)).to.not.include(target.collective.id);
+      expect(ids(result)).to.not.include(target.collective!.id);
     });
 
     it('is not used with an OAuth token', async () => {
       const userToken = await fakeUserToken({ user: searcher });
       const result = await graphqlQueryV2(query, { searchTerm: targetEmail }, searcher, null, {}, userToken);
       expect(result.errors).to.not.exist;
-      expect(ids(result)).to.not.include(target.collective.id);
+      expect(ids(result)).to.not.include(target.collective!.id);
     });
 
     it('is not used with a personal token', async () => {
       const personalToken = await fakePersonalToken({ user: searcher });
       const result = await graphqlQueryV2(query, { searchTerm: targetEmail }, searcher, null, {}, null, personalToken);
       expect(result.errors).to.not.exist;
-      expect(ids(result)).to.not.include(target.collective.id);
+      expect(ids(result)).to.not.include(target.collective!.id);
     });
 
     describe('with other filters', () => {
-      let host;
+      let host: Collective;
       before(async () => {
         host = await fakeActiveHost();
       });
@@ -123,7 +124,7 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
           const filters = Object.fromEntries(restricting())[name];
           const result = await graphqlQueryV2(filteredQuery, { searchTerm: targetEmail, ...filters }, searcher);
           expect(result.errors).to.not.exist;
-          expect(ids(result)).to.not.include(target.collective.id);
+          expect(ids(result)).to.not.include(target.collective!.id);
         });
       }
 
@@ -131,7 +132,7 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
         const variables = { searchTerm: targetEmail, includeVendorsForHost: { slug: host.slug } };
         const result = await graphqlQueryV2(filteredQuery, variables, searcher);
         expect(result.errors).to.not.exist;
-        expect(ids(result)).to.eql([target.collective.id]);
+        expect(ids(result)).to.eql([target.collective!.id]);
       });
     });
 

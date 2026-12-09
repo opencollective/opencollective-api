@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { generateSecret, generateSync } from 'otplib';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { expenseStatus } from '../../../server/constants';
 import * as transferwiseController from '../../../server/controllers/transferwise';
@@ -11,7 +11,7 @@ import emailLib from '../../../server/lib/email';
 import { crypto } from '../../../server/lib/encryption';
 import * as SentryLib from '../../../server/lib/sentry';
 import { TwoFactorAuthenticationHeader, TwoFactorMethod } from '../../../server/lib/two-factor-authentication/lib';
-import models, { User } from '../../../server/models';
+import models, { Collective, User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import UserTwoFactorMethod from '../../../server/models/UserTwoFactorMethod';
 import transferwise from '../../../server/paymentProviders/transferwise';
@@ -30,8 +30,8 @@ describe('server/controllers/transferwise', () => {
 
   after(sandbox.restore);
 
-  let remoteUser: User, expense, host, req, res;
-  let payExpensesBatchGroup, quote;
+  let remoteUser: User, expense, host: Collective, req, res;
+  let payExpensesBatchGroup: SinonStub, quote;
   beforeEach(async () => {
     sandbox.restore();
     remoteUser = await fakeUser();
