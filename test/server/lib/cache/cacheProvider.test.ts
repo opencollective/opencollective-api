@@ -14,7 +14,7 @@ if (has(config, 'redis.serverUrl')) {
 describe('server/lib/cache/cacheProvider', () => {
   providersToTest.forEach(provider => {
     describe(`${provider} provider get / set`, () => {
-      let cache;
+      let cache: Awaited<ReturnType<typeof getProvider>>;
       before(async () => {
         cache = await getProvider(provider);
       });
@@ -131,7 +131,7 @@ describe('server/lib/cache/cacheProvider', () => {
     });
 
     describe(`${provider} provider increment`, () => {
-      let cache;
+      let cache: Awaited<ReturnType<typeof getProvider>>;
       before(async () => {
         cache = await getProvider(provider);
       });
@@ -186,7 +186,7 @@ describe('server/lib/cache/cacheProvider', () => {
     });
 
     describe(`${provider} provider incrementIfExists`, () => {
-      let cache;
+      let cache: Awaited<ReturnType<typeof getProvider>>;
       before(async () => {
         cache = await getProvider(provider);
       });
@@ -239,7 +239,7 @@ describe('server/lib/cache/cacheProvider', () => {
     });
 
     describe(`${provider} provider decrement`, () => {
-      let cache;
+      let cache: Awaited<ReturnType<typeof getProvider>>;
       before(async () => {
         cache = await getProvider(provider);
       });

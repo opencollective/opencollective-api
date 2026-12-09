@@ -4,6 +4,7 @@ import gql from 'fake-tag';
 import { cloneDeep, defaultsDeep, get, omit, pick, sumBy } from 'lodash';
 import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
+import type { InferCreationAttributes } from 'sequelize';
 import type { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 import { createSandbox } from 'sinon';
 import type Stripe from 'stripe';
@@ -41,9 +42,12 @@ import models, {
   Comment,
   Expense,
   ExpenseAttachedFile,
+  ExpenseItem,
   sequelize,
+  Transaction,
   UploadedFile,
   User,
+  VirtualCard,
 } from '../../../../../server/models';
 import { BalanceSheetAccountingCategoryKind } from '../../../../../server/models/AccountingCategory';
 import type { ExpenseTaxDefinition } from '../../../../../server/models/Expense';
@@ -54,6 +58,7 @@ import UserTwoFactorMethod from '../../../../../server/models/UserTwoFactorMetho
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import paymentProviders from '../../../../../server/paymentProviders';
 import * as stripeVirtualCards from '../../../../../server/paymentProviders/stripe/virtual-cards';
+import type { BatchGroup, ExpenseDataQuoteV3 } from '../../../../../server/types/transferwise';
 import { randEmail, randUrl } from '../../../../stores';
 import {
   fakeAccountingCategory,
@@ -98,8 +103,8 @@ import {
 } from '../../../../utils';
 
 /** Legacy VAT fixture: the server reads `settings.VAT.number`, while these tests use `idNumber`. */
-const vatSettings = (vat: Record<string, unknown>): Parameters<typeof fakeCollective>[0]['settings'] =>
-  ({ VAT: vat }) as Parameters<typeof fakeCollective>[0]['settings'];
+const vatSettings = (vat: Record<string, unknown>): NonNullable<Parameters<typeof fakeCollective>[0]>['settings'] =>
+  ({ VAT: vat }) as NonNullable<Parameters<typeof fakeCollective>[0]>['settings'];
 
 const YEAR = moment().year();
 const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
@@ -143,7 +148,13 @@ type ExpenseInputFixture = {
   customData?: Record<string, unknown>;
   items: Array<
     Record<string, unknown> & {
-      amountV2?: { exchangeRate?: { source?: string }; valueInCents?: number; value?: number; currencyCode?: string };
+      amountV2?: {
+        exchangeRate?: { source?: string } | null;
+        currency?: string;
+        valueInCents?: number;
+        value?: number;
+        currencyCode?: string;
+      };
     }
   >;
   payee?: Record<string, unknown>;
@@ -151,7 +162,10 @@ type ExpenseInputFixture = {
   [key: string]: unknown;
 };
 
-const addFunds = async (user, hostCollective, collective, amount) => {
+/** Result of `graphqlQueryV2` */
+type TestResult = Awaited<ReturnType<typeof graphqlQueryV2>>;
+
+const addFunds = async (user: User, hostCollective: Collective, collective: Collective, amount: number) => {
   const currency = collective.currency || 'USD';
   const hostCurrencyFxRate = await getFxRate(currency, hostCollective.currency);
   const amountInHostCurrency = Math.round(hostCurrencyFxRate * amount);
@@ -166,7 +180,7 @@ const addFunds = async (user, hostCollective, collective, amount) => {
     hostCurrency: hostCollective.currency,
     currency,
     CollectiveId: collective.id,
-  });
+  } as InferCreationAttributes<Transaction>);
 };
 
 const mutationExpenseFields = gql`
@@ -336,8 +350,10 @@ const REFUND_SNAPSHOT_COLS = [
 ];
 
 /** A small helper to prepare an expense item to be submitted to GQLV2 */
-const convertExpenseItemId = item => {
-  return item?.id ? { ...item, id: idEncode(item.id, IDENTIFIER_TYPES.EXPENSE_ITEM) } : item;
+const convertExpenseItemId = (item: { id?: number; url?: string; amount?: number } | undefined): ExpenseItem => {
+  return (item?.id
+    ? { ...item, id: idEncode(item.id, IDENTIFIER_TYPES.EXPENSE_ITEM) }
+    : item) as unknown as ExpenseItem;
 };
 
 describe('server/graphql/v2/mutation/ExpenseMutations', () => {
@@ -350,7 +366,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('createExpense', () => {
-    let sandbox, emailSendMessageSpy: SinonSpy;
+    let sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy;
     const getValidExpenseData = ({
       amountInCents = 4200,
       useAmountV2 = false,
@@ -536,7 +552,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       const user = await fakeUser();
       const collective = await fakeCollective();
       const expenseData = { ...getValidExpenseData(), type: 'INVOICE', payee: { legacyId: user.CollectiveId } };
-      const callMutation = accountingCategory =>
+      const callMutation = (accountingCategory: unknown) =>
         graphqlQueryV2(
           createExpenseMutation,
           { expense: { ...expenseData, accountingCategory }, account: { legacyId: collective.id } },
@@ -779,7 +795,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           HostCollectiveId: payeeHost.id,
-          approvedAt: approved ? new Date() : null,
+          approvedAt: approved ? new Date() : (null as unknown as Date),
           isActive: approved,
           currency: 'USD',
           admin: user.collective,
@@ -954,7 +970,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         // PayPal
         const paypalMutationParams = { expense: expenseData, account: { legacyId: usdCollective.id } };
-        paypalMutationParams.expense.items[0].amountV2.exchangeRate.source = 'PAYPAL';
+        paypalMutationParams.expense.items[0].amountV2!.exchangeRate!.source = 'PAYPAL';
         const resultPaypal = await graphqlQueryV2(createExpenseMutation, paypalMutationParams, user);
         expect(resultPaypal.errors).to.exist;
         expect(resultPaypal.errors![0].message).to.eq('Invalid exchange rate source: Must be USER or OPENCOLLECTIVE.');
@@ -1022,7 +1038,11 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         it('fails when the provided FX rate does not match the one from the DB', async () => {
           const expenseData = getValidExpenseData({ useAmountV2: true });
           expenseData.payee = { legacyId: user.CollectiveId };
-          sandbox.stub(LibCurrency, 'loadFxRatesMap').resolves({ '2023-01-01': { XCD: { USD: 0.37 } } });
+          sandbox
+            .stub(LibCurrency, 'loadFxRatesMap')
+            .resolves({ '2023-01-01': { XCD: { USD: 0.37 } } } as unknown as Awaited<
+              ReturnType<typeof LibCurrency.loadFxRatesMap>
+            >);
 
           expenseData.items = [
             {
@@ -1049,7 +1069,11 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         it('submits with type=OPENCOLLECTIVE, providing a valid value', async () => {
           const expenseData = getValidExpenseData({ useAmountV2: true });
           expenseData.payee = { legacyId: user.CollectiveId };
-          sandbox.stub(LibCurrency, 'loadFxRatesMap').resolves({ '2023-01-01': { XCD: { USD: 0.37 } } });
+          sandbox
+            .stub(LibCurrency, 'loadFxRatesMap')
+            .resolves({ '2023-01-01': { XCD: { USD: 0.37 } } } as unknown as Awaited<
+              ReturnType<typeof LibCurrency.loadFxRatesMap>
+            >);
 
           expenseData.items = [
             {
@@ -1100,7 +1124,11 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       describe('using source=USER', () => {
         it('fails when the provided FX rate is too far from the one from the DB', async () => {
-          sandbox.stub(LibCurrency, 'loadFxRatesMap').resolves({ '2023-01-01': { XCD: { USD: 0.37 } } });
+          sandbox
+            .stub(LibCurrency, 'loadFxRatesMap')
+            .resolves({ '2023-01-01': { XCD: { USD: 0.37 } } } as unknown as Awaited<
+              ReturnType<typeof LibCurrency.loadFxRatesMap>
+            >);
           const expenseData = getValidExpenseData({ useAmountV2: true });
           expenseData.payee = { legacyId: user.CollectiveId };
           expenseData.items = [
@@ -1130,7 +1158,11 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
 
         it('submits with type=USER, providing a valid value', async () => {
-          sandbox.stub(LibCurrency, 'loadFxRatesMap').resolves({ '2023-01-01': { XCD: { USD: 0.37 } } });
+          sandbox
+            .stub(LibCurrency, 'loadFxRatesMap')
+            .resolves({ '2023-01-01': { XCD: { USD: 0.37 } } } as unknown as Awaited<
+              ReturnType<typeof LibCurrency.loadFxRatesMap>
+            >);
           const expenseData = getValidExpenseData({ useAmountV2: true });
           expenseData.payee = { legacyId: user.CollectiveId };
           expenseData.items = [
@@ -1190,7 +1222,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const host = await fakeActiveHost();
         await host.createRequiredLegalDocument({
           type: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
-        } as Parameters<typeof host.createRequiredLegalDocument>[0]);
+        } as unknown as Parameters<typeof host.createRequiredLegalDocument>[0]);
         const user = await fakeUser();
         const expenseCreateInput = { ...getValidExpenseDataSubjectToTaxForm(), payee: { legacyId: user.CollectiveId } };
         const result = await graphqlQueryV2(
@@ -1247,7 +1279,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const host = await fakeActiveHost();
         await host.createRequiredLegalDocument({
           type: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
-        } as Parameters<typeof host.createRequiredLegalDocument>[0]);
+        } as unknown as Parameters<typeof host.createRequiredLegalDocument>[0]);
         const user = await fakeUser();
         const expenseCreateInput = {
           ...getValidExpenseDataSubjectToTaxForm({ amountInCents: 500e2 }),
@@ -1270,7 +1302,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const host = await fakeActiveHost();
         await host.createRequiredLegalDocument({
           type: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
-        } as Parameters<typeof host.createRequiredLegalDocument>[0]);
+        } as unknown as Parameters<typeof host.createRequiredLegalDocument>[0]);
         const user = await fakeUser();
         const expenseCreateInput = {
           ...getValidExpenseData({ type: 'RECEIPT' }),
@@ -1293,7 +1325,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const host = await fakeActiveHost();
         await host.createRequiredLegalDocument({
           type: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
-        } as Parameters<typeof host.createRequiredLegalDocument>[0]);
+        } as unknown as Parameters<typeof host.createRequiredLegalDocument>[0]);
         const user = await fakeUser();
         await fakeLegalDocument({
           year: new Date().getFullYear(),
@@ -2288,7 +2320,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     describe('Accounting category', () => {
       it('fails if the accounting category is invalid', async () => {
         const expense = await fakeExpense({ status: 'APPROVED' });
-        const callMutation = accountingCategory =>
+        const callMutation = (accountingCategory: unknown) =>
           graphqlQueryV2(
             editExpenseMutation,
             { expense: { id: idEncode(expense.id, 'expense'), accountingCategory } },
@@ -2638,9 +2670,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       it("doesn't ask if only admin of the collective, and 2FA is enforced on the host", async () => {
         const host = await fakeHost({
           data: { policies: { REQUIRE_2FA_FOR_ADMINS: true } },
-          settings: { allowCollectiveAdminsToEditPrivateExpenseData: true } as Parameters<
-            typeof fakeHost
-          >[0]['settings'],
+          settings: { allowCollectiveAdminsToEditPrivateExpenseData: true } as NonNullable<
+            Parameters<typeof fakeHost>[0]
+          >['settings'],
         });
         const collectiveAdminUser = await fakeUser();
         const collective = await fakeCollective({ admin: collectiveAdminUser, HostCollectiveId: host.id });
@@ -2687,7 +2719,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(itemsFromAPI.length).to.equal(2);
 
       expenseUpdateData.items.forEach(item => {
-        const itemFromAPI = itemsFromAPI.find(a => a.description === item.description);
+        const itemFromAPI = itemsFromAPI.find((a: { description: string }) => a.description === item.description);
         expect(itemFromAPI).to.exist;
         expect(itemFromAPI.url).to.equal(item.url);
         expect(itemFromAPI.amount).to.equal(item.amount);
@@ -2717,14 +2749,14 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       const returnedItems = result.data.editExpense.items;
-      const sumItems = returnedItems.reduce((total, item) => total + item.amount, 0);
+      const sumItems = returnedItems.reduce((total: number, item: { amount: number }) => total + item.amount, 0);
 
       expect(sumItems).to.equal(17000);
       expect(result.data.editExpense.amount).to.equal(17000);
-      expect(returnedItems.find(i => i.id === initialItems[0].id)).to.exist;
-      expect(returnedItems.find(i => i.id === initialItems[1].id)).to.exist;
-      expect(returnedItems.find(i => i.id === initialItems[2].id)).to.not.exist;
-      expect(returnedItems.find(i => i.id === initialItems[1].id).amount).to.equal(7000);
+      expect(returnedItems.find((i: { id: unknown }) => i.id === initialItems[0].id)).to.exist;
+      expect(returnedItems.find((i: { id: unknown }) => i.id === initialItems[1].id)).to.exist;
+      expect(returnedItems.find((i: { id: unknown }) => i.id === initialItems[2].id)).to.not.exist;
+      expect(returnedItems.find((i: { id: unknown }) => i.id === initialItems[1].id).amount).to.equal(7000);
     });
 
     it('adding VAT updates the amount', async () => {
@@ -3372,7 +3404,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             {
               url: UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(expenseAttachedFile, {
                 expenseId: expense.id,
-                draftKey: undefined,
+                draftKey: undefined as unknown as string,
               }),
             },
           ],
@@ -3671,10 +3703,10 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(expense.tags).to.deep.equal(updatedExpenseData.tags);
         expect(expense.reference).to.deep.equal('DRAFT-123');
         expect(draftItems(expense)?.length).to.equal(1);
-        expect(draftItems(expense)[0].amount).to.equal(10000);
-        expect(draftItems(expense)[0].currency).to.equal('USD');
-        expect(draftItems(expense)[0].incurredAt).to.equal('2023-09-26T00:00:00.000Z');
-        expect(draftItems(expense)[0].description).to.equal('Item 1');
+        expect(draftItems(expense)![0].amount).to.equal(10000);
+        expect(draftItems(expense)![0].currency).to.equal('USD');
+        expect(draftItems(expense)![0].incurredAt).to.equal('2023-09-26T00:00:00.000Z');
+        expect(draftItems(expense)![0].description).to.equal('Item 1');
         expect(get(expense.data, 'payee')).to.contain({ id: payee.collective!.id });
         expect(expense.data.invoiceFile).to.exist;
         expect(get(expense.data, 'invoiceFile.url')).to.eql(invoiceUploadedFile.getDataValue('url'));
@@ -3737,10 +3769,10 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(expense.invoiceInfo).to.equal(updatedExpenseData.invoiceInfo);
         expect(expense.tags).to.deep.equal(updatedExpenseData.tags);
         expect(draftItems(expense)?.length).to.equal(1);
-        expect(draftItems(expense)[0].amount).to.equal(10000);
-        expect(draftItems(expense)[0].currency).to.equal('USD');
-        expect(draftItems(expense)[0].incurredAt).to.equal('2023-09-26T00:00:00.000Z');
-        expect(draftItems(expense)[0].description).to.equal('Item 1');
+        expect(draftItems(expense)![0].amount).to.equal(10000);
+        expect(draftItems(expense)![0].currency).to.equal('USD');
+        expect(draftItems(expense)![0].incurredAt).to.equal('2023-09-26T00:00:00.000Z');
+        expect(draftItems(expense)![0].description).to.equal('Item 1');
         expect(get(expense.data, 'payee')).to.contain({ id: payee.collective!.id });
         expect(expense.data.invoiceFile).to.exist;
         expect(get(expense.data, 'invoiceFile.url')).to.eql(invoiceUploadedFile.getDataValue('url'));
@@ -3772,7 +3804,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         await expense.reload();
         expect(expense.description).to.equal('New description');
         expect(draftItems(expense)).to.have.length(1);
-        expect(draftItems(expense)[0]).to.deep.include({ amount: 10000, currency: 'EUR', expenseCurrencyFxRate: 1.1 });
+        expect(draftItems(expense)![0]).to.deep.include({ amount: 10000, currency: 'EUR', expenseCurrencyFxRate: 1.1 });
         expect(expense.data.taxes).to.deep.equal([{ type: 'VAT', rate: 0.05 }]);
         expect(expense.amount).to.equal(11550);
       });
@@ -3812,7 +3844,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         await expense.reload();
-        expect(draftItems(expense)[0]).to.deep.include({ amount: 2000, currency: 'USD' });
+        expect(draftItems(expense)![0]).to.deep.include({ amount: 2000, currency: 'USD' });
         expect(expense.data.taxes).to.deep.equal([{ type: 'VAT', rate: 0.05 }]);
         expect(expense.amount).to.equal(2100);
       });
@@ -3869,10 +3901,10 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(expense.invoiceInfo).to.equal(updatedExpenseData.invoiceInfo);
         expect(expense.tags).to.deep.equal(updatedExpenseData.tags);
         expect(draftItems(expense)?.length).to.equal(1);
-        expect(draftItems(expense)[0].amount).to.equal(10000);
-        expect(draftItems(expense)[0].currency).to.equal('USD');
-        expect(draftItems(expense)[0].incurredAt).to.equal('2023-09-26T00:00:00.000Z');
-        expect(draftItems(expense)[0].description).to.equal('Item 1');
+        expect(draftItems(expense)![0].amount).to.equal(10000);
+        expect(draftItems(expense)![0].currency).to.equal('USD');
+        expect(draftItems(expense)![0].incurredAt).to.equal('2023-09-26T00:00:00.000Z');
+        expect(draftItems(expense)![0].description).to.equal('Item 1');
         expect(expense.data.payee).to.contain({ email: 'test@email.com', name: 'test' });
 
         await waitForEmail(emailSendMessageSpy, [
@@ -4272,15 +4304,15 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('virtual card auto-resume when fixing paid card charge details', () => {
-      let sandbox;
+      let sandbox: SinonSandbox;
 
       beforeEach(() => {
         sandbox = createSandbox();
-        sandbox.stub(stripeVirtualCards, 'resumeCard').callsFake(async virtualCard => {
+        sandbox.stub(stripeVirtualCards, 'resumeCard').callsFake((async (virtualCard: VirtualCard) => {
           const data = { ...virtualCard.data, status: VirtualCardStatus.ACTIVE };
-          delete data.pauseReason;
+          delete (data as { pauseReason?: unknown }).pauseReason;
           await virtualCard.update({ data });
-        });
+        }) as unknown as typeof stripeVirtualCards.resumeCard);
       });
 
       afterEach(() => {
@@ -4411,7 +4443,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const host = await fakeActiveHost();
         await host.createRequiredLegalDocument({
           type: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
-        } as Parameters<typeof host.createRequiredLegalDocument>[0]);
+        } as unknown as Parameters<typeof host.createRequiredLegalDocument>[0]);
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, data: { content: 'Send cash' } });
         const expense = await fakeExpense({
           type: 'INVOICE',
@@ -4507,7 +4539,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(itemsFromAPI.length).to.equal(2);
 
         expenseUpdateData.items.forEach(item => {
-          const itemFromAPI = itemsFromAPI.find(a => a.description === item.description);
+          const itemFromAPI = itemsFromAPI.find((a: { description: string }) => a.description === item.description);
           expect(itemFromAPI).to.exist;
           expect(itemFromAPI.url).to.equal(item.url);
           expect(itemFromAPI.amount).to.equal(item.amount);
@@ -4754,7 +4786,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       const forbiddenPermissionsMessage = /do not have the necessary permissions|don't have permission to edit/i;
 
-      const createReceipt = (status, extra = {}) =>
+      const createReceipt = (status: string, extra: Record<string, unknown> = {}) =>
         fakeExpense({
           type: 'RECEIPT',
           status,
@@ -4765,9 +4797,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           ...extra,
         });
 
-      const itemAmountUpdate = (expense, amount) => ({
+      const itemAmountUpdate = (expense: Expense, amount: number) => ({
         id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
-        items: expense.items.map(item => ({
+        items: expense.items!.map(item => ({
           id: idEncode(item.id, IDENTIFIER_TYPES.EXPENSE_ITEM),
           amount,
           description: item.description,
@@ -5112,9 +5144,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         // Payload sent by the frontend `AttachReceipts` dialog (see EditExpenseDialog.tsx):
         // items are re-submitted with their locked amounts/dates and a receipt attached.
-        const attachReceiptsPayload = (expense, receiptUrl) => ({
+        const attachReceiptsPayload = (expense: Expense, receiptUrl: string) => ({
           id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
-          items: [...expense.items]
+          items: [...expense.items!]
             .sort((a, b) => a.id - b.id)
             .map((item, index) => ({
               id: idEncode(item.id, IDENTIFIER_TYPES.EXPENSE_ITEM),
@@ -5404,9 +5436,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
     };
 
-    const itemAmountUpdate = (expense, amount) => ({
+    const itemAmountUpdate = (expense: Expense, amount: number) => ({
       id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
-      items: expense.items.map(item => ({
+      items: expense.items!.map(item => ({
         id: idEncode(item.id, IDENTIFIER_TYPES.EXPENSE_ITEM),
         amount,
         description: item.description,
@@ -5592,7 +5624,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('deleteExpense', () => {
-    const prepareGQLParams = expense => ({ expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE) } });
+    const prepareGQLParams = (expense: Expense) => ({
+      expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE) },
+    });
 
     describe('can delete rejected expenses', () => {
       it('if owner', async () => {
@@ -6307,7 +6341,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('PAY', () => {
-      let sandbox, emailSendMessageSpy: SinonSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -6859,7 +6893,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       describe('With transferwise', () => {
         const fee = 1.74;
-        let quoteExpense, expense: Expense;
+        let quoteExpense: SinonStub, expense: Expense;
         const quote = {
           payOut: 'BANK_TRANSFER',
           paymentOption: {
@@ -6871,7 +6905,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             payOut: 'BANK_TRANSFER',
             disabled: false,
           },
-        };
+        } as unknown as ExpenseDataQuoteV3;
 
         before(async () => {
           // Updates the collective balance and pay the expense
@@ -6880,7 +6914,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         beforeEach(() => {
           quoteExpense = sandbox.stub(paymentProviders.transferwise, 'quoteExpense').resolves(quote);
-          sandbox.stub(paymentProviders.transferwise, 'payExpense').resolves({ quote });
+          sandbox
+            .stub(paymentProviders.transferwise, 'payExpense')
+            .resolves({ quote } as unknown as Awaited<ReturnType<typeof paymentProviders.transferwise.payExpense>>);
         });
 
         beforeEach(async () => {
@@ -7085,7 +7121,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         // Check individual transactions
         await Promise.all(allTransactions.map(t => models.Transaction.validate(t)));
-        const getExpenseTransaction = type =>
+        const getExpenseTransaction = (type: string) =>
           models.Transaction.findOne({
             where: { kind: 'EXPENSE', type, ExpenseId: expense.id },
             order: [['id', 'ASC']],
@@ -7177,7 +7213,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         // Check transactions
         await Promise.all(allTransactions.map(t => models.Transaction.validate(t)));
-        const getTransaction = type =>
+        const getTransaction = (type: string) =>
           models.Transaction.findOne({
             where: { type, kind: 'EXPENSE', ExpenseId: expense.id },
             order: [['id', 'ASC']],
@@ -7203,7 +7239,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         // Updates the collective balance and pay the expense
         const amount = 10000;
         await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount });
-        const testWithPayoutMethodType = async type => {
+        const testWithPayoutMethodType = async (type: PayoutMethodTypes) => {
           const paymentProcessorFee = 100;
           const payoutMethod = await fakePayoutMethod({ type });
           const fromCollective = type === 'ACCOUNT_BALANCE' && (await fakeCollective());
@@ -7212,7 +7248,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             CollectiveId: collective.id,
             status: 'APPROVED',
             PayoutMethodId: payoutMethod.id,
-            FromCollectiveId: fromCollective.id,
+            FromCollectiveId: (fromCollective as Collective).id,
           });
 
           const paymentParams = {
@@ -7229,8 +7265,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           );
         };
 
-        await testWithPayoutMethodType('ACCOUNT_BALANCE');
-        await testWithPayoutMethodType('PAYPAL');
+        await testWithPayoutMethodType('ACCOUNT_BALANCE' as PayoutMethodTypes);
+        await testWithPayoutMethodType('PAYPAL' as PayoutMethodTypes);
       });
 
       describe('with a payee hosted by another fiscal host', () => {
@@ -7240,7 +7276,11 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           otherHost = await fakeActiveHost({ currency: 'USD' });
         });
 
-        const prepareExpense = async (payee, payoutMethod, expenseData = {}) => {
+        const prepareExpense = async (
+          payee: Collective,
+          payoutMethod: PayoutMethod,
+          expenseData: Record<string, unknown> = {},
+        ) => {
           await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 1000 });
           return fakeExpense({
             amount: 1000,
@@ -7253,21 +7293,22 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           });
         };
 
-        const pay = (expense, paymentParams = {}) =>
+        const pay = (expense: Expense, paymentParams: Record<string, unknown> = {}) =>
           graphqlQueryV2(processExpenseMutation, { expenseId: expense.id, action: 'PAY', paymentParams }, hostAdmin);
 
-        const payManually = expense => pay(expense, { forceManual: true, totalAmountPaidInHostCurrency: 1000 });
+        const payManually = (expense: Expense) =>
+          pay(expense, { forceManual: true, totalAmountPaidInHostCurrency: 1000 });
 
-        const expectRefused = async (result, expense, payee) => {
+        const expectRefused = async (result: TestResult, expense: Expense, payee: Collective) => {
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(
+          expect(result.errors![0].message).to.eq(
             'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
           );
           expect(await expense.reload()).to.have.property('status', 'APPROVED');
           expect(await payee.getBalance()).to.eq(0);
         };
 
-        const expectPaid = async (result, expense) => {
+        const expectPaid = async (result: TestResult, expense: Expense) => {
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           expect(result.data.processExpense.status).to.eq('PAID');
@@ -7335,7 +7376,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         it('pays a payee that only has a pending application to another host', async () => {
           const payee = await fakeCollective({
             HostCollectiveId: otherHost.id,
-            approvedAt: null,
+            approvedAt: null as unknown as Date,
             isActive: false,
             currency: 'USD',
           });
@@ -7529,7 +7570,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             settings: vatSettings({ type: 'OWN', idNumber: 'XXXXXX' }),
             HostCollectiveId: host.id,
           });
-          const payee = await fakeUser(null, { currency: 'EUR' });
+          const payee = await fakeUser(null as unknown as undefined, { currency: 'EUR' });
           const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, currency: 'EUR' });
           const expense = await fakeExpense({
             type: expenseTypes.INVOICE,
@@ -7613,7 +7654,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             settings: vatSettings({ type: 'OWN', idNumber: 'XXXXXX' }),
             HostCollectiveId: host.id,
           });
-          const payee = await fakeUser(null, { currency: 'EUR', name: 'User' });
+          const payee = await fakeUser(null as unknown as undefined, { currency: 'EUR', name: 'User' });
           const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, currency: 'EUR' });
           const expense = await fakeExpense({
             type: expenseTypes.INVOICE,
@@ -7870,7 +7911,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             settings: vatSettings({ type: 'OWN', idNumber: 'XXXXXX' }),
             HostCollectiveId: host.id,
           });
-          const payee = await fakeUser(null, { name: 'Payee', currency: 'EUR' });
+          const payee = await fakeUser(null as unknown as undefined, { name: 'Payee', currency: 'EUR' });
           const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, currency: 'EUR' });
           const expense = await fakeExpense({
             type: expenseTypes.INVOICE,
@@ -8021,7 +8062,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
 
       describe('with a payee hosted by another fiscal host', () => {
-        const schedule = async payoutMethodOwner => {
+        const schedule = async (payoutMethodOwner: 'payee' | 'payeeHost') => {
           const payee = await fakeCollective({ HostCollectiveId: (await fakeActiveHost()).id, currency: 'USD' });
           const payoutMethod = await fakePayoutMethod({
             type: PayoutMethodTypes.OTHER,
@@ -8144,7 +8185,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             token: 'faketoken',
           });
 
-        const fakeApprovedPaypalExpense = async amount => {
+        const fakeApprovedPaypalExpense = async (amount: number) => {
           const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.PAYPAL });
           return fakeExpense({
             amount,
@@ -8155,7 +8196,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           });
         };
 
-        const schedule = (expense, headers = undefined) =>
+        const schedule = (expense: Expense, headers: Record<string, string> | undefined = undefined) =>
           graphqlQueryV2(
             processExpenseMutation,
             { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' },
@@ -8225,7 +8266,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('UNSCHEDULE_PAYMENT', () => {
-      let sandbox, wiseHost, wiseHostAdmin: User, wiseCollective: Collective;
+      let sandbox: SinonSandbox, wiseHost: Collective, wiseHostAdmin: User, wiseCollective: Collective;
 
       before(async () => {
         wiseHostAdmin = await fakeUser();
@@ -8259,7 +8300,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       it('unschedules a Wise expense and the rest of its batch', async () => {
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
-        const batchGroup = { id: 'unschedule-mutation-batch', version: 3 };
+        const batchGroup = { id: 'unschedule-mutation-batch', version: 3 } as BatchGroup;
         const [expense, otherExpenseInBatch] = await Promise.all(
           [1, 2].map(() =>
             fakeExpense({
@@ -8352,14 +8393,16 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         sandbox.stub(paymentProviders.transferwise, 'quoteExpense').resolves({
           payOut: 'BANK_TRANSFER',
           paymentOption: { fee: { total: 1 }, sourceCurrency: 'USD', targetCurrency: 'USD', disabled: false },
-        });
+        } as unknown as ExpenseDataQuoteV3);
         // Like the real implementation, the provider reloads the expense instance it receives
-        sandbox.stub(paymentProviders.transferwise, 'scheduleExpenseForPayment').callsFake(async expenseInstance => {
-          // Concurrent unapprove while the Wise transfer is being created
-          await models.Expense.update({ status: 'PENDING' }, { where: { id: expense.id } });
-          await expenseInstance.reload();
-          return expenseInstance;
-        });
+        sandbox
+          .stub(paymentProviders.transferwise, 'scheduleExpenseForPayment')
+          .callsFake(async (expenseInstance: Expense) => {
+            // Concurrent unapprove while the Wise transfer is being created
+            await models.Expense.update({ status: 'PENDING' }, { where: { id: expense.id } });
+            await expenseInstance.reload();
+            return expenseInstance;
+          });
 
         const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
@@ -8403,22 +8446,24 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const quote = {
           payOut: 'BANK_TRANSFER',
           paymentOption: { fee: { total: 1 }, sourceCurrency: 'USD', targetCurrency: 'USD', disabled: false },
-        };
+        } as unknown as ExpenseDataQuoteV3;
         sandbox.stub(paymentProviders.transferwise, 'quoteExpense').resolves(quote);
         let concurrentResult, isLockedDuringWiseCall;
-        sandbox.stub(paymentProviders.transferwise, 'scheduleExpenseForPayment').callsFake(async expenseInstance => {
-          // Like the real implementation, store the quote by spreading the data of the instance it receives
-          await expenseInstance.update({ data: { ...expenseInstance.data, quote } });
-          isLockedDuringWiseCall = (await models.Expense.findByPk(expense.id)).data?.isLocked;
-          // Another admin tries to unapprove while the Wise transfer is being created
-          concurrentResult = await graphqlQueryV2(
-            processExpenseMutation,
-            { expenseId: expense.id, action: 'UNAPPROVE' },
-            wiseHostAdmin,
-          );
-          await expenseInstance.reload();
-          return expenseInstance;
-        });
+        sandbox
+          .stub(paymentProviders.transferwise, 'scheduleExpenseForPayment')
+          .callsFake(async (expenseInstance: Expense) => {
+            // Like the real implementation, store the quote by spreading the data of the instance it receives
+            await expenseInstance.update({ data: { ...expenseInstance.data, quote } });
+            isLockedDuringWiseCall = (await models.Expense.findByPk(expense.id))!.data?.isLocked;
+            // Another admin tries to unapprove while the Wise transfer is being created
+            concurrentResult = await graphqlQueryV2(
+              processExpenseMutation,
+              { expenseId: expense.id, action: 'UNAPPROVE' },
+              wiseHostAdmin,
+            );
+            await expenseInstance.reload();
+            return expenseInstance;
+          });
 
         const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
@@ -8535,7 +8580,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       host: Collective,
       collectiveAdmin,
       hostAdmin: User,
-      sandbox,
+      sandbox: SinonSandbox,
       expense1: Expense,
       expense2: Expense,
       expense3: Expense,
@@ -8553,11 +8598,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         payOut: 'BANK_TRANSFER',
         disabled: false,
       },
-    };
+    } as unknown as ExpenseDataQuoteV3;
 
     before(() => {
       sandbox = createSandbox();
-      sandbox.stub(paymentProviders.transferwise, 'payExpense').resolves({ quote });
+      sandbox
+        .stub(paymentProviders.transferwise, 'payExpense')
+        .resolves({ quote } as unknown as Awaited<ReturnType<typeof paymentProviders.transferwise.payExpense>>);
       sandbox.stub(paymentProviders.transferwise, 'quoteExpense').resolves(quote);
     });
 
@@ -8787,7 +8834,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     describe('amount counted towards the rolling limit', () => {
       let admin: User, twoFactorHeaders: { 'x-two-factor-authentication': string }, cacheKey: string;
 
-      const fakeBankAccountExpense = amount =>
+      const fakeBankAccountExpense = (amount: number) =>
         fakeExpense({
           payoutMethod: 'transferwise',
           status: expenseStatus.APPROVED,
@@ -8800,7 +8847,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
 
       // "Pay" is always rejected for PayPal, once the rolling limit has been checked
-      const fakePaypalExpense = async amount => {
+      const fakePaypalExpense = async (amount: number) => {
         const paypalPayoutMethod = await fakePayoutMethod({
           type: PayoutMethodTypes.PAYPAL,
           CollectiveId: user.CollectiveId,
@@ -8817,7 +8864,11 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
       };
 
-      const pay = (expense, headers = undefined, paymentParams = undefined) =>
+      const pay = (
+        expense: Expense,
+        headers: Record<string, string> | undefined = undefined,
+        paymentParams: Record<string, unknown> | undefined = undefined,
+      ) =>
         graphqlQueryV2(
           processExpenseMutation,
           { expenseId: expense.id, action: 'PAY', paymentParams },
@@ -8826,20 +8877,20 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           headers,
         );
 
-      const expectPaid = result => {
+      const expectPaid = (result: TestResult) => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data.processExpense.status).to.eq('PROCESSING');
       };
 
-      const expectFailedAfterRollingLimitCheck = result => {
+      const expectFailedAfterRollingLimitCheck = (result: TestResult) => {
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.not.eq('2FA_REQUIRED');
+        expect(result.errors![0].extensions.code).to.not.eq('2FA_REQUIRED');
       };
 
-      const expectTwoFactorRequired = result => {
+      const expectTwoFactorRequired = (result: TestResult) => {
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.eq('2FA_REQUIRED');
+        expect(result.errors![0].extensions.code).to.eq('2FA_REQUIRED');
       };
 
       // Each test gets its own admin, as the amount paid since the last 2FA token is remembered per admin and host.
@@ -8937,7 +8988,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             expectPaid(await pay(await fakeBankAccountExpense(30000)));
 
             // The payment in flight fails: what it takes back was counted before the new token
-            failSlowWisePayment(new Error('Wise is down'));
+            failSlowWisePayment!(new Error('Wise is down'));
             const slowResult = await slowPayment;
             expect(slowResult.errors![0].message).to.contain('Wise is down');
 
@@ -8945,7 +8996,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             expectTwoFactorRequired(await pay(await fakeBankAccountExpense(25000)));
           } finally {
             // Let the payment in flight end, whatever happened above, before the next test uses the stub
-            failSlowWisePayment(new Error('Wise is down'));
+            failSlowWisePayment!(new Error('Wise is down'));
             await slowPayment;
             payWithWise.resetBehavior();
             payWithWise.resolves({ quote });
@@ -9021,7 +9072,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
           // The count must not have been recreated from zero: 480.00 would then fit without a token
           expect(expiredCountKey).to.be.a('string');
-          expect(await cache.get(expiredCountKey)).to.be.undefined;
+          expect(await cache.get(expiredCountKey!)).to.be.undefined;
           expectTwoFactorRequired(await pay(await fakeBankAccountExpense(48000)));
         });
 
@@ -9040,7 +9091,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('draftExpenseAndInviteUser and resendDraftExpenseInvite', () => {
-    let sandbox: SinonSandbox, collective: Collective, expense, user: User;
+    let sandbox: SinonSandbox, collective: Collective, expense: Expense | null, user: User;
 
     const draftExpenseAndInviteUserMutation = gql`
       mutation DraftExpenseAndInviteUser(
@@ -9170,15 +9221,15 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     it('should create a new DRAFT expense with a draftKey', async () => {
-      expect(expense.status).to.eq(expenseStatus.DRAFT);
-      expect(expense.amount).to.eq(5082); // 4200 + 0.21 * 4200 = 5082
-      expect(expense.data.payeeLocation).to.deep.equal(invoice.payeeLocation);
-      expect(expense.data.payee).to.deep.equal(invoice.payee);
-      expect(expense.data.recipientNote).to.equal(invoice.recipientNote);
-      expect(expense.data.draftKey).to.exist;
-      expect(expense.data.customData).to.deep.equal(invoice.customData);
-      expect(expense.data.taxes).to.deep.equal(invoice.tax);
-      expect(expense.currency).to.equal(invoice.currency);
+      expect(expense!.status).to.eq(expenseStatus.DRAFT);
+      expect(expense!.amount).to.eq(5082); // 4200 + 0.21 * 4200 = 5082
+      expect(expense!.data.payeeLocation).to.deep.equal(invoice.payeeLocation);
+      expect(expense!.data.payee).to.deep.equal(invoice.payee);
+      expect(expense!.data.recipientNote).to.equal(invoice.recipientNote);
+      expect(expense!.data.draftKey).to.exist;
+      expect(expense!.data.customData).to.deep.equal(invoice.customData);
+      expect(expense!.data.taxes).to.deep.equal(invoice.tax);
+      expect(expense!.currency).to.equal(invoice.currency);
     });
 
     it('accepts publicId in AccountReferenceInput for draft account', async () => {
@@ -9198,14 +9249,14 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     it('accepts publicId in ExpenseReferenceInput for resendDraftExpenseInvite', async () => {
-      const publicId = `${EntityShortIdPrefix.Expense}_${expense.id}`;
-      await expense.update({ publicId });
+      const publicId = `${EntityShortIdPrefix.Expense}_${expense!.id}`;
+      await expense!.update({ publicId } as Parameters<Expense['update']>[0]);
 
       const result = await graphqlQueryV2(resendDraftExpenseInviteMutation, { expense: { id: publicId } }, user);
 
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
-      expect(result.data.resendDraftExpenseInvite.legacyId).to.eq(expense.id);
+      expect(result.data.resendDraftExpenseInvite.legacyId).to.eq(expense!.id);
     });
 
     it('should send an email notifying the invited user to submit the expense', async () => {
@@ -9217,7 +9268,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(subject).to.include(collective.name);
       expect(subject).to.include('wants to send funds to');
       expect(body).to.include(
-        `href="http://localhost:3000/${collective.slug}/expenses/${expense.id}?key&#x3D;${expense.data.draftKey}"`,
+        `href="http://localhost:3000/${collective.slug}/expenses/${expense!.id}?key&#x3D;${expense!.data.draftKey}"`,
       );
       expect(body).to.include('<td>Hey pal, could you please submit this</td>');
       expect(body).to.include('<td>Goosebemps</td>');
@@ -9227,7 +9278,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     it('should resend the invite email', async () => {
       const result = await graphqlQueryV2(
         resendDraftExpenseInviteMutation,
-        { expense: { legacyId: expense.id } },
+        { expense: { legacyId: expense!.id } },
         user,
       );
 
@@ -9386,8 +9437,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.errors).to.not.exist;
 
         const draftedExpense = (await models.Expense.findByPk(result.data.draftExpenseAndInviteUser.legacyId))!;
-        expect(draftedExpense.data.items[0].description).to.not.include('<a href');
-        expect(draftedExpense.data.items[0].description).to.not.include('attacker.example.com');
+        expect((draftedExpense.data as { items: { description: string }[] }).items[0].description).to.not.include(
+          '<a href',
+        );
+        expect((draftedExpense.data as { items: { description: string }[] }).items[0].description).to.not.include(
+          'attacker.example.com',
+        );
 
         await waitForCondition(() => sendMessageSpy().lastCall);
         const body = sendMessageSpy().lastCall.args[2];
@@ -9415,7 +9470,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.errors).to.not.exist;
 
         const draftedExpense = (await models.Expense.findByPk(result.data.draftExpenseAndInviteUser.legacyId))!;
-        expect(draftedExpense.data.items[0].description).to.include('<strong>Scope</strong>');
+        expect((draftedExpense.data as { items: { description: string }[] }).items[0].description).to.include(
+          '<strong>Scope</strong>',
+        );
 
         await waitForCondition(() => sendMessageSpy().lastCall);
         const body = sendMessageSpy().lastCall.args[2];
@@ -9444,8 +9501,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.errors).to.not.exist;
 
         const draftedExpense = (await models.Expense.findByPk(result.data.draftExpenseAndInviteUser.legacyId))!;
-        expect(draftedExpense.data.items[0].description).to.not.include('<script>');
-        expect(draftedExpense.data.items[0].description).to.not.match(/<\/td><\/tr><\/table>/);
+        expect((draftedExpense.data as { items: { description: string }[] }).items[0].description).to.not.include(
+          '<script>',
+        );
+        expect((draftedExpense.data as { items: { description: string }[] }).items[0].description).to.not.match(
+          /<\/td><\/tr><\/table>/,
+        );
 
         await waitForCondition(() => sendMessageSpy().lastCall);
         const body = sendMessageSpy().lastCall.args[2];
@@ -9455,7 +9516,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
 
     describe('disabled expense type policy', () => {
-      const getDraftInviteData = payeeEmail => ({
+      const getDraftInviteData = (payeeEmail: string) => ({
         description: 'Disabled type policy test draft',
         type: 'INVOICE',
         payee: { name: 'Invited Payee', email: payeeEmail },
@@ -9594,7 +9655,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       }
     `;
 
-    const getValidCreateData = payeeCollectiveId => ({
+    const getValidCreateData = (payeeCollectiveId: number) => ({
       description: 'A valid expense',
       type: 'INVOICE',
       payoutMethod: { type: 'PAYPAL', data: { email: randEmail(), currency: 'USD' } },
@@ -9603,7 +9664,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       items: [{ description: 'A first item', amount: 4200 }],
     });
 
-    const getDraftInviteData = payeeEmail => ({
+    const getDraftInviteData = (payeeEmail: string) => ({
       description: 'A valid draft invite',
       type: 'INVOICE',
       payee: { name: 'Invited Payee', email: payeeEmail },
@@ -9752,7 +9813,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
   });
 
   describe('createExpenseStripePaymentIntent', () => {
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -9796,7 +9857,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       return { hostAdmin, expense };
     };
 
-    const expenseRef = expense => ({ id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE) });
+    const expenseRef = (expense: Expense) => ({ id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE) });
 
     it('returns the stored PaymentIntent when it is still processing', async () => {
       const { hostAdmin, expense } = await setupStripeExpense({
@@ -9809,7 +9870,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         status: 'processing',
         // eslint-disable-next-line camelcase
         client_secret: 'cs_inflight',
-      });
+      } as unknown as Stripe.Response<Stripe.PaymentIntent>);
       const createStub = sandbox.stub(stripe.paymentIntents, 'create');
 
       const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
@@ -9828,14 +9889,24 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const { hostAdmin, expense } = await setupStripeExpense({
           stripePaymentIntent: { id: 'pi_old', amount: 1000, currency: 'usd' },
         });
+        sandbox.stub(stripe.paymentIntents, 'retrieve').resolves({
+          id: 'pi_old',
+          amount: 1000,
+          currency: 'usd',
+          status,
+        } as unknown as Stripe.Response<Stripe.PaymentIntent>);
         sandbox
-          .stub(stripe.paymentIntents, 'retrieve')
-          .resolves({ id: 'pi_old', amount: 1000, currency: 'usd', status });
-        sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_test' });
+          .stub(stripe.customers, 'create')
+          .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
         const createStub = sandbox
           .stub(stripe.paymentIntents, 'create')
-          // eslint-disable-next-line camelcase
-          .resolves({ id: 'pi_new', client_secret: 'cs_new', status: 'requires_payment_method' });
+
+          .resolves({
+            id: 'pi_new',
+            // eslint-disable-next-line camelcase
+            client_secret: 'cs_new',
+            status: 'requires_payment_method',
+          } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
         const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
 
@@ -9850,15 +9921,22 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
     it('keeps changes a webhook makes to the expense while Stripe is called', async () => {
       const { hostAdmin, expense } = await setupStripeExpense();
-      sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_test' });
+      sandbox
+        .stub(stripe.customers, 'create')
+        .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
       sandbox.stub(stripe.paymentIntents, 'create').callsFake(async () => {
         // A webhook archives another intent while the new one is being created
         await models.Expense.update(
           { data: { previousStripePaymentIntents: [{ id: 'pi_from_webhook' } as Stripe.PaymentIntent] } },
           { where: { id: expense.id } },
         );
-        // eslint-disable-next-line camelcase
-        return { id: 'pi_new', client_secret: 'cs_new', status: 'requires_payment_method' };
+
+        return {
+          id: 'pi_new',
+          // eslint-disable-next-line camelcase
+          client_secret: 'cs_new',
+          status: 'requires_payment_method',
+        } as unknown as Stripe.Response<Stripe.PaymentIntent>;
       });
 
       const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
@@ -9879,17 +9957,27 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           ],
         },
       });
-      const retrieveStub = sandbox
-        .stub(stripe.paymentIntents, 'retrieve')
-        .resolves({ id: 'pi_declined', amount: 1000, currency: 'usd', status: 'requires_payment_method' });
+      const retrieveStub = sandbox.stub(stripe.paymentIntents, 'retrieve').resolves({
+        id: 'pi_declined',
+        amount: 1000,
+        currency: 'usd',
+        status: 'requires_payment_method',
+      } as unknown as Stripe.Response<Stripe.PaymentIntent>);
       const cancelStub = sandbox
         .stub(stripe.paymentIntents, 'cancel')
-        .resolves({ id: 'pi_declined', status: 'canceled' });
-      sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_test' });
+        .resolves({ id: 'pi_declined', status: 'canceled' } as unknown as Stripe.Response<Stripe.PaymentIntent>);
+      sandbox
+        .stub(stripe.customers, 'create')
+        .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
       sandbox
         .stub(stripe.paymentIntents, 'create')
-        // eslint-disable-next-line camelcase
-        .resolves({ id: 'pi_new', client_secret: 'cs_new', status: 'requires_payment_method' });
+
+        .resolves({
+          id: 'pi_new',
+          // eslint-disable-next-line camelcase
+          client_secret: 'cs_new',
+          status: 'requires_payment_method',
+        } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
       const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
 
@@ -9915,15 +10003,22 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         amount: 500,
         currency: 'usd',
         status: 'requires_payment_method',
-      });
+      } as unknown as Stripe.Response<Stripe.PaymentIntent>);
       const cancelStub = sandbox
         .stub(stripe.paymentIntents, 'cancel')
-        .resolves({ id: 'pi_outdated', status: 'canceled' });
-      sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_test' });
+        .resolves({ id: 'pi_outdated', status: 'canceled' } as unknown as Stripe.Response<Stripe.PaymentIntent>);
+      sandbox
+        .stub(stripe.customers, 'create')
+        .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
       sandbox
         .stub(stripe.paymentIntents, 'create')
-        // eslint-disable-next-line camelcase
-        .resolves({ id: 'pi_new', client_secret: 'cs_new', status: 'requires_payment_method' });
+
+        .resolves({
+          id: 'pi_new',
+          // eslint-disable-next-line camelcase
+          client_secret: 'cs_new',
+          status: 'requires_payment_method',
+        } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
       const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
 

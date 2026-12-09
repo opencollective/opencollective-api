@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import { generateSecret, generateSync } from 'otplib';
+import type { InferCreationAttributes } from 'sequelize';
 import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import { activities as ACTIVITY, roles } from '../../../../../server/constants';
@@ -139,7 +140,12 @@ const duplicateAccountMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/AccountMutations', () => {
-  let adminUser: User, secondAdminUser: User, randomUser: User, hostAdminUser: User, backerUser: User, collective;
+  let adminUser: User,
+    secondAdminUser: User,
+    randomUser: User,
+    hostAdminUser: User,
+    backerUser: User,
+    collective: Collective;
 
   const TWO_FACTOR_TOKEN_REJECTION_MESSAGE = 'A session token is required to manage two-factor authentication.';
 
@@ -148,9 +154,9 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
    * has the "account" scope. Returns the user owning the tokens so that callers can assert nothing was changed.
    */
   const expectTwoFactorMutationsToRejectTokens = async (
-    mutation,
-    getVariables: (user) => Record<string, unknown>,
-    setup?: (user) => Promise<void>,
+    mutation: string,
+    getVariables: (user: User) => Record<string, unknown>,
+    setup?: (user: User) => Promise<void>,
   ) => {
     const user = await fakeUser();
     if (setup) {
@@ -158,7 +164,14 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
     }
 
     const userToken = await fakeUserToken({ type: 'OAUTH', UserId: user.id, scope: [OAuthScopes.account] });
-    const oAuthResult = await graphqlQueryV2(mutation, getVariables(user), user, null, null, userToken);
+    const oAuthResult = await graphqlQueryV2(
+      mutation,
+      getVariables(user),
+      user,
+      null,
+      null as unknown as undefined,
+      userToken,
+    );
     expect(oAuthResult.errors).to.exist;
     expect(oAuthResult.errors![0].message).to.equal(TWO_FACTOR_TOKEN_REJECTION_MESSAGE);
 
@@ -168,7 +181,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       getVariables(user),
       user,
       null,
-      null,
+      null as unknown as undefined,
       null,
       personalToken,
     );
@@ -187,8 +200,8 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
   before(async () => {
     await resetTestDB();
-    adminUser = await fakeUser(null, { name: 'Admin Name' });
-    secondAdminUser = await fakeUser(null, { name: 'Admin Name 2' });
+    adminUser = await fakeUser(null as unknown as undefined, { name: 'Admin Name' });
+    secondAdminUser = await fakeUser(null as unknown as undefined, { name: 'Admin Name 2' });
     randomUser = await fakeUser();
     backerUser = await fakeUser();
     hostAdminUser = await fakeUser();
@@ -306,7 +319,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       // Make sure settings were updated correctly
       await collective.reload();
       keys.forEach(key => {
-        expect(collective.settings[key]).to.eq('New value!');
+        expect((collective.settings as Record<string, unknown>)[key]).to.eq('New value!');
       });
     });
 
@@ -577,7 +590,10 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
       it('does not prevent editing other settings when the stored expense types are invalid', async () => {
         // Simulate legacy data saved before the validation existed
-        await collective.update({ settings: { expenseTypes: { invoices: true } } }, { validate: false });
+        await collective.update(
+          { settings: { expenseTypes: { invoices: true } } } as unknown as Parameters<typeof collective.update>[0],
+          { validate: false },
+        );
 
         const result = await editExpenseTypes('lang', 'fr');
         expect(result.errors).to.not.exist;
@@ -641,7 +657,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     it('cannot be used with non-session tokens', async () => {
       const user = await expectTwoFactorMutationsToRejectTokens(addTwoFactorAuthTokenMutation, user => ({
-        account: { id: idEncode(user.collective.id, 'account') },
+        account: { id: idEncode(user.collective!.id, 'account') },
         token: secret,
       }));
 
@@ -890,7 +906,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
     it('cannot be used with non-session tokens', async () => {
       const tokenUser = await expectTwoFactorMutationsToRejectTokens(
         removeTwoFactorAuthTokenMutation,
-        user => ({ account: { id: idEncode(user.collective.id, 'account') }, type: 'TOTP' }),
+        user => ({ account: { id: idEncode(user.collective!.id, 'account') }, type: 'TOTP' }),
         async user => {
           await fakeUserTwoFactorMethod({ UserId: user.id });
         },
@@ -928,7 +944,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(editedAccount.hostFeePercent).to.eq(9.99);
       expect(editedAccount.hostFeesStructure).to.eq('CUSTOM_FEE');
       expect(children.length).to.eq(3);
-      children.forEach(child => {
+      children.forEach((child: { hostFeePercent: number; hostFeesStructure: string }) => {
         expect(child.hostFeePercent).to.eq(9.99);
         expect(child.hostFeesStructure).to.eq('CUSTOM_FEE');
       });
@@ -1000,7 +1016,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       sendEmailSpy.resetHistory();
     });
 
-    const expectAllFeaturesDisabled = features =>
+    const expectAllFeaturesDisabled = (features: Record<string, unknown>) =>
       Object.values(features).forEach(value => expect(value).to.equal('DISABLED'));
 
     it('must have a fiscal host', async () => {
@@ -1144,13 +1160,17 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         expect(data.editAccountFreezeStatus.features.RECEIVE_FINANCIAL_CONTRIBUTIONS).to.equal('AVAILABLE');
         expect(data.editAccountFreezeStatus.features.USE_EXPENSES).to.equal('ACTIVE');
 
-        const returnedProject = data.editAccountFreezeStatus.childrenAccounts.nodes.find(a => a.type === 'PROJECT');
+        const returnedProject = data.editAccountFreezeStatus.childrenAccounts.nodes.find(
+          (a: { type: string }) => a.type === 'PROJECT',
+        );
         expect(returnedProject.isFrozen).to.be.false;
         expect(returnedProject.features.ALL).to.equal('ACTIVE');
         expect(returnedProject.features.RECEIVE_FINANCIAL_CONTRIBUTIONS).to.equal('AVAILABLE');
         expect(returnedProject.features.USE_EXPENSES).to.equal('ACTIVE');
 
-        const returnedEvent = data.editAccountFreezeStatus.childrenAccounts.nodes.find(a => a.type === 'EVENT');
+        const returnedEvent = data.editAccountFreezeStatus.childrenAccounts.nodes.find(
+          (a: { type: string }) => a.type === 'EVENT',
+        );
         expect(returnedEvent.isFrozen).to.be.false;
         expect(returnedEvent.features.ALL).to.equal('ACTIVE');
         expect(returnedEvent.features.RECEIVE_FINANCIAL_CONTRIBUTIONS).to.equal('AVAILABLE');
@@ -1295,14 +1315,18 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         expect(data.editAccountFreezeStatus.features.RECEIVE_FINANCIAL_CONTRIBUTIONS).to.equal('AVAILABLE');
         expect(data.editAccountFreezeStatus.features.USE_EXPENSES).to.equal('ACTIVE');
 
-        const returnedProject = data.editAccountFreezeStatus.childrenAccounts.nodes.find(a => a.type === 'PROJECT');
+        const returnedProject = data.editAccountFreezeStatus.childrenAccounts.nodes.find(
+          (a: { type: string }) => a.type === 'PROJECT',
+        );
         expect(data.editAccountFreezeStatus.childrenAccounts.nodes).to.have.length(2);
         expect(returnedProject.isFrozen).to.be.false;
         expect(returnedProject.features.ALL).to.equal('ACTIVE');
         expect(returnedProject.features.RECEIVE_FINANCIAL_CONTRIBUTIONS).to.equal('AVAILABLE');
         expect(returnedProject.features.USE_EXPENSES).to.equal('ACTIVE');
 
-        const returnedEvent = data.editAccountFreezeStatus.childrenAccounts.nodes.find(a => a.type === 'EVENT');
+        const returnedEvent = data.editAccountFreezeStatus.childrenAccounts.nodes.find(
+          (a: { type: string }) => a.type === 'EVENT',
+        );
         expect(returnedEvent.isFrozen).to.be.false;
         expect(returnedEvent.features.ALL).to.equal('ACTIVE');
         expect(returnedEvent.features.RECEIVE_FINANCIAL_CONTRIBUTIONS).to.equal('AVAILABLE');
@@ -1552,7 +1576,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
       // The policy must be retained
       await collective.reload();
-      expect(collective.data.policies[POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]).to.deep.equal({ enabled: true });
+      expect(collective.data.policies![POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]).to.deep.equal({ enabled: true });
     });
 
     it('should fail if a hosted collective admin tries to remove a policy from its host', async () => {
@@ -1562,7 +1586,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       await graphqlQueryV2(
         setPoliciesMutation,
         {
-          account: { legacyId: host.id },
+          account: { legacyId: host!.id },
           policies: { [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true } },
         },
         hostAdminUser,
@@ -1570,7 +1594,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
       // Try to remove it with `null` as an admin of the hosted collective
       const mutationParams = {
-        account: { legacyId: host.id },
+        account: { legacyId: host!.id },
         policies: { [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: null },
       };
       const result = await graphqlQueryV2(setPoliciesMutation, mutationParams, adminUser);
@@ -1578,8 +1602,8 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(result.errors![0].message).to.include('You need to be an admin of the account or of its host');
 
       // The policy must be retained
-      await host.reload();
-      expect(host.data.policies[POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]).to.deep.equal({ enabled: true });
+      await host!.reload();
+      expect(host!.data.policies![POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]).to.deep.equal({ enabled: true });
     });
 
     it('should fail if a collective admin tries to remove a host-only policy', async () => {
@@ -1604,7 +1628,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
       // The policy must be retained
       await collective.reload();
-      expect(collective.data.policies[POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]).to.be.true;
+      expect(collective.data.policies![POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]).to.be.true;
     });
 
     describe('host-only policies', () => {
@@ -1634,7 +1658,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         const collectiveAdmin = await fakeUser();
         const host = await fakeActiveHost({ admin: hostAdmin });
         const account = await fakeCollective({ admin: collectiveAdmin, HostCollectiveId: host.id });
-        await account.update({ isActive: false, approvedAt: null });
+        await account.update({ isActive: false, approvedAt: null as unknown as Date });
 
         const mutationParams = { account: { legacyId: account.id }, policies };
         const result = await graphqlQueryV2(setPoliciesMutation, mutationParams, hostAdmin);
@@ -1655,7 +1679,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       const cases = {
         'no policies': () => ({}),
         'an unchanged value': () => ({
-          [POLICIES.EXPENSE_POLICIES]: collective.data.policies[POLICIES.EXPENSE_POLICIES],
+          [POLICIES.EXPENSE_POLICIES]: collective.data.policies![POLICIES.EXPENSE_POLICIES],
         }),
         'null for a policy that is not set': () => ({ [POLICIES.COLLECTIVE_ADMINS_CAN_REFUND]: null }),
       };
@@ -1812,7 +1836,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     it('cannot inject code in the email (XSS)', async () => {
       const code = '<script>console.log("XSS")</script>';
-      const xssUser = await fakeUser(null, { name: 'Tester', slug: 'tester' });
+      const xssUser = await fakeUser(null as unknown as undefined, { name: 'Tester', slug: 'tester' });
       const result = await graphqlQueryV2(
         sendMessageMutation,
         {
@@ -2020,7 +2044,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
     it('cannot be used with non-session tokens', async () => {
       await expectTwoFactorMutationsToRejectTokens(createWebAuthnRegistrationOptionsMutation, user => ({
-        account: { id: idEncode(user.collective.id, 'account') },
+        account: { id: idEncode(user.collective!.id, 'account') },
       }));
     });
 
@@ -2303,7 +2327,7 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
     });
 
     it('cannot be used with non-session tokens', async () => {
-      let method;
+      let method: Awaited<ReturnType<typeof fakeUserTwoFactorMethod>>;
       await expectTwoFactorMutationsToRejectTokens(
         editTwoFactorAuthenticationMethodMutation,
         () => ({
@@ -2646,7 +2670,10 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
       // As `/users/signup` does: no name, so the profile gets a placeholder name and a `user-…` slug
       const createUserWithoutName = async () => {
-        const user = await models.User.create({ email: randEmail(), confirmedAt: new Date() });
+        const user = await models.User.create({
+          email: randEmail(),
+          confirmedAt: new Date(),
+        } as InferCreationAttributes<User>);
         const collective = await user.createCollective({ data: { requiresProfileCompletion: true } });
         await user.update({ CollectiveId: collective.id });
         return { user, collective };
@@ -2775,7 +2802,8 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       const historyAfterFirstUpdate = await getHistory();
       expect(historyAfterFirstUpdate).to.have.length(1);
       expect(historyAfterFirstUpdate[0].get('slug')).to.equal(collective.slug);
-      expect(historyAfterFirstUpdate[0].get('data')?.['isUSEntity']).to.be.undefined;
+      expect((historyAfterFirstUpdate[0].get('data') as Record<string, unknown> | undefined)?.['isUSEntity']).to.be
+        .undefined;
       expect(historyAfterFirstUpdate[0].get('archivedAt')).to.be.an.instanceOf(Date);
 
       // Update to false
@@ -2798,7 +2826,8 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
 
       const historyAfterSecondUpdate = await getHistory();
       expect(historyAfterSecondUpdate).to.have.length(2);
-      expect(historyAfterSecondUpdate[1].get('data')?.['isUSEntity']).to.be.true;
+      expect((historyAfterSecondUpdate[1].get('data') as Record<string, unknown> | undefined)?.['isUSEntity']).to.be
+        .true;
     });
 
     it('must be an admin to update isUSEntity', async () => {
@@ -3210,8 +3239,8 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       });
 
       // Host already removed without clearing approvedAt
-      await account.update({ HostCollectiveId: null }, { hooks: false });
-      await project.update({ HostCollectiveId: null }, { hooks: false });
+      await account.update({ HostCollectiveId: null as unknown as number }, { hooks: false });
+      await project.update({ HostCollectiveId: null as unknown as number }, { hooks: false });
 
       const result = await graphqlQueryV2(archiveAccountMutation, { account: { legacyId: account.id } }, admin);
       expect(result.errors).to.not.exist;
