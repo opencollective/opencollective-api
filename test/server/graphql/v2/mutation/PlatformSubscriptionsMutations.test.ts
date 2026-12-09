@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import * as cheerio from 'cheerio';
 import gql from 'fake-tag';
 import { omit } from 'lodash';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import { roles } from '../../../../../server/constants';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
@@ -27,7 +27,7 @@ import {
 
 describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
   describe('updateAccountPlatformSubscription', () => {
-    let sandbox: SinonSandbox, sendEmailSpy, platform: Collective | null;
+    let sandbox: SinonSandbox, sendEmailSpy: SinonSpy, platform: Collective | null;
 
     before(async () => {
       platform = await getOrCreatePlatformAccount();
@@ -94,7 +94,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
 
       beforeEach(async () => {
         root = await fakeUser({ data: { isRoot: true } }, null);
-        await fakeMember({ CollectiveId: platform.id, MemberCollectiveId: root.CollectiveId, role: roles.ADMIN });
+        await fakeMember({ CollectiveId: platform!.id, MemberCollectiveId: root.CollectiveId, role: roles.ADMIN });
         host = await fakeHost({ admin: await fakeUser() });
         await root.populateRoles();
         expect(root.isRoot()).to.be.true;
@@ -119,8 +119,8 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
                 );
 
           expect(result.errors).to.not.be.empty;
-          expect(result.errors[0].extensions.code).to.equal('Forbidden');
-          expect(result.errors[0].message).to.equal(
+          expect(result.errors![0].extensions.code).to.equal('Forbidden');
+          expect(result.errors![0].message).to.equal(
             `The ${auth === 'OAuth' ? 'User' : 'Personal'} Token is not allowed for operations in scope "root".`,
           );
           expect(await PlatformSubscription.getCurrentSubscription(host.id)).to.be.null;
@@ -137,8 +137,8 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
         );
 
         expect(result.errors).to.not.be.empty;
-        expect(result.errors[0].extensions.code).to.equal('Forbidden');
-        expect(result.errors[0].message).to.equal('The User Token is not allowed for operations in scope "root".');
+        expect(result.errors![0].extensions.code).to.equal('Forbidden');
+        expect(result.errors![0].message).to.equal('The User Token is not allowed for operations in scope "root".');
         expect(await PlatformSubscription.getCurrentSubscription(host.id)).to.be.null;
       });
 
@@ -179,8 +179,8 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
                 );
 
           expect(result.errors).to.not.be.empty;
-          expect(result.errors[0].extensions.code).to.equal('Forbidden');
-          expect(result.errors[0].message).to.equal(
+          expect(result.errors![0].extensions.code).to.equal('Forbidden');
+          expect(result.errors![0].message).to.equal(
             `The ${auth === 'OAuth' ? 'User' : 'Personal'} Token is not allowed for operations in scope "root".`,
           );
           expect(await PlatformSubscription.count({ where: { CollectiveId: host.id } })).to.equal(0);
@@ -214,7 +214,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
     it('must be root to set custom plan', async () => {
       const root = await fakeUser({ data: { isRoot: true } }, null);
       await fakeMember({
-        CollectiveId: platform.id,
+        CollectiveId: platform!.id,
         MemberCollectiveId: root.CollectiveId,
         role: roles.ADMIN,
       });
@@ -250,7 +250,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
       );
 
       expect(res.errors).to.not.be.empty;
-      expect(res.errors[0].message).to.eql('Only root users can set custom platform plans');
+      expect(res.errors![0].message).to.eql('Only root users can set custom platform plans');
 
       res = await graphqlQueryV2(
         updateAccountPlatformSubscriptionMutation,
@@ -286,7 +286,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
       );
 
       expect(res.errors).to.not.be.empty;
-      expect(res.errors[0].message).to.eql('User cannot update subscription');
+      expect(res.errors![0].message).to.eql('User cannot update subscription');
     });
 
     it('requires 2FA when an admin with 2FA configured changes the plan', async () => {
@@ -306,7 +306,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
       );
 
       expect(res.errors).to.not.be.empty;
-      expect(res.errors[0].message).to.eql('Two-factor authentication required');
+      expect(res.errors![0].message).to.eql('Two-factor authentication required');
     });
 
     it('must be valid plan id', async () => {
@@ -325,7 +325,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
       );
 
       expect(res.errors).to.not.be.empty;
-      expect(res.errors[0].message).to.eql('Invalid plan ID');
+      expect(res.errors![0].message).to.eql('Invalid plan ID');
     });
 
     it('updates plan with plan id', async () => {

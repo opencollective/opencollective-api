@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
-import { assert, createSandbox, SinonSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import { roles } from '../../../../../server/constants';
 import ActivityTypes from '../../../../../server/constants/activities';
@@ -9,7 +9,7 @@ import ExpenseStatuses from '../../../../../server/constants/expense-status';
 import { idDecode, idEncode } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models, { Conversation, User } from '../../../../../server/models';
+import models, { Collective, Comment, Conversation, Expense, User } from '../../../../../server/models';
 import { CommentMainRole, CommentType } from '../../../../../server/models/Comment';
 import { UPDATE_NOTIFICATION_AUDIENCE } from '../../../../../server/models/Update';
 import {
@@ -20,6 +20,7 @@ import {
   fakeExpense,
   fakeHostApplication,
   fakeMember,
+  FakeOrder,
   fakeOrder,
   fakeProject,
   fakeUpdate,
@@ -28,7 +29,13 @@ import {
 import * as utils from '../../../../utils';
 
 describe('test/server/graphql/v2/mutation/CommentMutations', () => {
-  let validCommentData, collective, expense, admin: User, hostAdmin: User, expenseSubmitter: User, host;
+  let validCommentData: { html: string; expense: { legacyId: number } },
+    collective: Collective,
+    expense: Expense,
+    admin: User,
+    hostAdmin: User,
+    expenseSubmitter: User,
+    host: Collective;
 
   before(async () => {
     await utils.resetTestDB();
@@ -50,7 +57,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
   });
 
   describe('create a comment', () => {
-    let sandbox: SinonSandbox, sendEmailSpy;
+    let sandbox: SinonSandbox, sendEmailSpy: SinonSpy;
     const createCommentMutation = gql`
       mutation CreateComment($comment: CommentCreateInput!) {
         createComment(comment: $comment) {
@@ -72,7 +79,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     it('fails if not authenticated', async () => {
       const result = await utils.graphqlQueryV2(createCommentMutation, { comment: validCommentData });
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('You must be logged in to create a comment');
+      expect(result.errors![0].message).to.equal('You must be logged in to create a comment');
     });
 
     it('creates a comment & sends an email', async () => {
@@ -106,20 +113,20 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
       expect(createdComment.html).to.equal('<p>This is the <strong>comment</strong></p>');
 
       // Creates the activity
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: { type: ActivityTypes.EXPENSE_COMMENT_CREATED, ExpenseId: expense.id },
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.data.CommentId).to.equal(idDecode(createdComment.id, 'comment'));
       expect(activity.data.expense.description).to.equal(expense.description);
       expect(activity.data.collective.name).to.equal(project.name);
-      expect(activity.data.fromCollective.name).to.equal(payee.collective.name);
+      expect(activity.data.fromCollective.name).to.equal(payee.collective!.name);
       expect(activity.FromCollectiveId).to.equal(anotherProjectAdmin.CollectiveId);
 
       // Sends an email
       await utils.waitForCondition(() => sendEmailSpy.callCount === 4);
       expect(sendEmailSpy.callCount).to.equal(4);
-      const expectedTitle = `${project.name}: New comment on expense ${expense.description} by ${anotherProjectAdmin.collective.name}`;
+      const expectedTitle = `${project.name}: New comment on expense ${expense.description} by ${anotherProjectAdmin.collective!.name}`;
       assert.calledWithMatch(sendEmailSpy, hostAdmin.email, expectedTitle);
       assert.calledWithMatch(sendEmailSpy, admin.email, expectedTitle);
       assert.calledWithMatch(sendEmailSpy, expenseSubmitter.email, expectedTitle);
@@ -146,17 +153,17 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
       expect(createdComment.html).to.equal('<p>This is the <strong>comment</strong></p>');
 
       // Creates the activity
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: { type: ActivityTypes.EXPENSE_COMMENT_CREATED, ExpenseId: expense.id },
         order: [['createdAt', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.data.CommentId).to.equal(idDecode(createdComment.id, 'comment'));
       expect(activity.data.comment.type).to.equal(CommentType.PRIVATE_NOTE);
 
       // Sends an email
       await utils.waitForCondition(() => sendEmailSpy.callCount === 1);
-      const expectedTitle = `${collective.name}: New comment on expense ${expense.description} by ${hostAdmin.collective.name}`;
+      const expectedTitle = `${collective.name}: New comment on expense ${expense.description} by ${hostAdmin.collective!.name}`;
       assert.neverCalledWithMatch(sendEmailSpy, admin.email);
       assert.neverCalledWithMatch(sendEmailSpy, expenseSubmitter.email);
       assert.calledWithMatch(sendEmailSpy, anotherHostAdmin.email, expectedTitle);
@@ -195,12 +202,12 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
 
       const commentId = idDecode(createdComment.id, 'comment');
 
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           type: ActivityTypes.HOST_APPLICATION_COMMENT_CREATED,
         },
         order: [['createdAt', 'DESC']],
-      });
+      }))!;
 
       expect(activity).to.exist;
       expect(activity.data.CommentId).to.equal(commentId);
@@ -252,12 +259,12 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
 
       const commentId = idDecode(createdComment.id, 'comment');
 
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           type: ActivityTypes.HOST_APPLICATION_COMMENT_CREATED,
         },
         order: [['createdAt', 'DESC']],
-      });
+      }))!;
 
       expect(activity).to.exist;
       expect(activity.data.CommentId).to.equal(commentId);
@@ -369,7 +376,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         collectiveAdmin,
       );
       expect(editResult.errors).to.exist;
-      expect(editResult.errors[0].message).to.equal('You need to be a host admin to edit or delete this comment');
+      expect(editResult.errors![0].message).to.equal('You need to be a host admin to edit or delete this comment');
 
       const deleteResult = await utils.graphqlQueryV2(
         deleteCommentMutation,
@@ -377,7 +384,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         collectiveAdmin,
       );
       expect(deleteResult.errors).to.exist;
-      expect(deleteResult.errors[0].message).to.equal('You need to be a host admin to edit or delete this comment');
+      expect(deleteResult.errors![0].message).to.equal('You need to be a host admin to edit or delete this comment');
     });
 
     it('allows host admin to edit a host application PRIVATE_NOTE', async () => {
@@ -462,7 +469,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         collectiveAdmin,
       );
       expect(editResult.errors).to.exist;
-      expect(editResult.errors[0].message).to.equal('You need to be a host admin to edit or delete this comment');
+      expect(editResult.errors![0].message).to.equal('You need to be a host admin to edit or delete this comment');
 
       const deleteResult = await utils.graphqlQueryV2(
         deleteCommentMutation,
@@ -470,7 +477,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         collectiveAdmin,
       );
       expect(deleteResult.errors).to.exist;
-      expect(deleteResult.errors[0].message).to.equal('You need to be a host admin to edit or delete this comment');
+      expect(deleteResult.errors![0].message).to.equal('You need to be a host admin to edit or delete this comment');
     });
 
     it('allows host admin to edit an expense PRIVATE_NOTE', async () => {
@@ -519,7 +526,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     const html = '<p>role test</p>';
 
     const expectCommentRole = async (commentId: string, expected: CommentMainRole) => {
-      const row = await models.Comment.findByPk(idDecode(commentId, 'comment'));
+      const row = (await models.Comment.findByPk(idDecode(commentId, 'comment')))!;
       expect(row).to.exist;
       expect(row.mainCommenterRole).to.equal(expected);
     };
@@ -658,7 +665,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     describe('order (private notes only; API only allows fiscal host admins to comment)', () => {
       let orderHost;
       let orderCollective;
-      let order;
+      let order: FakeOrder;
       let orderHostAdmin: User;
 
       before(async () => {
@@ -767,7 +774,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
 
     describe('update', () => {
       let updHost;
-      let updCollective;
+      let updCollective: Collective;
       let updHostAdmin: User;
       let updCollectiveAdmin: User;
 
@@ -883,7 +890,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
 
     describe('conversation', () => {
       let convHost;
-      let convCollective;
+      let convCollective: Collective;
       let convCollectiveAdmin: User;
       let convHostAdmin: User;
       let convStarter: User;
@@ -970,7 +977,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
   });
 
   describe('edit a comment', () => {
-    let comment;
+    let comment: Comment;
     const editCommentMutation = gql`
       mutation EditComment($comment: CommentUpdateInput!) {
         editComment(comment: $comment) {
@@ -993,7 +1000,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         comment: { id: idEncode(comment.id, 'comment') },
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You must be logged in to edit this comment');
+      expect(result.errors![0].message).to.equal('You must be logged in to edit this comment');
     });
 
     it('fails if not authenticated as author or admin of collective', async () => {
@@ -1004,7 +1011,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You must be the author, an admin, or a community manager of this collective to edit this comment',
       );
     });
@@ -1027,7 +1034,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         admin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You cannot edit or delete comments on expenses that are processing');
+      expect(result.errors![0].message).to.equal('You cannot edit or delete comments on expenses that are processing');
     });
 
     it('fails to edit a comment on an expense that is paid', async () => {
@@ -1048,7 +1055,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         admin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You cannot edit or delete comments on expenses that are paid');
+      expect(result.errors![0].message).to.equal('You cannot edit or delete comments on expenses that are paid');
     });
 
     it('fails to edit a comment on an expense that is scheduled for payment', async () => {
@@ -1069,7 +1076,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         admin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You cannot edit or delete comments on expenses that are scheduled for payment',
       );
     });
@@ -1110,13 +1117,13 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
       expect(result.data.editComment.html).to.equal(html);
 
       // Check the database has the correct value.
-      const commentFromDb = await models.Comment.findByPk(comment.id);
+      const commentFromDb = (await models.Comment.findByPk(comment.id))!;
       expect(commentFromDb.html).to.equal(html);
     });
   });
 
   describe('delete Comment', () => {
-    let comment;
+    let comment: Comment;
     const deleteCommentMutation = gql`
       mutation DeleteComment($id: String!) {
         deleteComment(id: $id) {
@@ -1136,7 +1143,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     it('fails to delete a comment if not logged in', async () => {
       const result = await utils.graphqlQueryV2(deleteCommentMutation, { id: idEncode(comment.id, 'comment') });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You must be logged in to delete this comment');
+      expect(result.errors![0].message).to.equal('You must be logged in to delete this comment');
       return models.Comment.findByPk(comment.id).then(commentFound => {
         expect(commentFound).to.not.be.null;
       });
@@ -1146,7 +1153,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
       const user = await fakeUser();
       const result = await utils.graphqlQueryV2(deleteCommentMutation, { id: idEncode(comment.id, 'comment') }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You need to be logged in as the author, an admin, a community manager, or as a host to delete this comment',
       );
       return models.Comment.findByPk(comment.id).then(commentFound => {
@@ -1172,7 +1179,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         admin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You cannot edit or delete comments on expenses that are processing');
+      expect(result.errors![0].message).to.equal('You cannot edit or delete comments on expenses that are processing');
       const commentFound = await models.Comment.findByPk(processingComment.id);
       expect(commentFound).to.not.be.null;
     });
@@ -1195,7 +1202,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         admin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You cannot edit or delete comments on expenses that are paid');
+      expect(result.errors![0].message).to.equal('You cannot edit or delete comments on expenses that are paid');
       const commentFound = await models.Comment.findByPk(paidComment.id);
       expect(commentFound).to.not.be.null;
     });
@@ -1218,7 +1225,7 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         admin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You cannot edit or delete comments on expenses that are scheduled for payment',
       );
       const commentFound = await models.Comment.findByPk(scheduledComment.id);

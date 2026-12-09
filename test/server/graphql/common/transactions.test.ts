@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { Request } from 'express';
 import { useFakeTimers } from 'sinon';
 
 import { roles } from '../../../../server/constants';
@@ -7,7 +8,7 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/
 import POLICIES from '../../../../server/constants/policies';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { canDownloadInvoice, canRefund, canReject } from '../../../../server/graphql/common/transactions';
-import models, { Transaction, User } from '../../../../server/models';
+import models, { Collective, PaymentMethod, Transaction, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -21,7 +22,7 @@ import {
 import { makeRequest } from '../../../utils';
 
 describe('server/graphql/common/transactions', () => {
-  let collective,
+  let collective: Collective,
     collectiveAdmin,
     collectiveAccountant,
     fromCollectiveAccountant,
@@ -34,15 +35,15 @@ describe('server/graphql/common/transactions', () => {
     manualPaymentTransaction: Transaction,
     internalTransferTransaction: Transaction;
 
-  let publicReq,
-    randomUserReq,
-    fromCollectiveAccountantReq,
-    collectiveAdminReq,
-    collectiveAccountantReq,
-    hostAdminReq,
-    hostAccountantReq,
-    rootAdminReq,
-    contributorReq,
+  let publicReq: Request,
+    randomUserReq: Request,
+    fromCollectiveAccountantReq: Request,
+    collectiveAdminReq: Request,
+    collectiveAccountantReq: Request,
+    hostAdminReq: Request,
+    hostAccountantReq: Request,
+    rootAdminReq: Request,
+    contributorReq: Request,
     timer,
     oldTransaction: Transaction,
     addedFundTransaction: Transaction;
@@ -126,10 +127,10 @@ describe('server/graphql/common/transactions', () => {
     timer.restore();
 
     await collective.addUserWithRole(collectiveAdmin, 'ADMIN');
-    await collective.host.addUserWithRole(hostAdmin, 'ADMIN');
-    await contributor.collective.addUserWithRole(fromCollectiveAccountant, 'ACCOUNTANT');
+    await collective.host!.addUserWithRole(hostAdmin, 'ADMIN');
+    await contributor.collective!.addUserWithRole(fromCollectiveAccountant, 'ACCOUNTANT');
     await collective.addUserWithRole(collectiveAccountant, 'ACCOUNTANT');
-    await collective.host.addUserWithRole(hostAccountant, 'ACCOUNTANT');
+    await collective.host!.addUserWithRole(hostAccountant, 'ACCOUNTANT');
 
     await collectiveAdmin.populateRoles();
     await hostAdmin.populateRoles();
@@ -138,7 +139,7 @@ describe('server/graphql/common/transactions', () => {
     await hostAccountant.populateRoles();
     await fromCollectiveAccountant.populateRoles();
 
-    rootAdmin.rolesByCollectiveId[1] = [roles.ADMIN];
+    rootAdmin.rolesByCollectiveId![1] = [roles.ADMIN];
 
     publicReq = makeRequest();
     randomUserReq = makeRequest(randomUser);
@@ -165,9 +166,9 @@ describe('server/graphql/common/transactions', () => {
 
     it('allows host-admin refunds without root scope, even for a root user', async () => {
       const root = await fakeUser({ data: { isRoot: true } });
-      await collective.host.addUserWithRole(root, roles.ADMIN);
+      await collective.host!.addUserWithRole(root, roles.ADMIN);
       await root.populateRoles();
-      root.rolesByCollectiveId[1] = [roles.ADMIN];
+      root.rolesByCollectiveId![1] = [roles.ADMIN];
       const userToken = await fakeUserToken({ user: root, scope: ['transactions'] });
       const req = makeRequest(root, undefined, undefined, {}, userToken);
 
@@ -213,7 +214,12 @@ describe('server/graphql/common/transactions', () => {
   });
 
   describe('canRefund when accounts change host', () => {
-    let hostA, hostB, hostAAdmin: User, hostBAdmin: User, rootUser: User, creditCard;
+    let hostA: Collective,
+      hostB: Collective,
+      hostAAdmin: User,
+      hostBAdmin: User,
+      rootUser: User,
+      creditCard: PaymentMethod;
 
     const fakeContribution = async (
       CollectiveId: number,
@@ -221,7 +227,7 @@ describe('server/graphql/common/transactions', () => {
       PaymentMethodId = creditCard.id,
     ) => {
       const order = await fakeOrder({ FromCollectiveId, CollectiveId });
-      const collective = await models.Collective.findByPk(CollectiveId);
+      const collective = (await models.Collective.findByPk(CollectiveId))!;
       const transaction = await fakeTransaction(
         {
           CollectiveId,
@@ -252,14 +258,14 @@ describe('server/graphql/common/transactions', () => {
       await hostAAdmin.populateRoles();
       await hostBAdmin.populateRoles();
       await rootUser.populateRoles();
-      rootUser.rolesByCollectiveId[1] = [roles.ADMIN];
+      rootUser.rolesByCollectiveId![1] = [roles.ADMIN];
     });
 
     it('only the current host of the receiving account can refund its contributions', async () => {
       const collectiveAdmin = await fakeUser();
       const collective = await fakeCollective({ HostCollectiveId: hostA.id, admin: collectiveAdmin });
       const contributor = await fakeUser();
-      const credit = await fakeContribution(collective.id, contributor.CollectiveId);
+      const credit = (await fakeContribution(collective.id, contributor.CollectiveId))!;
       await collectiveAdmin.populateRoles();
 
       // Contributors without a host are not checked
@@ -278,7 +284,7 @@ describe('server/graphql/common/transactions', () => {
     it('only the current host of the contributing account can refund its contributions', async () => {
       const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: hostA.id });
       const collective = await fakeCollective({ HostCollectiveId: hostA.id });
-      const credit = await fakeContribution(collective.id, fund.id, null);
+      const credit = (await fakeContribution(collective.id, fund.id, null))!;
       expect((await credit.getOppositeTransaction()).HostCollectiveId).to.eq(hostA.id);
       expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.true;
 
@@ -293,7 +299,7 @@ describe('server/graphql/common/transactions', () => {
       const host = await fakeActiveHost({ data: { policies: { [POLICIES.COLLECTIVE_ADMINS_CAN_REFUND]: false } } });
       const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
       const contributor = await fakeUser();
-      const credit = await fakeContribution(collective.id, contributor.CollectiveId);
+      const credit = (await fakeContribution(collective.id, contributor.CollectiveId))!;
       await collectiveAdmin.populateRoles();
       expect(await canRefund(credit, undefined, makeRequest(collectiveAdmin))).to.be.false;
 
@@ -308,7 +314,7 @@ describe('server/graphql/common/transactions', () => {
       const event = await fakeEvent({ ParentCollectiveId: collective.id, approvedAt: null });
       const contributor = await fakeUser();
       const toHost = await fakeContribution(hostA.id, contributor.CollectiveId);
-      const fromHost = await fakeContribution(collective.id, hostA.id, null);
+      const fromHost = (await fakeContribution(collective.id, hostA.id, null))!;
       const toEvent = await fakeContribution(event.id, contributor.CollectiveId);
       expect((await fromHost.getOppositeTransaction()).HostCollectiveId).to.eq(hostA.id);
 

@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import { User, VirtualCard } from '../../../../../server/models';
+import { Collective, User, VirtualCard } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -23,7 +23,7 @@ const virtualCardQuery = gql`
 `;
 
 describe('server/graphql/v2/query/VirtualCardQuery', () => {
-  let hostAdminUser: User, host, collective, virtualCard: VirtualCard;
+  let hostAdminUser: User, host: Collective, collective: Collective, virtualCard: VirtualCard;
 
   before(async () => {
     await resetTestDB();
@@ -72,7 +72,7 @@ describe('server/graphql/v2/query/VirtualCardQuery', () => {
     );
 
     expect(result.errors).to.exist;
-    expect(result.errors[0].message).to.include('Virtual Card Not Found');
+    expect(result.errors![0].message).to.include('Virtual Card Not Found');
   });
 
   it('returns null when the card is missing and throwIfMissing is false', async () => {

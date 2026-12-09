@@ -5,7 +5,7 @@ import OrderStatuses from '../../../../../server/constants/order-status';
 import PlatformConstants from '../../../../../server/constants/platform';
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
-import { Tier, User } from '../../../../../server/models';
+import { Collective, Tier, User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeHost,
@@ -144,8 +144,8 @@ describe('Order amount vs. tier validation', () => {
   let user: User,
     host,
     hostAdmin: User,
-    collective,
-    sameHostAccount,
+    collective: Collective,
+    sameHostAccount: Collective,
     contributor: User,
     fixedTier: Tier,
     flexibleTier: Tier,
@@ -226,7 +226,7 @@ describe('Order amount vs. tier validation', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
       await order.reload();
       expect(order.TierId).to.be.null;
       expect(order.totalAmount).to.eq(100);
@@ -245,7 +245,7 @@ describe('Order amount vs. tier validation', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/below minimum tier value/);
+      expect(result.errors![0].message).to.match(/below minimum tier value/);
       await order.reload();
       expect(order.TierId).to.be.null;
     });
@@ -263,7 +263,7 @@ describe('Order amount vs. tier validation', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
       await order.reload();
       expect(order.TierId).to.be.null;
     });
@@ -283,7 +283,7 @@ describe('Order amount vs. tier validation', () => {
       expect(result.errors).to.not.exist;
       await order.reload();
       // Accepted, but pending until a charge pays for the tier (see order-tier-change.test.ts)
-      expect(order.data.pendingTierChange.TierId).to.eq(fixedTier.id);
+      expect(order.data.pendingTierChange!.TierId).to.eq(fixedTier.id);
       expect(order.totalAmount).to.eq(10000);
     });
 
@@ -303,7 +303,7 @@ describe('Order amount vs. tier validation', () => {
 
       expect(result.errors).to.not.exist;
       await order.reload();
-      expect(order.data.pendingTierChange.TierId).to.eq(fixedTier.id);
+      expect(order.data.pendingTierChange!.TierId).to.eq(fixedTier.id);
     });
 
     it('accepts an amount matching the fixed tier when taxes apply', async () => {
@@ -322,7 +322,7 @@ describe('Order amount vs. tier validation', () => {
 
       expect(result.errors).to.not.exist;
       await order.reload();
-      expect(order.data.pendingTierChange.TierId).to.eq(fixedTier.id);
+      expect(order.data.pendingTierChange!.TierId).to.eq(fixedTier.id);
     });
   });
 
@@ -345,7 +345,7 @@ describe('Order amount vs. tier validation', () => {
     it('rejects a fixed tier with an amount below the tier price', async () => {
       const result = await callCreatePendingOrder(100, fixedTier); // $1 for a $100 tier
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
     });
 
     it('accepts an amount matching the fixed tier', async () => {
@@ -386,7 +386,7 @@ describe('Order amount vs. tier validation', () => {
 
       const result = await callEditPendingOrder(order, 100, fixedTier); // $1 for a $100 tier
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
       await order.reload();
       expect(order.TierId).to.be.null;
       expect(order.totalAmount).to.eq(100);
@@ -414,7 +414,7 @@ describe('Order amount vs. tier validation', () => {
 
       const result = await callEditPendingOrder(order, 100, flexibleTier); // $1 for a $100-minimum tier
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/below minimum tier value/);
+      expect(result.errors![0].message).to.match(/below minimum tier value/);
       await order.reload();
       expect(order.totalAmount).to.eq(10000);
     });
@@ -444,7 +444,7 @@ describe('Order amount vs. tier validation', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
       await order.reload();
       expect(order.totalAmount).to.eq(10000);
     });
@@ -468,7 +468,7 @@ describe('Order amount vs. tier validation', () => {
     it('rejects adding funds with a fixed tier and an amount below the tier price', async () => {
       const result = await callAddFunds(100, fixedTier); // $1 for a $100 tier
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
     });
 
     it('accepts adding funds with a fixed tier when the amount matches', async () => {
@@ -497,7 +497,7 @@ describe('Order amount vs. tier validation', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
     });
   });
 
@@ -506,7 +506,7 @@ describe('Order amount vs. tier validation', () => {
       const order = await createRecurringOrder(100); // $1
       const result = await callMoveOrders([order], fixedTier);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+      expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
       await order.reload();
       expect(order.TierId).to.be.null;
     });

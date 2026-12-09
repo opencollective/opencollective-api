@@ -3,6 +3,7 @@ import type { GraphQLResolveInfo } from 'graphql';
 
 import roles from '../../../../../server/constants/roles';
 import { GraphQLTransactionsImportRow } from '../../../../../server/graphql/v2/object/TransactionsImportRow';
+import { TransactionsImport, TransactionsImportRow } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeMember,
@@ -23,7 +24,7 @@ describe('server/graphql/v2/object/TransactionsImportRow', () => {
     };
 
     let importOwnerAdmin, importOwnerAccountant, otherHostAdmin, otherHostAccountant, randomUser;
-    let transactionsImport, row;
+    let transactionsImport: TransactionsImport, row: TransactionsImportRow;
 
     before(async () => {
       [importOwnerAdmin, importOwnerAccountant, otherHostAdmin, otherHostAccountant, randomUser] = await Promise.all([

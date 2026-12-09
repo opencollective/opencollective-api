@@ -1,13 +1,13 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import nock from 'nock';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import { activities } from '../../../../../server/constants';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import roles from '../../../../../server/constants/roles';
 import emailLib from '../../../../../server/lib/email';
-import models, { User } from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
 import { fakeActiveHost, fakeUser } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
@@ -60,8 +60,8 @@ const backYourStackCollectiveData = {
 };
 
 describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
-  let sandbox: SinonSandbox, sendEmailSpy;
-  let host;
+  let sandbox: SinonSandbox, sendEmailSpy: SinonSpy;
+  let host: Collective;
 
   beforeEach(async () => {
     await utils.resetTestDB();
@@ -96,7 +96,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
         collective: newCollectiveData,
       });
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('You need to be logged in to create a collective');
+      expect(result.errors![0].message).to.equal('You need to be logged in to create a collective');
     });
 
     it('rejects a slug that is not allowed with a typed error', async () => {
@@ -106,8 +106,8 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
         user,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal("The slug 'opencollective.com/' is not allowed.");
-      expect(result.errors[0].extensions.code).to.equal('SLUG_NOT_ALLOWED');
+      expect(result.errors![0].message).to.equal("The slug 'opencollective.com/' is not allowed.");
+      expect(result.errors![0].extensions.code).to.equal('SLUG_NOT_ALLOWED');
     });
 
     it('succeeds if all parameters are right', async () => {
@@ -158,10 +158,10 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
 
-      const collective = await models.Collective.findOne({ where: { slug: result.data.createCollective.slug } });
-      const application = await models.HostApplication.findOne({
+      const collective = (await models.Collective.findOne({ where: { slug: result.data.createCollective.slug } }))!;
+      const application = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host.id },
-      });
+      }))!;
 
       expect(application).to.exist;
       expect(application.customData).to.deep.equal({
@@ -206,7 +206,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
         user,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('This action is currently unavailable for this host');
+      expect(result.errors![0].message).to.equal('This action is currently unavailable for this host');
     });
 
     it('collective created with host argument by a user that is a host admin and the host has isPrivate flag set to true', async () => {
@@ -253,9 +253,9 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       resultWithInvite.errors && console.error(resultWithInvite.errors);
       expect(resultWithInvite.errors).to.not.exist;
 
-      const invitedUser = await models.User.findOne({ where: { email: invitedNewUserEmail } });
+      const invitedUser = (await models.User.findOne({ where: { email: invitedNewUserEmail } }))!;
       expect(invitedUser).to.exist;
-      const invitedUserCollective = await models.Collective.findByPk(invitedUser.CollectiveId);
+      const invitedUserCollective = (await models.Collective.findByPk(invitedUser.CollectiveId))!;
       expect(invitedUserCollective.isPrivate).to.be.true;
     });
 
@@ -289,7 +289,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
           skipDefaultAdmin: true,
           inviteMembers: [
             {
-              memberAccount: { slug: invitedUser.collective.slug },
+              memberAccount: { slug: invitedUser.collective!.slug },
               role: 'ADMIN',
               description: 'Invited by host admin without default admin',
             },
@@ -311,7 +311,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       // normal branch must not appear
       expect(html).to.not.include('just invited you to the role of');
 
-      const collective = await models.Collective.findOne({ where: { slug: 'skip-admin-collective' } });
+      const collective = (await models.Collective.findOne({ where: { slug: 'skip-admin-collective' } }))!;
 
       // With skipDefaultAdmin: true, no one should be directly added as admin
       const admins = await collective.getAdmins();
@@ -323,7 +323,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
         include: [{ association: 'memberCollective' }],
       });
       expect(invitations).to.have.length(1);
-      expect(invitations[0].memberCollective.slug).to.eq(invitedUser.collective.slug);
+      expect(invitations[0].memberCollective.slug).to.eq(invitedUser.collective!.slug);
       expect(invitations[0].role).to.eq(roles.ADMIN);
       expect(invitations[0].description).to.eq('Invited by host admin without default admin');
     });
@@ -349,20 +349,20 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
 
-      const collective = await models.Collective.findOne({ where: { slug: 'new-invitee-collective' } });
+      const collective = (await models.Collective.findOne({ where: { slug: 'new-invitee-collective' } }))!;
 
       // The freshly-created invitee must be flagged for profile completion
-      const invitedUser = await models.User.findOne({
+      const invitedUser = (await models.User.findOne({
         where: { email: newInviteeEmail },
         include: [{ model: models.Collective, as: 'collective' }],
-      });
+      }))!;
       expect(invitedUser).to.exist;
-      expect(invitedUser.collective.data?.requiresProfileCompletion).to.equal(true);
+      expect(invitedUser.collective!.data?.requiresProfileCompletion).to.equal(true);
 
       // The invitation activity must carry the isNewUser flag so the email template renders the right CTA
-      const invitationActivity = await models.Activity.findOne({
+      const invitationActivity = (await models.Activity.findOne({
         where: { type: activities.COLLECTIVE_MEMBER_INVITED, CollectiveId: collective.id },
-      });
+      }))!;
       expect(invitationActivity).to.exist;
       expect(invitationActivity.data.isNewUser).to.equal(true);
 
@@ -388,7 +388,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
           collective: { ...newCollectiveData, slug: 'existing-invitee-collective' },
           inviteMembers: [
             {
-              memberAccount: { slug: existingUserToInvite.collective.slug },
+              memberAccount: { slug: existingUserToInvite.collective!.slug },
               role: 'ADMIN',
               description: 'An admin with existing account',
             },
@@ -399,15 +399,15 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
 
-      const collective = await models.Collective.findOne({ where: { slug: 'existing-invitee-collective' } });
+      const collective = (await models.Collective.findOne({ where: { slug: 'existing-invitee-collective' } }))!;
 
       // Existing user's collective must not be re-flagged for profile completion
-      await existingUserToInvite.collective.reload();
-      expect(existingUserToInvite.collective.data?.requiresProfileCompletion).to.not.equal(true);
+      await existingUserToInvite.collective!.reload();
+      expect(existingUserToInvite.collective!.data?.requiresProfileCompletion).to.not.equal(true);
 
-      const invitationActivity = await models.Activity.findOne({
+      const invitationActivity = (await models.Activity.findOne({
         where: { type: activities.COLLECTIVE_MEMBER_INVITED, CollectiveId: collective.id },
-      });
+      }))!;
       expect(invitationActivity).to.exist;
       expect(invitationActivity.data.isNewUser).to.equal(false);
 
@@ -431,7 +431,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
           inviteMembers: [
             // Existing user
             {
-              memberAccount: { slug: existingUserToInvite.collective.slug },
+              memberAccount: { slug: existingUserToInvite.collective!.slug },
               role: 'ADMIN',
               description: 'An admin with existing account',
             },
@@ -453,7 +453,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       expect(resultAccount.slug).to.equal(newCollectiveData.slug);
       expect(resultAccount.tags).to.deep.equal(newCollectiveData.tags);
 
-      const collective = await models.Collective.findOne({ where: { slug: resultAccount.slug } });
+      const collective = (await models.Collective.findOne({ where: { slug: resultAccount.slug } }))!;
 
       // Check that no-one was added directly as an admin
       const admins = await collective.getAdmins();
@@ -468,7 +468,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       });
 
       expect(invitedAdmins).to.have.length(2);
-      expect(invitedAdmins[0].memberCollective.slug).to.eq(existingUserToInvite.collective.slug);
+      expect(invitedAdmins[0].memberCollective.slug).to.eq(existingUserToInvite.collective!.slug);
       expect(invitedAdmins[1].memberCollective.name).to.eq('Another admin');
       const memberInvitationActivities = await models.Activity.findAll({
         order: [['id', 'ASC']],
@@ -476,7 +476,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       });
 
       expect(memberInvitationActivities).to.have.length(2);
-      expect(memberInvitationActivities[0].data.memberCollective.slug).to.eq(existingUserToInvite.collective.slug);
+      expect(memberInvitationActivities[0].data.memberCollective.slug).to.eq(existingUserToInvite.collective!.slug);
       expect(memberInvitationActivities[1].data.memberCollective.name).to.eq('Another admin');
     });
   });
@@ -511,7 +511,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
         user,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal("We could not verify that you're admin of the GitHub repository");
+      expect(result.errors![0].message).to.equal("We could not verify that you're admin of the GitHub repository");
     });
 
     it('succeeds if user is admin', async () => {
@@ -606,7 +606,7 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
         user,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal("We could not verify that you're admin of the GitHub organization");
+      expect(result.errors![0].message).to.equal("We could not verify that you're admin of the GitHub organization");
     });
 
     it('succeeds if user is admin', async () => {

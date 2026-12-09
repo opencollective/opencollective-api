@@ -8,7 +8,7 @@ import request from 'supertest';
 
 import activities from '../../../server/constants/activities';
 import OAuthScopes from '../../../server/constants/oauth-scopes';
-import models from '../../../server/models';
+import models, { Application, OAuthAuthorizationCode, User, UserToken } from '../../../server/models';
 import {
   fakeApplication,
   fakeOAuthAuthorizationCode,
@@ -117,7 +117,10 @@ describe('server/routes/oauth', () => {
 
   describe('authorize', () => {
     describe('session-only authorization', () => {
-      let application, user, limitedToken, authorizeUrl;
+      let application: Application,
+        user: User,
+        limitedToken: UserToken,
+        authorizeUrl: (clientId?: string, scope?: string) => string;
 
       beforeEach(async () => {
         application = await fakeApplication();
@@ -413,16 +416,17 @@ describe('server/routes/oauth', () => {
   });
 
   describe('token', () => {
-    let authorization, validParams;
+    let authorization: OAuthAuthorizationCode,
+      validParams: { grant_type: string; code: string; client_id: string; client_secret: string; redirect_uri: string };
 
     beforeEach(async () => {
       authorization = await fakeOAuthAuthorizationCode();
       validParams = {
         grant_type: 'authorization_code',
         code: authorization.code,
-        client_id: authorization.application.clientId,
-        client_secret: authorization.application.clientSecret,
-        redirect_uri: authorization.application.callbackUrl,
+        client_id: authorization.application!.clientId,
+        client_secret: authorization.application!.clientSecret,
+        redirect_uri: authorization.application!.callbackUrl,
       };
     });
 
@@ -613,7 +617,17 @@ describe('server/routes/oauth', () => {
     });
 
     describe('PKCE', async () => {
-      let authorization, validParams, codeVerifier, codeChallenge;
+      let authorization: OAuthAuthorizationCode,
+        validParams: {
+          grant_type: string;
+          code: string;
+          client_id: string;
+          client_secret: string;
+          redirect_uri: string;
+          code_verifier: string;
+        },
+        codeVerifier,
+        codeChallenge;
 
       beforeEach(async () => {
         codeVerifier = generatePKCECodeVerifier();
@@ -627,9 +641,9 @@ describe('server/routes/oauth', () => {
         validParams = {
           grant_type: 'authorization_code',
           code: authorization.code,
-          client_id: authorization.application.clientId,
-          client_secret: authorization.application.clientSecret,
-          redirect_uri: authorization.application.callbackUrl,
+          client_id: authorization.application!.clientId,
+          client_secret: authorization.application!.clientSecret,
+          redirect_uri: authorization.application!.callbackUrl,
           code_verifier: codeVerifier,
         };
       });
@@ -649,9 +663,9 @@ describe('server/routes/oauth', () => {
           .send({
             grant_type: 'authorization_code',
             code: authorization.code,
-            client_id: authorization.application.clientId,
-            client_secret: authorization.application.clientSecret,
-            redirect_uri: authorization.application.callbackUrl,
+            client_id: authorization.application!.clientId,
+            client_secret: authorization.application!.clientSecret,
+            redirect_uri: authorization.application!.callbackUrl,
           })
           .expect(400);
 
@@ -677,7 +691,7 @@ describe('server/routes/oauth', () => {
   });
 
   describe('refresh token', () => {
-    let application, user, originalToken, refreshTokenParams;
+    let application: Application, user: User, originalToken, refreshTokenParams;
 
     beforeEach(async () => {
       // Create application and user
@@ -943,9 +957,9 @@ describe('server/routes/oauth', () => {
 
     it('rejects expired refresh tokens', async () => {
       // Manually expire the refresh token in the database
-      const userToken = await models.UserToken.findOne({
+      const userToken = (await models.UserToken.findOne({
         where: { refreshToken: originalToken.refresh_token },
-      });
+      }))!;
       await userToken.update({ refreshTokenExpiresAt: new Date(Date.now() - 1000000) });
 
       const response = await request(expressApp)

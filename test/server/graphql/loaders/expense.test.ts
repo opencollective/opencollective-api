@@ -3,7 +3,7 @@ import moment from 'moment';
 
 import { US_TAX_FORM_THRESHOLD_POST_2026, US_TAX_FORM_THRESHOLD_PRE_2026 } from '../../../../server/constants/tax-form';
 import { taxFormRequiredBeforePayment } from '../../../../server/graphql/loaders/expenses';
-import models, { Expense } from '../../../../server/models';
+import models, { Collective, Expense } from '../../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../server/models/LegalDocument';
 import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import {
@@ -41,7 +41,7 @@ describe('server/graphql/loaders/expense', () => {
   });
 
   describe('taxFormRequiredBeforePayment (1)', () => {
-    let host, otherHost, collective;
+    let host: Collective, otherHost: Collective, collective: Collective;
 
     before(async () => {
       host = await fakeHostWithRequiredLegalDocument();
@@ -347,9 +347,9 @@ describe('server/graphql/loaders/expense', () => {
     before(async () => {
       host = await fakeHostWithRequiredLegalDocument();
       collective = await fakeCollective({ HostCollectiveId: host.id });
-      const fromCollective = (await fakeUser()).collective;
-      const fromCollective2 = (await fakeUser()).collective;
-      const fromCollective3 = (await fakeUser()).collective;
+      const fromCollective = (await fakeUser()).collective!;
+      const fromCollective2 = (await fakeUser()).collective!;
+      const fromCollective3 = (await fakeUser()).collective!;
 
       expenseWithUserTaxForm = await fakeExpense({
         amount: US_TAX_FORM_THRESHOLD + 100e2,
