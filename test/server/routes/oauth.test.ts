@@ -1,9 +1,10 @@
 /* eslint-disable camelcase */
 import { expect } from 'chai';
 import config from 'config';
+import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
 import { createHash, randomBytes } from 'node:crypto';
-import { useFakeTimers } from 'sinon';
+import { SinonFakeTimers, useFakeTimers } from 'sinon';
 import request from 'supertest';
 
 import activities from '../../../server/constants/activities';
@@ -28,7 +29,7 @@ async function calculatePKCECodeChallenge(codeVerifier: string): Promise<string>
 }
 
 describe('server/routes/oauth', () => {
-  let expressApp, clock;
+  let expressApp: Express, clock: SinonFakeTimers | null;
 
   before(async () => {
     await resetTestDB();
@@ -67,7 +68,7 @@ describe('server/routes/oauth', () => {
 
     // Exchange authorization code for access token
     const redirectUri = new URL(authorizeResponse.body['redirect_uri']);
-    const code = redirectUri.searchParams.get('code');
+    const code = redirectUri.searchParams.get('code')!;
     const tokenResponse = await request(expressApp)
       .post(`/oauth/token`)
       .type(`application/x-www-form-urlencoded`)
@@ -137,7 +138,12 @@ describe('server/routes/oauth', () => {
         };
       });
 
-      const expectNoNewAuthorization = async (user, application, codeCount, activityCount) => {
+      const expectNoNewAuthorization = async (
+        user: User,
+        application: Application,
+        codeCount: number,
+        activityCount: number,
+      ) => {
         expect(
           await models.OAuthAuthorizationCode.count({ where: { UserId: user.id, ApplicationId: application.id } }),
         ).to.eq(codeCount);
@@ -163,7 +169,7 @@ describe('server/routes/oauth', () => {
           expect(response.body).to.be.empty;
           expect(response.get('www-authenticate')).to.eq('Bearer realm="service"');
           await expectNoNewAuthorization(user, application, codeCount, activityCount);
-          expect((await models.UserToken.findByPk(limitedToken.id)).scope).to.deep.eq([OAuthScopes.email]);
+          expect((await models.UserToken.findByPk(limitedToken.id))!.scope).to.deep.eq([OAuthScopes.email]);
         });
       }
 
@@ -236,9 +242,9 @@ describe('server/routes/oauth', () => {
           .post(authorizeUrl())
           .set('Authorization', `Bearer ${user.jwt({ scope: 'session' })}`)
           .expect(200);
-        const code = new URL(response.body.redirect_uri).searchParams.get('code');
+        const code = new URL(response.body.redirect_uri).searchParams.get('code')!;
         const authorization = await models.OAuthAuthorizationCode.findOne({ where: { code } });
-        expect(authorization.scope).to.deep.eq(['email', 'account']);
+        expect(authorization!.scope).to.deep.eq(['email', 'account']);
 
         const tokenResponse = await request(expressApp)
           .post('/oauth/token')
@@ -255,7 +261,7 @@ describe('server/routes/oauth', () => {
 
         expect(tokenResponse.body.scope).to.eq('email account');
         expect(
-          (await models.UserToken.findOne({ where: { UserId: user.id, ApplicationId: application.id } })).scope,
+          (await models.UserToken.findOne({ where: { UserId: user.id, ApplicationId: application.id } }))!.scope,
         ).to.deep.eq(['email', 'account']);
       });
     });
@@ -271,8 +277,8 @@ describe('server/routes/oauth', () => {
         .post(`/oauth/authorize?${params.toString()}`)
         .set('Authorization', `Bearer ${application.createdByUser.jwt()}`)
         .expect(200);
-      const code = new URL(response.body.redirect_uri).searchParams.get('code');
-      expect((await models.OAuthAuthorizationCode.findOne({ where: { code } })).scope).to.deep.eq([]);
+      const code = new URL(response.body.redirect_uri).searchParams.get('code')!;
+      expect((await models.OAuthAuthorizationCode.findOne({ where: { code } }))!.scope).to.deep.eq([]);
 
       const tokenResponse = await request(expressApp)
         .post('/oauth/token')
@@ -287,11 +293,9 @@ describe('server/routes/oauth', () => {
         .expect(200);
       expect(tokenResponse.body.access_token).to.be.a('string');
       expect(
-        (
-          await models.UserToken.findOne({
-            where: { UserId: application.CreatedByUserId, ApplicationId: application.id },
-          })
-        ).scope,
+        (await models.UserToken.findOne({
+          where: { UserId: application.CreatedByUserId, ApplicationId: application.id },
+        }))!.scope,
       ).to.deep.eq([]);
     });
 
@@ -691,7 +695,10 @@ describe('server/routes/oauth', () => {
   });
 
   describe('refresh token', () => {
-    let application: Application, user: User, originalToken, refreshTokenParams;
+    let application: Application,
+      user: User,
+      originalToken: { access_token: string; refresh_token: string },
+      refreshTokenParams: Record<string, string>;
 
     beforeEach(async () => {
       // Create application and user
@@ -713,7 +720,7 @@ describe('server/routes/oauth', () => {
         .expect(200);
 
       const redirectUri = new URL(authorizeResponse.body['redirect_uri']);
-      const code = redirectUri.searchParams.get('code');
+      const code = redirectUri.searchParams.get('code')!;
 
       const tokenResponse = await request(expressApp)
         .post(`/oauth/token`)

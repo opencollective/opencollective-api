@@ -11,7 +11,7 @@ import { Service } from '../../../server/constants/connected-account';
 import MemberRoles from '../../../server/constants/roles';
 import { ValidationFailed } from '../../../server/graphql/errors';
 import * as auth from '../../../server/lib/auth';
-import models, { sequelize } from '../../../server/models';
+import models, { sequelize, User as UserModel } from '../../../server/models';
 import { randEmail } from '../../stores';
 import {
   fakeCollective,
@@ -315,7 +315,7 @@ describe('server/models/User', () => {
     });
 
     describe('carries the redirect as a single encoded `next` parameter', () => {
-      let user;
+      let user: UserModel;
 
       beforeEach(async () => {
         user = await fakeUser();

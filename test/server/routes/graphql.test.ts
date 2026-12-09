@@ -1,7 +1,8 @@
 import { expect } from 'chai';
 import config from 'config';
+import type { Express } from 'express';
 import { after, afterEach, before, beforeEach, describe, it } from 'mocha';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonStub } from 'sinon';
 import supertest from 'supertest';
 
 import PlatformConstants from '../../../server/constants/platform';
@@ -13,7 +14,7 @@ import { fakeOrganization, fakeUser } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
 import { resetTestDB } from '../../utils';
 
-const nestFields = (fields: string[]) => {
+const nestFields = (fields: string[]): string => {
   if (!fields.length) {
     return '';
   } else if (fields.length === 1) {
@@ -50,15 +51,15 @@ const buildQueryWithManyDirectives = (rootField: string): string => {
 };
 
 describe('GraphQL Armor Protection Tests', () => {
-  let app, sandbox, reportMessageToSentry;
+  let app: Express, sandbox: SinonSandbox, reportMessageToSentry: SinonStub;
 
   /**
    * Requests made with the internal API key, so they don't consume the anonymous rate limit of the test IP
    * (10 requests per minute), which other test files rely on.
    */
-  const request = expressApp => {
+  const request = (expressApp: Express) => {
     const agent = supertest(expressApp);
-    const withApiKey = test => test.query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
+    const withApiKey = (test: supertest.Test) => test.query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
     return {
       get: (path: string) => withApiKey(agent.get(path)),
       post: (path: string) => withApiKey(agent.post(path)),
@@ -305,8 +306,10 @@ describe('GraphQL Armor Protection Tests', () => {
       rejectConfigStub.restore();
     });
 
-    const expectValidationError = (response, message: string) => {
-      const error = response.body.errors.find(error => error.message === message);
+    const expectValidationError = (response: supertest.Response, message: string) => {
+      const error = response.body.errors.find(
+        (error: { message: string; extensions: { code: string } }) => error.message === message,
+      );
       expect(error, `No error with message "${message}" in ${JSON.stringify(response.body.errors)}`).to.exist;
       expect(error.extensions.code).to.equal('GRAPHQL_VALIDATION_FAILED');
     };
@@ -388,7 +391,11 @@ describe('GraphQL Armor Protection Tests', () => {
 });
 
 describe('GraphQL query cost (opencollective/opencollective#9081)', () => {
-  let app, sandbox, reportMessageToSentry, reportErrorToSentry, recordGraphQLQueryCost;
+  let app: Express,
+    sandbox: SinonSandbox,
+    reportMessageToSentry: SinonStub,
+    reportErrorToSentry: SinonStub,
+    recordGraphQLQueryCost: SinonStub;
 
   // Cost: 10 (paginated field) + 1 (nodes) + 50 (limit) x 1 (id) = 61
   const v2Query = 'query CostlyAccounts { accounts(limit: 50) { nodes { id } } }';
@@ -493,7 +500,7 @@ describe('GraphQL query cost (opencollective/opencollective#9081)', () => {
       sandbox.stub(config.graphql.cost, 'reject').value(true);
       sandbox.stub(config.graphql.cost, 'max').value(1000);
       const costFunctionErrors = [
-        { coordinate: 'Query.accounts', responseKey: 'accounts', property: 'weight', message: 'Threw: Oops' },
+        { coordinate: 'Query.accounts', responseKey: 'accounts', property: 'weight' as const, message: 'Threw: Oops' },
       ];
       sandbox.stub(QueryCostLib, 'getQueryCost').returns({
         cost: 61,
@@ -527,7 +534,7 @@ describe('GraphQL query cost (opencollective/opencollective#9081)', () => {
         fields: [],
         visitedNodes: 0,
         error: 'Oops',
-      });
+      } as unknown as ReturnType<typeof QueryCostLib.getQueryCost>);
       const response = await post('/graphql/v2').send({ query: v2Query }).expect(200);
 
       expect(response.body.errors).to.not.exist;
@@ -585,7 +592,7 @@ describe('GraphQL query cost (opencollective/opencollective#9081)', () => {
 });
 
 describe('GraphQL max limit (opencollective/opencollective#9087)', () => {
-  let app, sandbox, reportMessageToSentry, rootUser: User, user: User;
+  let app: Express, sandbox: SinonSandbox, reportMessageToSentry: SinonStub, rootUser: User, user: User;
 
   const rootQuery = 'query BigPage { accounts(limit: 1001) { totalCount } }';
   const nestedQuery =
