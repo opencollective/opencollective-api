@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSpy } from 'sinon';
 import type Stripe from 'stripe';
 
 import { activities } from '../../../server/constants';
@@ -19,6 +19,7 @@ import {
   fakeCollective,
   fakeHost,
   fakeManualPaymentProvider,
+  FakeOrder,
   fakeOrder,
   fakeUser,
   randStr,
@@ -51,7 +52,7 @@ const SNAPSHOT_COLUMNS = [
 ];
 
 describe('server/lib/payments-legacy', () => {
-  let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy;
+  let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy: SinonSpy;
 
   before(() => {
     nock('https://data.fixer.io', { encodedQueryParams: true })
@@ -532,7 +533,7 @@ describe('server/lib/payments-legacy', () => {
   }); /* createRefundTransaction */
 
   describe('sendOrderPendingEmail', () => {
-    let order;
+    let order: FakeOrder | null | Order;
 
     beforeEach(async () => {
       const host = await fakeHost();

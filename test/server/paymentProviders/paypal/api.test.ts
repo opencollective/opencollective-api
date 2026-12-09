@@ -2,7 +2,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { stub } from 'sinon';
+import { SinonStub, stub } from 'sinon';
 
 import { BadRequest } from '../../../../server/graphql/errors';
 import * as SentryLib from '../../../../server/lib/sentry';
@@ -51,7 +51,7 @@ describe('server/paymentProviders/paypal/api', () => {
       await utils.resetTestDB({ groupedTruncate: false });
     });
 
-    let configStub;
+    let configStub: SinonStub;
     before(() => {
       /* Stub out the configuration with authentication information
          and environment name. */
@@ -129,7 +129,7 @@ describe('server/paymentProviders/paypal/api', () => {
       });
 
       describe('Sentry reporting', () => {
-        let reportMessageStub;
+        let reportMessageStub: SinonStub;
         beforeEach(() => {
           reportMessageStub = stub(SentryLib, 'reportMessageToSentry');
         });
@@ -176,7 +176,7 @@ describe('server/paymentProviders/paypal/api', () => {
       connect: connectConfig,
     };
 
-    let configPaypalStub;
+    let configPaypalStub: SinonStub;
 
     before(() => {
       nock.disableNetConnect();

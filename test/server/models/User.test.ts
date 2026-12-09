@@ -4,7 +4,7 @@ import { expect } from 'chai';
 import config from 'config';
 import type { JwtPayload } from 'jsonwebtoken';
 import { ValidationError } from 'sequelize';
-import { stub, useFakeTimers } from 'sinon';
+import { SinonFakeTimers, stub, useFakeTimers } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { Service } from '../../../server/constants/connected-account';
@@ -172,7 +172,7 @@ describe('server/models/User', () => {
   describe('#jwt', () => {
     // Ensure the date will start at 0 instead of starting at epoch so
     // date related things can be tested
-    let clock;
+    let clock: SinonFakeTimers;
     beforeEach(
       () =>
         (clock = useFakeTimers({

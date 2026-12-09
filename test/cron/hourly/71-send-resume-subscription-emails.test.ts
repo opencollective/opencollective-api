@@ -9,7 +9,7 @@ import {
   disableActivityDispatchTracking,
   enableActivityDispatchTracking,
 } from '../../../server/lib/notifications/activity-dispatch-tracker';
-import { Activity, User } from '../../../server/models';
+import { Activity, Collective, User } from '../../../server/models';
 import { fakeCollective, fakeOrder, fakeUser } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
@@ -17,7 +17,7 @@ describe('cron/hourly/71-send-resume-subscription-emails', () => {
   let sandbox: SinonSandbox,
     contributor: User,
     emailSendMessageSpy: SinonSpy,
-    collective,
+    collective: Collective,
     clock: null | SinonFakeTimers;
 
   const runCronJob = async () => {

@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import {
   filterMigrateActions,
@@ -200,7 +200,7 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
     let host: Collective;
     let hostAdmin: User;
     let sandbox: SinonSandbox;
-    let sendEmailSpy;
+    let sendEmailSpy: SinonSpy;
 
     before(async () => {
       sandbox = createSandbox();

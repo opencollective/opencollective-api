@@ -10,7 +10,7 @@ import {
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import { stub } from 'sinon';
+import { SinonStub, stub } from 'sinon';
 
 import { activities } from '../../../../server/constants';
 import OAuthModel, {
@@ -32,7 +32,7 @@ import { resetTestDB } from '../../../utils';
  * see the integration tests in `test/server/routes/oauth.test.ts`.
  */
 describe('server/lib/oauth/model', () => {
-  let configStub;
+  let configStub: null | SinonStub;
 
   before(async () => {
     await resetTestDB();

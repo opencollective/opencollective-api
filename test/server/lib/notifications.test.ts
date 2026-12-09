@@ -3,7 +3,7 @@ import dns from 'dns';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { expect } from 'chai';
 import { before } from 'mocha';
-import { assert, createSandbox, match as sinonMatch, SinonSandbox } from 'sinon';
+import { assert, createSandbox, match as sinonMatch, SinonSandbox, SinonStub } from 'sinon';
 
 import { activities } from '../../../server/constants';
 import channels from '../../../server/constants/channels';
@@ -49,7 +49,7 @@ const generateCollectiveActivity = async (collective, activityType, fromCollecti
 };
 
 describe('server/lib/notification', () => {
-  let sandbox: SinonSandbox, axiosPostStub, slackPostActivityOnPublicChannelStub;
+  let sandbox: SinonSandbox, axiosPostStub: SinonStub, slackPostActivityOnPublicChannelStub: SinonStub;
 
   before(async () => {
     await resetTestDB();
@@ -241,7 +241,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifySubscribers', () => {
-    let collective: Collective, fromCollective: Collective, activity: Activity, sendEmailSpy;
+    let collective: Collective, fromCollective: Collective, activity: Activity, sendEmailSpy: SinonStub;
 
     before(async () => {
       collective = await fakeCollective();
@@ -323,7 +323,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifyAdminsOfCollective', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
     const notifyAdminsOfCollective = async (collectiveId, activity, options = {}) =>
       notify.collective(activity, { ...options, collectiveId });
 
@@ -404,7 +404,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifyAdminsAndAccountantsOfCollective', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
     const notifyAdminsAndAccountantsOfCollective = async (collectiveId, activity, options = {}) =>
       notify.collective(activity, { ...options, collectiveId, role: [roles.ACCOUNTANT, roles.ADMIN] });
 
@@ -480,7 +480,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifyByEmail replyTo', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
     const replyToEmail = 'host-reply@example.com';
 
     beforeEach(() => {
@@ -655,7 +655,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifyByEmail EXPENSE_COMMENT_CREATED', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
 
     beforeEach(() => {
       sendEmailSpy = sandbox.stub(emailLib, 'send').resolves();
@@ -764,7 +764,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT', () => {
-    let sendEmailSpy, host: Collective, hostAdmin: User, otherHostAdmin: User, collective: Collective;
+    let sendEmailSpy: SinonStub, host: Collective, hostAdmin: User, otherHostAdmin: User, collective: Collective;
 
     beforeEach(async () => {
       sendEmailSpy = sandbox.stub(emailLib, 'send').resolves();

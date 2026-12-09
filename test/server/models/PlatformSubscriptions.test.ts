@@ -15,6 +15,7 @@ import * as PlaidClient from '../../../server/lib/plaid/client';
 import * as SentryLib from '../../../server/lib/sentry';
 import {
   Activity,
+  Collective,
   ConnectedAccount,
   PlatformSubscription,
   RequiredLegalDocument,
@@ -606,7 +607,7 @@ describe('server/models/PlatformSubscriptions', () => {
 
       describe('Off-platform transactions', () => {
         let admin: User,
-          host,
+          host: Collective,
           connectedAccount: ConnectedAccount,
           transactionsImport: TransactionsImport,
           row: TransactionsImportRow;

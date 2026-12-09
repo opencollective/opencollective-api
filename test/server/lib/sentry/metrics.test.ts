@@ -2,7 +2,7 @@
 import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { TransferwiseError, ValidationFailed } from '../../../../server/graphql/errors';
 import {
@@ -171,7 +171,7 @@ describe('server/lib/sentry/metrics', () => {
   });
 
   describe('recordPaymentOutcome', () => {
-    let countStub;
+    let countStub: SinonStub;
 
     beforeEach(() => {
       countStub = sandbox.stub(Sentry.metrics, 'count');
@@ -284,7 +284,7 @@ describe('server/lib/sentry/metrics', () => {
   });
 
   describe('recordGraphQLQueryCost', () => {
-    let distributionStub;
+    let distributionStub: SinonStub;
     const params = {
       cost: 1234,
       apiVersion: 'v2' as const,

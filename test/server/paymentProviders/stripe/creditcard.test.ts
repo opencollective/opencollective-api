@@ -14,11 +14,13 @@ import * as SentryLib from '../../../../server/lib/sentry';
 import { ErrorType, mapErrorToType } from '../../../../server/lib/sentry/metrics';
 import stripe from '../../../../server/lib/stripe';
 import type { Transaction } from '../../../../server/models';
+import { Collective } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
 import {
   fakeCollective,
   fakeConnectedAccount,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   randStr,
@@ -40,7 +42,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, host, paymentMethod, order;
+    let collective: Collective, host, paymentMethod, order: FakeOrder;
     beforeEach(async () => {
       stripePaymentMethodId = randStr('pm_'); // Must be unique across payment methods
       const fromCollective = await fakeCollective();

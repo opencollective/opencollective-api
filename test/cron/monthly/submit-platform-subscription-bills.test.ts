@@ -10,7 +10,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import { PlatformSubscriptionTiers } from '../../../server/constants/plans';
 import PlatformConstants from '../../../server/constants/platform';
 import emailLib from '../../../server/lib/email';
-import models, { PlatformSubscription, User } from '../../../server/models';
+import models, { Collective, PlatformSubscription, User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
   fakeCollective,
@@ -27,8 +27,8 @@ import { resetTestDB, waitForCondition } from '../../utils';
 describe('submit-platform-subscription-bills', () => {
   const date = moment.utc('2023-10-09T10:00:00Z');
   let organizations,
-    shortTrialGraceOrg,
-    tipsOffOrg,
+    shortTrialGraceOrg: Collective,
+    tipsOffOrg: Collective,
     sandbox: SinonSandbox,
     emailSendMessageSpy: SinonSpy,
     platformUser: User,

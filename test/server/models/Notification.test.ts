@@ -2,7 +2,7 @@ import dns from 'dns';
 
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import ActivityTypes, { ActivitiesPerClass, ActivityClasses } from '../../../server/constants/activities';
 import channels from '../../../server/constants/channels';
@@ -20,7 +20,7 @@ const { User, Collective, Notification, Tier, Order } = models;
 const notificationType = ({ type }: { type: string }) => type as ActivityTypes | ActivityClasses;
 
 describe('server/models/Notification', () => {
-  let host, collective, hostAdmin, sandbox, emailSendMessageSpy;
+  let host, collective, hostAdmin, sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy;
 
   beforeEach(() => utils.resetTestDB());
 
