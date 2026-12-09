@@ -731,7 +731,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     });
 
     describe('when accounts change host', () => {
-      let hostA, hostB, hostAAdmin, hostBAdmin;
+      let hostA, hostB, hostAAdmin: User, hostBAdmin: User;
 
       const fakeManualCredit = async (CollectiveId: number, FromCollectiveId: number, kind: TransactionKind) => {
         const order = await fakeOrder({ CollectiveId, FromCollectiveId, totalAmount: 10000, PaymentMethodId: null });

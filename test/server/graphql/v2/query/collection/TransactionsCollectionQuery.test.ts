@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import { uniq } from 'lodash';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 import type Stripe from 'stripe';
 
 import { roles } from '../../../../../../server/constants';
@@ -71,10 +71,10 @@ const transactionsPrivateOrgQuery = gql`
 describe('TransactionsCollectionQuery - includeIncognitoTransactions', () => {
   let hostAdminUser: User,
     regularUser: User,
-    host,
+    host: Collective,
     collective,
     userCollective: Collective | undefined,
-    incognitoProfile;
+    incognitoProfile: Collective;
 
   before(async () => {
     await resetTestDB();
@@ -367,7 +367,7 @@ const transactionsCollectionQuery = gql`
 
 describe('server/graphql/v2/collection/TransactionCollection', () => {
   let transactions: [Transaction, Transaction, Transaction],
-    collective,
+    collective: Collective,
     collectiveAdmin: User,
     fromCollectiveAdmin: User,
     hostAdmin: User;
@@ -598,7 +598,7 @@ describe('server/graphql/v2/collection/TransactionCollection', () => {
 
     describe('by manualPaymentProvider', () => {
       let hostWithProvider,
-        collectiveWithProvider,
+        collectiveWithProvider: Collective,
         provider: ManualPaymentProvider,
         orderWithProvider,
         hostAdminUser: User;
@@ -663,7 +663,7 @@ describe('server/graphql/v2/collection/TransactionCollection', () => {
     });
 
     describe('by payment method OPENCOLLECTIVE + MANUAL (includes manual payment provider orders)', () => {
-      let hostMpp, collectiveMpp, providerMpp, orderMpp;
+      let hostMpp, collectiveMpp: Collective, providerMpp, orderMpp;
 
       before(async () => {
         hostMpp = await fakeHost();
@@ -1004,10 +1004,10 @@ describe('Transaction collection visibility for private organizations', () => {
   const DESC_TX_PRIVATE_2 = 'Transaction to private collective 2';
   const DESC_TX_PUBLIC = 'Transaction to public collective';
 
-  let privateHost;
-  let privateCollective;
-  let privateCollective2;
-  let publicCollective;
+  let privateHost: Collective;
+  let privateCollective: Collective;
+  let privateCollective2: Collective;
+  let publicCollective: Collective;
   let contributorUser: User;
   let privateHostAdminUser: User;
   let privateCollectiveAdminUser: User;
@@ -1365,7 +1365,7 @@ describe('Transaction collection visibility for private organizations', () => {
 });
 
 describe('server/graphql/v2/collection/TransactionCollection - archived prepaid payment methods', () => {
-  let collective;
+  let collective: Collective;
 
   before(async () => {
     await resetTestDB();
@@ -1428,10 +1428,10 @@ describe('server/graphql/v2/collection/TransactionCollection - searchTerm', () =
     }
   `;
 
-  let sandbox,
+  let sandbox: SinonSandbox,
     hostAdmin: User,
-    host,
-    collective,
+    host: Collective,
+    collective: Collective,
     contributor: User,
     fromContributor: Transaction,
     mentioningContributor: Transaction,
@@ -1588,7 +1588,7 @@ describe('server/graphql/v2/collection/TransactionCollection - filter options ca
     }
   `;
 
-  let sandbox, host, collective, child;
+  let sandbox: SinonSandbox, host: Collective, collective: Collective, child: Collective;
 
   before(async () => {
     await resetTestDB();
@@ -1677,7 +1677,7 @@ describe('server/graphql/v2/collection/TransactionCollection - platform-wide que
     }
   `;
 
-  let rootUser: User, randomUser: User, contributor: User, collective;
+  let rootUser: User, randomUser: User, contributor: User, collective: Collective;
 
   before(async () => {
     await resetTestDB();

@@ -42,7 +42,7 @@ const RATES = {
 };
 
 describe('server/paymentProviders/transferwise/webhook', () => {
-  let expressApp, api, metricsCountStub;
+  let expressApp, api, metricsCountStub: SinonStub;
   before(async () => {
     expressApp = await app();
     api = request(expressApp);
@@ -78,7 +78,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
       schema_version: '2.0.0' as const,
       sent_at: '2020-03-02T13:37:54Z',
     };
-    let verifyEvent, getTransfer, sendMessage;
+    let verifyEvent: SinonStub, getTransfer: SinonStub, sendMessage;
     let expense, host, collective;
 
     beforeEach(utils.resetTestDB);
@@ -372,7 +372,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
 
   describe('handleTransferRefund', () => {
     let host, collective, payoutMethod: PayoutMethod;
-    let getTransfer, getQuote, verifyEvent;
+    let getTransfer: SinonStub, getQuote: SinonStub, verifyEvent: SinonStub;
 
     beforeEach(utils.resetTestDB);
     beforeEach(async () => {

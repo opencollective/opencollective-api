@@ -35,7 +35,7 @@ describe('server/paymentProviders/paypal/payment', () => {
   describe('With PayPal auth', () => {
     before(utils.resetTestDB);
 
-    let configStub, authorizePaymentNock;
+    let configStub, authorizePaymentNock: nock.Scope;
     before(() => {
       // Stub out the configuration with authentication information and environment name.
       configStub = stub(config.paypal, 'payment').get(() => ({

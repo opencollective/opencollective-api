@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { pick } from 'lodash';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 
 import { run } from '../../../cron/monthly/submit-platform-subscription-bills';
 import { expenseTypes, roles } from '../../../server/constants';
@@ -29,10 +29,10 @@ describe('submit-platform-subscription-bills', () => {
   let organizations,
     shortTrialGraceOrg,
     tipsOffOrg,
-    sandbox,
-    emailSendMessageSpy,
+    sandbox: SinonSandbox,
+    emailSendMessageSpy: SinonSpy,
     platformUser: User,
-    calculateUtilizationStub;
+    calculateUtilizationStub: SinonStub;
 
   before(async () => {
     sandbox = sinon.createSandbox();

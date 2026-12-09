@@ -25,7 +25,7 @@ import * as utils from '../../../utils';
 const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('server/paymentProviders/paypal/payouts.js', () => {
-  let expense: Expense, host, collective, payoutMethod: PayoutMethod, sandbox, metricsCountStub;
+  let expense: Expense, host, collective, payoutMethod: PayoutMethod, sandbox, metricsCountStub: SinonStub;
 
   beforeEach(async function () {
     // `estimatePaypalPayoutFee` tests only create isolated fixtures, they share a single reset (see below)

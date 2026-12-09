@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import { generateSecret, generateSync } from 'otplib';
-import sinon from 'sinon';
+import sinon, { SinonSpy } from 'sinon';
 
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import OrderStatuses from '../../../../../server/constants/order-status';
@@ -225,7 +225,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
 
     describe('with money management at creation', () => {
       const defaultNewPricing = config.features.newPricing;
-      let notifyCollectiveSpy;
+      let notifyCollectiveSpy: SinonSpy;
 
       before(() => {
         config.features.newPricing = true;

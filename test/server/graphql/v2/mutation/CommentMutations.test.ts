@@ -28,7 +28,7 @@ import {
 import * as utils from '../../../../utils';
 
 describe('test/server/graphql/v2/mutation/CommentMutations', () => {
-  let validCommentData, collective, expense, admin, hostAdmin: User, expenseSubmitter: User, host;
+  let validCommentData, collective, expense, admin: User, hostAdmin: User, expenseSubmitter: User, host;
 
   before(async () => {
     await utils.resetTestDB();

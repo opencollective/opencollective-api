@@ -167,7 +167,7 @@ const REMOVE_HOST_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
-  let rootUser: User, hostOSC, hostAdminOSC: User, platform: Collective | null;
+  let rootUser: User, hostOSC: Collective, hostAdminOSC: User, platform: Collective | null;
 
   before(async () => {
     await resetTestDB();
@@ -190,8 +190,8 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
   });
 
   describe('processHostApplication', () => {
-    let host,
-      collective,
+    let host: Collective,
+      collective: Collective,
       hostAdmin: User,
       application,
       collectiveAdmin: User,
@@ -256,7 +256,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
     });
 
     describe('when the host is blocked for unpaid platform billing', () => {
-      let blockedHost, blockedHostAdmin: User, blockedCollective;
+      let blockedHost: Collective, blockedHostAdmin: User, blockedCollective: Collective;
 
       before(async () => {
         blockedHostAdmin = await fakeUser();

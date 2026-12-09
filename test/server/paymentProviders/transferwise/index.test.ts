@@ -507,7 +507,6 @@ describe('server/paymentProviders/transferwise/index', () => {
 
         // Make createTransfer fail with a real-world Wise validation error (422 → `transferwise.error.validation`)
         createTransfer.rejects(
-          // eslint-disable-next-line custom-errors/no-unthrown-errors
           new TransferwiseError(
             'Validation error: You are not allowed to send money. Please contact our support team for more details.',
             'transferwise.error.validation',
@@ -685,7 +684,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('unscheduleExpenseForPayment', () => {
-    let expenses, batchGroupId, otherExpenses;
+    let expenses, batchGroupId: string, otherExpenses;
     beforeEach(async () => {
       sandbox.resetHistory();
       batchGroupId = 'unscheduleBatchId';
@@ -744,7 +743,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   describe('payExpensesBatchGroup', () => {
     const batchGroupId = randStr('batch_group_');
     const ottToken = 'random-hash';
-    let response;
+    let response: BatchGroup | transferwiseLib.OTTResponse;
 
     before(async () => {
       sandbox.resetHistory();

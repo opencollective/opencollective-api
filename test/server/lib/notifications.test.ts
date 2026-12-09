@@ -241,7 +241,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifySubscribers', () => {
-    let collective, fromCollective, activity: Activity, sendEmailSpy;
+    let collective: Collective, fromCollective: Collective, activity: Activity, sendEmailSpy;
 
     before(async () => {
       collective = await fakeCollective();
@@ -764,7 +764,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT', () => {
-    let sendEmailSpy, host, hostAdmin: User, otherHostAdmin: User, collective;
+    let sendEmailSpy, host: Collective, hostAdmin: User, otherHostAdmin: User, collective: Collective;
 
     beforeEach(async () => {
       sendEmailSpy = sandbox.stub(emailLib, 'send').resolves();

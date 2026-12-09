@@ -27,7 +27,7 @@ import * as testUtils from '../../../utils';
 
 describe('server/paymentProviders/stripe/virtual-cards', () => {
   const sandbox = createSandbox();
-  let sendMessage, collectiveAdmin: User, collective, user: User, host;
+  let sendMessage, collectiveAdmin: User, collective: Collective, user: User, host: Collective;
 
   afterEach(sandbox.restore);
   beforeEach(testUtils.resetTestDB);

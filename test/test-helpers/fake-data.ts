@@ -750,6 +750,11 @@ export const fakeTier = async (tierData: Partial<InferCreationAttributes<Tier>> 
   } as InferCreationAttributes<Tier>);
 };
 
+export type FakeOrder = Order & {
+  subscription?: typeof Subscription;
+  transactions?: Transaction[];
+};
+
 /**
  * Creates a fake order. All params are optionals.
  */
@@ -777,10 +782,7 @@ export const fakeOrder = async (
     },
   };
 
-  const order: Order & {
-    subscription?: typeof Subscription;
-    transactions?: Transaction[];
-  } = await models.Order.create({
+  const order: FakeOrder = await models.Order.create({
     quantity: 1,
     currency: collective.currency,
     totalAmount: randAmount(100, 99999999),

@@ -5,7 +5,7 @@ import config from 'config';
 import type { Request } from 'express';
 import jwt from 'jsonwebtoken';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 import request from 'supertest';
 
 import { sessionCache } from '../../../server/lib/cache';
@@ -518,7 +518,7 @@ describe('server/middleware/authentication', () => {
     const serviceOf = async (params?: Params) => (await identified(params)).service;
     const isExempt = async (params?: Params) => isRateLimitExempt(await identified(params));
 
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();
