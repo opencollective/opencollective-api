@@ -155,8 +155,8 @@ const printSummary = async (host: Collective, isConnected: boolean, orders: Orde
     const lastChargeAt = lastChargeDates[order.id] ? new Date(lastChargeDates[order.id]).toISOString() : 'never';
     log(
       dryRun,
-      `  - Order #${order.id} (${order.status}) from @${order.fromCollective.slug} to @${order.collective.slug}, ` +
-        `PayPal subscription ${order.Subscription.paypalSubscriptionId}, last charge: ${lastChargeAt}`,
+      `  - Order #${order.id} (${order.status}) from @${order.fromCollective!.slug} to @${order.collective!.slug}, ` +
+        `PayPal subscription ${order.Subscription!.paypalSubscriptionId}, last charge: ${lastChargeAt}`,
     );
   }
 };
@@ -169,7 +169,7 @@ const cancelOnPaypal = async (
   host: Collective,
   { dryRun }: { dryRun: boolean },
 ): Promise<Pick<OrderResult, 'paypalOutcome' | 'paypalStatus' | 'error'>> => {
-  const paypalSubscriptionId = order.Subscription.paypalSubscriptionId;
+  const paypalSubscriptionId = order.Subscription!.paypalSubscriptionId;
   let paypalSubscription: PayPalSubscription;
   try {
     paypalSubscription = (await paypalRequest(`billing/subscriptions/${paypalSubscriptionId}`, null, host, 'GET', {
@@ -279,7 +279,7 @@ const cancelInDb = async (order: Order, host: Collective, result: OrderResult): 
     );
 
     // Not using `Subscription.deactivate()`, which calls PayPal
-    await order.Subscription.update({ isActive: false, deactivatedAt: now, nextChargeDate: null }, { transaction });
+    await order.Subscription!.update({ isActive: false, deactivatedAt: now, nextChargeDate: null }, { transaction });
 
     // Record the status change on the timeline (once), without dispatching any notification
     if (result.previousStatus !== OrderStatuses.CANCELLED) {
@@ -294,8 +294,8 @@ const cancelInDb = async (order: Order, host: Collective, result: OrderResult): 
           data: {
             notify: false,
             subscription: order.Subscription,
-            collective: order.collective.minimal,
-            fromCollective: order.fromCollective.minimal,
+            collective: order.collective!.minimal,
+            fromCollective: order.fromCollective!.minimal,
             user: order.createdByUser?.minimal,
             host: host.minimal,
             order: order.info,
@@ -359,7 +359,7 @@ export const disconnectPaypalHost = async ({
     const result: OrderResult = {
       orderId: order.id,
       previousStatus: order.status,
-      paypalSubscriptionId: order.Subscription.paypalSubscriptionId,
+      paypalSubscriptionId: order.Subscription!.paypalSubscriptionId,
       paypalOutcome: 'hostNotConnected',
     };
 

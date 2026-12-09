@@ -25,7 +25,7 @@ const commitsArray = commits.split('\n');
 let index: number;
 let stdout: string;
 
-let lastGoodCommit: string, lastBadCommit: string;
+let lastGoodCommit: string | undefined, lastBadCommit: string | undefined;
 
 const run = (startIndex: number, steps: number): void => {
   console.log('Running starting from index', startIndex, 'with steps', steps);
@@ -62,4 +62,4 @@ console.log(`git diff ${lastGoodCommit} ${lastBadCommit}`);
 console.log('');
 
 const gitDiff = exec(`git diff ${lastGoodCommit} ${lastBadCommit}`);
-gitDiff.stdout.pipe(process.stdout);
+gitDiff.stdout!.pipe(process.stdout);

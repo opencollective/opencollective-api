@@ -4,7 +4,7 @@ import stripe from '../../server/lib/stripe';
 
 const IS_DRY = !!process.env.DRY;
 
-const refund = async (stripeAccount, stripePaymentIntentId) => {
+const refund = async (stripeAccount: string, stripePaymentIntentId: string) => {
   const stripePaymentIntent = await stripe.paymentIntents.retrieve(
     stripePaymentIntentId,
     { expand: ['latest_charge'] },

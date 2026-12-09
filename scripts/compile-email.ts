@@ -302,7 +302,7 @@ if (!templateName) {
   console.log('There is no mocked data defined for this template:', templateName);
   console.log('Please add mocked data by editing `scripts/compile-email.ts`.');
 } else {
-  const template = libEmailTemplates[templateName];
+  const template = libEmailTemplates[templateName as keyof typeof libEmailTemplates];
   if (template) {
     const emailData = { ...data[templateName], ...defaultData };
     const html = juice(template(emailData));

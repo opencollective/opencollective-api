@@ -112,7 +112,7 @@ const main = async (): Promise<void> => {
   let failed = 0;
 
   for (const order of orders) {
-    const paypalSubscriptionId = order.Subscription.paypalSubscriptionId;
+    const paypalSubscriptionId = order.Subscription!.paypalSubscriptionId;
 
     try {
       const host = await order.collective.getHostCollective();
