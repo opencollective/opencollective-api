@@ -19,7 +19,7 @@ import {
   encryptAndUploadTaxFormToS3,
   getTaxFormS3KeyCollectiveId,
 } from '../../../server/lib/tax-forms';
-import models from '../../../server/models';
+import models, { Collective as CollectiveModel, User as UserModel } from '../../../server/models';
 import type { ExpenseType } from '../../../server/models/Expense';
 import {
   LEGAL_DOCUMENT_REQUEST_STATUS,
@@ -54,19 +54,19 @@ describe('server/lib/tax-forms', () => {
   // - one host collective that needs legal docs
   // - two hosted collectives that have invoices to them.
   // - a user that has a document with Error status
-  let users,
-    hostCollective,
-    collectives,
-    organizationWithTaxForm,
-    accountAlreadyNotified,
-    accountWithOnlyADraft,
-    accountWithTaxFormFromLastYear,
-    accountWithTaxFormFrom4YearsAgo,
+  let users: UserModel[],
+    hostCollective: CollectiveModel,
+    collectives: [CollectiveModel, CollectiveModel],
+    organizationWithTaxForm: CollectiveModel,
+    accountAlreadyNotified: CollectiveModel,
+    accountWithOnlyADraft: undefined | CollectiveModel,
+    accountWithTaxFormFromLastYear: CollectiveModel,
+    accountWithTaxFormFrom4YearsAgo: CollectiveModel,
     accountWithTaxFormSubmittedByHost,
-    accountWithPaypalBelowThreshold,
-    accountWithPaypalOverThreshold,
-    accountWithINRBelowThreshold,
-    accountWithINROverThreshold;
+    accountWithPaypalBelowThreshold: CollectiveModel,
+    accountWithPaypalOverThreshold: CollectiveModel,
+    accountWithINRBelowThreshold: CollectiveModel,
+    accountWithINROverThreshold: CollectiveModel;
 
   const documentData = { year: YEAR };
 
@@ -741,7 +741,7 @@ describe('server/lib/tax-forms', () => {
       // tests pin the semantics of that union so the SQL can be restructured (to be
       // indexable) without changing which accounts are returned.
       describe('host predicate (expense host vs collective host)', () => {
-        let payoutMethod: PayoutMethod, otherHost;
+        let payoutMethod: PayoutMethod, otherHost: CollectiveModel;
 
         const getAccounts = (options = {}) =>
           SQLQueries.getTaxFormsRequiredForAccounts({

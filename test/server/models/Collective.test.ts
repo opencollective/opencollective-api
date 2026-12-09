@@ -18,7 +18,7 @@ import emailLib from '../../../server/lib/email';
 import * as ImagesLib from '../../../server/lib/images';
 import type { SpamAnalysisReport } from '../../../server/lib/spam';
 import type { Expense, PaymentMethod, PayoutMethod, Transaction as TransactionModel } from '../../../server/models';
-import models, { Op, sequelize } from '../../../server/models';
+import models, { Collective as CollectiveModel, Op, sequelize, User as UserModel } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import type { Location } from '../../../server/types/Location';
 import { randEmail } from '../../stores';
@@ -54,7 +54,7 @@ type CollectiveLocationFixture = Location & { geoLocationLatLong?: unknown };
 const locationData = (location: CollectiveLocationFixture) => location;
 
 describe('server/models/Collective', () => {
-  let collective, opensourceCollective, user1, user2, hostUser;
+  let collective, opensourceCollective, user1, user2, hostUser: UserModel;
   let sandbox: SinonSandbox, sendEmailSpy: SinonSpy;
 
   const collectiveData = {
@@ -620,7 +620,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('hosts', () => {
-    let newHost, newCollective;
+    let newHost: CollectiveModel, newCollective: CollectiveModel;
 
     before(async () => {
       sendEmailSpy.resetHistory();
@@ -1648,7 +1648,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalBankTransfers', () => {
-    let collective, order;
+    let collective: CollectiveModel, order;
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
       order = await fakeOrder({
@@ -1693,7 +1693,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalAddedFunds', () => {
-    let collective, order, paymentMethod: PaymentMethod;
+    let collective: CollectiveModel, order, paymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
       paymentMethod = await fakePaymentMethod({
@@ -1744,7 +1744,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalTransferwisePayouts', () => {
-    let collective, expense: Expense, payoutMethod: PayoutMethod;
+    let collective: CollectiveModel, expense: Expense, payoutMethod: PayoutMethod;
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
       payoutMethod = await fakePayoutMethod({
