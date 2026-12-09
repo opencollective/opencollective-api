@@ -903,6 +903,29 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(result.data.removeTwoFactorAuthTokenFromIndividual.hasTwoFactorAuth).to.eq(false);
     });
 
+    it('returns the current hasTwoFactorAuth when several removals are in the same request', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          mutation RemoveTwoFactorAuthTwice($account: AccountReferenceInput!) {
+            first: removeTwoFactorAuthTokenFromIndividual(account: $account, type: TOTP) {
+              hasTwoFactorAuth
+            }
+            second: removeTwoFactorAuthTokenFromIndividual(account: $account, type: YUBIKEY_OTP) {
+              hasTwoFactorAuth
+            }
+          }
+        `,
+        { account: { id: idEncode(user.collective.id, 'account') } },
+        user,
+        null,
+        { [TwoFactorAuthenticationHeader]: `yubikey_otp 1234` },
+      );
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.first.hasTwoFactorAuth).to.eq(true);
+      expect(result.data.second.hasTwoFactorAuth).to.eq(false);
+    });
+
     it('cannot be used with non-session tokens', async () => {
       const tokenUser = await expectTwoFactorMutationsToRejectTokens(
         removeTwoFactorAuthTokenMutation,

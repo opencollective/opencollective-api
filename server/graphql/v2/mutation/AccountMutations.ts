@@ -530,6 +530,7 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
         CollectiveId: user.CollectiveId,
       });
 
+      req.loaders.User.hasTwoFactorAuthEnabled.clear(user.id);
       return { account: account, recoveryCodes: recoveryCodesArray };
     },
   },
@@ -605,6 +606,8 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
           },
         });
       }
+
+      req.loaders.User.hasTwoFactorAuthEnabled.clear(user.id);
 
       if ((await TwoFactorAuthLib.twoFactorMethodsSupportedByUser(user)).length === 0) {
         await user.update({ twoFactorAuthRecoveryCodes: null });
