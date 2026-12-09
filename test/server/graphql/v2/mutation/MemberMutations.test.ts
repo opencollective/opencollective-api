@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy } from 'sinon';
 
 import ActivityTypes from '../../../../../server/constants/activities';
 import POLICIES from '../../../../../server/constants/policies';
@@ -626,7 +626,7 @@ describe('memberMutations', () => {
       }
     `;
 
-    let contributorUser: User, receivingCollective, sandbox, cacheDeleteSpy;
+    let contributorUser: User, receivingCollective, sandbox: SinonSandbox, cacheDeleteSpy: SinonSpy;
 
     const accountRef = account => ({ id: idEncode(account.id, IDENTIFIER_TYPES.ACCOUNT) });
     const membersOfContributor = () =>

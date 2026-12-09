@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import { has } from 'lodash';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonStub } from 'sinon';
 
 import ActivityTypes from '../../../../server/constants/activities';
 import ExportWorker, {
@@ -33,7 +33,7 @@ describe('server/lib/export-requests/worker', () => {
       await redis.flushAll();
     };
     const sandbox = sinon.createSandbox();
-    let sentryReportErrorStub;
+    let sentryReportErrorStub: SinonStub;
 
     beforeEach(async () => {
       await clearRedis();

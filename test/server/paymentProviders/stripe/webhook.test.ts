@@ -30,6 +30,7 @@ import {
   fakeCollective,
   fakeConnectedAccount,
   fakeExpense,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   fakePayoutMethod,
@@ -43,7 +44,7 @@ import * as utils from '../../../utils';
 const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('webhook', () => {
-  let sandbox, metricsCountStub;
+  let sandbox, metricsCountStub: SinonStub;
 
   beforeEach(async function () {
     // `webhook()` tests reject invalid bodies before touching the DB: no need to reset it
@@ -76,7 +77,7 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeCreated()', () => {
-    let order, user: User;
+    let order: FakeOrder, user: User;
 
     beforeEach(async () => {
       const paymentMethod = await fakePaymentMethod({
@@ -138,7 +139,7 @@ describe('webhook', () => {
   });
 
   describe('chargeDisputeClosed()', () => {
-    let order, user: User, paymentMethod: PaymentMethod, collective;
+    let order: FakeOrder, user: User, paymentMethod: PaymentMethod, collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
@@ -498,7 +499,7 @@ describe('webhook', () => {
   });
 
   describe('reviewOpened()', () => {
-    let order, user;
+    let order: FakeOrder, user;
 
     beforeEach(async () => {
       const paymentMethod = await fakePaymentMethod({
@@ -557,7 +558,7 @@ describe('webhook', () => {
   });
 
   describe('reviewClosed()', () => {
-    let order, user: User, chargeTransaction: Transaction;
+    let order: FakeOrder, user: User, chargeTransaction: Transaction;
 
     beforeEach(async () => {
       const paymentMethod = await fakePaymentMethod({
@@ -807,7 +808,7 @@ describe('webhook', () => {
   });
 
   describe('reviews without a payment intent', () => {
-    let order, transaction;
+    let order: FakeOrder, transaction: Transaction;
 
     beforeEach(async () => {
       const user = await fakeUser();

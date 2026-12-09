@@ -55,7 +55,7 @@ describe('private profile information entrypoints', () => {
   let hostAdmin: User,
     host,
     collective,
-    target,
+    target: User,
     location,
     unrelated: User,
     otherHostAdmin: User,

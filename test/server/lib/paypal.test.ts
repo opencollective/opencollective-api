@@ -1,7 +1,7 @@
 /* eslint-disable camelcase */
 import paypalPayoutsSDK from '@paypal/payouts-sdk';
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import {
   executePayouts,
@@ -25,7 +25,7 @@ describe('lib/paypal', () => {
   const sandbox = createSandbox();
 
   describe('validateConnectedAccount', () => {
-    let fetchAccessToken;
+    let fetchAccessToken: SinonStub;
 
     before(() => {
       fetchAccessToken = sandbox.stub().resolves();
@@ -55,7 +55,7 @@ describe('lib/paypal', () => {
   });
 
   describe('validateWebhookEvent', () => {
-    let execute, req;
+    let execute: SinonStub, req;
 
     before(() => {
       execute = sandbox.stub().resolves();
@@ -99,7 +99,7 @@ describe('lib/paypal', () => {
         { note: 'Note', receiver: 'user@example.com', sender_item_id: '1', amount: { currency: 'USD', value: '1.00' } },
       ],
     };
-    let execute;
+    let execute: SinonStub;
 
     before(() => {
       execute = sandbox.stub();
@@ -163,7 +163,7 @@ describe('lib/paypal', () => {
   });
 
   describe('getPayoutItem', () => {
-    let execute;
+    let execute: SinonStub;
 
     before(() => {
       execute = sandbox.stub();

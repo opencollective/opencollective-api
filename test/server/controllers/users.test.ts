@@ -3,7 +3,7 @@ import { expect } from 'chai';
 import config from 'config';
 import { omit } from 'lodash';
 import httpMocks from 'node-mocks-http';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 
 import ActivityTypes from '../../../server/constants/activities';
 import {
@@ -27,7 +27,7 @@ import models from '../../../server/models';
 import { fakeUser, randEmail, randIPV4 } from '../../test-helpers/fake-data';
 
 describe('server/controllers/users', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(async () => {
     sandbox = sinon.createSandbox();

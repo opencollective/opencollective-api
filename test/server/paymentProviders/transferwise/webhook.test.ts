@@ -5,7 +5,7 @@ import { expect } from 'chai';
 import config from 'config';
 import { defaultsDeep, get } from 'lodash';
 import nock from 'nock';
-import { assert, createSandbox, match, type SinonStub } from 'sinon';
+import { assert, createSandbox, match, SinonSpy, type SinonStub } from 'sinon';
 import request from 'supertest';
 
 import { roles } from '../../../../server/constants';
@@ -18,7 +18,7 @@ import logger from '../../../../server/lib/logger';
 import * as mutex from '../../../../server/lib/mutex';
 import * as sentryLib from '../../../../server/lib/sentry';
 import * as transferwiseLib from '../../../../server/lib/transferwise';
-import models from '../../../../server/models';
+import models, { Collective } from '../../../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import webhook, { handleTransferStateChange } from '../../../../server/paymentProviders/transferwise/webhook';
 import { QuoteV3, Transfer, TransferRefundEvent } from '../../../../server/types/transferwise';
@@ -42,7 +42,7 @@ const RATES = {
 };
 
 describe('server/paymentProviders/transferwise/webhook', () => {
-  let expressApp, api, metricsCountStub;
+  let expressApp, api, metricsCountStub: SinonStub;
   before(async () => {
     expressApp = await app();
     api = request(expressApp);
@@ -78,8 +78,8 @@ describe('server/paymentProviders/transferwise/webhook', () => {
       schema_version: '2.0.0' as const,
       sent_at: '2020-03-02T13:37:54Z',
     };
-    let verifyEvent, getTransfer, sendMessage;
-    let expense, host, collective;
+    let verifyEvent: SinonStub, getTransfer: SinonStub, sendMessage: SinonSpy;
+    let expense, host: Collective, collective: Collective;
 
     beforeEach(utils.resetTestDB);
     beforeEach(() => {
@@ -371,8 +371,8 @@ describe('server/paymentProviders/transferwise/webhook', () => {
   });
 
   describe('handleTransferRefund', () => {
-    let host, collective, payoutMethod: PayoutMethod;
-    let getTransfer, getQuote, verifyEvent;
+    let host: Collective, collective: Collective, payoutMethod: PayoutMethod;
+    let getTransfer: SinonStub, getQuote: SinonStub, verifyEvent: SinonStub;
 
     beforeEach(utils.resetTestDB);
     beforeEach(async () => {

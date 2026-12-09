@@ -213,7 +213,7 @@ describe('server/graphql/common/transactions', () => {
   });
 
   describe('canRefund when accounts change host', () => {
-    let hostA, hostB, hostAAdmin, hostBAdmin, rootUser, creditCard;
+    let hostA, hostB, hostAAdmin: User, hostBAdmin: User, rootUser: User, creditCard;
 
     const fakeContribution = async (
       CollectiveId: number,

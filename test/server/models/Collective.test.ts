@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import { repeat, uniq } from 'lodash';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 
 import { expenseStatus, roles } from '../../../server/constants';
 import { CollectiveType } from '../../../server/constants/collectives';
@@ -55,7 +55,7 @@ const locationData = (location: CollectiveLocationFixture) => location;
 
 describe('server/models/Collective', () => {
   let collective, opensourceCollective, user1, user2, hostUser;
-  let sandbox: SinonSandbox, sendEmailSpy;
+  let sandbox: SinonSandbox, sendEmailSpy: SinonSpy;
 
   const collectiveData = {
     slug: 'tipbox',
@@ -386,7 +386,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('images', () => {
-    let isValidUploadedImageStub;
+    let isValidUploadedImageStub: SinonStub;
     const validImage = 'https://example.com/valid.jpg';
     const invalidImage = 'https://example.com/invalid.jpg';
 

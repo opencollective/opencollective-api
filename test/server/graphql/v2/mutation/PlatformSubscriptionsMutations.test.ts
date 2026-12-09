@@ -90,7 +90,7 @@ describe('server/graphql/v2/mutation/PlatformSubscriptionsMutations', () => {
     };
 
     describe('custom plan root scope', () => {
-      let root: User, host;
+      let root: User, host: Collective;
 
       beforeEach(async () => {
         root = await fakeUser({ data: { isRoot: true } }, null);

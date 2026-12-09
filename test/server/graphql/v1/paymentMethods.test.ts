@@ -46,7 +46,7 @@ const paymentMethodFromTransactionsQuery = gqlV1 /* GraphQL */ `
   }
 `;
 
-let host, admin: User, collective: Collective;
+let host: Collective, admin: User, collective: Collective;
 
 describe('server/graphql/v1/paymentMethods', () => {
   beforeEach(async () => {
@@ -108,7 +108,7 @@ describe('server/graphql/v1/paymentMethods', () => {
 });
 
 describe('server/graphql/v1/paymentMethods privacy', () => {
-  let owner: User, stranger: User, destA, destB, paymentMethod: PaymentMethod, orderA, orderB;
+  let owner: User, stranger: User, destA: Collective, destB: Collective, paymentMethod: PaymentMethod, orderA, orderB;
 
   // Each test gets its own accounts and payment methods, so they can share one clean database
   before(async () => {

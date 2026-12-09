@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { pick } from 'lodash';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 
 import { run } from '../../../cron/monthly/submit-platform-subscription-bills';
 import { expenseTypes, roles } from '../../../server/constants';
@@ -10,7 +10,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import { PlatformSubscriptionTiers } from '../../../server/constants/plans';
 import PlatformConstants from '../../../server/constants/platform';
 import emailLib from '../../../server/lib/email';
-import models, { PlatformSubscription, User } from '../../../server/models';
+import models, { Collective, PlatformSubscription, User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
   fakeCollective,
@@ -27,12 +27,12 @@ import { resetTestDB, waitForCondition } from '../../utils';
 describe('submit-platform-subscription-bills', () => {
   const date = moment.utc('2023-10-09T10:00:00Z');
   let organizations,
-    shortTrialGraceOrg,
-    tipsOffOrg,
-    sandbox,
-    emailSendMessageSpy,
+    shortTrialGraceOrg: Collective,
+    tipsOffOrg: Collective,
+    sandbox: SinonSandbox,
+    emailSendMessageSpy: SinonSpy,
     platformUser: User,
-    calculateUtilizationStub;
+    calculateUtilizationStub: SinonStub;
 
   before(async () => {
     sandbox = sinon.createSandbox();

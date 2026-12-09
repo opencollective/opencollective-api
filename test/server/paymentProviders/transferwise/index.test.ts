@@ -4,20 +4,24 @@ import { expect } from 'chai';
 import config from 'config';
 import { noop } from 'lodash';
 import moment from 'moment';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { TransferwiseError } from '../../../../server/graphql/errors';
 import cache, { sessionCache } from '../../../../server/lib/cache';
 import * as transferwiseLib from '../../../../server/lib/transferwise';
-import models from '../../../../server/models';
+import models, { Collective, ConnectedAccount, Expense, PayoutMethod, User } from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import transferwise from '../../../../server/paymentProviders/transferwise';
 import { hashObject } from '../../../../server/paymentProviders/utils';
 import {
   BalanceV4,
   BatchGroup,
+  ExpenseDataQuoteV2,
+  ExpenseDataQuoteV3,
   ProfileV2,
+  QuoteV2PaymentOption,
   QuoteV3,
+  QuoteV3PaymentOption,
   RecipientAccount,
   Transfer,
 } from '../../../../server/types/transferwise';
@@ -80,7 +84,14 @@ describe('server/paymentProviders/transferwise/index', () => {
     getExchangeRates,
     createBatchGroupTransfer,
     listBalancesAccount;
-  let connectedAccount, userConnectedAccount, collective, host, payoutMethod, expense, hostAdmin, getProfiles;
+  let connectedAccount: ConnectedAccount,
+    userConnectedAccount: ConnectedAccount,
+    collective: Collective,
+    host: Collective,
+    payoutMethod: PayoutMethod,
+    expense,
+    hostAdmin: User,
+    getProfiles: SinonStub;
 
   before(async () => {
     await utils.resetTestDB();
@@ -210,7 +221,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   after(sandbox.restore);
 
   describe('quoteExpense', () => {
-    let quote;
+    let quote: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
     before(async () => {
       getExchangeRates.resolves([{ source: host.currency, target: 'EUR', rate: 0.9044 }]);
       quote = await transferwise.quoteExpense(connectedAccount, payoutMethod, expense, '123');
@@ -275,7 +286,13 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('payExpense', () => {
-    let data;
+    let data: {
+      quote: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
+      recipient: RecipientAccount;
+      fund: { status: string; errorCode: string };
+      transfer: Transfer;
+      paymentOption: QuoteV2PaymentOption | QuoteV3PaymentOption;
+    };
     before(async () => {
       expense = await fakeExpense({
         payoutMethod: 'transferwise',
@@ -383,7 +400,7 @@ describe('server/paymentProviders/transferwise/index', () => {
     });
 
     describe('payment outcome metrics', () => {
-      let metricsSandbox, metricsCountStub;
+      let metricsSandbox: SinonSandbox, metricsCountStub: SinonStub;
 
       beforeEach(() => {
         metricsSandbox = createSandbox();
@@ -490,7 +507,7 @@ describe('server/paymentProviders/transferwise/index', () => {
     });
 
     describe('when createTransfer fails', () => {
-      let testExpense;
+      let testExpense: Expense;
 
       beforeEach(async () => {
         testExpense = await fakeExpense({
@@ -507,7 +524,6 @@ describe('server/paymentProviders/transferwise/index', () => {
 
         // Make createTransfer fail with a real-world Wise validation error (422 → `transferwise.error.validation`)
         createTransfer.rejects(
-          // eslint-disable-next-line custom-errors/no-unthrown-errors
           new TransferwiseError(
             'Validation error: You are not allowed to send money. Please contact our support team for more details.',
             'transferwise.error.validation',
@@ -571,7 +587,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('scheduleExpenseForPayment', () => {
-    let expense;
+    let expense: Expense;
     const batchGroupId = 'zs987sad89y1hubnc89h12h892s';
 
     before(async () => {
@@ -685,7 +701,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('unscheduleExpenseForPayment', () => {
-    let expenses, batchGroupId, otherExpenses;
+    let expenses: Expense[], batchGroupId: string, otherExpenses: Expense[];
     beforeEach(async () => {
       sandbox.resetHistory();
       batchGroupId = 'unscheduleBatchId';
@@ -744,7 +760,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   describe('payExpensesBatchGroup', () => {
     const batchGroupId = randStr('batch_group_');
     const ottToken = 'random-hash';
-    let response;
+    let response: BatchGroup | transferwiseLib.OTTResponse;
 
     before(async () => {
       sandbox.resetHistory();
@@ -1078,7 +1094,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('getAvailableCurrencies', () => {
-    let data;
+    let data: { code: string; minInvoiceAmount: number }[];
     before(async () => {
       await cache.clear();
       data = await transferwise.getAvailableCurrencies(host);

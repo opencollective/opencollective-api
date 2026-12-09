@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../server/constants/currencies';
@@ -57,7 +57,7 @@ const updateLegalDocCreatedAt = async (legalDocument, date) => {
 
 describe('server/models/LegalDocument', () => {
   // globals to be set in the before hooks.
-  let sandbox, emailSendMessageSpy, hostCollective, user, userCollective;
+  let sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy, hostCollective, user, userCollective;
 
   const documentData = {
     year: moment().year(),

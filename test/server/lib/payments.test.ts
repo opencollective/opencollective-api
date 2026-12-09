@@ -2,7 +2,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
 import { activities } from '../../../server/constants';
@@ -30,7 +30,7 @@ import * as SentryLib from '../../../server/lib/sentry';
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
 import type { Order, PaymentMethod, User } from '../../../server/models';
-import models from '../../../server/models';
+import models, { Collective } from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
 import * as paypalAPI from '../../../server/paymentProviders/paypal/api';
@@ -41,6 +41,7 @@ import {
   fakeExpense,
   fakeHost,
   fakeManualPaymentProvider,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   fakeUser,
@@ -1382,7 +1383,7 @@ describe('server/lib/payments', () => {
   afterEach(waitForBackgroundQueries);
 
   describe('sendOrderPendingEmail', () => {
-    let order;
+    let order: FakeOrder | null | Order;
 
     beforeEach(async () => {
       const host = await fakeHost();
@@ -1506,7 +1507,7 @@ describe('server/lib/payments', () => {
     });
 
     describe('paypal', () => {
-      let orderToPause, paypalRequestStub;
+      let orderToPause, paypalRequestStub: SinonStub;
 
       beforeEach(() => {
         paypalRequestStub = sandbox.stub(paypalAPI, 'paypalRequest');
@@ -1580,7 +1581,11 @@ describe('server/lib/payments', () => {
   });
 
   describe('getHostFeePercent', () => {
-    let testHost, testCollective, testParent, testOrder, testPaymentMethod: PaymentMethod;
+    let testHost: Collective,
+      testCollective: Collective,
+      testParent: Collective,
+      testOrder: FakeOrder,
+      testPaymentMethod: PaymentMethod;
 
     beforeEach(async () => {
       // Create a host with default settings
@@ -2021,7 +2026,7 @@ describe('server/lib/payments', () => {
 
   describe('applyContributionAccountingCategoryRules', () => {
     let sandbox: SinonSandbox;
-    let user: User, collective;
+    let user: User, collective: Collective;
     beforeEach(async () => {
       sandbox = createSandbox();
       user = await fakeUser();
