@@ -180,7 +180,8 @@ export async function run(
         continue;
       }
 
-      if (shouldSkipBillForShortEndedTrial(bill, momentDate)) {
+      // A bill already partly submitted (separate crowdfunding fee) is finished, whatever the grace
+      if (existingExpenses.length === 0 && shouldSkipBillForShortEndedTrial(bill, momentDate)) {
         logger.info(
           `${logPrefix} Skipping bill under short-trial grace (ended subscription(s) under 15 days, total under $10) for organization ${organization.name} #${organization.id}`,
         );
@@ -249,19 +250,25 @@ export async function run(
             ];
 
       for (const { part, description, items } of expensesToSubmit) {
-        if (items.length === 0 || billedParts.includes(part)) {
+        // A part with nothing to charge is not submitted (an expense cannot be $0)
+        if (sumBy(items, 'amount') === 0 || billedParts.includes(part)) {
           continue;
         }
 
-        await submitBillExpense({
-          organization,
-          bill,
-          part,
-          description,
-          items,
-          payoutMethods,
-          settlementBankAccountPayoutMethod,
-        });
+        // Each part is submitted on its own: a failure on one does not keep the other from being billed
+        try {
+          await submitBillExpense({
+            organization,
+            bill,
+            part,
+            description,
+            items,
+            payoutMethods,
+            settlementBankAccountPayoutMethod,
+          });
+        } catch (e) {
+          reportErrorToSentry(e as Error, { extra: { organizationId: orgId, billPart: part } });
+        }
       }
     } catch (e) {
       reportErrorToSentry(e as Error, {

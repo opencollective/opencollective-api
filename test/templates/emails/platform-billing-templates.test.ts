@@ -29,6 +29,13 @@ describe('templates/emails platform billing (hosting)', () => {
     expect(html).to.include('20');
   });
 
+  it('subscription-details: shows the amount of the expense, not of the whole bill', () => {
+    // A bill split in two expenses (separate crowdfunding fee): each email is for one expense
+    const html = renderSubscriptionDetails({ expense: { status: 'APPROVED', currency: 'USD', amount: 5000 } });
+    expect(html).to.include('$50.00');
+    expect(html).to.not.include('$150.00');
+  });
+
   it('subscription-details: includes Active Collectives when collective.hasHosting is true', () => {
     const html = renderSubscriptionDetails({
       collective: { name: 'Test Org', slug: 'test-org', hasHosting: true },
