@@ -416,4 +416,54 @@ describe('submit-platform-subscription-bills', () => {
     expect(bills).to.have.length(1);
     expect(await models.ExpenseItem.count({ where: { ExpenseId: bills[0].id } })).to.equal(1);
   });
+
+  it('bills the crowdfunding fee in its own expense for the listed organizations, once per part', async () => {
+    const org = await fakeCollective({ type: CollectiveType.ORGANIZATION, isActive: true });
+    await org.addUserWithRole(await fakeUser(), roles.ADMIN);
+    await PlatformSubscription.createSubscription(
+      org,
+      moment(date).subtract(2, 'month').toDate(),
+      {
+        ...PlatformSubscriptionTiers[1],
+        pricing: { ...PlatformSubscriptionTiers[1].pricing, platformTips: false, crowdfundingFeePercent: 5 },
+      },
+      platformUser,
+    );
+    calculateUtilizationStub.withArgs(org.id).resolves({ activeCollectives: 0, expensesPaid: 0 });
+    const options = { separateCrowdfundingFeeBillForOrganizations: [org.slug] };
+    const findBills = () =>
+      models.Expense.findAll({
+        where: { CollectiveId: org.id, type: expenseTypes.PLATFORM_BILLING },
+        include: [{ association: 'items' }],
+        order: [['id', 'ASC']],
+      });
+
+    await run(date, options);
+    const bills = await findBills();
+    expect(bills).to.have.length(2);
+    const [subscriptionBill, feeBill] = bills;
+    expect(subscriptionBill.description).to.equal('Platform subscription payment for September, 2023');
+    expect(subscriptionBill.data.billPart).to.equal('SUBSCRIPTION');
+    expect(subscriptionBill.items.some(item => item.description.startsWith('Crowdfunding Fee'))).to.be.false;
+    expect(feeBill.description).to.equal('Crowdfunding fee for September, 2023');
+    expect(feeBill.data.billPart).to.equal('CROWDFUNDING_FEE');
+    expect(feeBill.amount).to.equal(5000);
+    expect(feeBill.items.map(item => item.description)).to.deep.equal(['Crowdfunding Fee: 5% of $1000.00']);
+    expect(subscriptionBill.amount + feeBill.amount).to.equal(subscriptionBill.data.bill.totalAmount);
+
+    // A part that is missing (e.g. it failed) is submitted on the next run, the other one is not billed twice
+    await feeBill.destroy();
+    await run(date, options);
+    const billsAfterRerun = await findBills();
+    expect(billsAfterRerun).to.have.length(2);
+    expect(billsAfterRerun[0].id).to.equal(subscriptionBill.id);
+    expect(billsAfterRerun[1].data.billPart).to.equal('CROWDFUNDING_FEE');
+
+    // An organization billed as a whole for the period is not billed again once listed
+    const tipsOffBills = () =>
+      models.Expense.count({ where: { CollectiveId: tipsOffOrg.id, type: expenseTypes.PLATFORM_BILLING } });
+    expect(await tipsOffBills()).to.equal(1);
+    await run(date, { separateCrowdfundingFeeBillForOrganizations: [tipsOffOrg.slug] });
+    expect(await tipsOffBills()).to.equal(1);
+  });
 });
