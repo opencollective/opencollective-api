@@ -82,7 +82,7 @@ declare global {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type ChaiAssertionContext = { __flags: { object?: unknown; negate?: boolean; message?: string }; _obj: any };
 
-const sortDeep = item => {
+const sortDeep = (item: unknown): unknown => {
   if (Array.isArray(item)) {
     return item.sort();
   } else if (item && typeof item === 'object') {
@@ -95,7 +95,7 @@ const sortDeep = item => {
 chai.util.addMethod(
   chai.Assertion.prototype,
   'eqInAnyOrder',
-  function equalInAnyOrder(this: ChaiAssertionContext, b, m) {
+  function equalInAnyOrder(this: ChaiAssertionContext, b: unknown, m?: string) {
     const a = this.__flags.object;
     const { negate, message } = this.__flags;
 
@@ -119,7 +119,7 @@ chai.util.addProperty(chai.Assertion.prototype, 'softDeleted', async function (t
   // Check if `deletedAt` is set after reloading
   const promiseGetEntityDeletedAt = this._obj
     .reload({ paranoid: false })
-    .then(updatedEntity => updatedEntity.dataValues.deletedAt);
+    .then((updatedEntity: { dataValues: { deletedAt?: unknown } }) => updatedEntity.dataValues.deletedAt);
 
   if (this.__flags.negate) {
     await new chai.Assertion(promiseGetEntityDeletedAt, 'Entity should not be deleted in DB').to.eventually.not.exist;

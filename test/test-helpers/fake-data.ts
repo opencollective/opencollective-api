@@ -10,7 +10,7 @@ import config from 'config';
 import { get, kebabCase, merge, padStart, sample } from 'lodash';
 import moment from 'moment';
 import { generateSecret } from 'otplib';
-import type { CreateOptions, InferCreationAttributes } from 'sequelize';
+import type { CreateOptions, InferAttributes, InferCreationAttributes } from 'sequelize';
 import { v4 as uuid } from 'uuid';
 
 import { activities, channels, roles } from '../../server/constants';
@@ -35,16 +35,19 @@ import models, {
   Collective,
   ConnectedAccount,
   EmojiReaction,
+  Expense,
   ExpenseAttachedFile,
   ExpenseItem,
   Location,
   Notification,
+  OAuthAuthorizationCode,
   PaypalProduct,
   PersonalToken,
   PlatformSubscription,
   RequiredLegalDocument,
   sequelize,
   Subscription,
+  SuspendedAsset,
   Tier,
   TransactionsImport,
   TransactionsImportRow,
@@ -96,20 +99,21 @@ export const fakeOpenCollectiveS3URL = ({ key = randStr(), bucket = config.aws.s
     return `https://${bucket}.s3.us-west-1.amazonaws.com/${key}`;
   }
 };
-export function fakeUploadedFileURL(kind, filename = uuid()) {
+export function fakeUploadedFileURL(kind: string, filename = uuid()) {
   return fakeOpenCollectiveS3URL({ key: `${kebabCase(kind)}/${uuid()}/${filename}` });
 }
 
-const randStrOfLength = length =>
+const randStrOfLength = (length: number) =>
   Math.round(Math.pow(36, length + 1) - Math.random() * Math.pow(36, length))
     .toString(36)
     .slice(1);
 
 // For nullable fields, this helper will randomly
-const optionally = async (fn, probability = 0.5) => (Math.random() < probability ? fn() : null);
+const optionally = async <T>(fn: () => T | Promise<T>, probability = 0.5): Promise<T | null> =>
+  Math.random() < probability ? fn() : null;
 
 /** Generate an array containing between min and max item, filled with generateFunc */
-export const randArray = (generateFunc, min = 1, max = 1) => {
+export const randArray = <T>(generateFunc: (idx: number, length: number) => T, min = 1, max = 1): T[] => {
   const arrayLength = randNumber(min, max);
   return [...Array(arrayLength)].map((_, idx) => generateFunc(idx, arrayLength));
 };
@@ -122,7 +126,7 @@ export const randIPV4 = () => {
  * Allows to generate an UUID with the first 8 characters hardcoded. This is useful to generate
  * random but identifiable valid UUIDs.
  */
-export const fakeUUID = firstHeightChars => {
+export const fakeUUID = (firstHeightChars: string) => {
   return `${firstHeightChars}-${uuid().substr(9)}`;
 };
 
@@ -138,9 +142,9 @@ export const fakeAccountingCategory = async (
     friendlyName: randStr('Accounting Category '),
     ...accountingCategoryData,
     CollectiveId: accountingCategoryData?.CollectiveId ?? (await fakeHost()).id,
-  });
+  } as InferCreationAttributes<AccountingCategory>);
 
-  category.collective = await models.Collective.findByPk(category.CollectiveId);
+  category.collective = (await models.Collective.findByPk(category.CollectiveId))!;
   return category;
 };
 
@@ -208,7 +212,7 @@ export const fakeUserTwoFactorMethod = async (
     | InferCreationAttributes<UserTwoFactorMethod<TwoFactorMethod.YUBIKEY_OTP>>
   > = {},
 ) => {
-  const user = data.UserId ? await models.User.findByPk(data.UserId) : await fakeUser();
+  const user = data.UserId ? (await models.User.findByPk(data.UserId))! : await fakeUser();
   return models.UserTwoFactorMethod.create({
     ...data,
     UserId: user.id,
@@ -218,7 +222,7 @@ export const fakeUserTwoFactorMethod = async (
   });
 };
 
-export const fakeIncognitoProfile = async user => {
+export const fakeIncognitoProfile = async (user: User) => {
   const incognitoCollective = await fakeCollective({
     type: CollectiveType.USER,
     name: 'Incognito',
@@ -233,7 +237,7 @@ export const fakeIncognitoProfile = async user => {
 };
 
 /** @deprecated: use fakeActiveHost */
-export const fakeHost = async (hostData: Parameters<typeof fakeCollective>[0] = {}) => {
+export const fakeHost = async (hostData: Parameters<typeof fakeCollective>[0] = {}): Promise<Collective> => {
   return fakeCollective({
     type: CollectiveType.ORGANIZATION,
     name: randStr('Test Host '),
@@ -246,8 +250,8 @@ export const fakeHost = async (hostData: Parameters<typeof fakeCollective>[0] = 
 };
 
 /** Create a fake host */
-export const fakeActiveHost = async (hostData: Parameters<typeof fakeCollective>[0] = {}) => {
-  const host = await fakeCollective({
+export const fakeActiveHost = async (hostData: Parameters<typeof fakeCollective>[0] = {}): Promise<Collective> => {
+  const host: Collective = await fakeCollective({
     type: CollectiveType.ORGANIZATION,
     name: randStr('Test Host '),
     slug: randStr('host-'),
@@ -283,18 +287,20 @@ export const fakeHostApplication = async (data: Partial<InferCreationAttributes<
     ...data,
     CollectiveId,
     HostCollectiveId,
-  });
+  } as InferCreationAttributes<HostApplication>);
 };
 
 /**
  * Creates a fake collective. All params are optionals.
  */
 export const fakeCollective = async (
-  collectiveData: Partial<InferCreationAttributes<Collective>> & {
+  collectiveData: Partial<Omit<InferCreationAttributes<Collective>, 'HostCollectiveId'>> & {
+    // null is accepted here (and passed through) to create collectives without a host
+    HostCollectiveId?: number | null;
     admin?: User | { id: number; CreatedByUserId: number } | User[] | { id: number; CreatedByUserId: number }[];
   } = {},
   sequelizeParams: CreateOptions = {},
-) => {
+): Promise<Collective> => {
   const type = collectiveData.type || CollectiveType.COLLECTIVE;
   if (!collectiveData.CreatedByUserId) {
     collectiveData.CreatedByUserId = (await fakeUser()).id;
@@ -309,7 +315,7 @@ export const fakeCollective = async (
     collectiveSequelizeParams.include = [{ association: 'location' }];
   }
 
-  const collective = await models.Collective.create(
+  const collective: Collective = await models.Collective.create(
     {
       type,
       name: collectiveData.hasMoneyManagement ? randStr('Test Host ') : randStr('Test Collective '),
@@ -323,7 +329,7 @@ export const fakeCollective = async (
       isActive: true,
       approvedAt: collectiveData.HostCollectiveId ? new Date() : null,
       ...collectiveData,
-    },
+    } as InferCreationAttributes<Collective>,
     collectiveSequelizeParams,
   );
 
@@ -340,7 +346,7 @@ export const fakeCollective = async (
           MemberCollectiveId: collective.host.id,
           role: roles.HOST,
           CreatedByUserId: collective.CreatedByUserId,
-        },
+        } as InferCreationAttributes<Member>,
         sequelizeParams,
       );
     } catch {
@@ -400,7 +406,7 @@ export const fakeEvent = async (collectiveData: Record<string, unknown> & { Pare
     ...collectiveData,
     type: CollectiveType.EVENT,
     ParentCollectiveId: ParentCollectiveId,
-    HostCollectiveId: parentCollective.HostCollectiveId,
+    HostCollectiveId: parentCollective!.HostCollectiveId,
   });
 };
 
@@ -416,7 +422,7 @@ export const fakeProject = async (collectiveData: Record<string, unknown> & { Pa
     ...collectiveData,
     type: CollectiveType.PROJECT,
     ParentCollectiveId: ParentCollectiveId,
-    HostCollectiveId: parentCollective.HostCollectiveId,
+    HostCollectiveId: parentCollective!.HostCollectiveId,
   });
 };
 
@@ -436,12 +442,12 @@ export const fakeUpdate = async (
       FromCollectiveId: updateData.FromCollectiveId || (await fakeCollective()).id,
       CollectiveId: updateData.CollectiveId || (await fakeCollective()).id,
       CreatedByUserId: (updateData.CreatedByUserId as number) || (await fakeUser()).id,
-    },
+    } as InferCreationAttributes<Update>,
     sequelizeParams,
   );
 
-  update.collective = await models.Collective.findByPk(update.CollectiveId);
-  update.fromCollective = await models.Collective.findByPk(update.FromCollectiveId);
+  update.collective = (await models.Collective.findByPk(update.CollectiveId))!;
+  update.fromCollective = (await models.Collective.findByPk(update.FromCollectiveId))!;
   return update;
 };
 
@@ -449,7 +455,7 @@ export const fakeUpdate = async (
  * Creates a fake expense item
  */
 export const fakeExpenseItem = async (itemData: Partial<InferCreationAttributes<ExpenseItem>> = {}) => {
-  const expense = await (itemData.ExpenseId ? models.Expense.findByPk(itemData.ExpenseId) : fakeExpense());
+  const expense = (await (itemData.ExpenseId ? models.Expense.findByPk(itemData.ExpenseId) : fakeExpense()))!;
   return models.ExpenseItem.create({
     amount: randAmount(),
     url: <string>itemData.url || `${randUrl()}.pdf`,
@@ -458,7 +464,7 @@ export const fakeExpenseItem = async (itemData: Partial<InferCreationAttributes<
     ...itemData,
     ExpenseId: expense.id,
     CreatedByUserId: <number>itemData.CreatedByUserId || (await fakeUser()).id,
-  });
+  } as InferCreationAttributes<ExpenseItem>);
 };
 
 export const fakeExpenseAttachedFile = async (
@@ -469,7 +475,7 @@ export const fakeExpenseAttachedFile = async (
     ...attachmentData,
     ExpenseId: (attachmentData.ExpenseId as number) || (await fakeExpense({ items: [] })).id,
     CreatedByUserId: <number>attachmentData.CreatedByUserId || (await fakeUser()).id,
-  });
+  } as InferCreationAttributes<ExpenseAttachedFile>);
 };
 
 export const fakeUploadedFile = async (fileData: Partial<InferCreationAttributes<UploadedFile>> = {}) => {
@@ -498,7 +504,7 @@ export const fakePayoutMethod = async ({
   CreatedByUserId,
   ...props
 }: Partial<InferCreationAttributes<PayoutMethod>> = {}) => {
-  const generateData = type => {
+  const generateData = (type: PayoutMethodTypes | undefined) => {
     if (type === PayoutMethodTypes.PAYPAL) {
       return { email: randEmail(), currency: 'USD', ...data };
     } else if (type === PayoutMethodTypes.OTHER) {
@@ -538,7 +544,7 @@ export const fakePayoutMethod = async ({
     type: type as PayoutMethodTypes,
     CollectiveId: CollectiveId || (await fakeCollective()).id,
     CreatedByUserId: <number>CreatedByUserId || (await fakeUser()).id,
-  });
+  } as InferCreationAttributes<PayoutMethod>);
 };
 
 /**
@@ -559,7 +565,7 @@ export const fakeExpense = async (expenseData: Record<string, unknown> = {}) => 
 
   const payoutMethod = await models.PayoutMethod.findByPk(PayoutMethodId);
   const legacyPayoutMethod = models.Expense.getLegacyPayoutMethodTypeFromPayoutMethod(payoutMethod);
-  const user = await (expenseData.UserId ? models.User.findByPk(<number>expenseData.UserId) : fakeUser());
+  const user = (await (expenseData.UserId ? models.User.findByPk(<number>expenseData.UserId) : fakeUser()))!;
   const expense = await models.Expense.create({
     amount: randAmount(),
     currency: 'USD',
@@ -573,12 +579,12 @@ export const fakeExpense = async (expenseData: Record<string, unknown> = {}) => 
     lastEditedById: (expenseData.lastEditedById as number) || user.id,
     PayoutMethodId,
     legacyPayoutMethod,
-  });
+  } as InferCreationAttributes<Expense>);
 
   const items = expenseData.items as Array<Record<string, unknown>> | undefined;
   if (typeof items === 'undefined') {
     // Helper to generate an attachment. Ensures that items match expense amount
-    const generateAttachment = (idx, nbItems) => {
+    const generateAttachment = (idx: number, nbItems: number) => {
       const baseAmount = Math.floor(expense.amount / nbItems);
       const remainder = expense.amount % nbItems;
       const realAmount = idx !== nbItems - 1 ? baseAmount : baseAmount + remainder;
@@ -590,11 +596,11 @@ export const fakeExpense = async (expenseData: Record<string, unknown> = {}) => 
     expense.items = await Promise.all(items.map(item => fakeExpenseItem({ ...item, ExpenseId: expense.id })));
   }
 
-  expense.User = await models.User.findByPk(expense.UserId);
-  expense.fromCollective = await models.Collective.findByPk(expense.FromCollectiveId);
-  expense.collective = await models.Collective.findByPk(expense.CollectiveId, {
+  expense.User = (await models.User.findByPk(expense.UserId))!;
+  expense.fromCollective = (await models.Collective.findByPk(expense.FromCollectiveId))!;
+  expense.collective = (await models.Collective.findByPk(expense.CollectiveId, {
     include: [{ association: 'host' }],
-  });
+  }))!;
   return expense;
 };
 
@@ -609,7 +615,7 @@ export const fakePaidExpense = async (
   const totalAmountPaidInHostCurrency = expense.amount + paymentProcessorFeeInHostCurrency;
   expense['Transactions'] = [
     await createTransactionsForManuallyPaidExpense(
-      expense.collective.host,
+      expense.collective!.host!,
       expense,
       paymentProcessorFeeInHostCurrency,
       totalAmountPaidInHostCurrency,
@@ -659,12 +665,12 @@ export const fakeComment = async (
       OrderId: <number>OrderId,
       ConversationId: <number>ConversationId,
       UpdateId: <number>UpdateId,
-    },
+    } as InferCreationAttributes<Comment>,
     sequelizeParams,
   );
 
-  comment.fromCollective = await models.Collective.findByPk(FromCollectiveId);
-  comment.collective = await models.Collective.findByPk(CollectiveId);
+  comment.fromCollective = (await models.Collective.findByPk(FromCollectiveId))!;
+  comment.collective = (await models.Collective.findByPk(CollectiveId))!;
   return comment;
 };
 
@@ -676,8 +682,8 @@ export const fakeEmojiReaction = async (
   opts: Record<string, unknown> = {},
 ) => {
   const UserId = <number>reactionData.UserId || (await fakeUser()).id;
-  const user = await models.User.findByPk(UserId);
-  const FromCollectiveId = reactionData.FromCollectiveId || (await models.Collective.findByPk(user.CollectiveId)).id;
+  const user = (await models.User.findByPk(UserId))!;
+  const FromCollectiveId = reactionData.FromCollectiveId || (await models.Collective.findByPk(user.CollectiveId))!.id;
   if (opts.isComment) {
     const ConversationId = (await fakeConversation()).id;
     const CommentId = <number>reactionData.CommentId || (await fakeComment({ ConversationId })).id;
@@ -685,18 +691,18 @@ export const fakeEmojiReaction = async (
       UserId,
       FromCollectiveId,
       CommentId,
-      emoji: sample(REACTION_EMOJI),
+      emoji: sample(REACTION_EMOJI)!,
       ...reactionData,
-    });
+    } as InferCreationAttributes<EmojiReaction>);
   } else {
     const UpdateId = reactionData.UpdateId || (await fakeUpdate()).id;
     return models.EmojiReaction.create({
       UserId,
       FromCollectiveId,
       UpdateId,
-      emoji: sample(REACTION_EMOJI),
+      emoji: sample(REACTION_EMOJI)!,
       ...reactionData,
-    });
+    } as InferCreationAttributes<EmojiReaction>);
   }
 };
 
@@ -709,13 +715,13 @@ export const fakeConversation = async (
   return models.Conversation.create(
     {
       title: randStr('Update '),
-      summary: rootComment.html,
+      summary: rootComment!.html,
       FromCollectiveId: conversationData.FromCollectiveId || (await fakeCollective()).id,
       CollectiveId: conversationData.CollectiveId || (await fakeCollective()).id,
       CreatedByUserId: <number>conversationData.CreatedByUserId || (await fakeUser()).id,
       RootCommentId: <number>conversationData.RootCommentId || (await fakeComment()).id,
       ...conversationData,
-    },
+    } as InferCreationAttributes<Conversation>,
     sequelizeParams,
   );
 };
@@ -741,7 +747,7 @@ export const fakeTier = async (tierData: Partial<InferCreationAttributes<Tier>> 
     maxQuantity: randAmount(),
     ...tierData,
     CollectiveId: tierData.CollectiveId || (await fakeCollective()).id,
-  });
+  } as InferCreationAttributes<Tier>);
 };
 
 /**
@@ -752,11 +758,11 @@ export const fakeOrder = async (
   { withSubscription = false, withTransactions = false, withBackerMember = false, withTier = false } = {},
 ) => {
   const CreatedByUserId = orderData.CreatedByUserId || (await fakeUser()).id;
-  const user = await models.User.findByPk(<number>CreatedByUserId);
-  const fromCollective = await models.Collective.findByPk(user.CollectiveId);
+  const user = (await models.User.findByPk(<number>CreatedByUserId))!;
+  const fromCollective = (await models.Collective.findByPk(user.CollectiveId))!;
   const FromCollectiveId = orderData.FromCollectiveId || fromCollective.id;
   const collective = orderData.CollectiveId
-    ? await models.Collective.findByPk(orderData.CollectiveId)
+    ? (await models.Collective.findByPk(orderData.CollectiveId))!
     : await fakeCollective();
   const tier = orderData.TierId
     ? await models.Tier.findByPk(<number>orderData.TierId)
@@ -788,7 +794,7 @@ export const fakeOrder = async (
   });
 
   if (order.PaymentMethodId) {
-    order.paymentMethod = await models.PaymentMethod.findByPk(order.PaymentMethodId);
+    order.paymentMethod = (await models.PaymentMethod.findByPk(order.PaymentMethodId))!;
   }
 
   if (withSubscription) {
@@ -845,7 +851,7 @@ export const fakeOrder = async (
     });
   }
 
-  order.fromCollective = await models.Collective.findByPk(order.FromCollectiveId);
+  order.fromCollective = (await models.Collective.findByPk(order.FromCollectiveId))!;
   order.collective = collective;
   order.createdByUser = user;
   order.tier = tier;
@@ -854,7 +860,7 @@ export const fakeOrder = async (
 
 export const fakeSocialLink = async (data: Partial<InferCreationAttributes<SocialLink>> = {}) => {
   return models.SocialLink.create({
-    type: sample(Object.values(SocialLinkType)),
+    type: sample(Object.values(SocialLinkType))!,
     url: randUrl(),
     order: 1,
     ...data,
@@ -862,19 +868,19 @@ export const fakeSocialLink = async (data: Partial<InferCreationAttributes<Socia
   });
 };
 
-export const fakeSubscription = (params = {}) => {
+export const fakeSubscription = (params: Record<string, unknown> = {}) => {
   return models.Subscription.create({
     currency: sample<SupportedCurrency>(['USD', 'EUR']),
     interval: <'month' | 'year'>sample(['month', 'year']),
     isActive: true,
     ...params,
-  });
+  } as InferCreationAttributes<Subscription>);
 };
 
 export const fakeNotification = async (data: Partial<InferCreationAttributes<Notification>> = {}) => {
   return models.Notification.create({
-    channel: sample(Object.values(channels)),
-    type: sample(Object.values(activities)),
+    channel: sample(Object.values(channels))!,
+    type: sample(Object.values(activities))!,
     active: true,
     CollectiveId: data.CollectiveId || (await fakeCollective()).id,
     UserId: <number>data.UserId || (await fakeUser()).id,
@@ -892,11 +898,11 @@ export const fakeActivity = async (
 ) => {
   return models.Activity.create(
     {
-      CollectiveId: data.CollectiveId || (await optionally(() => fakeCollective().then(c => c.id))),
-      FromCollectiveId: data.FromCollectiveId || (await optionally(() => fakeCollective().then(c => c.id))),
-      HostCollectiveId: data.HostCollectiveId || (await optionally(() => fakeHost().then(c => c.id))),
+      CollectiveId: <number>data.CollectiveId || (await optionally(() => fakeCollective().then(c => c.id))),
+      FromCollectiveId: <number>data.FromCollectiveId || (await optionally(() => fakeCollective().then(c => c.id))),
+      HostCollectiveId: <number>data.HostCollectiveId || (await optionally(() => fakeHost().then(c => c.id))),
       UserId: <number>data.UserId || (await fakeUser()).id,
-      type: sample(Object.values(activities)),
+      type: sample(Object.values(activities))!,
       ...data,
     },
     sequelizeParams,
@@ -925,7 +931,7 @@ export const fakeConnectedAccount = async (
     sequelizeParams,
   );
 
-  connectedAccount.collective = await models.Collective.findByPk(connectedAccount.CollectiveId);
+  connectedAccount.collective = (await models.Collective.findByPk(connectedAccount.CollectiveId))!;
   return connectedAccount;
 };
 
@@ -940,7 +946,7 @@ export const fakeTransaction = async (
   const CreatedByUserId = transactionData.CreatedByUserId || (await fakeUser()).id;
   const FromCollectiveId = transactionData.FromCollectiveId || (await fakeCollective()).id;
   const collective = transactionData.CollectiveId
-    ? await models.Collective.findByPk(transactionData.CollectiveId)
+    ? (await models.Collective.findByPk(transactionData.CollectiveId))!
     : await fakeCollective();
   const createMethod = createDoubleEntry ? 'createDoubleEntry' : 'create';
   const transaction = await models.Transaction[createMethod](
@@ -1000,16 +1006,18 @@ export const fakeTransactionsImportRow = async (data: Partial<InferCreationAttri
     date: new Date(),
     ...data,
     TransactionsImportId: data.TransactionsImportId || (await fakeTransactionsImport()).id,
-  });
+  } as InferCreationAttributes<TransactionsImportRow>);
 };
 
 /**
  * Creates a fake member. All params are optionals.
  */
 export const fakeMember = async (data: Partial<InferCreationAttributes<Member>> = {}) => {
-  const collective = data.CollectiveId ? await models.Collective.findByPk(data.CollectiveId) : await fakeCollective();
+  const collective = data.CollectiveId
+    ? (await models.Collective.findByPk(data.CollectiveId))!
+    : await fakeCollective();
   const memberCollective = data.MemberCollectiveId
-    ? await models.Collective.findByPk(data.MemberCollectiveId)
+    ? (await models.Collective.findByPk(data.MemberCollectiveId))!
     : await fakeCollective();
   const member = await models.Member.create({
     ...data,
@@ -1018,7 +1026,7 @@ export const fakeMember = async (data: Partial<InferCreationAttributes<Member>> 
     role: data.role || roles.ADMIN,
     CreatedByUserId:
       data.CreatedByUserId ?? collective.CreatedByUserId ?? memberCollective.CreatedByUserId ?? (await fakeUser()).id,
-  });
+  } as InferCreationAttributes<Member>);
 
   // Attach associations
   member.collective = collective;
@@ -1030,10 +1038,12 @@ export const fakeMember = async (data: Partial<InferCreationAttributes<Member>> 
  * Creates a fake member invitation
  */
 export const fakeMemberInvitation = async (data: Partial<InferCreationAttributes<MemberInvitation>> = {}) => {
-  const collective = data.CollectiveId ? await models.Collective.findByPk(data.CollectiveId) : await fakeCollective();
+  const collective = data.CollectiveId
+    ? (await models.Collective.findByPk(data.CollectiveId))!
+    : await fakeCollective();
   const memberCollective = data.MemberCollectiveId
-    ? await models.Collective.findByPk(data.MemberCollectiveId)
-    : (await fakeUser()).collective;
+    ? (await models.Collective.findByPk(data.MemberCollectiveId))!
+    : (await fakeUser()).collective!;
   const member = await models.MemberInvitation.create({
     ...data,
     CollectiveId: collective.id,
@@ -1041,7 +1051,7 @@ export const fakeMemberInvitation = async (data: Partial<InferCreationAttributes
     role: data.role || roles.ADMIN,
     CreatedByUserId:
       data.CreatedByUserId ?? collective.CreatedByUserId ?? memberCollective.CreatedByUserId ?? (await fakeUser()).id,
-  });
+  } as InferCreationAttributes<MemberInvitation>);
 
   // Attach associations
   member.collective = collective;
@@ -1049,7 +1059,7 @@ export const fakeMemberInvitation = async (data: Partial<InferCreationAttributes
   return member;
 };
 
-const fakePaymentMethodToken = (service, type) => {
+const fakePaymentMethodToken = (service: string, type: string) => {
   if (service === 'stripe' && type === 'creditcard') {
     return `pm_${randStrOfLength(24)}`;
   } else {
@@ -1061,8 +1071,8 @@ const fakePaymentMethodToken = (service, type) => {
  * Creates a fake Payment Method. All params are optionals.
  */
 export const fakePaymentMethod = async (data: Partial<InferCreationAttributes<PaymentMethod>> = {}) => {
-  const service = data.service || sample(PAYMENT_METHOD_SERVICES);
-  const type = data.type || sample(PAYMENT_METHOD_TYPES);
+  const service = data.service || sample(PAYMENT_METHOD_SERVICES)!;
+  const type = data.type || sample(PAYMENT_METHOD_TYPES)!;
   const token = data.token || fakePaymentMethodToken(service, type);
   return models.PaymentMethod.create({
     ...data,
@@ -1071,7 +1081,7 @@ export const fakePaymentMethod = async (data: Partial<InferCreationAttributes<Pa
     token,
     CollectiveId: data.CollectiveId || (await fakeCollective().then(c => c.id)),
     currency: data.currency || 'USD',
-  });
+  } as InferCreationAttributes<PaymentMethod>);
 };
 
 export const fakeRequiredLegalDocument = async (data: Partial<InferCreationAttributes<RequiredLegalDocument>> = {}) => {
@@ -1079,7 +1089,7 @@ export const fakeRequiredLegalDocument = async (data: Partial<InferCreationAttri
     ...data,
     documentType: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
     HostCollectiveId: data.HostCollectiveId || (await fakeCollective().then(c => c.id)),
-  });
+  } as InferAttributes<RequiredLegalDocument>);
 };
 
 export const fakeLegalDocument = async (data: Partial<InferCreationAttributes<LegalDocument>> = {}) => {
@@ -1089,7 +1099,7 @@ export const fakeLegalDocument = async (data: Partial<InferCreationAttributes<Le
     ...data,
     service: data.service || sample([LEGAL_DOCUMENT_SERVICE.DROPBOX_FORMS, LEGAL_DOCUMENT_SERVICE.OPENCOLLECTIVE]),
     CollectiveId: data.CollectiveId || (await fakeCollective().then(c => c.id)),
-  });
+  } as InferCreationAttributes<LegalDocument>);
 };
 
 export const fakeLocation = async (data: Partial<InferCreationAttributes<Location>> = {}) => {
@@ -1107,7 +1117,7 @@ export const fakeLocation = async (data: Partial<InferCreationAttributes<Locatio
     },
     ...data,
     CollectiveId: data.CollectiveId || (await fakeCollective().then(c => c.id)),
-  });
+  } as InferCreationAttributes<Location>);
 };
 
 /**
@@ -1118,7 +1128,7 @@ export const fakeCurrencyExchangeRate = async (
   data: { from?: string; to?: string; rate?: number; createdAt?: Date | string | moment.Moment } = {},
 ) => {
   const from = data.from || 'USD';
-  const to = data.to || sample(['EUR', 'CZK', 'JPY', 'MYR', 'AUD'].filter(currency => currency !== from));
+  const to = data.to || sample(['EUR', 'CZK', 'JPY', 'MYR', 'AUD'].filter(currency => currency !== from))!;
   const rate = data.rate ?? randNumber(1, 100) / 100.0;
   const createdAt = data.createdAt ? moment(data.createdAt).toDate() : new Date();
   if (from !== 'USD' && to !== 'USD') {
@@ -1175,16 +1185,16 @@ export const fakePaypalProduct = async (data: Partial<InferCreationAttributes<Pa
     id: randStr('PaypalProduct-'),
     ...data,
     CollectiveId,
-    HostCollectiveId: collective.HostCollectiveId,
-  });
+    HostCollectiveId: collective!.HostCollectiveId,
+  } as InferCreationAttributes<PaypalProduct>);
 };
 
 export const fakePaypalPlan = async (data: Record<string, unknown> = {}) => {
   const product = data.ProductId
-    ? await models.PaypalProduct.findByPk(<number>data.ProductId)
+    ? (await models.PaypalProduct.findByPk(<number>data.ProductId))!
     : await fakePaypalProduct(<Record<string, unknown>>data.product || {});
 
-  const collective = await models.Collective.findByPk(product.CollectiveId);
+  const collective = (await models.Collective.findByPk(product.CollectiveId))!;
   return models.PaypalPlan.create({
     currency: collective.currency || 'USD',
     interval: sample(['month', 'year']),
@@ -1212,9 +1222,9 @@ export const fakeApplication = async (data: Record<string, unknown> = {}) => {
     CollectiveId = user.CollectiveId;
     CreatedByUserId = user.id;
   } else {
-    const user = data.CreatedByUserId ? await models.User.findByPk(<number>data.CreatedByUserId) : await fakeUser();
+    const user = data.CreatedByUserId ? (await models.User.findByPk(<number>data.CreatedByUserId))! : await fakeUser();
     CreatedByUserId = user.id;
-    CollectiveId = data.CollectiveId || user.CollectiveId;
+    CollectiveId = <number>data.CollectiveId || user.CollectiveId;
   }
 
   const application = await models.Application.create({
@@ -1228,7 +1238,7 @@ export const fakeApplication = async (data: Record<string, unknown> = {}) => {
     ...data,
     CollectiveId,
     CreatedByUserId,
-  });
+  } as InferCreationAttributes<Application>);
 
   return application.reload({ include: [{ association: 'createdByUser' }, { association: 'collective' }] });
 };
@@ -1240,7 +1250,7 @@ export const fakePersonalToken = async ({
   user?: User;
 } = {}) => {
   if (!user) {
-    user = data.UserId ? await models.User.findByPk(data.UserId) : await fakeUser();
+    user = data.UserId ? (await models.User.findByPk(data.UserId))! : await fakeUser();
   }
 
   const personalToken = await models.PersonalToken.create({
@@ -1250,7 +1260,7 @@ export const fakePersonalToken = async ({
     ...data,
     CollectiveId: data.CollectiveId || user.CollectiveId,
     UserId: user.id,
-  });
+  } as InferCreationAttributes<PersonalToken>);
 
   return personalToken.reload({ include: [{ association: 'user' }, { association: 'collective' }] });
 };
@@ -1262,7 +1272,7 @@ export const fakeUserToken = async ({
   user?: User;
 } = {}) => {
   if (!user) {
-    user = data.UserId ? await models.User.findByPk(data.UserId) : await fakeUser();
+    user = data.UserId ? (await models.User.findByPk(data.UserId))! : await fakeUser();
   }
 
   const userToken = await models.UserToken.create({
@@ -1274,7 +1284,7 @@ export const fakeUserToken = async ({
     ...data,
     UserId: user.id,
     ApplicationId: <number>data.ApplicationId || (await fakeApplication({ user })).id,
-  });
+  } as InferCreationAttributes<UserToken>);
 
   // UserToken has a default scope that loads associations (which `.create` does not support)
   return userToken.reload();
@@ -1295,7 +1305,7 @@ export const fakeOAuthAuthorizationCode = async (data: Record<string, unknown> =
     ...data,
     UserId: user.id,
     ApplicationId: application.id,
-  });
+  } as InferCreationAttributes<OAuthAuthorizationCode>);
 
   // Bind associations
   authorization.user = user;
@@ -1320,10 +1330,10 @@ export const fakeSuspendedAsset = async (
 ) => {
   return models.SuspendedAsset.create({
     ...data,
-    type: data.type || sample(Object.values(AssetType)),
+    type: data.type || sample(Object.values(AssetType))!,
     fingerprint: data.fingerprint || randStr('asset'),
     reason: data.reason || 'for the sake of this test',
-  });
+  } as InferCreationAttributes<SuspendedAsset>);
 };
 
 export const fakePlatformBill = (data: Partial<Billing> = {}): Billing => {
@@ -1422,10 +1432,13 @@ export const fakePlatformBill = (data: Partial<Billing> = {}): Billing => {
 };
 
 export async function fakeKYCVerification<Provider extends KYCProviderName = KYCProviderName>(
-  opts: Partial<InferCreationAttributes<KYCVerification<Provider>>> = {},
+  opts: Partial<InferCreationAttributes<KYCVerification<Provider>>> & {
+    provider?: Provider;
+    providerData?: KYCVerification<Provider>['providerData'];
+  } = {},
 ): Promise<KYCVerification<Provider>> {
-  const status = opts.status || sample(Object.values(KYCVerificationStatus));
-  const provider = opts['provider'] || sample(Object.values(KYCProviderName));
+  const status = opts.status || sample(Object.values(KYCVerificationStatus))!;
+  const provider = opts['provider'] || sample(Object.values(KYCProviderName))!;
 
   const data = {
     ...(status === KYCVerificationStatus.VERIFIED
@@ -1435,12 +1448,12 @@ export async function fakeKYCVerification<Provider extends KYCProviderName = KYC
         }
       : {}),
     ...opts.data,
-  };
-  let providerData = opts['providerData'];
+  } as KYCVerification['data'];
+  let providerData = opts['providerData'] as KYCVerification<KYCProviderName.MANUAL>['providerData'];
   if (!providerData) {
     switch (provider) {
       case KYCProviderName.MANUAL:
-        (providerData as KYCVerification<KYCProviderName.MANUAL>['providerData']) = {
+        providerData = {
           notes: randStr('notes'),
         };
         break;
@@ -1495,10 +1508,10 @@ export const fakeManualPaymentProvider = async (
  */
 export const fakeExportRequest = async (exportRequestData: Partial<InferCreationAttributes<ExportRequest>> = {}) => {
   const collective = exportRequestData.CollectiveId
-    ? await models.Collective.findByPk(exportRequestData.CollectiveId)
+    ? (await models.Collective.findByPk(exportRequestData.CollectiveId))!
     : await fakeCollective();
   const createdByUser = exportRequestData.CreatedByUserId
-    ? await models.User.findByPk(exportRequestData.CreatedByUserId)
+    ? (await models.User.findByPk(exportRequestData.CreatedByUserId))!
     : await fakeUser();
 
   return ExportRequest.create({
@@ -1507,5 +1520,5 @@ export const fakeExportRequest = async (exportRequestData: Partial<InferCreation
     CollectiveId: collective.id,
     CreatedByUserId: createdByUser.id,
     ...exportRequestData,
-  });
+  } as InferCreationAttributes<ExportRequest>);
 };
