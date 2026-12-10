@@ -3,6 +3,7 @@ import { QueryTypes } from 'sequelize';
 import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
+import type { SupportedCurrency } from '../../../server/constants/currencies';
 import ExpenseStatuses from '../../../server/constants/expense-status';
 import OrderStatuses from '../../../server/constants/order-status';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
@@ -510,6 +511,157 @@ describe('server/lib/budget', () => {
       });
       expect(balances[collective.id].value).to.eq(140e2);
       expect(balances[otherCollective.id].value).to.eq(130e2);
+    });
+  });
+
+  describe('getBalances with includeChildren', () => {
+    const refreshBalanceViews = async () => {
+      await sequelize.query('REFRESH MATERIALIZED VIEW "TransactionBalances"');
+      await sequelize.query('REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"');
+    };
+
+    const addFunds = (
+      collective: Collective,
+      amount: number,
+      minutesAgo: number,
+      currency: SupportedCurrency = 'USD',
+    ) =>
+      fakeTransaction(
+        {
+          type: 'CREDIT',
+          kind: TransactionKind.ADDED_FUNDS,
+          CollectiveId: collective.id,
+          HostCollectiveId: collective.HostCollectiveId,
+          amount,
+          currency,
+          hostCurrency: currency,
+          createdAt: new Date(Date.now() - 1000 * 60 * minutesAgo),
+        },
+        { createDoubleEntry: true },
+      );
+
+    // The previous implementation: one query summing every transaction of the accounts and their children
+    const getBalancesFromTransactions = (ids: number[]) =>
+      getBalances(ids, { includeChildren: true, useMaterializedView: false });
+
+    it('returns the same balances as summing every transaction', async () => {
+      const parent = await fakeCollective();
+      const project = await fakeCollective({ type: CollectiveType.PROJECT, ParentCollectiveId: parent.id });
+      const event = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+      // Not in the materialized view: its balance comes from its transactions
+      const inactiveEvent = await fakeCollective({
+        type: CollectiveType.EVENT,
+        ParentCollectiveId: parent.id,
+        isActive: false,
+      });
+      const deletedProject = await fakeCollective({ type: CollectiveType.PROJECT, ParentCollectiveId: parent.id });
+      const vendor = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: parent.id });
+      const otherCollective = await fakeCollective();
+
+      await addFunds(parent, 100e2, 10);
+      await addFunds(project, 20e2, 9);
+      await addFunds(event, 30e2, 8);
+      await addFunds(inactiveEvent, 4e2, 7);
+      await addFunds(deletedProject, 1000e2, 7);
+      await addFunds(vendor, 1000e2, 7);
+      await addFunds(otherCollective, 50e2, 7);
+      await refreshBalanceViews();
+      // After the materialized view was refreshed
+      await addFunds(parent, 5e2, 6);
+      await addFunds(event, 1e2, 5);
+      await deletedProject.destroy();
+
+      const fastBalances = await getCurrentCollectiveBalances([parent.id, project.id, event.id, inactiveEvent.id]);
+      expect(Object.keys(fastBalances).map(Number)).to.have.members([parent.id, project.id, event.id]);
+
+      const ids = [parent.id, otherCollective.id];
+      const balances = await getBalances(ids, { includeChildren: true });
+      expect(balances[parent.id]).to.deep.eq({ CollectiveId: parent.id, currency: 'USD', value: 160e2 });
+      expect(balances[otherCollective.id]).to.deep.eq({
+        CollectiveId: otherCollective.id,
+        currency: 'USD',
+        value: 50e2,
+      });
+      expect(balances).to.deep.eq(await getBalancesFromTransactions(ids));
+    });
+
+    it('keys a requested child under its parent when the parent is requested too', async () => {
+      const parent = await fakeCollective();
+      const event = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+      const otherEvent = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+      await addFunds(parent, 10e2, 10);
+      await addFunds(event, 20e2, 9);
+      await addFunds(otherEvent, 30e2, 8);
+      await refreshBalanceViews();
+
+      const balances = await getBalances([event.id, parent.id], { includeChildren: true });
+      expect(balances[parent.id].value).to.eq(60e2);
+      expect(balances[event.id].value).to.eq(0);
+      expect(balances).to.deep.eq(await getBalancesFromTransactions([event.id, parent.id]));
+
+      const eventBalances = await getBalances([event.id], { includeChildren: true });
+      expect(eventBalances).to.deep.eq({ [event.id]: { CollectiveId: event.id, currency: 'USD', value: 20e2 } });
+      expect(eventBalances).to.deep.eq(await getBalancesFromTransactions([event.id]));
+    });
+
+    it('converts children balances to the currency of the parent', async () => {
+      const sandbox = createSandbox();
+      sandbox
+        .stub(libcurrency, 'getFxRate')
+        .callsFake(async (from, to) => (from === to ? 1 : from === 'EUR' && to === 'USD' ? 2 : 0.5));
+      try {
+        const parent = await fakeCollective();
+        const event = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+        await addFunds(event, 10e2, 10, 'EUR');
+        await addFunds(parent, 30e2, 9);
+        await refreshBalanceViews();
+
+        const balances = await getBalances([parent.id], { includeChildren: true });
+        expect(balances[parent.id]).to.deep.eq({ CollectiveId: parent.id, currency: 'USD', value: 50e2 });
+        expect(balances).to.deep.eq(await getBalancesFromTransactions([parent.id]));
+      } finally {
+        sandbox.restore();
+      }
+    });
+
+    it('sums the children of one currency before converting them', async () => {
+      const sandbox = createSandbox();
+      sandbox.stub(libcurrency, 'getFxRate').callsFake(async (from, to) => (from === to ? 1 : 0.6));
+      try {
+        const parent = await fakeCollective();
+        const event = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+        const otherEvent = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+        await addFunds(event, 1, 10, 'EUR');
+        await addFunds(otherEvent, 1, 9, 'EUR');
+        await addFunds(parent, 100, 8);
+        await refreshBalanceViews();
+
+        // 100 + round(2 * 0.6) = 101, where rounding each child would give 100 + 1 + 1
+        const balances = await getBalances([parent.id], { includeChildren: true });
+        expect(balances[parent.id]).to.deep.eq({ CollectiveId: parent.id, currency: 'USD', value: 101 });
+        expect(balances).to.deep.eq(await getBalancesFromTransactions([parent.id]));
+      } finally {
+        sandbox.restore();
+      }
+    });
+
+    it('returns zero for a vendor, which has no members', async () => {
+      const vendor = await fakeCollective({ type: CollectiveType.VENDOR });
+      const balances = await getBalances([vendor.id], { includeChildren: true });
+      expect(balances).to.deep.eq({ [vendor.id]: { CollectiveId: vendor.id, currency: 'USD', value: 0 } });
+      expect(balances).to.deep.eq(await getBalancesFromTransactions([vendor.id]));
+    });
+
+    it('goes through the loaders', async () => {
+      const parent = await fakeCollective();
+      const project = await fakeCollective({ type: CollectiveType.PROJECT, ParentCollectiveId: parent.id });
+      await addFunds(parent, 10e2, 10);
+      await addFunds(project, 20e2, 9);
+      await refreshBalanceViews();
+
+      const req = makeRequest();
+      const balance = await getBalanceAmount(parent, { loaders: req.loaders, includeChildren: true });
+      expect(balance).to.deep.eq({ value: 30e2, currency: parent.currency });
     });
   });
 
