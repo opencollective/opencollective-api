@@ -457,5 +457,44 @@ describe('server/graphql/v1/transaction - contributor identity', () => {
       const [row] = await getRows(pmCollective.slug, contributor);
       expect(row.paymentMethod.collective.slug).to.eq(contributor.collective.slug);
     });
+
+    it('is not visible to the admins of the gift card emitter', async () => {
+      const emitter = await fakeUser();
+      const claimant = await fakeUser();
+      const giftCardCollective = await fakeCollective({ HostCollectiveId: host.id, currency: 'EUR' });
+      const sourcePaymentMethod = await fakePaymentMethod({
+        CollectiveId: emitter.CollectiveId,
+        service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+        type: PAYMENT_METHOD_TYPE.PREPAID,
+        currency: 'EUR',
+      });
+      const giftCard = await fakePaymentMethod({
+        CollectiveId: claimant.CollectiveId,
+        SourcePaymentMethodId: sourcePaymentMethod.id,
+        service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+        type: PAYMENT_METHOD_TYPE.GIFTCARD,
+        confirmedAt: new Date(),
+        currency: 'EUR',
+      });
+      await fakeTransaction({
+        type: 'CREDIT',
+        kind: TransactionKind.CONTRIBUTION,
+        CreatedByUserId: claimant.id,
+        FromCollectiveId: claimant.CollectiveId,
+        CollectiveId: giftCardCollective.id,
+        HostCollectiveId: host.id,
+        PaymentMethodId: giftCard.id,
+        amount: 1000,
+        currency: 'EUR',
+        hostCurrency: 'EUR',
+      });
+
+      const [emitterRow] = await getRows(giftCardCollective.slug, emitter);
+      expect(emitterRow.paymentMethod.id).to.eq(giftCard.id);
+      expect(emitterRow.paymentMethod.collective).to.be.null;
+
+      const [claimantRow] = await getRows(giftCardCollective.slug, claimant);
+      expect(claimantRow.paymentMethod.collective.slug).to.eq(claimant.collective.slug);
+    });
   });
 });

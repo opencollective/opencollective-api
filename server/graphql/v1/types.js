@@ -1268,10 +1268,12 @@ export const PaymentMethodType = new GraphQLObjectType({
       collective: {
         type: CollectiveInterfaceType,
         async resolve(paymentMethod, args, req) {
-          if (!(await hasPermissionOnPaymentMethod(req, paymentMethod))) {
-            return null;
+          // The owner is only visible to its admins and its host admins
+          const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+          if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
+            return collective;
           }
-          return req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+          return null;
         },
       },
       emitter: {
