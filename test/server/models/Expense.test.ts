@@ -7,7 +7,7 @@ import sinon from 'sinon';
 import { expenseStatus, expenseTypes } from '../../../server/constants';
 import ActivityTypes from '../../../server/constants/activities';
 import { SupportedCurrency } from '../../../server/constants/currencies';
-import models from '../../../server/models';
+import models, { Collective } from '../../../server/models';
 import Expense from '../../../server/models/Expense';
 import {
   fakeCollective,
@@ -53,7 +53,7 @@ describe('test/server/models/Expense', () => {
   });
 
   describe('findPendingCardCharges', () => {
-    let pendingCharge;
+    let pendingCharge: Expense;
 
     before(async () => {
       await resetTestDB();
@@ -101,7 +101,7 @@ describe('test/server/models/Expense', () => {
   });
 
   describe('getCollectiveExpensesTags and getCollectiveExpensesTagsTimeSeries', () => {
-    let collective;
+    let collective: Collective;
     const sandbox = sinon.createSandbox();
 
     before(async () => {

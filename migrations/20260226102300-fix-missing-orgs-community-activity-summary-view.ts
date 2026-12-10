@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CommunityActivitySummary";`);
     await queryInterface.sequelize.query(`
       CREATE MATERIALIZED VIEW "CommunityActivitySummary" as (
@@ -67,7 +67,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP INDEX IF EXISTS "community_activity_summary__all_collective_ids";`);
     await queryInterface.sequelize.query(`DROP INDEX IF EXISTS "community_activity_summary__collective_id";`);
     await queryInterface.sequelize.query(`DROP INDEX IF EXISTS "community_activity_summary__host_collective_id";`);

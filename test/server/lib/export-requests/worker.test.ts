@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import { has } from 'lodash';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonStub } from 'sinon';
 
 import ActivityTypes from '../../../../server/constants/activities';
 import ExportWorker, {
@@ -33,7 +33,7 @@ describe('server/lib/export-requests/worker', () => {
       await redis.flushAll();
     };
     const sandbox = sinon.createSandbox();
-    let sentryReportErrorStub;
+    let sentryReportErrorStub: SinonStub;
 
     beforeEach(async () => {
       await clearRedis();
@@ -557,7 +557,11 @@ describe('server/lib/export-requests/worker', () => {
       it('falls back to a failure transition when the COMPLETED write fails', async () => {
         sandbox.stub(EXPORT_PROCESSORS, ExportRequestTypes.TRANSACTIONS).resolves();
         const originalUpdate = ExportRequest.prototype.update;
-        sandbox.stub(ExportRequest.prototype, 'update').callsFake(async function (values, options) {
+        sandbox.stub(ExportRequest.prototype, 'update').callsFake(async function (
+          this: ExportRequest,
+          values,
+          options,
+        ) {
           if (values?.['status'] === ExportRequestStatus.COMPLETED) {
             throw new Error('Database write failed');
           }
@@ -690,7 +694,7 @@ describe('server/lib/export-requests/worker', () => {
         // Simulate the live run finishing right before checkStuckTasks gets the lock
         const originalReload = ExportRequest.prototype.reload;
         let interposed = false;
-        sandbox.stub(ExportRequest.prototype, 'reload').callsFake(async function (...args) {
+        sandbox.stub(ExportRequest.prototype, 'reload').callsFake(async function (this: ExportRequest, ...args) {
           if (!interposed) {
             interposed = true;
             await ExportRequest.update({ status: ExportRequestStatus.COMPLETED }, { where: { id: this.id } });

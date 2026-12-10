@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gqlV1 from 'fake-tag';
 import { before, describe, it } from 'mocha';
-import sinon, { createSandbox } from 'sinon';
+import sinon from 'sinon';
 
 import { activities as ACTIVITY } from '../../../../server/constants';
 import { CollectiveType } from '../../../../server/constants/collectives';
@@ -9,13 +9,12 @@ import roles from '../../../../server/constants/roles';
 import * as expenses from '../../../../server/graphql/common/expenses';
 import cache from '../../../../server/lib/cache';
 import * as ContributorsLib from '../../../../server/lib/contributors';
-import * as currency from '../../../../server/lib/currency';
-import models from '../../../../server/models';
+import models, { Collective, User } from '../../../../server/models';
 import * as store from '../../../stores';
 import {
-  fakeActiveHost,
   fakeCollective,
   fakeHost,
+  fakeIncognitoProfile,
   fakeMember,
   fakeOrganization,
   fakeTier,
@@ -410,317 +409,8 @@ describe('server/graphql/v1/collective', () => {
     });
   });
 
-  describe('allMembers query', () => {
-    const allMembersQuery = gqlV1 /* GraphQL */ `
-      query AllMembers(
-        $collectiveSlug: String
-        $memberCollectiveSlug: String
-        $orderBy: String
-        $role: String
-        $type: String
-        $isActive: Boolean
-      ) {
-        allMembers(
-          collectiveSlug: $collectiveSlug
-          memberCollectiveSlug: $memberCollectiveSlug
-          role: $role
-          type: $type
-          limit: 10
-          offset: 0
-          orderBy: $orderBy
-          isActive: $isActive
-        ) {
-          id
-          role
-          stats {
-            totalDonations
-          }
-          collective {
-            id
-            slug
-          }
-          member {
-            id
-            slug
-            ... on User {
-              email
-            }
-          }
-          tier {
-            id
-            slug
-            interval
-          }
-        }
-      }
-    `;
-
-    let brusselsTogetherHostAdmin;
-
-    beforeEach(async () => {
-      // Given some users
-      const currency = 'EUR';
-      const currencyInUSD = 'USD';
-
-      const { piamancini } = await store.newUser('piamancini', { currency });
-      const { xdamman } = await store.newUser('xdamman', { currency });
-      const { user } = await store.newUser('alexandrasaveljeva', { currency });
-      const { user0 } = await store.newUser('user0', { currency });
-      const { user1 } = await store.newUser('user1', { currency });
-      const { olu } = await store.newUser('olu', { currencyInUSD });
-
-      // And given a collective with a host that has stripe enabled
-      const { hostAdmin, hostCollective, collective } = await store.newCollectiveWithHost(
-        'brusselstogether collective',
-        currency,
-        currency,
-        10,
-        null,
-        { isActive: true },
-      );
-
-      // And given another host collectives with USD currency
-      const newCollectiveWithHostInUSD = await store.newCollectiveWithHost(
-        'newyork collective',
-        currencyInUSD,
-        currencyInUSD,
-        10,
-        null,
-        { isActive: true },
-      );
-
-      brusselsTogetherHostAdmin = hostAdmin;
-      await store.stripeConnectedAccount(hostCollective.id);
-      await store.stripeConnectedAccount(newCollectiveWithHostInUSD.hostCollective.id);
-      // And given some purchases
-      await store.stripeOneTimeDonation({
-        remoteUser: user,
-        collective,
-        currency,
-        amount: 100,
-      });
-      await store.stripeOneTimeDonation({
-        remoteUser: user0,
-        collective,
-        currency,
-        amount: 100,
-      });
-      await store.stripeOneTimeDonation({
-        remoteUser: user1,
-        collective,
-        currency,
-        amount: 500,
-      });
-      await store.stripeOneTimeDonation({
-        remoteUser: xdamman,
-        collective,
-        currency,
-        amount: 2000,
-      });
-
-      // donations made by olu in EUR
-      await store.stripeOneTimeDonation({
-        remoteUser: olu,
-        collective,
-        currency,
-        amount: 1000,
-      });
-
-      // donations made by olu in USD
-      await store.stripeOneTimeDonation({
-        remoteUser: olu,
-        collective: newCollectiveWithHostInUSD.collective,
-        currency: currencyInUSD,
-        amount: 1000,
-      });
-
-      // And given some other collectives under the same host and some
-      // donations made by xdamman
-      const { veganizerbxl } = await store.newCollectiveInHost('veganizerbxl', currency, hostCollective, null, {
-        isActive: true,
-      });
-      const { another } = await store.newCollectiveInHost('another', currency, hostCollective, null, {
-        isActive: true,
-      });
-      await store.stripeOneTimeDonation({
-        remoteUser: xdamman,
-        collective: veganizerbxl,
-        currency,
-        amount: 1000,
-      });
-      await store.stripeOneTimeDonation({
-        remoteUser: xdamman,
-        collective: another,
-        currency,
-        amount: 1000,
-      });
-
-      // And given another collective and another purchase but now for Pia's user
-      const { opensource } = await store.newCollectiveInHost('opensource', currency, hostCollective, null, {
-        isActive: true,
-      });
-      await store.stripeOneTimeDonation({
-        remoteUser: piamancini,
-        collective: opensource,
-        currency,
-        amount: 1000,
-      });
-    });
-
-    it('gets the active members ', async () => {
-      const result = await utils.graphqlQuery(allMembersQuery, {
-        collectiveSlug: 'brusselstogether-collective',
-        isActive: true,
-        orderBy: 'totalDonations',
-      });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const members = result.data.allMembers;
-      expect(members).to.have.length(6);
-      expect(members[0].collective.slug).to.equal('brusselstogether-collective');
-      expect(members[0].member.slug).to.equal('xdamman');
-      members.map(m => {
-        m.tier && expect(m.tier.interval).to.be.null;
-      });
-    });
-
-    it('gets the members by collectiveSlug without email', async () => {
-      const result = await utils.graphqlQuery(allMembersQuery, {
-        collectiveSlug: 'brusselstogether-collective',
-      });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const members = result.data.allMembers;
-      expect(members).to.have.length(5);
-      expect(members[0].collective.slug).to.equal('brusselstogether-collective');
-      expect(members[0].member.slug).to.equal('alexandrasaveljeva');
-      members.map(m => {
-        expect(m.member.email).to.be.null;
-      });
-    });
-
-    it('gets the user members by collectiveSlug with email', async () => {
-      const hostAdmin = brusselsTogetherHostAdmin;
-      const result = await utils.graphqlQuery(
-        allMembersQuery,
-        { collectiveSlug: 'veganizerbxl', type: 'USER' },
-        hostAdmin,
-      );
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const members = result.data.allMembers;
-      members.map(m => {
-        expect(m.member.email).to.not.be.null;
-      });
-    });
-
-    it('gets the user members by collectiveSlug without email if logged in as admin of another host', async () => {
-      const { hostAdmin } = await store.newHost('another host', 'USD', 10);
-      const result = await utils.graphqlQuery(
-        allMembersQuery,
-        { collectiveSlug: 'veganizerbxl', type: 'USER' },
-        hostAdmin,
-      );
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const members = result.data.allMembers;
-      members.map(m => {
-        expect(m.member.email).to.be.null;
-      });
-    });
-
-    it('gets the members by memberCollectiveSlug by role', async () => {
-      const result = await utils.graphqlQuery(allMembersQuery, {
-        memberCollectiveSlug: 'xdamman',
-        role: roles.ADMIN,
-      });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const members = result.data.allMembers;
-      expect(members[1].role).to.equal('BACKER');
-      expect(members[1].collective.slug).to.equal('brusselstogether-collective');
-      expect(members[1].member.slug).to.equal('xdamman');
-      expect(members).to.have.length(3);
-    });
-
-    it('gets the members by memberCollectiveSlug sorted by totalDonations', async () => {
-      const result = await utils.graphqlQuery(allMembersQuery, {
-        memberCollectiveSlug: 'xdamman',
-        orderBy: 'totalDonations',
-      });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const members = result.data.allMembers;
-      expect(members[0].collective.slug).to.equal('brusselstogether-collective');
-      expect(members[0].member.slug).to.equal('xdamman');
-      expect(members).to.have.length(3);
-    });
-
-    it('gets the members by memberCollectiveSlug sorted by balance', async () => {
-      const result = await utils.graphqlQuery(allMembersQuery, {
-        memberCollectiveSlug: 'piamancini',
-        orderBy: 'balance',
-      });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const members = result.data.allMembers;
-      expect(members[0].collective.slug).to.equal('opensource');
-      expect(members[0].member.slug).to.equal('piamancini');
-      expect(members).to.have.length(1);
-    });
-
-    it('gets totalAmountSpent by collective', async () => {
-      const sandbox = createSandbox();
-
-      try {
-        const stub = sandbox.stub(currency, 'getFxRate');
-
-        stub
-          .withArgs('EUR', 'EUR')
-          .resolves(1)
-          .withArgs('USD', 'USD')
-          .resolves(1)
-          .withArgs('EUR', 'USD')
-          .resolves(1.1)
-          .withArgs('USD', 'EUR')
-          .resolves(1 / 1.1);
-
-        const query = gqlV1 /* GraphQL */ `
-          query TotalCollectiveContributions($slug: String, $type: String) {
-            Collective(slug: $slug) {
-              id
-              currency
-              stats {
-                id
-                totalAmountSpent
-              }
-            }
-            allTransactions(collectiveSlug: $slug, type: $type) {
-              currency
-              netAmountInCollectiveCurrency
-            }
-          }
-        `;
-
-        const result = await utils.graphqlQuery(query, {
-          slug: 'olu',
-          type: 'DEBIT',
-        });
-
-        result.errors && console.error(result.errors);
-        expect(result.errors).to.not.exist;
-        const collective = result.data.Collective;
-        expect(Number.isInteger(collective.stats.totalAmountSpent)).to.be.true;
-        const totalAmountSpent = Math.round(1000 * 1.1 + 1000);
-        expect(collective.stats.totalAmountSpent).to.equal(totalAmountSpent);
-      } finally {
-        sandbox.restore();
-      }
-    });
-  });
-
   describe('edits', () => {
-    let pubnubCollective, pubnubAdmin;
+    let pubnubCollective: Collective, pubnubAdmin: User;
 
     beforeEach(async () => {
       pubnubAdmin = (await store.newUser('pubnub admin')).user;
@@ -801,11 +491,6 @@ describe('server/graphql/v1/collective', () => {
         },
       );
 
-      const collective = {
-        id: pubnubCollective.id,
-        HostCollectiveId: hostCollective.id,
-      };
-
       const editCollectiveMutation = gqlV1 /* GraphQL */ `
         mutation EditCollective($collective: CollectiveInputType!) {
           editCollective(collective: $collective) {
@@ -820,11 +505,31 @@ describe('server/graphql/v1/collective', () => {
           }
         }
       `;
-      const res = await utils.graphqlQuery(editCollectiveMutation, { collective }, pubnubAdmin);
+
+      // Can't apply to a new host while already having an active host
+      const currentHostId = pubnubCollective.HostCollectiveId;
+      const resWithActiveHost = await utils.graphqlQuery(
+        editCollectiveMutation,
+        { collective: { id: pubnubCollective.id, HostCollectiveId: hostCollective.id } },
+        pubnubAdmin,
+      );
+      expect(resWithActiveHost.errors).to.exist;
+      expect(resWithActiveHost.errors[0].message).to.eq(
+        'This account already has an active host. It must leave its current host before applying to a new one.',
+      );
+      await pubnubCollective.reload();
+      expect(pubnubCollective.HostCollectiveId).to.equal(currentHostId);
+
+      // Works for an account without a host
+      const collectiveWithoutHost = await fakeCollective({ HostCollectiveId: null, admin: pubnubAdmin });
+      const res = await utils.graphqlQuery(
+        editCollectiveMutation,
+        { collective: { id: collectiveWithoutHost.id, HostCollectiveId: hostCollective.id } },
+        pubnubAdmin,
+      );
       res.errors && console.error(res.errors);
       expect(res.errors).to.not.exist;
       const updatedCollective = res.data.editCollective;
-      // console.log('>>> updatedCollective', updatedCollective);
       expect(updatedCollective.host.id).to.equal(hostCollective.id);
       expect(updatedCollective.currency).to.equal('EUR');
     });
@@ -1111,305 +816,58 @@ describe('server/graphql/v1/Collective - private accounts', () => {
   });
 });
 
-describe('server/graphql/v1/allMembers - private collectives visibility', () => {
-  const allMembersVisibilityQuery = gqlV1 /* GraphQL */ `
-    query AllMembers($collectiveSlug: String, $memberCollectiveSlug: String, $orderBy: String) {
-      allMembers(
-        collectiveSlug: $collectiveSlug
-        memberCollectiveSlug: $memberCollectiveSlug
-        orderBy: $orderBy
-        limit: 100
-        offset: 0
-      ) {
+describe('server/graphql/v1/Collective - incognito members', () => {
+  const membersQuery = gqlV1 /* GraphQL */ `
+    query CollectiveMembers($slug: String) {
+      Collective(slug: $slug) {
         id
-        role
-        collective {
+        members(role: "BACKER") {
           id
-          slug
-        }
-        member {
-          id
-          slug
-        }
-      }
-    }
-  `;
-
-  // Extracts the slugs of the returned members (the `member` field resolves to the member collective).
-  const getMemberSlugs = result => (result.data.allMembers || []).map(m => m.member?.slug);
-  // Extracts the slugs of the collectives the memberships belong to.
-  const getCollectiveSlugs = result => (result.data.allMembers || []).map(m => m.collective?.slug);
-
-  let rootAdmin, hostAdmin, collectiveAdmin, collectiveAccountant, otherPrivateAdmin, randomUser, publicBacker;
-  let privateOrgAdmin;
-  let privateHost, privateCollective, publicCollective, privateOrg;
-
-  before(async () => {
-    await utils.resetTestDB();
-
-    // --- Users ---
-    rootAdmin = await fakeUser({ data: { isRoot: true } });
-    hostAdmin = await fakeUser();
-    collectiveAdmin = await fakeUser();
-    collectiveAccountant = await fakeUser();
-    otherPrivateAdmin = await fakeUser();
-    randomUser = await fakeUser();
-    publicBacker = await fakeUser();
-    privateOrgAdmin = await fakeUser();
-
-    // Make the root user an admin of the platform collective so `isRoot()` resolves to true.
-    await fakeMember({
-      CollectiveId: 1,
-      MemberCollectiveId: rootAdmin.CollectiveId,
-      role: roles.ADMIN,
-      CreatedByUserId: rootAdmin.id,
-    });
-
-    // --- Private host + private collective ---
-    privateHost = await fakeActiveHost({ admin: hostAdmin.collective });
-    privateCollective = await fakeCollective({
-      HostCollectiveId: privateHost.id,
-      isPrivate: true,
-      approvedAt: new Date(),
-      admin: collectiveAdmin.collective,
-    });
-    await fakeMember({
-      CollectiveId: privateCollective.id,
-      MemberCollectiveId: collectiveAccountant.CollectiveId,
-      role: roles.ACCOUNTANT,
-    });
-    await fakeMember({
-      CollectiveId: privateCollective.id,
-      MemberCollectiveId: publicBacker.CollectiveId,
-      role: roles.BACKER,
-    });
-
-    // A second, unrelated private collective, used to check that access does not leak across accounts.
-    await fakeCollective({ isPrivate: true, admin: otherPrivateAdmin.collective });
-
-    // --- Public collective with a private organization as a backer (exercises the raw-query flow) ---
-    publicCollective = await fakeCollective();
-    privateOrg = await fakeOrganization({ isPrivate: true, admin: privateOrgAdmin.collective });
-    await fakeMember({
-      CollectiveId: publicCollective.id,
-      MemberCollectiveId: privateOrg.id,
-      role: roles.BACKER,
-    });
-    await fakeMember({
-      CollectiveId: publicCollective.id,
-      MemberCollectiveId: publicBacker.CollectiveId,
-      role: roles.BACKER,
-    });
-  });
-
-  describe('loading members of a private collective (collectiveSlug)', () => {
-    it('returns no members for unauthenticated users', async () => {
-      const result = await utils.graphqlQuery(allMembersVisibilityQuery, { collectiveSlug: privateCollective.slug });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      expect(result.data.allMembers).to.have.length(0);
-    });
-
-    it('returns no members for unrelated authenticated users', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: privateCollective.slug },
-        randomUser,
-      );
-      expect(result.errors).to.not.exist;
-      expect(result.data.allMembers).to.have.length(0);
-    });
-
-    it('returns no members for an admin of a different private collective', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: privateCollective.slug },
-        otherPrivateAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      expect(result.data.allMembers).to.have.length(0);
-    });
-
-    it('returns the members for an admin of the collective', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: privateCollective.slug },
-        collectiveAdmin,
-      );
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const slugs = getMemberSlugs(result);
-      expect(slugs).to.have.members([
-        collectiveAdmin.collective.slug,
-        collectiveAccountant.collective.slug,
-        publicBacker.collective.slug,
-      ]);
-    });
-
-    it('returns the members for an accountant of the collective', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: privateCollective.slug },
-        collectiveAccountant,
-      );
-      expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.include(collectiveAdmin.collective.slug);
-    });
-
-    it('returns the members for an admin of the fiscal host', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: privateCollective.slug },
-        hostAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.include(collectiveAdmin.collective.slug);
-    });
-
-    it('returns the members for root users', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: privateCollective.slug },
-        rootAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.include(collectiveAdmin.collective.slug);
-    });
-  });
-
-  describe('loading members ordered by totalDonations (raw query flow)', () => {
-    it('hides private members from unauthenticated users', async () => {
-      const result = await utils.graphqlQuery(allMembersVisibilityQuery, {
-        collectiveSlug: publicCollective.slug,
-        orderBy: 'totalDonations',
-      });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      const slugs = getMemberSlugs(result);
-      expect(slugs).to.include(publicBacker.collective.slug);
-      expect(slugs).to.not.include(privateOrg.slug);
-    });
-
-    it('shows a private member to its own admin', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: publicCollective.slug, orderBy: 'totalDonations' },
-        privateOrgAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      const slugs = getMemberSlugs(result);
-      expect(slugs).to.include(publicBacker.collective.slug);
-      expect(slugs).to.include(privateOrg.slug);
-    });
-
-    it('shows all members to root users', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { collectiveSlug: publicCollective.slug, orderBy: 'totalDonations' },
-        rootAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.include(privateOrg.slug);
-    });
-  });
-
-  describe('loading memberships of a member (memberCollectiveSlug)', () => {
-    it('hides memberships in private collectives from unauthenticated users', async () => {
-      const result = await utils.graphqlQuery(allMembersVisibilityQuery, {
-        memberCollectiveSlug: collectiveAdmin.collective.slug,
-      });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      expect(getCollectiveSlugs(result)).to.not.include(privateCollective.slug);
-    });
-
-    it('hides memberships in private collectives from unrelated users', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { memberCollectiveSlug: collectiveAdmin.collective.slug },
-        randomUser,
-      );
-      expect(result.errors).to.not.exist;
-      expect(getCollectiveSlugs(result)).to.not.include(privateCollective.slug);
-    });
-
-    it('shows memberships in private collectives to the member itself', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { memberCollectiveSlug: collectiveAdmin.collective.slug },
-        collectiveAdmin,
-      );
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      expect(getCollectiveSlugs(result)).to.include(privateCollective.slug);
-    });
-
-    it('shows memberships in private collectives to the fiscal host admin', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { memberCollectiveSlug: collectiveAdmin.collective.slug },
-        hostAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      expect(getCollectiveSlugs(result)).to.include(privateCollective.slug);
-    });
-
-    it('shows memberships in private collectives to root users', async () => {
-      const result = await utils.graphqlQuery(
-        allMembersVisibilityQuery,
-        { memberCollectiveSlug: collectiveAdmin.collective.slug },
-        rootAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      expect(getCollectiveSlugs(result)).to.include(privateCollective.slug);
-    });
-  });
-
-  describe('loading hosted collectives (includeHostedCollectives)', () => {
-    const allMembersHostedQuery = gqlV1 /* GraphQL */ `
-      query AllMembers($collectiveSlug: String, $type: String) {
-        allMembers(
-          collectiveSlug: $collectiveSlug
-          includeHostedCollectives: true
-          type: $type
-          limit: 100
-          offset: 0
-        ) {
-          id
-          role
           member {
             id
             slug
           }
         }
       }
-    `;
+    }
+  `;
 
-    it('returns the hosted collectives to the host admin', async () => {
-      const result = await utils.graphqlQuery(allMembersHostedQuery, { collectiveSlug: privateHost.slug }, hostAdmin);
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.include(privateCollective.slug);
-    });
+  let collective, collectiveAdmin, contributor, incognito, regularBacker, unrelatedUser;
 
-    it('still returns the hosted collectives when a type filter is provided', async () => {
-      // Regression test: the `hostedMembers` sub-query must only join the `collective`
-      // association. If it also joined `memberCollective` (the host), a `type` filter would be
-      // applied to the host and wrongly drop every hosted collective.
-      const result = await utils.graphqlQuery(
-        allMembersHostedQuery,
-        { collectiveSlug: privateHost.slug, type: 'USER' },
-        hostAdmin,
-      );
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.include(privateCollective.slug);
+  before(async () => {
+    await utils.resetTestDB();
+    collectiveAdmin = await fakeUser();
+    unrelatedUser = await fakeUser();
+    contributor = await fakeUser();
+    regularBacker = await fakeUser();
+    incognito = await fakeIncognitoProfile(contributor);
+    collective = await fakeCollective({ admin: collectiveAdmin });
+    await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: incognito.id, role: roles.BACKER });
+    await fakeMember({
+      CollectiveId: collective.id,
+      MemberCollectiveId: regularBacker.CollectiveId,
+      role: roles.BACKER,
     });
+  });
 
-    it('hides private hosted collectives from unauthorized users', async () => {
-      const result = await utils.graphqlQuery(allMembersHostedQuery, { collectiveSlug: privateHost.slug }, randomUser);
-      expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.not.include(privateCollective.slug);
-    });
+  const getMemberSlugs = async remoteUser => {
+    const result = await utils.graphqlQuery(membersQuery, { slug: collective.slug }, remoteUser);
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.members).to.have.length(2);
+    return result.data.Collective.members.map(m => m.member?.slug || null);
+  };
+
+  it('does not return incognito members to anonymous or unrelated users', async () => {
+    for (const remoteUser of [null, unrelatedUser, regularBacker]) {
+      const slugs = await getMemberSlugs(remoteUser);
+      expect(slugs).to.have.members([regularBacker.collective.slug, null]);
+    }
+  });
+
+  it('returns incognito members to the admins of either side of the membership', async () => {
+    for (const remoteUser of [collectiveAdmin, contributor]) {
+      const slugs = await getMemberSlugs(remoteUser);
+      expect(slugs).to.have.members([regularBacker.collective.slug, incognito.slug]);
+    }
   });
 });

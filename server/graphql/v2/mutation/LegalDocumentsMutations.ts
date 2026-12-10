@@ -1,7 +1,8 @@
 import assert from 'assert';
 
 import debugLib from 'debug';
-import { GraphQLNonNull, GraphQLString } from 'graphql';
+import type express from 'express';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
 import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
 import type { FileUpload } from 'graphql-upload/processRequest.mjs';
@@ -38,7 +39,7 @@ import { GraphQLLegalDocument } from '../object/LegalDocument';
 
 const debug = debugLib('legalDocuments');
 
-export const legalDocumentsMutations = {
+export const legalDocumentsMutations: GraphQLFieldConfigMap<void, express.Request> = {
   submitLegalDocument: {
     type: new GraphQLNonNull(GraphQLLegalDocument),
     description: 'Submit a legal document',
@@ -198,7 +199,7 @@ export const legalDocumentsMutations = {
           attachments: [{ filename: url.split('/').pop(), content: pdfFile }],
         });
       } catch (e) {
-        reportErrorToSentry(e, { req });
+        reportErrorToSentry(e as Error, { req });
       }
 
       // Surface the submission in related expense threads (best-effort, no email, after the response)
@@ -282,7 +283,7 @@ export const legalDocumentsMutations = {
 
         const { url } = await encryptAndUploadTaxFormToS3(
           fileUpload.buffer,
-          legalDocument.collective,
+          legalDocument.collective!,
           legalDocument.year,
         );
 
@@ -299,7 +300,7 @@ export const legalDocumentsMutations = {
 
         // Surface the change in related expense threads (best-effort, no email, after the response)
         trackActivityDispatch(
-          LegalDocument.createExpenseActivitiesForTaxFormChange(legalDocument.collective, updatedDocument, {
+          LegalDocument.createExpenseActivitiesForTaxFormChange(legalDocument.collective!, updatedDocument, {
             previousStatus,
             newStatus: LEGAL_DOCUMENT_REQUEST_STATUS.RECEIVED,
             user: req.remoteUser,

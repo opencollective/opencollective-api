@@ -4,7 +4,7 @@ import stripe from '../../server/lib/stripe';
 
 const IS_DRY = !!process.env.DRY;
 
-const refund = async (stripeAccount, stripePaymentIntentId) => {
+const refund = async (stripeAccount: string, stripePaymentIntentId: string) => {
   const stripePaymentIntent = await stripe.paymentIntents.retrieve(
     stripePaymentIntentId,
     { expand: ['latest_charge'] },
@@ -55,7 +55,7 @@ const main = async () => {
     try {
       await refund(stripeAccount, stripePaymentIntentId);
     } catch (e) {
-      if (e?.raw?.code === 'charge_already_refunded') {
+      if ((e as { raw?: { code?: string } })?.raw?.code === 'charge_already_refunded') {
         console.log(`Already refunded ${stripePaymentIntentId}`);
       } else {
         throw e;

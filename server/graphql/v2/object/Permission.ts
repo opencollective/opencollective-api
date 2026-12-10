@@ -2,6 +2,7 @@ import express from 'express';
 import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
 
+import type { Expense } from '../../../models';
 import * as ExpenseLib from '../../common/expenses';
 
 export const GraphQLPermission = new GraphQLObjectType({
@@ -17,7 +18,7 @@ export type PermissionFields = { allowed: boolean | Promise<boolean>; reason?: s
 
 export const parsePermissionFromEvaluator =
   (fn: ExpenseLib.ExpensePermissionEvaluator) =>
-  (expense, _, req: express.Request): Promise<PermissionFields> => {
+  (expense: Expense, _: unknown, req: express.Request): Promise<PermissionFields> => {
     return fn(req, expense, { throw: true })
       .then(allowed => ({ allowed }))
       .catch(error => ({

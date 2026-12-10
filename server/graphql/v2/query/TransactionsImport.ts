@@ -1,3 +1,4 @@
+import type express from 'express';
 import { GraphQLNonNull } from 'graphql';
 import { GraphQLNonEmptyString } from 'graphql-scalars';
 
@@ -17,7 +18,7 @@ const TransactionsImportQuery = {
       description: 'The public id identifying the import (ie: rvelja97-pkzqbgq7-bbzyx6wd-50o8n4rm)',
     },
   },
-  async resolve(_, args, req) {
+  async resolve(_: void, args: { id: string }, req: express.Request) {
     checkRemoteUserCanUseTransactions(req);
 
     const id = isEntityPublicId(args.id, EntityShortIdPrefix.TransactionsImport)

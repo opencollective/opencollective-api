@@ -63,6 +63,18 @@ const probe = (environment: Record<string, string>, { withE2EHooks }: { withE2EH
 describe('E2E fixture HTTP startup guards', () => {
   let directory: string;
   let file: string;
+  // Each probe boots a separate process (~4s of module loading), so they are all started in parallel
+  // in `before` and each test awaits its own result.
+  const probes: Record<string, Promise<number>> = {};
+  const startProbe = (
+    name: string,
+    environment: Record<string, string>,
+    options: Parameters<typeof probe>[1],
+  ): void => {
+    probes[name] = probe(environment, options);
+    probes[name].catch(() => {}); // Avoid unhandled rejections; the error is reported by the test awaiting it
+  };
+
   before(() => {
     directory = mkdtempSync(path.join(tmpdir(), 'oc-fixture-guards-'));
     file = path.join(directory, 'owner.json');
@@ -75,30 +87,40 @@ describe('E2E fixture HTTP startup guards', () => {
       }),
       { mode: 0o600 },
     );
+
+    startProbe('normal', { E2E_FIXTURE_OWNER_FILE: file }, { withE2EHooks: false });
+    for (const env of ['production', 'staging', 'development']) {
+      startProbe(env, { E2E_FIXTURE_OWNER_FILE: file, OC_ENV: env, NODE_CONFIG_ENV: env }, { withE2EHooks: true });
+    }
+    startProbe('missingProof', { E2E_FIXTURE_OWNER_FILE: '' }, { withE2EHooks: true });
+    startProbe(
+      'nonOwnedDatabase',
+      { E2E_FIXTURE_OWNER_FILE: file, PG_DATABASE: 'opencollective_dvl' },
+      { withE2EHooks: true },
+    );
   });
-  after(() => rmSync(directory, { recursive: true, force: true }));
+  after(async () => {
+    await Promise.allSettled(Object.values(probes));
+    rmSync(directory, { recursive: true, force: true });
+  });
 
   it('normal startup never mounts fixtures, even when otherwise configured', async function () {
     this.timeout(60_000);
-    expect(await probe({ E2E_FIXTURE_OWNER_FILE: file }, { withE2EHooks: false })).to.equal(404);
+    expect(await probes.normal).to.equal(404);
   });
   for (const env of ['production', 'staging', 'development']) {
     it(`rejects ${env} startup`, async function () {
       this.timeout(60_000);
-      expect(
-        await probe({ E2E_FIXTURE_OWNER_FILE: file, OC_ENV: env, NODE_CONFIG_ENV: env }, { withE2EHooks: true }),
-      ).to.equal(404);
+      expect(await probes[env]).to.equal(404);
     });
   }
   it('rejects a missing ownership proof', async function () {
     this.timeout(60_000);
-    expect(await probe({ E2E_FIXTURE_OWNER_FILE: '' }, { withE2EHooks: true })).to.equal(404);
+    expect(await probes.missingProof).to.equal(404);
   });
   it('rejects a non-owned database target', async function () {
     this.timeout(60_000);
-    expect(
-      await probe({ E2E_FIXTURE_OWNER_FILE: file, PG_DATABASE: 'opencollective_dvl' }, { withE2EHooks: true }),
-    ).to.equal(404);
+    expect(await probes.nonOwnedDatabase).to.equal(404);
   });
 });
 

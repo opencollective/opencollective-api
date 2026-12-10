@@ -9,7 +9,7 @@ import roles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import cache, { fetchCollectiveId } from '../../../../../server/lib/cache';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
-import models from '../../../../../server/models';
+import models, { User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -65,7 +65,7 @@ const MERGE_ACCOUNTS_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/RootMutations', () => {
-  let rootUser;
+  let rootUser: User;
 
   before(async () => {
     await resetTestDB();

@@ -73,7 +73,9 @@ export const refundTransaction: BasePaymentProviderService['refundTransaction'] 
   // (e.g. `charge`, `balanceTransaction`), which must keep reflecting the original charge.
   const oppositeTransaction = await transaction.getOppositeTransaction();
   await Promise.all(
-    [transaction, oppositeTransaction].filter(Boolean).map(t => t.update({ data: { ...t.data, refund } })),
+    ([transaction, oppositeTransaction].filter(Boolean) as Transaction[]).map(t =>
+      t.update({ data: { ...t.data, refund } }),
+    ),
   );
 
   const charge = await stripe.charges.retrieve(chargeId, { stripeAccount: hostStripeAccount.username });
@@ -153,12 +155,12 @@ export const createChargeTransactions = async (
     order: Order;
   },
 ) => {
-  const host = await order.collective.getHostCollective();
-  const hostStripeAccount = await order.collective.getHostStripeAccount();
+  const host = await order.collective!.getHostCollective();
+  const hostStripeAccount = await order.collective!.getHostStripeAccount();
   const isPlatformRevenueDirectlyCollected =
     host && APPLICATION_FEE_INCOMPATIBLE_CURRENCIES.includes(toUpper(host.currency))
       ? false
-      : (host?.settings?.isPlatformRevenueDirectlyCollected ?? true);
+      : (host?.data?.isPlatformRevenueDirectlyCollected ?? true);
 
   const hostFeeSharePercent = await getHostFeeSharePercent(order);
   const isSharedRevenue = !!hostFeeSharePercent;
@@ -172,12 +174,20 @@ export const createChargeTransactions = async (
   if (!isSupportedCurrency(hostCurrency)) {
     reportMessageToSentry(`Stripe: Unsupported currency for order`, {
       severity: 'error',
-      extra: { currency: hostCurrency, balanceTransaction, order },
+      extra: { currency: hostCurrency, balanceTransactionId: balanceTransaction.id, orderId: order.id },
     });
   } else if (hostCurrency !== host.currency) {
+    // Only ids: the full order/host models carry personal data (IP address, Stripe payment intents with their
+    // client secrets...) that must not end up in Sentry (OC-API-8A7)
     reportMessageToSentry(`Stripe currency does not match host currency for order`, {
       severity: 'error',
-      extra: { currency: hostCurrency, hostCurrency: host.currency, balanceTransaction, host, order },
+      extra: {
+        currency: hostCurrency,
+        hostCurrency: host.currency,
+        balanceTransactionId: balanceTransaction.id,
+        hostId: host.id,
+        orderId: order.id,
+      },
     });
   }
 
@@ -260,10 +270,10 @@ export async function resolvePaymentMethodForOrder(
 
   const user = await order.getUser();
 
-  let paymentMethod = order.paymentMethod;
+  let paymentMethod = order.paymentMethod!;
   // a new card token to attach on the platform account
   if (!paymentMethod.customerId) {
-    paymentMethod = await attachCardToPlatformCustomer(paymentMethod, order.fromCollective, user);
+    paymentMethod = await attachCardToPlatformCustomer(paymentMethod, order.fromCollective!, user);
   }
 
   const isPlatformPaymentMethod =
@@ -311,14 +321,14 @@ export async function resolvePaymentMethodForOrder(
     };
   }
 
-  const hostCustomer = await getOrCreateStripeCustomer(hostStripeAccount, order.fromCollective, user);
-  return await getOrCloneCardPaymentMethod(paymentMethod, order.fromCollective, hostStripeAccount, hostCustomer);
+  const hostCustomer = await getOrCreateStripeCustomer(hostStripeAccount, order.fromCollective!, user);
+  return await getOrCloneCardPaymentMethod(paymentMethod, order.fromCollective!, hostStripeAccount, hostCustomer);
 }
 
 export async function getOrCreateStripeCustomer(
   stripeAccount: string,
   collective: Collective,
-  user: User,
+  user: User | undefined,
 ): Promise<string> {
   let stripeCustomerConnectedAccount = await collective.getCustomerStripeAccount(stripeAccount);
   // customer was not yet created for this host, so create it
@@ -347,7 +357,7 @@ export async function getOrCreateStripeCustomer(
 export async function attachCardToPlatformCustomer(
   paymentMethod: PaymentMethod,
   collective: Collective,
-  user: User,
+  user: User | undefined,
 ): Promise<PaymentMethod> {
   const platformCustomer = await getOrCreateStripeCustomer(config.stripe.accountId, collective, user);
 
@@ -367,7 +377,7 @@ export async function attachCardToPlatformCustomer(
     data: {
       ...paymentMethod.data,
       stripePaymentMethodId: stripePaymentMethod.id,
-      fingerprint: stripePaymentMethod.card.fingerprint,
+      fingerprint: stripePaymentMethod.card!.fingerprint,
     },
   });
 }
@@ -445,20 +455,20 @@ export async function getOrCloneCardPaymentMethod(
 
 function formatPaymentMethodName(
   paymentMethod: Stripe.PaymentMethod,
-  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails,
+  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails | null,
 ) {
   switch (paymentMethod.type) {
     case PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT: {
-      return `${paymentMethod.us_bank_account.bank_name} ****${paymentMethod.us_bank_account.last4}`;
+      return `${paymentMethod.us_bank_account!.bank_name} ****${paymentMethod.us_bank_account!.last4}`;
     }
     case PAYMENT_METHOD_TYPE.SEPA_DEBIT: {
-      return `${paymentMethod.sepa_debit.bank_code} ****${paymentMethod.sepa_debit.last4}`;
+      return `${paymentMethod.sepa_debit!.bank_code} ****${paymentMethod.sepa_debit!.last4}`;
     }
     case 'card': {
-      return paymentMethod.card.last4;
+      return paymentMethod.card!.last4;
     }
     case PAYMENT_METHOD_TYPE.BACS_DEBIT: {
-      return `${paymentMethod.bacs_debit.sort_code} ****${paymentMethod.bacs_debit.last4}`;
+      return `${paymentMethod.bacs_debit!.sort_code} ****${paymentMethod.bacs_debit!.last4}`;
     }
     case PAYMENT_METHOD_TYPE.BANCONTACT: {
       return `${chargePaymentMethodDetails?.bancontact?.bank_code} ***${chargePaymentMethodDetails?.bancontact?.iban_last4}`;
@@ -473,17 +483,17 @@ function formatPaymentMethodName(
 
 function mapStripePaymentMethodExtraData(
   pm: Stripe.PaymentMethod,
-  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails,
-): object {
+  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails | null,
+): object | undefined {
   if (pm.type === 'card') {
     return {
-      brand: pm.card.brand,
-      country: pm.card.country,
-      expYear: pm.card.exp_year,
-      expMonth: pm.card.exp_month,
-      funding: pm.card.funding,
-      fingerprint: pm.card.fingerprint,
-      wallet: pm.card.wallet,
+      brand: pm.card!.brand,
+      country: pm.card!.country,
+      expYear: pm.card!.exp_year,
+      expMonth: pm.card!.exp_month,
+      funding: pm.card!.funding,
+      fingerprint: pm.card!.fingerprint,
+      wallet: pm.card!.wallet,
     };
   }
 
@@ -507,8 +517,6 @@ const coercePaymentMethodType = (paymentMethodType: Stripe.PaymentMethod.Type): 
       return PAYMENT_METHOD_TYPE.BACS_DEBIT;
     case 'us_bank_account':
       return PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT;
-    case 'alipay':
-      return PAYMENT_METHOD_TYPE.ALIPAY;
     case 'bancontact':
       return PAYMENT_METHOD_TYPE.BANCONTACT;
     case 'link':
@@ -532,7 +540,7 @@ export async function createPaymentMethod(
   }: {
     stripePaymentMethod: Stripe.PaymentMethod;
     stripeAccount: string;
-    stripeCustomer: string;
+    stripeCustomer: string | undefined;
     attachedToCustomer?: boolean;
     originPaymentIntent?: Stripe.PaymentIntent;
     extraData?: object;
@@ -581,6 +589,10 @@ export async function createPaymentMethod(
 export async function createOrRetrievePaymentMethodFromSetupIntent(
   setupIntent: Stripe.SetupIntent,
 ): Promise<PaymentMethod> {
+  if (!setupIntent.payment_method) {
+    throw new Error(`Invalid setup intent status: ${setupIntent.status}`);
+  }
+
   const stripePaymentMethodId =
     typeof setupIntent.payment_method === 'string' ? setupIntent.payment_method : setupIntent.payment_method.id;
 
@@ -611,7 +623,7 @@ export async function createOrRetrievePaymentMethodFromSetupIntent(
     throw new Error(`Invalid setup intent status: ${setupIntent.status}`);
   }
 
-  const customerId = typeof setupIntent.customer === 'string' ? setupIntent.customer : setupIntent.customer.id;
+  const customerId = typeof setupIntent.customer === 'string' ? setupIntent.customer : setupIntent.customer!.id;
   if (!customerId) {
     throw new Error('Setup intent not attached to a customer');
   }
@@ -739,8 +751,32 @@ async function createOrRetrieveStripePaymentMethod(
 
 export const UNKNOWN_ERROR_MSG = 'Something went wrong with the payment, please contact support@opencollective.com.';
 
-export function userFriendlyErrorMessage(error: { message: string }) {
-  const identifiedErrors = {
+/**
+ * Stripe error codes for US bank accounts (ACH) verified with microdeposits. The payer receives an email from
+ * Stripe with a link to confirm the deposits; if they don't do it within 10 days, Stripe cancels the payment.
+ * See https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment#microdeposit-verification
+ */
+const MICRODEPOSIT_VERIFICATION_ERRORS: Record<string, string> = {
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_timeout:
+    'The payment was canceled because your bank account was not verified within 10 days. To verify a bank account with microdeposits, use the link Stripe sends by email after the deposits arrive. Please make a new contribution and verify your bank account.',
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_attempts_exceeded:
+    'The payment was canceled because the maximum number of attempts to verify your bank account was exceeded. Please make a new contribution or use a different payment method.',
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_amounts_mismatch:
+    'The amounts provided to verify your bank account do not match the deposits sent to it.',
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_descriptor_code_mismatch:
+    'The code provided to verify your bank account does not match the deposit sent to it.',
+};
+
+export function userFriendlyErrorMessage(error: { message: string; code?: string }) {
+  if (error.code && MICRODEPOSIT_VERIFICATION_ERRORS[error.code]) {
+    return MICRODEPOSIT_VERIFICATION_ERRORS[error.code];
+  }
+
+  const identifiedErrors: Record<string, string> = {
     // This object cannot be accessed right now because another API request or Stripe process is currently accessing it.
     // If you see this error intermittently, retry the request.
     // If you see this error frequently and are making multiple concurrent requests to a single object, make your requests serially or at a lower rate.
@@ -763,7 +799,7 @@ export function userFriendlyErrorMessage(error: { message: string }) {
     // eslint-disable-next-line camelcase
     card_error_authentication_required: 'There is an issue with your card, please contact support@opencollective.com.',
   };
-  const errorKey = Object.keys(identifiedErrors).find(errorMessage => error.message.includes(errorMessage));
+  const errorKey = Object.keys(identifiedErrors).find(errorMessage => error.message?.includes(errorMessage));
   if (errorKey) {
     return identifiedErrors[errorKey];
   }

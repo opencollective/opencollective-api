@@ -12,6 +12,7 @@ import logger from '../../lib/logger';
 import { reportErrorToSentry } from '../../lib/sentry';
 import stripe from '../../lib/stripe';
 import models, { sequelize } from '../../models';
+import type Order from '../../models/Order';
 import User from '../../models/User';
 import { hashObject, validateRedirectUrl } from '../utils';
 
@@ -133,8 +134,8 @@ async function connectStripeAccount({
       });
     }
   } catch (error) {
-    logger.error(`Unable to set currency for '${collective.slug}': ${error.message}`);
-    reportErrorToSentry(error, { extra: { CollectiveId } });
+    logger.error(`Unable to set currency for '${collective.slug}': ${(error as Error).message}`);
+    reportErrorToSentry(error as Error, { extra: { CollectiveId } });
   }
 
   if (!collective.timezone && stripeAccount.timezone) {
@@ -204,8 +205,8 @@ export default {
     },
   },
 
-  processOrder: order => {
-    switch (order.paymentMethod.type) {
+  processOrder: (order: Order) => {
+    switch (order.paymentMethod!.type as string) {
       case 'bitcoin':
         throw new errors.BadRequest('Stripe-Bitcoin not supported anymore :(');
       case 'creditcard': /* Fallthrough */

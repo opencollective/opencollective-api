@@ -8,6 +8,7 @@ import { isNil } from 'lodash';
 import { roles } from '../../../../constants';
 import { CollectiveType } from '../../../../constants/collectives';
 import { findCommunitySearchAccountIds } from '../../../../lib/community-search';
+import { sqlMissingAddress, sqlMissingLegalName } from '../../../../lib/contributor-info';
 import { type DatabaseWithViews, getKysely, kyselyToSequelizeModels } from '../../../../lib/kysely';
 import { assertCanSeeAccount } from '../../../../lib/private-accounts';
 import SQLQueries from '../../../../lib/queries';
@@ -20,7 +21,11 @@ import { GraphQLAccountCollection } from '../../collection/AccountCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType } from '../../enum/AccountType';
 import { GraphQLCommunityRelationType } from '../../enum/CommunityRelationType';
 import { GraphQLMissingInformationField, type MissingInformationField } from '../../enum/MissingInformationField';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../../input/AccountReferenceInput';
 import { getAmountRangeQuery } from '../../input/AmountRangeInput';
 import {
   type AmountRangeWithYearInputType,
@@ -183,26 +188,12 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
     if (replacements.missingInformation?.length) {
       query = query.where(({ eb, or }) =>
         or(
-          replacements.missingInformation.map(field => {
+          replacements.missingInformation!.map(field => {
             switch (field) {
               case 'LEGAL_NAME':
-                return sql<boolean>`(fc."legalName" IS NULL OR TRIM(fc."legalName") = '')`;
+                return sqlMissingLegalName('fc');
               case 'ADDRESS':
-                // A location has an address if its formatted `address` is not blank, or (for legacy rows where
-                // the formatted address was never generated) if `structured` has at least one non-blank value
-                return sql<boolean>`NOT EXISTS (
-                  SELECT 1 FROM "Locations" l
-                  WHERE l."CollectiveId" = fc.id
-                  AND l."deletedAt" IS NULL
-                  AND (
-                    TRIM(COALESCE(l.address, '')) <> ''
-                    OR CASE
-                      WHEN jsonb_typeof(l.structured) = 'object'
-                      THEN EXISTS (SELECT 1 FROM jsonb_each_text(l.structured) kv WHERE TRIM(kv.value) <> '')
-                      ELSE FALSE
-                    END
-                  )
-                )`;
+                return sqlMissingAddress('fc');
               case 'COUNTRY_OF_INCORPORATION':
                 return eb.or([
                   sql<boolean>`fc."data" ->> 'taxableCountry' IS NULL`,
@@ -345,6 +336,7 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
 const CommunityQuery = {
   description: 'Return accounts that have interacted with a given account or host',
   type: new GraphQLNonNull(GraphQLAccountCollection),
+  extensions: { cost: { maxLimit: DEFAULT_LIMIT } },
   args: {
     account: {
       type: GraphQLAccountReferenceInput,
@@ -382,7 +374,23 @@ const CommunityQuery = {
     limit: collectionLimitArg(DEFAULT_LIMIT),
     offset: collectionOffsetArg(0),
   },
-  async resolve(_: void, args, req: Express.Request) {
+  async resolve(
+    _: void,
+    args: {
+      account?: AccountReferenceInput;
+      host: AccountReferenceInput;
+      type?: (keyof typeof AccountTypeToModelMapping)[];
+      searchTerm?: string;
+      relation?: string[];
+      missingInformation?: MissingInformationField[];
+      orderBy?: CommunitySummaryOptions['orderBy'];
+      totalContributed?: AmountRangeWithYearInputType;
+      totalExpended?: AmountRangeWithYearInputType;
+      limit: number;
+      offset: number;
+    },
+    req: Express.Request,
+  ) {
     enforceScope(req, 'host');
     if (isNil(args.limit) || args.limit < 0) {
       args.limit = DEFAULT_LIMIT;
@@ -391,7 +399,7 @@ const CommunityQuery = {
       args.offset = 0;
     }
     if (args.limit > DEFAULT_LIMIT && !isRemoteUserRoot(req)) {
-      throw new Error(`Cannot fetch more than ${DEFAULT_LIMIT} members at the same time, please adjust the limit`);
+      throw new BadRequest(`Cannot fetch more than ${DEFAULT_LIMIT} members at the same time, please adjust the limit`);
     }
 
     const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });

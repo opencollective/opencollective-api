@@ -37,7 +37,7 @@ type MembersOptions = {
 
 type TaxFormResult = {
   payoutMethodType: string;
-  year?: number;
+  year: number;
   isUSEntity?: boolean | null;
   countryISO?: string | null;
   taxFormThresholds?: { US?: number; NON_US?: number } | null;
@@ -50,7 +50,7 @@ type TaxFormResult = {
 type TaxFormGroup = {
   paypalTotal: number;
   otherTotal: number;
-  year?: number;
+  year: number;
   isUSEntity?: boolean;
   taxFormThresholds?: { US?: number; NON_US?: number };
   includePayPalExpenses?: boolean;
@@ -475,7 +475,7 @@ const getMembersOfCollectiveWithRole = (CollectiveIds: number | number[]): Promi
 const getPrivateCollectivesSQLCondition = (options: MembersOptions = {}, tableAlias = 'c') => {
   if (options.canSeeAllPrivateCollectives) {
     return '';
-  } else if (options.privateCollectiveAccessIds?.length > 0) {
+  } else if (options.privateCollectiveAccessIds && options.privateCollectiveAccessIds.length > 0) {
     return `AND (
       ${tableAlias}."isPrivate" IS FALSE
       OR ${tableAlias}.id IN (:privateCollectiveAccessIds)
@@ -505,14 +505,17 @@ const getMembersWithTotalDonations = (where: MembersWhere, options: MembersOptio
 
   const roleCond = where.role ? `AND member.role = :role` : '';
 
-  let types: string[] = undefined,
+  let types: string[] | undefined = undefined,
     filterByMemberCollectiveType = '';
   if (options.type) {
     types = typeof options.type === 'string' ? options.type.split(',') : options.type;
     filterByMemberCollectiveType = 'AND c.type IN (:types)';
   }
 
-  let memberCondAttribute: 'CollectiveId' | 'MemberCollectiveId', transactionType: 'CREDIT' | 'DEBIT', groupBy: string;
+  // Callers always filter on `CollectiveId` or `MemberCollectiveId`
+  let memberCondAttribute!: 'CollectiveId' | 'MemberCollectiveId',
+    transactionType!: 'CREDIT' | 'DEBIT',
+    groupBy!: string;
   if (where.CollectiveId) {
     memberCondAttribute = 'CollectiveId';
     transactionType = 'CREDIT';
@@ -611,7 +614,7 @@ const getMembersWithBalance = (where: MembersWhere, options: MembersOptions = {}
     until ? `AND ${table}."createdAt" < '${until.toISOString().toString().substr(0, 10)}'` : '';
   const roleCond = where.role ? `AND member.role = :role` : '';
 
-  let types: string[] = undefined,
+  let types: string[] | undefined = undefined,
     filterByMemberCollectiveType = '';
   if (options.type) {
     types = typeof options.type === 'string' ? options.type.split(',') : options.type;
@@ -623,7 +626,8 @@ const getMembersWithBalance = (where: MembersWhere, options: MembersOptions = {}
     whereCondition += `AND c."${key}"=:${key} `;
   });
 
-  let memberCondAttribute: 'CollectiveId' | 'MemberCollectiveId', groupBy: string;
+  // Callers always filter on `CollectiveId` or `MemberCollectiveId`
+  let memberCondAttribute!: 'CollectiveId' | 'MemberCollectiveId', groupBy!: string;
   if (where.CollectiveId) {
     memberCondAttribute = 'CollectiveId';
     groupBy = 'MemberCollectiveId';
@@ -755,7 +759,7 @@ const getTaxFormsOverTheLimit = (results: TaxFormResult[], idKey: 'expenseId' | 
   // Group results in a map like Map<idKey, Map<year, { paypalTotal, otherTotal, isUSEntity, taxFormThresholds, includePayPalExpenses }>>
   const groupedResults = new Map<number, Map<number, TaxFormGroup>>();
   for (const result of results) {
-    const id = result[idKey];
+    const id = result[idKey]!; // The tax form queries always select `idKey`
     const resultsForId = groupedResults.get(id) || new Map<number, TaxFormGroup>();
     groupedResults.set(id, resultsForId);
 
@@ -817,7 +821,7 @@ const getTaxFormsOverTheLimit = (results: TaxFormResult[], idKey: 'expenseId' | 
 /**
  * @returns Set<number> - expenses IDs where a tax form is required
  */
-const getTaxFormsRequiredForExpenses = async (expenseIds: number[]): Promise<Set<number>> => {
+const getTaxFormsRequiredForExpenses = async (expenseIds: readonly number[]): Promise<Set<number>> => {
   const results = await sequelize.query<TaxFormResult>(
     `
     SELECT
@@ -910,8 +914,8 @@ const getTaxFormsRequiredForAccounts = async ({
   ignoreReceived = false,
   allTime = false,
 }: {
-  HostCollectiveId?: number | number[];
-  CollectiveId?: number | number[];
+  HostCollectiveId?: number | number[] | null;
+  CollectiveId?: number | number[] | null;
   year?: number;
   ignoreReceived?: boolean;
   allTime?: boolean;
@@ -1075,7 +1079,9 @@ const serializeCollectivesResult = JSON.stringify;
 
 const unserializeCollectivesResult = (value: string) => {
   const result = JSON.parse(value);
-  result.collectives = result.collectives.map(collective => Collective.build(collective));
+  result.collectives = result.collectives.map((collective: Collective['_creationAttributes']) =>
+    Collective.build(collective),
+  );
   return result;
 };
 

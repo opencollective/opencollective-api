@@ -12,9 +12,10 @@ import roles from '../../../constants/roles';
 import { assertSettingsChangeAllowed } from '../../../lib/account-settings';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import * as github from '../../../lib/github';
-import { canSeePrivateAccount } from '../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeePrivateAccount } from '../../../lib/private-accounts';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
+import { formatCurrency } from '../../../lib/utils';
 import models, { Collective, sequelize } from '../../../models';
 import { isRemoteUserRoot } from '../../common/scope-check';
 import { NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../../errors';
@@ -73,6 +74,7 @@ export async function createCollective(_, args, req: express.Request) {
   collectiveData.isActive = false;
   if (args.collective.ParentCollectiveId) {
     parentCollective = await req.loaders.Collective.byId.load(args.collective.ParentCollectiveId);
+    await assertCanSeeAccount(req, parentCollective);
     if (!parentCollective) {
       return Promise.reject(new Error(`Parent collective with id ${args.collective.ParentCollectiveId} not found`));
     } else if (!req.remoteUser.hasRole([roles.ADMIN], parentCollective.id)) {
@@ -90,6 +92,11 @@ export async function createCollective(_, args, req: express.Request) {
         collectiveData.platformFeePercent = parentCollective.platformFeePercent;
       }
     }
+  }
+
+  // Only system vendors have no parent
+  if (collectiveData.type === CollectiveType.VENDOR && !parentCollective?.hasMoneyManagement) {
+    throw new ValidationFailed('Vendors must be created under a fiscal host');
   }
 
   if (collectiveData.HostCollectiveId) {
@@ -140,15 +147,15 @@ export async function createCollective(_, args, req: express.Request) {
     collective = await models.Collective.create(omit(collectiveData, ['HostCollectiveId']));
   } catch (e) {
     let msg;
-    switch (e.name) {
+    switch ((e as Error).name) {
       case 'SequelizeUniqueConstraintError':
-        msg = `The slug ${e.fields.slug.replace(
+        msg = `The slug ${(e as { fields: { slug: string } }).fields.slug.replace(
           /\-[0-9]+ev$/,
           '',
         )} is already taken. Please use another slug for your ${collectiveData.type.toLowerCase()}.`;
         break;
       default:
-        msg = e.message;
+        msg = (e as Error).message;
         break;
     }
     throw new Error(msg);
@@ -243,10 +250,11 @@ export function editCollective(_, args, req) {
   return (
     req.loaders.Collective.byId
       .load(args.collective.id)
-      .then(c => {
+      .then(async c => {
         if (!c) {
           throw new Error(`Collective with id ${args.collective.id} not found`);
         }
+        await assertCanSeeAccount(req, c);
         originalCollective = cloneDeep(c);
         collective = c;
       })
@@ -264,8 +272,9 @@ export function editCollective(_, args, req) {
       .then(() => {
         return req.remoteUser.isAdminOfCollective(collective);
       })
-      .then(canEditCollective => {
+      .then(async canEditCollective => {
         if (!canEditCollective) {
+          await assertCanSeeAccount(req, parentCollective);
           let errorMsg;
           switch (collective.type) {
             case CollectiveType.EVENT:
@@ -302,11 +311,16 @@ export function editCollective(_, args, req) {
             );
           } else if (collective.isPrivate && newCollectiveData.HostCollectiveId) {
             throw new ValidationFailed('Private accounts cannot change hosts');
+          } else if (newCollectiveData.HostCollectiveId && collective.hasActiveHost()) {
+            throw new ValidationFailed(
+              'This account already has an active host. It must leave its current host before applying to a new one.',
+            );
           }
 
           const newHost =
             newCollectiveData.HostCollectiveId &&
             (await req.loaders.Collective.byId.load(newCollectiveData.HostCollectiveId));
+          await assertCanSeeAccount(req, newHost);
           await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, [collective, newHost].filter(Boolean), {
             alwaysAskForToken: true,
           });
@@ -413,14 +427,29 @@ export async function archiveCollective(_, args, req) {
     }
   }
 
-  // `changeHost` below refuses to remove the host while the account or one of its children has processing expenses.
-  // Check it before changing anything, so that a refused archive does not leave contributions cancelled (and queued
-  // for cancellation on the payment provider) or children archived.
+  // `changeHost` below refuses to remove the host while the account or one of its children has a positive balance or
+  // processing expenses. Check it before changing anything, so that a refused archive does not leave contributions
+  // cancelled (and queued for cancellation on the payment provider) or children archived.
   if (collective.HostCollectiveId) {
     const hostedChildren = await collective.getChildren({
-      attributes: ['id'],
       where: { HostCollectiveId: { [Op.ne]: null } },
     });
+    // The combined balance checked above can be 0 while one account has a positive balance offset by a negative one
+    // elsewhere in the family, so check each account on its own like `changeHost` does.
+    const accountsWithBalance: string[] = [];
+    for (const account of [collective, ...hostedChildren]) {
+      const accountBalance = await account.getBalance();
+      if (accountBalance > 0) {
+        accountsWithBalance.push(
+          `${account.name} (@${account.slug}): ${formatCurrency(accountBalance, account.currency)}`,
+        );
+      }
+    }
+    if (accountsWithBalance.length > 0) {
+      throw new Error(
+        `Cannot archive collective with balance > 0. These accounts still hold a positive balance: ${accountsWithBalance.join(', ')}`,
+      );
+    }
     const processingExpensesCount = await models.Expense.count({
       where: { CollectiveId: [collective.id, ...hostedChildren.map(c => c.id)], status: ExpenseStatuses.PROCESSING },
     });

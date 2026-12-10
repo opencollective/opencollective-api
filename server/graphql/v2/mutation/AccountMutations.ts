@@ -3,6 +3,7 @@ import express from 'express';
 import {
   GraphQLBoolean,
   GraphQLEnumType,
+  GraphQLFieldConfigMap,
   GraphQLFloat,
   GraphQLList,
   GraphQLNonNull,
@@ -33,6 +34,7 @@ import { assertSettingsChangeAllowed } from '../../../lib/account-settings';
 import { checkFeatureAccess, FEATURE } from '../../../lib/allowed-features';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import * as collectivelib from '../../../lib/collectivelib';
+import { isUniqueConstraintError } from '../../../lib/data';
 import { duplicateAccount } from '../../../lib/duplicate-account';
 import { crypto } from '../../../lib/encryption';
 import { DEFAULT_GUEST_NAME } from '../../../lib/guest-accounts';
@@ -84,7 +86,7 @@ const GraphQLAddTwoFactorAuthTokenToIndividualResponse = new GraphQLObjectType({
   }),
 });
 
-const accountMutations = {
+const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
   duplicateAccount: {
     type: new GraphQLNonNull(GraphQLAccount),
     description: 'Duplicate an account. Scope: "account".',
@@ -164,12 +166,12 @@ const accountMutations = {
 
         const isKeyEditableByHostAdmins = ['expenseTypes'].includes(args.key);
         const permissionMethod = isKeyEditableByHostAdmins ? 'isAdminOfCollectiveOrHost' : 'isAdminOfCollective';
-        if (!req.remoteUser[permissionMethod](account)) {
+        if (!req.remoteUser![permissionMethod](account)) {
           throw new Forbidden();
         }
 
         // If the user is not admin and was not Forbidden, it means it's the Host and we check "host" scope
-        if (!req.remoteUser.isAdminOfCollective(account)) {
+        if (!req.remoteUser!.isAdminOfCollective(account)) {
           checkRemoteUserCanUseHost(req);
         } else {
           checkRemoteUserCanUseAccount(req);
@@ -248,8 +250,8 @@ const accountMutations = {
         }
 
         const host = await models.Collective.findByPk(account.HostCollectiveId, { transaction: dbTransaction });
-        const hostFeePercent = args.isCustomFee ? args.hostFeePercent : host.hostFeePercent;
-        const updateAccountFees = async account => {
+        const hostFeePercent = args.isCustomFee ? args.hostFeePercent : host!.hostFeePercent;
+        const updateAccountFees = async (account: Collective) => {
           return account.update(
             {
               hostFeePercent,
@@ -528,6 +530,7 @@ const accountMutations = {
         CollectiveId: user.CollectiveId,
       });
 
+      req.loaders.User.hasTwoFactorAuthEnabled.clear(user.id);
       return { account: account, recoveryCodes: recoveryCodesArray };
     },
   },
@@ -566,13 +569,14 @@ const accountMutations = {
         throw new Forbidden();
       }
 
-      let userTwoFactorMethod: UserTwoFactorMethod<Exclude<TwoFactorMethod, TwoFactorMethod.RECOVERY_CODE>>;
+      let userTwoFactorMethod:
+        UserTwoFactorMethod<Exclude<TwoFactorMethod, TwoFactorMethod.RECOVERY_CODE>> | null | undefined;
       if (args.userTwoFactorMethod) {
         userTwoFactorMethod = await fetchUserTwoFactorMethodWithReference(args.userTwoFactorMethod, {
           throwIfMissing: true,
         });
 
-        if (userTwoFactorMethod.UserId !== req.remoteUser.id) {
+        if (userTwoFactorMethod!.UserId !== req.remoteUser.id) {
           throw new Forbidden();
         }
       }
@@ -602,6 +606,8 @@ const accountMutations = {
           },
         });
       }
+
+      req.loaders.User.hasTwoFactorAuthEnabled.clear(user.id);
 
       if ((await TwoFactorAuthLib.twoFactorMethodsSupportedByUser(user)).length === 0) {
         await user.update({ twoFactorAuthRecoveryCodes: null });
@@ -643,12 +649,12 @@ const accountMutations = {
         include: [{ association: 'User', required: true }],
       });
 
-      const account = await userTwoFactorMethod.User.getCollective({ loaders: req.loaders });
+      const account = await userTwoFactorMethod!.User!.getCollective({ loaders: req.loaders });
       if (!req.remoteUser.isAdminOfCollective(account)) {
         throw new Forbidden();
       }
 
-      await userTwoFactorMethod.update({
+      await userTwoFactorMethod!.update({
         name: args.name,
       });
 
@@ -675,8 +681,8 @@ const accountMutations = {
 
       await TwoFactorAuthLib.enforceForAccount(req, account, { onlyAskOnLogin: true });
 
-      const previousData: Partial<Collective> = {};
-      const newData: Partial<Collective> = {};
+      const previousData: Partial<Collective> & Record<string, unknown> = {};
+      const newData: Partial<Collective> & Record<string, unknown> = {};
       const updateParams: Parameters<typeof account.update>[0] = {};
       for (const key of Object.keys(args.account)) {
         switch (key) {
@@ -716,17 +722,17 @@ const accountMutations = {
           case 'image':
           case 'startsAt':
           case 'endsAt': {
-            if (args.account[key] !== account[key]) {
-              previousData[key] = account[key];
+            if (args.account[key] !== account[key as keyof Collective]) {
+              previousData[key as string] = account[key as keyof Collective];
               newData[key] = args.account[key];
-              updateParams[key] = args.account[key];
+              (updateParams as Record<string, unknown>)[key] = args.account[key];
             }
             break;
           }
           case 'name':
             if (args.account[key] !== account[key]) {
               if (!req.remoteUser.isAdminOfAnyPlatformAccount() && containsProtectedBrandName(args.account.name)) {
-                throw new Error(`The name '${args.account.name}' is not allowed.`);
+                throw new ValidationFailed(`The name '${args.account.name}' is not allowed.`);
               }
               previousData[key] = account[key];
               newData[key] = args.account[key];
@@ -736,7 +742,7 @@ const accountMutations = {
           case 'slug':
             if (args.account[key] !== account[key]) {
               if (!collectivelib.canUseSlug(args.account.slug, req.remoteUser)) {
-                throw new Error(`The slug '${args.account.slug}' is not allowed.`);
+                throw new ValidationFailed(`The slug '${args.account.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
               }
               previousData[key] = account[key];
               newData[key] = args.account[key];
@@ -803,7 +809,18 @@ const accountMutations = {
       }
 
       if (!isEmpty(updateParams)) {
-        await account.update(updateParams);
+        try {
+          await account.update(updateParams);
+        } catch (e) {
+          // The slug is unique across all accounts, including deleted ones
+          if (updateParams.slug && isUniqueConstraintError(e, 'slug')) {
+            throw new ValidationFailed(
+              `The slug '${account.slug}' is already taken. Please use another one.`,
+              'SLUG_USED',
+            );
+          }
+          throw e;
+        }
         await models.Activity.create({
           type: activities.COLLECTIVE_EDITED,
           UserId: req.remoteUser.id,
@@ -854,8 +871,10 @@ const accountMutations = {
       // Policies that are added or changed. Only unchanged values are ignored here: `null` removals are not exempted
       // from authorization (they are covered by `removedPoliciesKeys`), and submitting `null` for a policy that is not
       // set is a no-op.
-      const shouldIgnorePolicy = (value, key) =>
-        isNull(value) ? isUndefined(previousPolicies[key]) : isEqual(value, previousPolicies[key]);
+      const shouldIgnorePolicy = (value: unknown, key: string) =>
+        isNull(value)
+          ? isUndefined(previousPolicies[key as POLICIES])
+          : isEqual(value, previousPolicies[key as POLICIES]);
       const newPoliciesKeys = Object.keys(omitBy(args.policies, shouldIgnorePolicy)) as POLICIES[];
       const policiesToEdit = union(newPoliciesKeys, removedPoliciesKeys);
       const forbiddenPolicies = policiesToEdit.filter(policy => !canEditPolicy(req.remoteUser, account, policy));
@@ -1082,7 +1101,7 @@ const accountMutations = {
 
       if (hostApplications.length > 0) {
         throw new Error(
-          `Can't convert a Collective with pending host applications. Please withdraw the application from ${hostApplications.map(a => a.host.name).join(', ')} first.`,
+          `Can't convert a Collective with pending host applications. Please withdraw the application from ${hostApplications.map(a => a.host!.name).join(', ')} first.`,
         );
       }
 

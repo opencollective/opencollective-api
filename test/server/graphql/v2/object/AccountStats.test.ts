@@ -7,6 +7,7 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import * as identifiers from '../../../../../server/graphql/v2/identifiers';
 import * as budgetLib from '../../../../../server/lib/budget';
+import { Collective } from '../../../../../server/models';
 import { fakeCollective, fakeOrder, fakeTransaction } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -34,7 +35,7 @@ describe('server/graphql/v2/object/AccountStats', () => {
     await resetTestDB({ groupedTruncate: false });
   });
 
-  let collective, project;
+  let collective: Collective, project: Collective;
   beforeEach(async () => {
     collective = await fakeCollective({ type: CollectiveType.COLLECTIVE });
     const order1 = await fakeOrder({ CollectiveId: collective.id, amount: 100000 } as Parameters<typeof fakeOrder>[0], {
@@ -65,6 +66,27 @@ describe('server/graphql/v2/object/AccountStats', () => {
       kind: TransactionKind.CONTRIBUTION,
       amount: 10000,
       OrderId: order3.id,
+    });
+  });
+
+  describe('balance', () => {
+    it('rejects withBlockedFunds together with dateTo with a typed error', async () => {
+      const query = gql`
+        query Account($slug: String!) {
+          account(slug: $slug) {
+            id
+            stats {
+              balance(withBlockedFunds: true, dateTo: "2026-01-01T00:00:00Z") {
+                valueInCents
+              }
+            }
+          }
+        }
+      `;
+      const result = await graphqlQueryV2(query, { slug: collective.slug });
+      expect(result.errors).to.have.length(1);
+      expect(result.errors![0].message).to.equal('withBlockedFunds cannot be used together with dateTo');
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
     });
   });
 
@@ -113,6 +135,46 @@ describe('server/graphql/v2/object/AccountStats', () => {
     });
   });
 
+  describe('contributionsAmountTimeSeries', () => {
+    const timeSeriesQuery = gql`
+      query ContributionsTimeSeries($slug: String!, $dateFrom: DateTime, $dateTo: DateTime) {
+        account(slug: $slug) {
+          id
+          stats {
+            contributionsAmountTimeSeries(dateFrom: $dateFrom, dateTo: $dateTo, timeUnit: YEAR) {
+              timeUnit
+              nodes {
+                label
+                amount {
+                  value
+                }
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    it('returns all contributions when no dates are given', async () => {
+      const result = await graphqlQueryV2(timeSeriesQuery, { slug: collective.slug });
+      expect(result.errors).to.not.exist;
+      const timeSeries = result.data.account.stats.contributionsAmountTimeSeries;
+      expect(timeSeries.nodes).to.have.length(2);
+      expect(timeSeries.nodes).to.containSubset([{ label: 'one-time', amount: { value: 1000 } }]);
+      expect(timeSeries.nodes).to.containSubset([{ label: 'recurring', amount: { value: 500 } }]);
+    });
+
+    it('filters on the given dates', async () => {
+      const result = await graphqlQueryV2(timeSeriesQuery, {
+        slug: collective.slug,
+        dateFrom: moment().add(1, 'day').toISOString(),
+        dateTo: moment().add(2, 'day').toISOString(),
+      });
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.stats.contributionsAmountTimeSeries.nodes).to.have.length(0);
+    });
+  });
+
   describe('totalAmountSpentTimeSeries', () => {
     const totalAmountSpentTimeSeriesQuery = gql`
       query Account(
@@ -149,7 +211,7 @@ describe('server/graphql/v2/object/AccountStats', () => {
       }
     `;
 
-    let spendCollective, spendProject;
+    let spendCollective: Collective, spendProject: Collective;
 
     beforeEach(async () => {
       spendCollective = await fakeCollective({ type: CollectiveType.COLLECTIVE, currency: 'USD' });

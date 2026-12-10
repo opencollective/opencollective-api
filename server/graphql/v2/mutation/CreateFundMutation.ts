@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfig, GraphQLFieldResolver, GraphQLNonNull } from 'graphql';
 import { get, pick } from 'lodash';
 
 import { CollectiveType } from '../../../constants/collectives';
@@ -43,7 +43,7 @@ const DEFAULT_COLLECTIVE_SETTINGS = {
   },
 };
 
-async function createFund(_, args, req: Request) {
+async function createFund(_: void, args: Parameters<GraphQLFieldResolver<void, Request>>[1], req: Request) {
   checkRemoteUserCanUseAccount(req);
 
   const fundData: Parameters<typeof models.Collective.build>[0] = {
@@ -56,7 +56,7 @@ async function createFund(_, args, req: Request) {
   };
 
   if (!canUseSlug(fundData.slug, req.remoteUser)) {
-    throw new Error(`The slug '${fundData.slug}' is not allowed.`);
+    throw new ValidationFailed(`The slug '${fundData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
   }
   const withSlug = await models.Collective.findOne({ where: { slug: fundData.slug } });
   if (withSlug) {
@@ -120,7 +120,7 @@ async function createFund(_, args, req: Request) {
   return fund;
 }
 
-const createFundMutation = {
+const createFundMutation: GraphQLFieldConfig<void, Request> = {
   type: GraphQLFund,
   description: 'Create a Fund. Scope: "account".',
   args: {

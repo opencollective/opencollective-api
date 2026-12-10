@@ -3,18 +3,24 @@
 import { expect } from 'chai';
 import type { SinonStub } from 'sinon';
 import { assert, createSandbox } from 'sinon';
+import Stripe from 'stripe';
 
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../../server/constants/platform';
+import { BadRequest } from '../../../../server/graphql/errors';
 import cache from '../../../../server/lib/cache';
+import * as SentryLib from '../../../../server/lib/sentry';
+import { ErrorType, mapErrorToType } from '../../../../server/lib/sentry/metrics';
 import stripe from '../../../../server/lib/stripe';
 import type { Transaction } from '../../../../server/models';
+import { Collective } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
 import {
   fakeCollective,
   fakeConnectedAccount,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   randStr,
@@ -25,17 +31,20 @@ const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('server/paymentProviders/stripe/creditcard', () => {
   describe('#processOrder()', async () => {
-    beforeEach(() => utils.resetTestDB());
-    const stripePaymentMethodId = randStr('pm_');
+    // Each test creates its own collective, host, payment method and order, so the database
+    // only needs to be reset once, along with the platform collective that platform tips expect.
+    before(async () => {
+      await utils.resetTestDB();
+      await fakeCollective({ id: PlatformConstants.PlatformCollectiveId });
+    });
+    let stripePaymentMethodId: string;
 
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, host, paymentMethod, order;
+    let collective: Collective, host, paymentMethod, order: FakeOrder;
     beforeEach(async () => {
-      // platform tip transaction expects platform collective
-      await fakeCollective({ id: PlatformConstants.PlatformCollectiveId });
-
+      stripePaymentMethodId = randStr('pm_'); // Must be unique across payment methods
       const fromCollective = await fakeCollective();
       collective = await fakeCollective();
       host = collective.host;
@@ -71,28 +80,30 @@ describe('server/paymentProviders/stripe/creditcard', () => {
         id: stripePaymentMethodId,
         customer: 'cus_test',
       });
-      sandbox.stub(stripe.paymentIntents, 'create').resolves({ id: 'pi_test', status: 'requires_confirmation' });
+      sandbox
+        .stub(stripe.paymentIntents, 'create')
+        .resolves({ id: 'pi_test', status: 'requires_confirmation' } as Stripe.Response<Stripe.PaymentIntent>);
       sandbox.stub(stripe.paymentIntents, 'confirm').resolves({
         id: stripePaymentMethodId,
         status: 'succeeded',
         charges: {
           data: [{ id: 'ch_id', balance_transaction: 'txn_id' }],
         },
-      });
+      } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
       sandbox.stub(stripe.balanceTransactions, 'retrieve').resolves({
         amount: 1100,
         currency: 'usd',
         fee: 0,
         fee_details: [],
-      });
+      } as Stripe.Response<Stripe.BalanceTransaction>);
     });
 
     it('should process order correctly', async () => {
       await creditcard.processOrder(order);
 
       assert.calledWithMatch(
-        stripe.paymentIntents.create,
+        stubOf(stripe.paymentIntents.create),
         {
           customer: 'cus_test',
           payment_method: stripePaymentMethodId,
@@ -103,7 +114,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
       );
 
       assert.calledWithMatch(
-        stripe.paymentIntents.confirm,
+        stubOf(stripe.paymentIntents.confirm),
         'pi_test',
         { payment_method: stripePaymentMethodId },
         { stripeAccount: 'acc_test' },
@@ -115,6 +126,54 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
       const transaction = (await creditcard.processOrder(order)) as Transaction;
       expect(transaction.taxAmount).to.be.equal(-100);
+    });
+
+    describe('errors', () => {
+      it('forwards card errors to the payer without reporting them to Sentry', async () => {
+        const sentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+        const message =
+          "Your card's balance, credit limit, or transaction amount limit was exceeded. Contact your card issuer.";
+        stubOf(stripe.paymentIntents.confirm).rejects(
+          new Stripe.errors.StripeCardError({ type: 'card_error', message, code: 'card_declined' }),
+        );
+
+        await expect(creditcard.processOrder(order)).to.be.rejectedWith(message);
+        assert.notCalled(sentryStub);
+      });
+
+      it('throws card errors as typed errors that keep the Stripe codes for the payment metrics', async () => {
+        const message = 'Your card has insufficient funds. Use a different payment method to complete this purchase.';
+        stubOf(stripe.paymentIntents.confirm).rejects(
+          new Stripe.errors.StripeCardError({
+            type: 'card_error',
+            message,
+            code: 'card_declined',
+            decline_code: 'insufficient_funds',
+          }),
+        );
+
+        const error = await creditcard.processOrder(order).catch(e => e);
+        // The GraphQL Sentry plugin skips errors that have an `extensions.code`
+        expect(error).to.be.instanceOf(BadRequest);
+        expect(error.message).to.eq(message);
+        expect(error.extensions.code).to.eq('BadRequest');
+        expect(error).to.include({
+          type: 'StripeCardError',
+          code: 'card_declined',
+          decline_code: 'insufficient_funds',
+        });
+        expect(mapErrorToType(error)).to.eq(ErrorType.INSUFFICIENT_FUNDS);
+      });
+
+      it('reports unknown non-card Stripe errors to Sentry', async () => {
+        const sentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+        stubOf(stripe.paymentIntents.confirm).rejects(
+          new Stripe.errors.StripeAPIError({ type: 'api_error', message: 'Something unexpected happened' }),
+        );
+
+        await expect(creditcard.processOrder(order)).to.be.rejectedWith(common.UNKNOWN_ERROR_MSG);
+        assert.calledOnce(sentryStub);
+      });
     });
 
     describe('stored paymentIntent reuse', () => {
@@ -132,8 +191,8 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.notCalled(stripe.paymentIntents.create);
-        assert.calledWithMatch(stripe.paymentIntents.confirm, 'pi_stored');
+        assert.notCalled(stubOf(stripe.paymentIntents.create));
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), 'pi_stored');
       });
 
       it('discards a stored paymentIntent whose amount no longer matches the order and creates a fresh one', async () => {
@@ -146,11 +205,11 @@ describe('server/paymentProviders/stripe/creditcard', () => {
         await creditcard.processOrder(order);
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           { amount: 1000, currency: 'USD' },
           { stripeAccount: 'acc_test' },
         );
-        assert.neverCalledWithMatch(stripe.paymentIntents.confirm, 'pi_stale');
+        assert.neverCalledWithMatch(stubOf(stripe.paymentIntents.confirm), 'pi_stale');
       });
 
       it('discards a stored paymentIntent whose currency no longer matches the order and creates a fresh one', async () => {
@@ -163,11 +222,11 @@ describe('server/paymentProviders/stripe/creditcard', () => {
         await creditcard.processOrder(order);
 
         assert.calledWithMatch(
-          stripe.paymentIntents.create,
+          stubOf(stripe.paymentIntents.create),
           { amount: 1000, currency: 'USD' },
           { stripeAccount: 'acc_test' },
         );
-        assert.neverCalledWithMatch(stripe.paymentIntents.confirm, 'pi_stale');
+        assert.neverCalledWithMatch(stubOf(stripe.paymentIntents.confirm), 'pi_stale');
       });
     });
 
@@ -192,7 +251,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1100,
           application_fee_amount: 100,
         });
@@ -206,7 +265,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: 1000 * 0.1 * 0.15,
         });
@@ -236,7 +295,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           currency: 'JPY',
           amount: 250,
           application_fee_amount: 50,
@@ -251,7 +310,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: 1000 * 0.1 * 0.2,
         });
@@ -265,7 +324,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: undefined,
         });
@@ -295,7 +354,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1100,
           application_fee_amount: 1000 * 0.1 * 0.15 + 100,
         });
@@ -315,7 +374,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1100,
           application_fee_amount: undefined,
         });
@@ -339,7 +398,7 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         await creditcard.processOrder(order);
 
-        assert.calledWithMatch(stripe.paymentIntents.create, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.create), {
           amount: 1000,
           application_fee_amount: undefined,
         });

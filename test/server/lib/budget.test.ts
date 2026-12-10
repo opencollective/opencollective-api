@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { QueryTypes } from 'sequelize';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import ExpenseStatuses from '../../../server/constants/expense-status';
@@ -8,9 +8,11 @@ import OrderStatuses from '../../../server/constants/order-status';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../server/constants/transactions';
 import {
+  getBalanceAmount,
   getBalances,
   getBalanceTimeSeries,
   getBlockedContributionsCount,
+  getBudgetVersion,
   getContributionsAndContributorsCount,
   getCurrentCollectiveBalances,
   getCurrentCollectiveTransactionStats,
@@ -24,10 +26,11 @@ import {
   getTotalAmountSpentTimeSeries,
   getTotalMoneyManagedAmount,
   getYearlyBudgets,
+  lockCollectiveBalance,
   sumCollectivesTransactions,
 } from '../../../server/lib/budget';
 import * as libcurrency from '../../../server/lib/currency';
-import { sequelize } from '../../../server/models';
+import models, { Collective, sequelize, User } from '../../../server/models';
 import {
   fakeCollective,
   fakeExpense,
@@ -40,6 +43,51 @@ import { makeRequest, resetTestDB } from '../../utils';
 
 describe('server/lib/budget', () => {
   before(resetTestDB);
+
+  describe('lockCollectiveBalance', () => {
+    const getLockTimeout = async transaction => {
+      const [{ lockTimeout }] = await sequelize.query<{ lockTimeout: string }>(
+        `SELECT current_setting('lock_timeout') AS "lockTimeout"`,
+        { type: QueryTypes.SELECT, transaction },
+      );
+      return lockTimeout;
+    };
+
+    it('throws a retryable error when the lock is held for longer than the timeout', async () => {
+      const collective = await fakeCollective();
+      let releaseHolder;
+      const holderReleased = new Promise(resolve => (releaseHolder = resolve));
+      let holderLocked;
+      const holderHasLock = new Promise(resolve => (holderLocked = resolve));
+      const holder = sequelize.transaction(async transaction => {
+        await lockCollectiveBalance(collective.id, transaction);
+        holderLocked();
+        await holderReleased;
+      });
+
+      try {
+        await holderHasLock;
+        await expect(
+          sequelize.transaction(transaction => lockCollectiveBalance(collective.id, transaction, { timeoutMs: 50 })),
+        ).to.be.rejectedWith('Another operation on this account balance is in progress, please try again in a moment.');
+      } finally {
+        releaseHolder();
+        await holder;
+      }
+
+      // Once released, the lock can be taken again
+      await sequelize.transaction(transaction => lockCollectiveBalance(collective.id, transaction, { timeoutMs: 50 }));
+    });
+
+    it("restores the transaction's previous lock_timeout", async () => {
+      const collective = await fakeCollective();
+      await sequelize.transaction(async transaction => {
+        await sequelize.query(`SET LOCAL lock_timeout = '42s'`, { transaction });
+        await lockCollectiveBalance(collective.id, transaction, { timeoutMs: 50 });
+        expect(await getLockTimeout(transaction)).to.eq('42s');
+      });
+    });
+  });
 
   describe('getYearlyBudget', () => {
     it('returns 0 for collective without transactions', async () => {
@@ -208,6 +256,41 @@ describe('server/lib/budget', () => {
     });
   });
 
+  // oficonsortium/opencollective-security#172, #465
+  describe('budget version', () => {
+    it('reads the version from data, never from settings', async () => {
+      expect(getBudgetVersion(null)).to.eq('v2');
+      expect(getBudgetVersion(await fakeCollective())).to.eq('v2');
+      expect(getBudgetVersion(await fakeCollective({ data: { budgetVersion: 'v3' } }))).to.eq('v3');
+
+      const legacy = await fakeCollective();
+      await sequelize.query(`UPDATE "Collectives" SET "settings" = '{"budget": {"version": "v3"}}' WHERE id = :id`, {
+        replacements: { id: legacy.id },
+      });
+      await legacy.reload();
+      expect(getBudgetVersion(legacy)).to.eq('v2');
+    });
+
+    it('a version left in settings cannot hide a credit with no host from the balance', async () => {
+      const host = await fakeHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, approvedAt: new Date() });
+      // A credit received while the account had no host
+      await fakeTransaction(
+        { type: 'CREDIT', CollectiveId: collective.id, HostCollectiveId: null, amount: 100e2, currency: 'USD' },
+        { createDoubleEntry: true },
+      );
+
+      expect((await getBalanceAmount(collective)).value).to.eq(100e2);
+      expect((await getBalanceAmount(collective, { version: 'v3' })).value).to.eq(0);
+
+      await sequelize.query(`UPDATE "Collectives" SET "settings" = '{"budget": {"version": "v3"}}' WHERE id = :id`, {
+        replacements: { id: collective.id },
+      });
+      await collective.reload();
+      expect((await getBalanceAmount(collective)).value).to.eq(100e2);
+    });
+  });
+
   describe('getTotalMoneyManaged', () => {
     it('returns 0 for collective without transactions', async () => {
       const host = await fakeCollective();
@@ -252,10 +335,9 @@ describe('server/lib/budget', () => {
   });
 
   describe('getCurrentCollectiveBalances', () => {
-    let collective, otherCollective, sandbox;
+    let collective: Collective, otherCollective: Collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective();
       otherCollective = await fakeCollective();
     });
@@ -585,7 +667,7 @@ describe('server/lib/budget', () => {
         type: CollectiveType.PROJECT,
         ParentCollectiveId: parent.id,
         HostCollectiveId: host.id,
-        settings: { budget: { version: 'v3' } },
+        data: { budgetVersion: 'v3' },
       });
       await addTransaction(v3Project, { amount: 13e2 });
       await refreshCheckpoints();
@@ -647,10 +729,9 @@ describe('server/lib/budget', () => {
   });
 
   describe('getHistoricalCollectiveBalances', () => {
-    let collective, sandbox;
+    let collective: Collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective();
     });
 
@@ -788,10 +869,9 @@ describe('server/lib/budget', () => {
   });
 
   describe('getSumCollectivesAmountSpent', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective({ currency: 'USD' });
     });
 
@@ -902,11 +982,10 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountSpentTimeSeries', () => {
-    let collective;
-    let project;
+    let collective: Collective;
+    let project: Collective;
 
     beforeEach(async () => {
-      await resetTestDB();
       collective = await fakeCollective({ currency: 'USD' });
       project = await fakeCollective({
         currency: 'USD',
@@ -1090,7 +1169,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountReceivedAmount', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1189,7 +1268,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountSpentAmount', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1278,7 +1357,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountPaidExpenses', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1362,12 +1441,76 @@ describe('server/lib/budget', () => {
 
       expect(result).to.deep.equal({ value: 50e2, currency: 'USD' });
     });
+
+    describe('through the loaders path', () => {
+      let sandbox: SinonSandbox;
+
+      beforeEach(() => {
+        sandbox = createSandbox();
+        sandbox.stub(libcurrency, 'getFxRate').callsFake(async (from, to) => (from === to ? 1 : 2));
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      it('returns the same amounts as without loaders, with one query and one fx lookup per currency', async () => {
+        const otherPayee = await fakeCollective({ currency: 'USD' });
+        const createdAt = new Date('2025-06-15');
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'INVOICE', amount: 20e2, currency: 'USD', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'INVOICE', amount: 5e2, currency: 'EUR', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'RECEIPT', amount: 30e2, currency: 'EUR', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PAID, type: 'GRANT', amount: 7e2, currency: 'USD', createdAt: new Date('2024-01-01') }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: collective.id, status: ExpenseStatuses.PENDING, type: 'INVOICE', amount: 40e2, currency: 'USD', createdAt }); // prettier-ignore
+        await fakeExpense({ FromCollectiveId: otherPayee.id, status: ExpenseStatuses.PAID, type: 'INVOICE', amount: 11e2, currency: 'USD', createdAt }); // prettier-ignore
+
+        const startDate = new Date('2025-01-01');
+        const calls: [Collective, Parameters<typeof getTotalAmountPaidExpenses>[1]][] = [
+          [collective, { startDate }],
+          [collective, { startDate, expenseType: ['INVOICE'] }],
+          [collective, { startDate, expenseType: 'RECEIPT' }],
+          [collective, { startDate, expenseType: ['GRANT'] }],
+          [collective, {}],
+          [collective, { startDate, currency: 'EUR' }],
+          [otherPayee, { startDate, expenseType: ['INVOICE'] }],
+        ];
+
+        const withoutLoaders = [];
+        for (const [account, options] of calls) {
+          withoutLoaders.push(await getTotalAmountPaidExpenses(account, options));
+        }
+
+        (libcurrency.getFxRate as SinonStub).resetHistory();
+        const findAllSpy = sandbox.spy(models.Expense, 'findAll');
+        const loaders = makeRequest().loaders;
+        const withLoaders = await Promise.all(
+          calls.map(([account, options]) => getTotalAmountPaidExpenses(account, { ...options, loaders })),
+        );
+
+        expect(withLoaders).to.deep.equal(withoutLoaders);
+        expect(withLoaders).to.deep.equal([
+          { value: 20e2 + 35e2 * 2, currency: 'USD' },
+          { value: 20e2 + 5e2 * 2, currency: 'USD' },
+          { value: 30e2 * 2, currency: 'USD' },
+          { value: 0, currency: 'USD' },
+          { value: 27e2 + 35e2 * 2, currency: 'USD' },
+          { value: 35e2 + 20e2 * 2, currency: 'EUR' },
+          { value: 11e2, currency: 'USD' },
+        ]);
+
+        // One query per date range, instead of one per call
+        expect(findAllSpy.callCount).to.equal(2);
+        // Fx rates are looked up once per currency pair
+        const fxRateCalls = (libcurrency.getFxRate as SinonStub).getCalls().map(call => call.args.join('-'));
+        expect(fxRateCalls.sort()).to.deep.equal(['EUR-EUR', 'EUR-USD', 'USD-EUR', 'USD-USD']);
+      });
+    });
   });
 
   describe('getContributionsAndContributorsCount', () => {
-    let collective;
-    let contributor1;
-    let contributor2;
+    let collective: Collective;
+    let contributor1: User;
+    let contributor2: User;
 
     beforeEach(async () => {
       collective = await fakeCollective();
@@ -1476,7 +1619,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountReceivedTimeSeries', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1592,7 +1735,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getBalanceTimeSeries', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1690,7 +1833,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getBlockedContributionsCount', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective();

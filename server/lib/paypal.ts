@@ -22,7 +22,7 @@ import {
 import { floatAmountToCents } from './currency';
 import logger from './logger';
 
-const getPaypalWebhookUrl = host => {
+const getPaypalWebhookUrl = (host: Collective) => {
   if (config.env === 'development') {
     // localhost URLs are not supported by PayPal
     // Start this with: smee -u https://smee.io/opencollective-paypal-dev-testing-9805 -p 3060 -P /webhooks/paypal/9805
@@ -33,7 +33,7 @@ const getPaypalWebhookUrl = host => {
   }
 };
 
-const parseError = e => {
+const parseError = (e: Error) => {
   try {
     return JSON.parse(e.message).message;
   } catch {
@@ -71,10 +71,10 @@ export const executePayouts = async (
   try {
     return await executeRequest<PayoutRequestResult>(connectedAccount, request);
   } catch (e) {
-    if (e.statusCode) {
+    if ((e as { statusCode?: number }).statusCode) {
       // Try to parse and return PayoutError
       try {
-        const parsedError = JSON.parse(e.message);
+        const parsedError = JSON.parse((e as Error).message);
         if (parsedError !== null && typeof parsedError === 'object') {
           return parsedError;
         }
@@ -116,7 +116,7 @@ export const validateConnectedAccount = async ({ token, clientId }: Partial<Conn
   await client.fetchAccessToken();
 };
 
-export const getHostPaypalAccount = async (host): Promise<ConnectedAccount> => {
+export const getHostPaypalAccount = async (host: Collective): Promise<ConnectedAccount | null> => {
   const [account] = await host.getConnectedAccounts({
     where: { service: 'paypal', clientId: { [Op.not]: null }, token: { [Op.not]: null } },
     order: [['createdAt', 'DESC']],
@@ -172,7 +172,7 @@ export const validateWebhookEvent = async (
       transmission_id: req.get('PAYPAL-TRANSMISSION-ID'),
       transmission_sig: req.get('PAYPAL-TRANSMISSION-SIG'),
       transmission_time: req.get('PAYPAL-TRANSMISSION-TIME'),
-      webhook_id: settings.webhookId,
+      webhook_id: settings!.webhookId,
       webhook_event: req.body,
     },
     headers: {
@@ -185,7 +185,7 @@ export const validateWebhookEvent = async (
       throw new Error('Invalid webhook request');
     }
   } catch (e) {
-    throw new Error(parseError(e));
+    throw new Error(parseError(e as Error));
   }
 };
 
@@ -234,7 +234,7 @@ const WATCHED_EVENT_TYPES = Object.values(WatchedPaypalWebhookEvent);
 /**
  * See https://developer.paypal.com/docs/api/webhooks/v1/#webhooks_list
  */
-export const listPaypalWebhooks = async (host): Promise<PaypalWebhook[]> => {
+export const listPaypalWebhooks = async (host: Collective): Promise<PaypalWebhook[]> => {
   const result = await paypalRequest('notifications/webhooks', null, host, 'GET');
   return <PaypalWebhook[]>result['webhooks'];
 };
@@ -242,7 +242,10 @@ export const listPaypalWebhooks = async (host): Promise<PaypalWebhook[]> => {
 /**
  * See https://developer.paypal.com/docs/api/webhooks/v1/#webhooks_post
  */
-const createPaypalWebhook = async (host, webhookData): Promise<PaypalWebhook> => {
+const createPaypalWebhook = async (
+  host: Collective,
+  webhookData: { url: string; event_types: { name: string }[] },
+): Promise<PaypalWebhook> => {
   return <PaypalWebhook>await paypalRequest(`notifications/webhooks`, webhookData, host, 'POST');
 };
 
@@ -250,7 +253,7 @@ const createPaypalWebhook = async (host, webhookData): Promise<PaypalWebhook> =>
  * See https://developer.paypal.com/docs/api/webhooks/v1/#webhooks_update
  */
 const updatePaypalWebhook = async (
-  host,
+  host: Collective,
   webhookId: string,
   patchRequest: PaypalWebhookPatch,
 ): Promise<PaypalWebhook> => {
@@ -260,18 +263,18 @@ const updatePaypalWebhook = async (
 /**
  * See https://developer.paypal.com/docs/api/webhooks/v1/#webhooks_get
  */
-const getPaypalWebhook = async (host, webhookId): Promise<PaypalWebhook> => {
+const getPaypalWebhook = async (host: Collective, webhookId: string): Promise<PaypalWebhook> => {
   return <PaypalWebhook>await paypalRequest(`notifications/webhooks/${webhookId}`, null, host, 'GET');
 };
 
 /**
  * See https://developer.paypal.com/docs/api/webhooks/v1/#webhooks_delete
  */
-const deletePaypalWebhook = async (host, webhookId): Promise<void> => {
+export const deletePaypalWebhook = async (host: Collective, webhookId: string): Promise<void> => {
   await paypalRequest(`notifications/webhooks/${webhookId}`, null, host, 'DELETE');
 };
 
-const isOpenCollectiveWebhook = (webhook: PaypalWebhook): boolean => {
+export const isOpenCollectiveWebhook = (webhook: PaypalWebhook): boolean => {
   if (config.env === 'development') {
     // localhost URLs are not supported by PayPal
     return webhook.url.startsWith(`https://smee.io/opencollective-paypal-dev-testing`);
@@ -302,7 +305,7 @@ const getWebhookIncompatibilities = (webhook: PaypalWebhook): string | undefined
 /**
  * Check if the connected account setup for this host is compatible with our system
  */
-const hostPaypalWebhookIsReady = async (host): Promise<boolean> => {
+const hostPaypalWebhookIsReady = async (host: Collective): Promise<boolean> => {
   const connectedAccount = await getHostPaypalAccount(host);
   const webhookId = connectedAccount?.settings?.webhookId;
   if (!webhookId) {
@@ -319,7 +322,7 @@ const hostPaypalWebhookIsReady = async (host): Promise<boolean> => {
   }
 };
 
-const updatePaypalAccountWithWebhook = async (connectedAccount, webhook: PaypalWebhook) => {
+const updatePaypalAccountWithWebhook = async (connectedAccount: ConnectedAccount, webhook: PaypalWebhook) => {
   if (connectedAccount.settings?.webhookId === webhook.id) {
     return connectedAccount; // Nothing to do
   }
@@ -330,7 +333,7 @@ const updatePaypalAccountWithWebhook = async (connectedAccount, webhook: PaypalW
 /**
  * If needed, create a new webhook on PayPal and update host's connected account with its new info
  */
-export const setupPaypalWebhookForHost = async (host): Promise<void> => {
+export const setupPaypalWebhookForHost = async (host: Collective): Promise<void> => {
   if (await hostPaypalWebhookIsReady(host)) {
     logger.debug(`Host ${host.slug} already has a compatible webhook linked, skipping`);
     return;
@@ -370,13 +373,13 @@ export const setupPaypalWebhookForHost = async (host): Promise<void> => {
     newWebhook = await createPaypalWebhook(host, webhookData);
   }
 
-  await updatePaypalAccountWithWebhook(connectedAccount, newWebhook);
+  await updatePaypalAccountWithWebhook(connectedAccount!, newWebhook);
 };
 
 /**
  * Removes all the Paypal webhooks pointing to Open Collective that are currently not used
  */
-export const removeUnusedPaypalWebhooks = async (host): Promise<number> => {
+export const removeUnusedPaypalWebhooks = async (host: Collective): Promise<number> => {
   const connectedAccount = await getHostPaypalAccount(host);
   const currentWebhookId = connectedAccount?.settings?.webhookId;
   const allHostWebhooks = await listPaypalWebhooks(host);

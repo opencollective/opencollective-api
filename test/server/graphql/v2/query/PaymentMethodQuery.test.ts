@@ -5,8 +5,10 @@ import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import { Collective, PaymentMethod, User } from '../../../../../server/models';
 import {
   fakeCollective,
+  FakeOrder,
   fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
@@ -44,7 +46,12 @@ const paymentMethodQuery = gql`
 `;
 
 describe('server/graphql/v2/query/PaymentMethodQuery', () => {
-  let adminUser, otherUser, organization, paymentMethod, activeOrder, errorOrder;
+  let adminUser: User,
+    otherUser: User,
+    organization: Collective,
+    paymentMethod: PaymentMethod,
+    activeOrder: FakeOrder,
+    errorOrder: FakeOrder;
 
   before(async () => {
     await resetTestDB();
@@ -90,7 +97,7 @@ describe('server/graphql/v2/query/PaymentMethodQuery', () => {
 
   it('lists the contributions made from the incognito profile of the owner', async () => {
     const user = await fakeUser();
-    const incognitoProfile = await user.collective.getOrCreateIncognitoProfile();
+    const incognitoProfile = await user.collective!.getOrCreateIncognitoProfile();
     const userPaymentMethod = await fakePaymentMethod({
       CollectiveId: user.CollectiveId,
       service: PAYMENT_METHOD_SERVICE.STRIPE,

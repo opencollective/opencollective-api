@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { pick } from 'lodash';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 
 import { run } from '../../../cron/monthly/submit-platform-subscription-bills';
 import { expenseTypes, roles } from '../../../server/constants';
@@ -10,7 +10,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import { PlatformSubscriptionTiers } from '../../../server/constants/plans';
 import PlatformConstants from '../../../server/constants/platform';
 import emailLib from '../../../server/lib/email';
-import models, { PlatformSubscription } from '../../../server/models';
+import models, { Collective, PlatformSubscription, User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
   fakeCollective,
@@ -27,12 +27,12 @@ import { resetTestDB, waitForCondition } from '../../utils';
 describe('submit-platform-subscription-bills', () => {
   const date = moment.utc('2023-10-09T10:00:00Z');
   let organizations,
-    shortTrialGraceOrg,
-    tipsOffOrg,
-    sandbox,
-    emailSendMessageSpy,
-    platformUser,
-    calculateUtilizationStub;
+    shortTrialGraceOrg: Collective,
+    tipsOffOrg: Collective,
+    sandbox: SinonSandbox,
+    emailSendMessageSpy: SinonSpy,
+    platformUser: User,
+    calculateUtilizationStub: SinonStub;
 
   before(async () => {
     sandbox = sinon.createSandbox();
@@ -391,5 +391,87 @@ describe('submit-platform-subscription-bills', () => {
       where: { CollectiveId: linkedHost.id, type: expenseTypes.PLATFORM_BILLING },
     });
     expect(linkedHostExpenses).to.have.length(0);
+  });
+
+  it('does not keep a bill whose items could not be saved, and submits it on the next run', async () => {
+    const org = await fakeCollective({ type: CollectiveType.ORGANIZATION, isActive: true });
+    await org.addUserWithRole(await fakeUser(), roles.ADMIN);
+    await PlatformSubscription.createSubscription(
+      org,
+      moment(date).subtract(2, 'month').toDate(),
+      PlatformSubscriptionTiers[2],
+      platformUser,
+    );
+    calculateUtilizationStub.withArgs(org.id).resolves({ activeCollectives: 0, expensesPaid: 0 });
+    const findBills = () =>
+      models.Expense.findAll({ where: { CollectiveId: org.id, type: expenseTypes.PLATFORM_BILLING } });
+
+    const bulkCreateStub = sandbox.stub(models.ExpenseItem, 'bulkCreate').rejects(new Error('Cannot save items'));
+    await run(date);
+    bulkCreateStub.restore();
+    expect(await findBills()).to.have.length(0);
+
+    await run(date);
+    const bills = await findBills();
+    expect(bills).to.have.length(1);
+    expect(await models.ExpenseItem.count({ where: { ExpenseId: bills[0].id } })).to.equal(1);
+  });
+
+  it('bills the crowdfunding fee in its own expense for the listed organizations, once per part', async () => {
+    const org = await fakeCollective({ type: CollectiveType.ORGANIZATION, isActive: true });
+    await org.addUserWithRole(await fakeUser(), roles.ADMIN);
+    await PlatformSubscription.createSubscription(
+      org,
+      moment(date).subtract(2, 'month').toDate(),
+      {
+        ...PlatformSubscriptionTiers[1],
+        pricing: { ...PlatformSubscriptionTiers[1].pricing, platformTips: false, crowdfundingFeePercent: 5 },
+      },
+      platformUser,
+    );
+    calculateUtilizationStub.withArgs(org.id).resolves({ activeCollectives: 0, expensesPaid: 0 });
+    const options = { separateCrowdfundingFeeBillForOrganizations: [org.slug] };
+    const findBills = () =>
+      models.Expense.findAll({
+        where: { CollectiveId: org.id, type: expenseTypes.PLATFORM_BILLING },
+        include: [{ association: 'items' }],
+        order: [['id', 'ASC']],
+      });
+
+    const getPreferredPlatformPayoutSpy = sandbox.spy(PlatformSubscription, 'getPreferredPlatformPayout');
+    await run(date, options);
+    const bills = await findBills();
+    expect(bills).to.have.length(2);
+    const [subscriptionBill, feeBill] = bills;
+    expect(subscriptionBill.description).to.equal('Platform subscription payment for September, 2023');
+    expect(subscriptionBill.data.billPart).to.equal('SUBSCRIPTION');
+    expect(subscriptionBill.items.some(item => item.description.startsWith('Crowdfunding Fee'))).to.be.false;
+    expect(feeBill.description).to.equal('Crowdfunding fee for September, 2023');
+    expect(feeBill.data.billPart).to.equal('CROWDFUNDING_FEE');
+    expect(feeBill.amount).to.equal(5000);
+    expect(feeBill.items.map(item => item.description)).to.deep.equal(['Crowdfunding Fee: 5% of $1000.00']);
+    expect(subscriptionBill.amount + feeBill.amount).to.equal(subscriptionBill.data.bill.totalAmount);
+    // The payout method of each part is chosen from the whole bill's amount (Stripe maximum)
+    const orgPayoutCalls = getPreferredPlatformPayoutSpy.getCalls().filter(call => call.args[0].id === org.id);
+    expect(orgPayoutCalls.map(call => call.args[3])).to.deep.equal([
+      subscriptionBill.data.bill.totalAmount,
+      subscriptionBill.data.bill.totalAmount,
+    ]);
+    getPreferredPlatformPayoutSpy.restore();
+
+    // A part that is missing (e.g. it failed) is submitted on the next run, the other one is not billed twice
+    await feeBill.destroy();
+    await run(date, options);
+    const billsAfterRerun = await findBills();
+    expect(billsAfterRerun).to.have.length(2);
+    expect(billsAfterRerun[0].id).to.equal(subscriptionBill.id);
+    expect(billsAfterRerun[1].data.billPart).to.equal('CROWDFUNDING_FEE');
+
+    // An organization billed as a whole for the period is not billed again once listed
+    const tipsOffBills = () =>
+      models.Expense.count({ where: { CollectiveId: tipsOffOrg.id, type: expenseTypes.PLATFORM_BILLING } });
+    expect(await tipsOffBills()).to.equal(1);
+    await run(date, { separateCrowdfundingFeeBillForOrganizations: [tipsOffOrg.slug] });
+    expect(await tipsOffBills()).to.equal(1);
   });
 });

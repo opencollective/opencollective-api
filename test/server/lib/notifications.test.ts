@@ -1,15 +1,20 @@
-import axios from 'axios';
+import dns from 'dns';
+
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { expect } from 'chai';
 import { before } from 'mocha';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, match as sinonMatch, SinonSandbox, SinonStub } from 'sinon';
 
 import { activities } from '../../../server/constants';
 import channels from '../../../server/constants/channels';
 import roles from '../../../server/constants/roles';
 import emailLib from '../../../server/lib/email';
+import logger from '../../../server/lib/logger';
 import notifyLib from '../../../server/lib/notifications';
 import { notify, notifyByEmail } from '../../../server/lib/notifications/email';
+import * as SentryLib from '../../../server/lib/sentry';
 import slackLib from '../../../server/lib/slack';
+import { Activity, Collective, User } from '../../../server/models';
 import { CommentType } from '../../../server/models/Comment';
 import {
   fakeActiveHost,
@@ -44,7 +49,7 @@ const generateCollectiveActivity = async (collective, activityType, fromCollecti
 };
 
 describe('server/lib/notification', () => {
-  let sandbox, axiosPostStub, slackPostActivityOnPublicChannelStub;
+  let sandbox: SinonSandbox, axiosPostStub: SinonStub, slackPostActivityOnPublicChannelStub: SinonStub;
 
   before(async () => {
     await resetTestDB();
@@ -61,6 +66,54 @@ describe('server/lib/notification', () => {
   });
 
   describe('notify', () => {
+    describe('with channels.SLACK', () => {
+      const axiosErrorWithStatus = (status: number) =>
+        new AxiosError(`Request failed with status code ${status}`, 'ERR_BAD_REQUEST', undefined, undefined, {
+          status,
+          statusText: '',
+          data: {},
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+        });
+
+      const setupSlackNotification = async () => {
+        const collective = await fakeCollective();
+        const notification = await fakeNotification({
+          channel: channels.SLACK,
+          type: activities.COLLECTIVE_APPLY,
+          CollectiveId: collective.host.id,
+          webhookUrl: 'https://hooks.slack.com/services/xxxxx/yyyyy/secret-token',
+        });
+        const activity = await generateCollectiveActivity(collective, activities.COLLECTIVE_APPLY);
+        return { notification, activity };
+      };
+
+      it('does not report to Sentry when the webhook no longer exists', async () => {
+        const { activity } = await setupSlackNotification();
+        slackPostActivityOnPublicChannelStub.rejects(axiosErrorWithStatus(404));
+        const reportStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+
+        await notifyLib(activity);
+
+        assert.calledOnce(slackPostActivityOnPublicChannelStub);
+        assert.notCalled(reportStub);
+      });
+
+      it('reports other errors to Sentry without the webhook URL', async () => {
+        const { notification, activity } = await setupSlackNotification();
+        slackPostActivityOnPublicChannelStub.rejects(axiosErrorWithStatus(500));
+        const reportStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+
+        await notifyLib(activity);
+
+        assert.calledOnce(reportStub);
+        const params = reportStub.firstCall.args[1];
+        expect(params.requestPath).to.eq('slack/[REDACTED]');
+        expect(params.extra).to.deep.include({ notificationId: notification.id, activityId: activity.id });
+        expect(JSON.stringify(params)).to.not.include('secret-token');
+      });
+    });
+
     describe('with channels.WEBHOOK', () => {
       it('posts to regular webhooks', async () => {
         const collective = await fakeCollective();
@@ -119,11 +172,76 @@ describe('server/lib/notification', () => {
         assert.notCalled(axiosPostStub);
         assert.calledWith(slackPostActivityOnPublicChannelStub, activity, notification.webhookUrl);
       });
+
+      describe('with a webhook URL that is not allowed', () => {
+        const setupWebhook = async () => {
+          const collective = await fakeCollective();
+          const notification = await fakeNotification({
+            channel: channels.WEBHOOK,
+            type: activities.COLLECTIVE_APPLY,
+            CollectiveId: collective.host.id,
+            webhookUrl: 'https://example.com/hooks/secret-path',
+          });
+          const activity = await generateCollectiveActivity(collective, activities.COLLECTIVE_APPLY);
+          return { notification, activity };
+        };
+
+        it('only logs a warning when the hostname does not resolve', async () => {
+          const { notification, activity } = await setupWebhook();
+          const notFound = Object.assign(new Error('queryA ENOTFOUND'), { code: 'ENOTFOUND' });
+          sandbox.stub(dns.promises, 'resolve4').rejects(notFound);
+          sandbox.stub(dns.promises, 'resolve6').rejects(notFound);
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+          const warnStub = sandbox.stub(logger, 'warn');
+
+          await notifyLib(activity);
+
+          assert.notCalled(axiosPostStub);
+          assert.notCalled(reportStub);
+          assert.calledWith(warnStub, sinonMatch(`Skipping webhook #${notification.id}`));
+        });
+
+        it('still reports transient DNS failures to Sentry', async () => {
+          const { activity } = await setupWebhook();
+          const timeout = Object.assign(new Error('queryA ETIMEOUT'), { code: 'ETIMEOUT' });
+          sandbox.stub(dns.promises, 'resolve4').rejects(timeout);
+          sandbox.stub(dns.promises, 'resolve6').rejects(Object.assign(new Error('ENODATA'), { code: 'ENODATA' }));
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+
+          await notifyLib(activity);
+
+          assert.notCalled(axiosPostStub);
+          assert.calledOnceWithMatch(reportStub, 'Blocked webhook delivery to disallowed URL', {
+            extra: { reason: 'Webhook URL hostname could not be resolved: queryA ETIMEOUT' },
+          });
+        });
+
+        it('reports to Sentry without personal data when the hostname resolves to a disallowed address', async () => {
+          const { notification, activity } = await setupWebhook();
+          sandbox.stub(dns.promises, 'resolve4').resolves(['10.0.0.1']);
+          sandbox.stub(dns.promises, 'resolve6').rejects(Object.assign(new Error('ENODATA'), { code: 'ENODATA' }));
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+
+          await notifyLib(activity);
+
+          assert.notCalled(axiosPostStub);
+          assert.calledOnce(reportStub);
+          const [message, params] = reportStub.firstCall.args;
+          expect(message).to.eq('Blocked webhook delivery to disallowed URL');
+          expect(params.extra).to.deep.eq({
+            notificationId: notification.id,
+            CollectiveId: notification.CollectiveId,
+            activityId: activity.id,
+            activityType: activity.type,
+            reason: 'Webhook URL resolves to a disallowed address',
+          });
+        });
+      });
     });
   });
 
   describe('notifySubscribers', () => {
-    let collective, fromCollective, activity, sendEmailSpy;
+    let collective: Collective, fromCollective: Collective, activity: Activity, sendEmailSpy: SinonStub;
 
     before(async () => {
       collective = await fakeCollective();
@@ -205,7 +323,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifyAdminsOfCollective', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
     const notifyAdminsOfCollective = async (collectiveId, activity, options = {}) =>
       notify.collective(activity, { ...options, collectiveId });
 
@@ -241,10 +359,52 @@ describe('server/lib/notification', () => {
       expect(sendEmailSpy.callCount).to.equal(1);
       expect(sendEmailSpy.firstCall.args[1]).to.equal(adminUser.email);
     });
+
+    it('checks the subscriptions of all admins at once, not the legacy data.user check per email', async () => {
+      const collective = await fakeCollective();
+      const submitter = await fakeUser();
+      const admins = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      await Promise.all(
+        admins.map(admin =>
+          fakeMember({ CollectiveId: collective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN }),
+        ),
+      );
+      const activity = {
+        type: activities.COLLECTIVE_EXPENSE_CREATED,
+        CollectiveId: collective.id,
+        data: { user: submitter.collective.minimal, collective: collective.minimal },
+      };
+
+      await notifyAdminsOfCollective(collective.id, activity);
+      expect(sendEmailSpy.callCount).to.equal(3);
+      expect(sendEmailSpy.getCalls().map(call => call.args[1])).to.have.members(admins.map(admin => admin.email));
+      sendEmailSpy.getCalls().forEach(call => expect(call.args[3].skipNotificationActiveCheck).to.be.true);
+    });
+
+    it('loads the admins profiles with the users instead of one by one', async () => {
+      const collective = await fakeCollective();
+      const admins = await Promise.all([1, 2, 3].map(i => fakeUser({}, { name: `Admin ${i}` })));
+      await Promise.all(
+        admins.map(admin =>
+          fakeMember({ CollectiveId: collective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN }),
+        ),
+      );
+
+      const findCollectiveSpy = sandbox.spy(Collective, 'findByPk');
+      const activity = { type: activities.ACTIVITY_ALL, CollectiveId: collective.id, data: {} };
+      await notifyAdminsOfCollective(collective.id, activity);
+
+      // The notified collective, loaded once by `notify.collective` and once by `getUnsubscribers`: none per admin
+      expect(findCollectiveSpy.callCount).to.equal(2);
+      expect(findCollectiveSpy.getCalls().every(call => call.args[0] === collective.id)).to.be.true;
+      expect(sendEmailSpy.callCount).to.equal(3);
+      const recipients = sendEmailSpy.getCalls().map(call => [call.args[1], call.args[2].recipientName]);
+      expect(recipients).to.have.deep.members(admins.map((admin, idx) => [admin.email, `Admin ${idx + 1}`]));
+    });
   });
 
   describe('notifyAdminsAndAccountantsOfCollective', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
     const notifyAdminsAndAccountantsOfCollective = async (collectiveId, activity, options = {}) =>
       notify.collective(activity, { ...options, collectiveId, role: [roles.ACCOUNTANT, roles.ADMIN] });
 
@@ -320,7 +480,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifyByEmail replyTo', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
     const replyToEmail = 'host-reply@example.com';
 
     beforeEach(() => {
@@ -495,7 +655,7 @@ describe('server/lib/notification', () => {
   });
 
   describe('notifyByEmail EXPENSE_COMMENT_CREATED', () => {
-    let sendEmailSpy;
+    let sendEmailSpy: SinonStub;
 
     beforeEach(() => {
       sendEmailSpy = sandbox.stub(emailLib, 'send').resolves();
@@ -600,6 +760,93 @@ describe('server/lib/notification', () => {
 
       const recipients = await notifyExpenseComment(host, commenter, expense);
       expect(recipients.filter(email => email === otherAdmin.email)).to.have.length(1);
+    });
+  });
+
+  describe('COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT', () => {
+    let sendEmailSpy: SinonStub, host: Collective, hostAdmin: User, otherHostAdmin: User, collective: Collective;
+
+    beforeEach(async () => {
+      sendEmailSpy = sandbox.stub(emailLib, 'send').resolves();
+      hostAdmin = await fakeUser();
+      otherHostAdmin = await fakeUser();
+      host = await fakeActiveHost({ admin: hostAdmin });
+      await fakeMember({ CollectiveId: host.id, MemberCollectiveId: otherHostAdmin.CollectiveId, role: roles.ADMIN });
+      collective = await fakeCollective({ HostCollectiveId: host.id });
+    });
+
+    const fakeScheduledActivity = payoutMethodType =>
+      fakeActivity(
+        {
+          type: activities.COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT,
+          CollectiveId: collective.id,
+          HostCollectiveId: host.id,
+          UserId: hostAdmin.id,
+          data: {
+            host: host.info,
+            collective: collective.info,
+            fromCollective: collective.info,
+            expense: { id: 42, amount: 100_00, currency: 'USD', description: 'Invoice' },
+            payoutMethod: { type: payoutMethodType, data: { email: 'payee@example.com' } },
+          },
+        },
+        { hooks: false },
+      );
+
+    it('notifies the other host admins of a scheduled PayPal payout', async () => {
+      await notifyByEmail(await fakeScheduledActivity('PAYPAL'));
+      await utils.waitForCondition(() => sendEmailSpy.callCount >= 1);
+
+      expect(sendEmailSpy.callCount).to.eq(1);
+      expect(sendEmailSpy.firstCall.args[0]).to.eq('collective.expense.scheduledForPayment.for.host');
+      expect(sendEmailSpy.firstCall.args[1]).to.eq(otherHostAdmin.email);
+    });
+
+    it('notifies the host admins who turned off expense notifications, unless they unsubscribed from this one', async () => {
+      const unsubscribedAdmin = await fakeUser();
+      await fakeMember({
+        CollectiveId: host.id,
+        MemberCollectiveId: unsubscribedAdmin.CollectiveId,
+        role: roles.ADMIN,
+      });
+      const unsubscribe = (user, type) =>
+        fakeNotification({
+          channel: channels.EMAIL,
+          type,
+          active: false,
+          UserId: user.id,
+          CollectiveId: host.id,
+          webhookUrl: null,
+        });
+      await unsubscribe(otherHostAdmin, 'expenses');
+      await unsubscribe(unsubscribedAdmin, 'collective.expense.scheduledForPayment.for.host');
+
+      await notifyByEmail(await fakeScheduledActivity('PAYPAL'));
+      await utils.waitForCondition(() => sendEmailSpy.callCount >= 1);
+
+      expect(sendEmailSpy.callCount).to.eq(1);
+      expect(sendEmailSpy.firstCall.args[1]).to.eq(otherHostAdmin.email);
+    });
+
+    it('still notifies the other host admins when sending to one of them fails', async () => {
+      const thirdHostAdmin = await fakeUser();
+      await fakeMember({ CollectiveId: host.id, MemberCollectiveId: thirdHostAdmin.CollectiveId, role: roles.ADMIN });
+      sendEmailSpy.callsFake(async (template, email) => {
+        if (email === otherHostAdmin.email) {
+          throw new Error('Recipient address rejected');
+        }
+      });
+
+      await notifyByEmail(await fakeScheduledActivity('PAYPAL'));
+
+      const recipients = sendEmailSpy.getCalls().map(call => call.args[1]);
+      expect(recipients).to.have.members([otherHostAdmin.email, thirdHostAdmin.email]);
+    });
+
+    it('does not notify for Wise payouts, which are only sent when the batch is paid', async () => {
+      await notifyByEmail(await fakeScheduledActivity('BANK_ACCOUNT'));
+      await utils.sleep(100);
+      expect(sendEmailSpy.called).to.be.false;
     });
   });
 });

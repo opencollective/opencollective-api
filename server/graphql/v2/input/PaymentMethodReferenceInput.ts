@@ -38,7 +38,7 @@ export const fetchPaymentMethodWithReference = async (
     loaders = null,
     sequelizeOpts,
   }: {
-    loaders?: Loaders;
+    loaders?: Loaders | null;
     sequelizeOpts?: FindOptions<InferAttributes<PaymentMethod>>;
   } = {},
 ): Promise<PaymentMethod> => {
@@ -92,7 +92,7 @@ export const fetchPaymentMethodWithReferences = async (
       }
     }),
   );
-  const publicIds = uniq(inputsWithPublicId.map(input => input.id));
+  const publicIds = uniq(inputsWithPublicId.map(input => input.id!));
 
   const where: { id?: number[]; publicId?: string[]; [Op.or]?: Array<{ id: number[] } | { publicId: string[] }> } = {};
   if (ids.length > 0 && publicIds.length > 0) {

@@ -1,5 +1,6 @@
 import { expect } from 'chai';
-import sinon from 'sinon';
+import { QueryTypes } from 'sequelize';
+import sinon, { SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../../server/constants/currencies';
@@ -7,8 +8,8 @@ import orderStatus from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import * as LibCurrency from '../../../../server/lib/currency';
-import type { Transaction } from '../../../../server/models';
-import models from '../../../../server/models';
+import type { Collective, Transaction, User } from '../../../../server/models';
+import models, { sequelize } from '../../../../server/models';
 import collectivePaymentProvider from '../../../../server/paymentProviders/opencollective/collective';
 import testPaymentProvider from '../../../../server/paymentProviders/opencollective/test';
 import * as store from '../../../stores';
@@ -24,7 +25,7 @@ describe('server/paymentProviders/opencollective/collective', () => {
   });
 
   describe('Refunds', () => {
-    let user, fromCollective, toCollective, host;
+    let user: User, fromCollective: Collective, toCollective: Collective, host: Collective;
 
     /** Create an order from `from` to `to` */
     const createOrder = async (from, to, amount = 5000, hostFeePercent = undefined) => {
@@ -162,9 +163,91 @@ describe('server/paymentProviders/opencollective/collective', () => {
       });
     });
 
+    for (const variant of [
+      { name: 'balance from transactions', withCheckpoint: false },
+      { name: 'balance from checkpoint', withCheckpoint: true },
+    ]) {
+      describe(`Concurrent balance transfers (${variant.name})`, () => {
+        let balance: number;
+
+        // Exercise the `CurrentCollectiveBalance` view (checkpoint + live rows) that production uses
+        const refreshBalanceCheckpoint = async (collective: Collective) => {
+          await sequelize.query('REFRESH MATERIALIZED VIEW "TransactionBalances"');
+          await sequelize.query('REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"');
+          const checkpoints = await sequelize.query(
+            'SELECT 1 FROM "CollectiveBalanceCheckpoint" WHERE "CollectiveId" = :id',
+            { replacements: { id: collective.id }, type: QueryTypes.SELECT },
+          );
+          expect(checkpoints).to.have.length(1);
+        };
+
+        beforeEach('Create initial data', async () => {
+          await setupHostAndCollectives('USD');
+          await fundCollective(fromCollective, 10000);
+          if (variant.withCheckpoint) {
+            await refreshBalanceCheckpoint(fromCollective);
+          }
+          balance = await fromCollective.getBalance();
+          expect(balance).to.be.above(0);
+        });
+
+        it('does not let two concurrent orders spend the same funds', async () => {
+          const orders = await Promise.all([
+            createOrder(fromCollective, toCollective, balance),
+            createOrder(fromCollective, toCollective, balance),
+          ]);
+          const results = await Promise.allSettled(orders.map(order => processOrder(collectivePaymentProvider, order)));
+
+          expect(results.map(r => r.status).sort()).to.deep.equal(['fulfilled', 'rejected']);
+          const rejected = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
+          expect(rejected.reason.message).to.include('Not enough funds available ($0.00 left)');
+          expect(await fromCollective.getBalance()).to.eq(0);
+          expect(await toCollective.getBalance()).to.eq(balance);
+        });
+
+        it('only accepts as many concurrent orders as the balance covers', async () => {
+          const amount = Math.floor(balance / 2) - 100; // Two orders fit, a third one doesn't
+          const orders = await Promise.all(
+            Array.from({ length: 5 }, () => createOrder(fromCollective, toCollective, amount)),
+          );
+          const results = await Promise.allSettled(orders.map(order => processOrder(collectivePaymentProvider, order)));
+
+          expect(results.filter(r => r.status === 'fulfilled')).to.have.length(2);
+          expect(await fromCollective.getBalance()).to.eq(balance - 2 * amount);
+          expect(await toCollective.getBalance()).to.eq(2 * amount);
+        });
+
+        it('does not let a refund and a transfer spend the same funds', async () => {
+          // Move the whole balance to `toCollective`, then race a refund of that transfer against a transfer out of it
+          const transfer = await processOrder(
+            collectivePaymentProvider,
+            await createOrder(fromCollective, toCollective, balance),
+          );
+          expect(await toCollective.getBalance()).to.eq(balance);
+          if (variant.withCheckpoint) {
+            // Both raced operations debit `toCollective`, so it needs a checkpoint too
+            await refreshBalanceCheckpoint(toCollective);
+            expect(await toCollective.getBalance()).to.eq(balance);
+          }
+
+          const transferOut = await createOrder(toCollective, fromCollective, balance);
+          const results = await Promise.allSettled([
+            collectivePaymentProvider.refundTransaction(transfer, user),
+            processOrder(collectivePaymentProvider, transferOut),
+          ]);
+
+          expect(results.map(r => r.status).sort()).to.deep.equal(['fulfilled', 'rejected']);
+          const rejected = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
+          expect(rejected.reason.message).to.include('Not enough funds available ($0.00 left)');
+          expect(await toCollective.getBalance()).to.eq(0);
+          expect(await fromCollective.getBalance()).to.eq(balance);
+        });
+      });
+    }
+
     describe('With a Host in a different currency (split HOST_FEE transactions)', () => {
       const HOST_FEE_PERCENT = 10;
-      let sandbox;
+      let sandbox: SinonSandbox;
 
       before(async () => {
         sandbox = sinon.createSandbox();
@@ -279,7 +362,7 @@ describe('server/paymentProviders/opencollective/collective', () => {
     });
 
     describe('With a payment method in a different currency than the order', () => {
-      let sandbox;
+      let sandbox: SinonSandbox;
 
       before(async () => {
         sandbox = sinon.createSandbox();

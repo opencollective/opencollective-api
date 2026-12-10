@@ -1,7 +1,7 @@
 import DataLoader from 'dataloader';
 
 import { SupportedCurrency } from '../../constants/currencies';
-import { getDateKeyForFxRateMap, loadFxRatesMap, roundCentsAmount } from '../../lib/currency';
+import { getDateKeyForFxRateMap, getFxRate, loadFxRatesMap, roundCentsAmount } from '../../lib/currency';
 
 interface CurrencyFxRateRequest {
   fromCurrency: SupportedCurrency;
@@ -11,7 +11,7 @@ interface CurrencyFxRateRequest {
 
 export const generateFxRateLoader = (): DataLoader<CurrencyFxRateRequest, number> => {
   return new DataLoader(
-    async (requestedCurrencies: CurrencyFxRateRequest[]) => {
+    async (requestedCurrencies: readonly CurrencyFxRateRequest[]) => {
       const fxRates = await loadFxRatesMap(requestedCurrencies);
       return requestedCurrencies.map(
         request => fxRates[getDateKeyForFxRateMap(request.date)][request.fromCurrency][request.toCurrency],
@@ -26,6 +26,20 @@ export const generateFxRateLoader = (): DataLoader<CurrencyFxRateRequest, number
   );
 };
 
+/**
+ * Request-scoped memoization of `getFxRate` (latest rate, from the cache or the Fixer API), so that
+ * resolvers converting the same currency pair several times in a request only look it up once.
+ */
+export const generateCachedFxRateLoader = (): DataLoader<
+  Pick<CurrencyFxRateRequest, 'fromCurrency' | 'toCurrency'>,
+  number
+> => {
+  return new DataLoader(
+    async requests => Promise.all(requests.map(request => getFxRate(request.fromCurrency, request.toCurrency))),
+    { cacheKeyFn: arg => `${arg.fromCurrency}-${arg.toCurrency}` },
+  );
+};
+
 export type ConvertToCurrencyArgs = {
   amount: number;
   fromCurrency: SupportedCurrency;
@@ -34,7 +48,7 @@ export type ConvertToCurrencyArgs = {
 
 export const generateConvertToCurrencyLoader = (): DataLoader<ConvertToCurrencyArgs, number> => {
   return new DataLoader(
-    async (requestedConversions: ConvertToCurrencyArgs[]) => {
+    async (requestedConversions: readonly ConvertToCurrencyArgs[]) => {
       const fxRates = await loadFxRatesMap(requestedConversions);
       return requestedConversions.map(request => {
         return roundCentsAmount(

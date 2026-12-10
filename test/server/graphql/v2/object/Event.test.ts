@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import roles from '../../../../../server/constants/roles';
+import { Collective, User } from '../../../../../server/models';
 import { fakeEvent, fakeMember, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -17,7 +18,7 @@ describe('server/graphql/v2/object/Event', () => {
   describe('privateInstructions', () => {
     const privateInstructions = 'Meet at the back entrance';
 
-    let event, eventAdmin, attendee, otherUser;
+    let event: Collective, eventAdmin: User, attendee: User, otherUser: User;
     beforeEach(async () => {
       await resetTestDB();
       eventAdmin = await fakeUser();

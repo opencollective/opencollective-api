@@ -27,6 +27,7 @@ import OrderStatuses from '../../server/constants/order-status';
 import logger from '../../server/lib/logger';
 import { sleep } from '../../server/lib/utils';
 import models, { Collective, sequelize } from '../../server/models';
+import PaypalProduct from '../../server/models/PaypalProduct';
 import { paypalRequest } from '../../server/paymentProviders/paypal/api';
 import { fetchPaypalSubscription } from '../../server/paymentProviders/paypal/subscription';
 
@@ -58,11 +59,11 @@ const disableOnPlans = async ({ dryRun, hostIds }: Options): Promise<void> => {
   });
 
   logger.info(`Found ${plans.length} PayPal plan(s)`);
-  const hostsCache = new Map<number, Collective>();
+  const hostsCache = new Map<number, Collective | null>();
   let updated = 0;
   let failed = 0;
   for (const plan of plans) {
-    const hostId = plan['product'].HostCollectiveId;
+    const hostId = (plan as typeof plan & { product: PaypalProduct })['product'].HostCollectiveId;
     try {
       if (!hostsCache.has(hostId)) {
         hostsCache.set(hostId, await models.Collective.findByPk(hostId));
@@ -83,7 +84,7 @@ const disableOnPlans = async ({ dryRun, hostIds }: Options): Promise<void> => {
       updated++;
     } catch (e) {
       failed++;
-      logger.warn(`Failed to update plan ${plan.id} (host #${hostId}): ${e.message}`);
+      logger.warn(`Failed to update plan ${plan.id} (host #${hostId}): ${(e as Error).message}`);
     }
   }
 
@@ -113,9 +114,9 @@ const disableOnSubscriptions = async ({ dryRun, hostIds }: Options): Promise<voi
   let skipped = 0;
   let failed = 0;
   for (const order of orders) {
-    const paypalSubscriptionId = order.Subscription.paypalSubscriptionId;
+    const paypalSubscriptionId = order.Subscription!.paypalSubscriptionId;
     try {
-      const host = await order.collective.getHostCollective();
+      const host = await order.collective!.getHostCollective();
       if (!host) {
         logger.warn(`Order #${order.id}: collective has no host, skipping`);
         skipped++;
@@ -154,7 +155,9 @@ const disableOnSubscriptions = async ({ dryRun, hostIds }: Options): Promise<voi
       updated++;
     } catch (e) {
       failed++;
-      logger.warn(`Failed to update subscription ${paypalSubscriptionId} (Order #${order.id}): ${e.message}`);
+      logger.warn(
+        `Failed to update subscription ${paypalSubscriptionId} (Order #${order.id}): ${(e as Error).message}`,
+      );
     }
 
     await sleep(100); // Avoid rate limiting
@@ -173,7 +176,7 @@ const main = async (): Promise<void> => {
     .parse();
 
   const options = program.opts();
-  const hostSlugs = options.hosts?.split(',').map(slug => slug.trim());
+  const hostSlugs = options.hosts?.split(',').map((slug: string) => slug.trim());
   const params: Options = {
     dryRun: Boolean(options.dryRun),
     hostIds: hostSlugs?.length ? await getHostIdsFromSlugs(hostSlugs) : undefined,

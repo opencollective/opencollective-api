@@ -4,7 +4,7 @@ import type { QueryInterface } from 'sequelize';
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface: QueryInterface, Sequelize) {
+  async up(queryInterface: QueryInterface, Sequelize: typeof import('sequelize')) {
     await queryInterface.createTable('AccountingCategoryRules', {
       id: {
         type: Sequelize.INTEGER,

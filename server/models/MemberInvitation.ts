@@ -1,10 +1,17 @@
 import config from 'config';
 import { pick } from 'lodash';
-import { CreateOptions, InferAttributes, InferCreationAttributes, Transaction } from 'sequelize';
+import {
+  BelongsToGetAssociationMixin,
+  CreateOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  Transaction,
+} from 'sequelize';
 
 import ActivityTypes from '../constants/activities';
 import { CollectiveType } from '../constants/collectives';
 import roles, { MemberRoleLabels } from '../constants/roles';
+import { ValidationFailed } from '../graphql/errors';
 import { purgeCacheForCollective } from '../lib/cache';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize, { DataTypes } from '../lib/sequelize';
@@ -47,16 +54,19 @@ class MemberInvitation extends ModelWithPublicId<
   declare collective?: Collective;
   declare memberCollective?: Collective;
 
+  declare getCollective: BelongsToGetAssociationMixin<Collective>;
+  declare getMemberCollective: BelongsToGetAssociationMixin<Collective>;
+
   declare sendEmail: (
-    remoteUser: User,
+    remoteUser: User | null,
     skipDefaultAdmin: boolean,
-    sequelizeParams?: CreateOptions,
-    privateNote?: string,
+    sequelizeParams?: CreateOptions | null,
+    privateNote?: string | null,
     options?: { isNewUser?: boolean },
   ) => Promise<void>;
 
   declare invite: (
-    collective,
+    collective: Collective,
     memberParams,
     {
       transaction,
@@ -71,7 +81,7 @@ class MemberInvitation extends ModelWithPublicId<
     },
   ) => Promise<MemberInvitation>;
 
-  declare accept: () => Promise<MemberInvitation>;
+  declare accept: () => Promise<void>;
 
   declare decline: () => Promise<void>;
 
@@ -79,7 +89,7 @@ class MemberInvitation extends ModelWithPublicId<
    * Class Methods
    */
   static async invite(
-    collective,
+    collective: Collective,
     memberParams,
     {
       transaction,
@@ -118,7 +128,7 @@ class MemberInvitation extends ModelWithPublicId<
     });
 
     if (existingMember) {
-      throw new Error(`This user already have the ${memberParams.role} role on this Collective`);
+      throw new ValidationFailed(`This user already have the ${memberParams.role} role on this Collective`);
     }
 
     // Update the existing invitation if it exists
@@ -157,7 +167,7 @@ class MemberInvitation extends ModelWithPublicId<
           UserId: memberParams.CreatedByUserId,
           data: {
             notify: false,
-            memberCollective: memberCollective.activity,
+            memberCollective: memberCollective!.activity,
             collective: collective.activity,
             invitation: pick(invitation, ['id', 'role', 'description', 'since']),
           },
@@ -313,7 +323,7 @@ MemberInvitation.prototype.accept = async function () {
     TierId: this.TierId,
     CreatedByUserId: this.CreatedByUserId,
     description: this.description,
-    since: this.since,
+    since: this.since as Date,
   });
   purgeCacheForCollective(collective.slug);
 
@@ -327,7 +337,7 @@ MemberInvitation.prototype.accept = async function () {
       HostCollectiveId: collective.approvedAt ? collective.HostCollectiveId : null,
       data: {
         notify: false,
-        memberCollective: memberCollective.activity,
+        memberCollective: memberCollective!.activity,
         collective: collective.activity,
         member: member.info,
       },
@@ -388,7 +398,7 @@ MemberInvitation.prototype.sendEmail = async function (
         role: MemberRoleLabels[this.role] || this.role.toLowerCase(),
         invitation: pick(this, ['id', 'role', 'description', 'since']),
         collective: collective.activity,
-        memberCollective: invitedUser.collective.activity,
+        memberCollective: invitedUser.collective!.activity,
         invitedByUser: remoteUser ? { collective: remoteUser.collective?.activity } : null,
         skipDefaultAdmin: skipDefaultAdmin,
         privateNote: privateNote || null,

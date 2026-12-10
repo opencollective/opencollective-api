@@ -8,17 +8,18 @@ import config from 'config';
 import { set } from 'lodash';
 import moment from 'moment';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import Stripe from 'stripe';
 
 import { run as runSettlementScript } from '../../cron/monthly/host-settlement';
+import { SupportedCurrency } from '../../server/constants/currencies';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../server/constants/paymentMethods';
 import PlatformConstants from '../../server/constants/platform';
 import { TransactionKind } from '../../server/constants/transaction-kind';
 import { markExpenseAsUnpaid, payExpense } from '../../server/graphql/common/expenses';
 import { roundCentsAmount } from '../../server/lib/currency';
 import { createRefundTransaction, executeOrder, findPaymentMethodProvider } from '../../server/lib/payments';
-import models from '../../server/models';
+import models, { Collective, User } from '../../server/models';
 import { PayoutMethodTypes } from '../../server/models/PayoutMethod';
 import paymentProviders from '../../server/paymentProviders';
 import * as webhook from '../../server/paymentProviders/stripe/webhook';
@@ -54,7 +55,7 @@ const SNAPSHOT_COLUMNS_MULTI_CURRENCIES = [
   ...SNAPSHOT_COLUMNS.slice(3),
 ];
 
-const RATES = {
+const RATES: Record<string, Record<string, number>> = {
   USD: { EUR: 0.84, JPY: 110.94 },
   EUR: { USD: 1.19, JPY: 132.45 },
   JPY: { EUR: 0.0075, USD: 0.009 },
@@ -64,8 +65,8 @@ const RATES = {
  * Setup all tests with a similar environment, the only variables being the host/collective currencies
  */
 const setupTestData = async (
-  hostCurrency,
-  collectiveCurrency,
+  hostCurrency: SupportedCurrency,
+  collectiveCurrency: SupportedCurrency,
   selfContribution = false,
   contributionFromCollective = false,
 ) => {
@@ -112,18 +113,20 @@ const setupTestData = async (
     currency: collectiveCurrency,
     FromCollectiveId: FromCollectiveId,
     CollectiveId: collective.id,
-    PaymentMethodId: null,
+    PaymentMethodId: null as unknown as number,
   };
 
   return { collective, host, hostAdmin, ocInc, contributorUser, baseOrderData };
 };
 
+type TestData = Awaited<ReturnType<typeof setupTestData>>;
+
 /**
  * Creates the settlement expenses and pay them
  */
-const executeAllSettlement = async remoteUser => {
+const executeAllSettlement = async (remoteUser: User) => {
   await runSettlementScript(moment().add(1, 'month').toDate());
-  const settlementExpense = await models.Expense.findOne();
+  const settlementExpense = (await models.Expense.findOne())!;
   expect(settlementExpense, 'Settlement expense has not been created').to.exist;
   await settlementExpense.update({ status: 'APPROVED' });
   await payExpense(makeRequest(remoteUser), {
@@ -134,7 +137,13 @@ const executeAllSettlement = async remoteUser => {
 };
 
 describe('test/stories/ledger-legacy', () => {
-  let collective, host, hostAdmin, ocInc, contributorUser, baseOrderData, sandbox;
+  let collective: TestData['collective'],
+    host: TestData['host'],
+    hostAdmin: TestData['hostAdmin'],
+    ocInc: TestData['ocInc'],
+    contributorUser: TestData['contributorUser'],
+    baseOrderData: TestData['baseOrderData'],
+    sandbox: SinonSandbox;
 
   beforeEach(() => {
     sandbox = createSandbox();
@@ -283,7 +292,7 @@ describe('test/stories/ledger-legacy', () => {
         where: { OrderId: order.id, kind: 'CONTRIBUTION', type: 'CREDIT' },
       });
 
-      await createRefundTransaction(contributionTransaction, 0, null, null);
+      await createRefundTransaction(contributionTransaction!, 0, null, null);
 
       // Check data
       await snapshotLedger(SNAPSHOT_COLUMNS);
@@ -382,7 +391,7 @@ describe('test/stories/ledger-legacy', () => {
         where: { OrderId: order.id, kind: 'CONTRIBUTION', type: 'CREDIT' },
       });
 
-      await createRefundTransaction(contributionTransaction, 0, null, null);
+      await createRefundTransaction(contributionTransaction!, 0, null, null);
 
       // Check data
       await snapshotLedger(SNAPSHOT_COLUMNS_MULTI_CURRENCIES);
@@ -403,7 +412,12 @@ describe('test/stories/ledger-legacy', () => {
   describe('Level 3: Host and collective with different currencies (Host=EUR, Collective=JPY) 🤯️', () => {
     beforeEach(async () => {
       ({ collective, host, hostAdmin, ocInc, contributorUser, baseOrderData } = await setupTestData('EUR', 'JPY'));
-      await host.update({ settings: { ...host.settings, features: { crossCurrencyManualTransactions: true } } });
+      await host.update({
+        settings: {
+          ...host.settings,
+          features: { crossCurrencyManualTransactions: true } as Collective['settings']['features'],
+        },
+      });
     });
 
     it('Refunded contribution with host fees, payment processor fees and indirect platform tip', async () => {
@@ -492,7 +506,7 @@ describe('test/stories/ledger-legacy', () => {
         where: { OrderId: order.id, kind: 'CONTRIBUTION', type: 'CREDIT' },
       });
 
-      await createRefundTransaction(contributionTransaction, 0, null, null);
+      await createRefundTransaction(contributionTransaction!, 0, null, null);
 
       // Check data
       await snapshotLedger(SNAPSHOT_COLUMNS_MULTI_CURRENCIES);
@@ -520,7 +534,12 @@ describe('test/stories/ledger-legacy', () => {
   });
 
   describe('Level 4: Refund added funds️', async () => {
-    const refundTransaction = async (collective, host, contributorUser, baseOrderData) => {
+    const refundTransaction = async (
+      collective: TestData['collective'],
+      host: TestData['host'],
+      contributorUser: TestData['contributorUser'],
+      baseOrderData: TestData['baseOrderData'],
+    ) => {
       const order = await fakeOrder(baseOrderData);
       set(order, 'data.hostFeePercent', 0);
       order.paymentMethod = {
@@ -539,7 +558,7 @@ describe('test/stories/ledger-legacy', () => {
       });
 
       const paymentMethod = findPaymentMethodProvider(order.paymentMethod);
-      await paymentMethod.refundTransaction(contributionTransaction);
+      await paymentMethod.refundTransaction(contributionTransaction!);
       await snapshotLedger(SNAPSHOT_COLUMNS);
       expect(await collective.getBalance()).to.eq(0);
       expect(await collective.getTotalAmountReceived()).to.eq(0);
@@ -558,7 +577,14 @@ describe('test/stories/ledger-legacy', () => {
   });
 
   describe('Level 5: Refund Expenses️', async () => {
-    const refundTransaction = async (collective, fromCollective, host, hostAdmin, contributorUser, baseOrderData) => {
+    const refundTransaction = async (
+      collective: TestData['collective'],
+      fromCollective: Collective,
+      host: TestData['host'],
+      hostAdmin: TestData['hostAdmin'],
+      contributorUser: TestData['contributorUser'],
+      baseOrderData: TestData['baseOrderData'],
+    ) => {
       const order = await fakeOrder(baseOrderData);
       order.paymentMethod = {
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
@@ -601,7 +627,7 @@ describe('test/stories/ledger-legacy', () => {
 
       // In practice we do not refund expenses, but we want to test the ledger and stats in this case
       const paymentProvider = paymentProviders.opencollective.types.default;
-      await paymentProvider.refundTransaction(expenseTransaction, null, null, null, { ignoreBalanceCheck: true });
+      await paymentProvider.refundTransaction(expenseTransaction!, null, null, null, { ignoreBalanceCheck: true });
       await snapshotLedger(SNAPSHOT_COLUMNS);
 
       expect(await collective.getBalance()).to.eq(9500);
@@ -627,7 +653,14 @@ describe('test/stories/ledger-legacy', () => {
   });
 
   describe('Level 6: Disputed Transactions', async () => {
-    const disputeTransaction = async (collective, fromCollective, host, hostAdmin, contributorUser, baseOrderData) => {
+    const disputeTransaction = async (
+      collective: TestData['collective'],
+      fromCollective: Collective,
+      host: TestData['host'],
+      hostAdmin: TestData['hostAdmin'],
+      contributorUser: TestData['contributorUser'],
+      baseOrderData: TestData['baseOrderData'],
+    ) => {
       const order = await fakeOrder(baseOrderData);
       order.paymentMethod = {
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,

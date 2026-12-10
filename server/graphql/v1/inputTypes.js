@@ -1,77 +1,17 @@
 import {
   GraphQLBoolean,
-  GraphQLError,
   GraphQLFloat,
   GraphQLInputObjectType,
   GraphQLInt,
   GraphQLList,
   GraphQLNonNull,
-  GraphQLScalarType,
   GraphQLString,
 } from 'graphql';
-import { Kind } from 'graphql/language';
 import { GraphQLJSON } from 'graphql-scalars';
 
 import { GraphQLSocialLinkInput } from '../v2/input/SocialLinkInput';
 
 import { DateString } from './types';
-
-const EmailType = new GraphQLScalarType({
-  name: 'Email',
-  serialize: value => {
-    return value;
-  },
-  parseValue: value => {
-    return value;
-  },
-  parseLiteral: ast => {
-    if (ast.kind !== Kind.STRING) {
-      throw new GraphQLError(`Query error: Can only parse strings got a: ${ast.kind}`);
-    }
-
-    // Regex taken from: http://stackoverflow.com/a/46181/761555
-    const re = /^([\w-]+(?:\.[\w-]+)*)@((?:[\w-]+\.)*\w[\w-]{0,66})\.([a-z]{2,6}(?:\.[a-z]{2})?)$/i;
-    if (!re.test(ast.value)) {
-      throw new GraphQLError(`Query error: Not a valid Email ${[ast]}`);
-    }
-
-    return ast.value;
-  },
-});
-
-export const StripeCreditCardDataInputType = new GraphQLInputObjectType({
-  name: 'StripeCreditCardDataInputType',
-  description: 'Input for stripe credit card data',
-  fields: () => ({
-    fullName: { type: GraphQLString },
-    expMonth: { type: GraphQLInt },
-    expYear: { type: GraphQLInt },
-    brand: { type: GraphQLString },
-    country: { type: GraphQLString },
-    funding: { type: GraphQLString },
-    zip: { type: GraphQLString },
-  }),
-});
-
-export const UserInputType = new GraphQLInputObjectType({
-  name: 'UserInputType',
-  description: 'Input type for UserType',
-  fields: () => ({
-    id: { type: GraphQLInt },
-    email: { type: EmailType },
-    legalName: { type: GraphQLString },
-    name: { type: GraphQLString },
-    company: { type: GraphQLString },
-    image: { type: GraphQLString },
-    description: { type: GraphQLString },
-    twitterHandle: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
-    githubHandle: { type: GraphQLString, deprecationReason: '2022-06-03: Please use repositoryUrl' },
-    repositoryUrl: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
-    website: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
-    newsletterOptIn: { type: GraphQLBoolean },
-    location: { type: LocationInputType },
-  }),
-});
 
 export const MemberInputType = new GraphQLInputObjectType({
   name: 'MemberInputType',

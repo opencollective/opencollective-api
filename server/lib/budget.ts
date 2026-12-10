@@ -1,11 +1,14 @@
+import assert from 'assert';
+
 import config from 'config';
-import { difference, groupBy } from 'lodash';
-import type { FindAttributeOptions, GroupOption } from 'sequelize';
+import { difference, groupBy, isNil } from 'lodash';
+import type { FindAttributeOptions, GroupOption, Transaction as SequelizeTransaction } from 'sequelize';
 import { QueryTypes } from 'sequelize';
 
 import { CollectiveType } from '../constants/collectives';
 import type { SupportedCurrency } from '../constants/currencies';
 import expenseStatus from '../constants/expense-status';
+import { POSTGRES_LOCK_NAMESPACES } from '../constants/postgres-locks';
 import { TransactionTypes } from '../constants/transactions';
 import type { Loaders } from '../graphql/loaders';
 import models, { type Collective, Op, sequelize } from '../models';
@@ -23,6 +26,17 @@ const FAST_BALANCE_SUPPORTED_VERSIONS = ['v2', 'v3'];
 const FAST_BALANCE = parseToBoolean(config.ledger.fastBalance);
 
 type BudgetVersion = string;
+
+/**
+ * The ledger version used to compute an account's balance. Stored in `data` (not `settings`) so that account
+ * admins cannot switch it to hide part of the ledger (oficonsortium/opencollective-security#172, #465).
+ */
+export const getBudgetVersion = (collective: Pick<Collective, 'data'> | null | undefined): BudgetVersion =>
+  collective?.data?.budgetVersion || DEFAULT_BUDGET_VERSION;
+
+/** SQL expression for the budget version of the `Collectives` row aliased as `alias`. Keep in sync with `getBudgetVersion`. */
+const sqlBudgetVersion = (alias: string) =>
+  `COALESCE(NULLIF(${alias}."data"->>'budgetVersion', ''), '${DEFAULT_BUDGET_VERSION}')`;
 
 type CurrencyAmount = {
   value: number;
@@ -60,6 +74,8 @@ type GetBalanceAmountOptions = {
   withBlockedFunds?: boolean;
   version?: BudgetVersion | null;
   currency?: SupportedCurrency;
+  /** Run the balance queries in this SQL transaction (bypasses loaders) */
+  transaction?: SequelizeTransaction;
 };
 
 type GetBalancesOptions = {
@@ -69,6 +85,7 @@ type GetBalancesOptions = {
   version?: BudgetVersion;
   useMaterializedView?: boolean;
   loaders?: Loaders | null;
+  transaction?: SequelizeTransaction;
 };
 
 type GetBalancesWithVersionOptions = GetBalancesOptions;
@@ -95,11 +112,59 @@ type GetSumCollectivesAmountSpentOptions = AmountOptions & {
 };
 
 type GetTotalAmountPaidExpensesOptions = {
+  loaders?: Loaders | null;
   startDate?: Date | null;
   endDate?: Date | null;
   expenseType?: string | string[] | null;
   currency?: SupportedCurrency;
 };
+
+/** Sum of PAID expenses for one payee, per expense type and currency */
+export type PaidExpensesAmountRow = {
+  FromCollectiveId: number;
+  type: string;
+  currency: SupportedCurrency;
+  value: number;
+};
+
+const getPaidExpensesDateFilter = (startDate?: Date | null, endDate?: Date | null) => {
+  if (!startDate && !endDate) {
+    return undefined;
+  }
+
+  return {
+    ...(startDate ? { [Op.gte]: startDate } : {}),
+    ...(endDate ? { [Op.lt]: endDate } : {}),
+  };
+};
+
+/**
+ * Batched version of `getTotalAmountPaidExpenses`: returns the sum of PAID expenses for each payee in
+ * `collectiveIds`, grouped by expense type and currency so callers can filter by type in memory.
+ */
+export async function getPaidExpensesAmountsByType(
+  collectiveIds: readonly number[],
+  { startDate, endDate }: { startDate?: Date | null; endDate?: Date | null } = {},
+): Promise<PaidExpensesAmountRow[]> {
+  const createdAt = getPaidExpensesDateFilter(startDate, endDate);
+  const results = await models.Expense.findAll({
+    attributes: [
+      'FromCollectiveId',
+      'type',
+      'currency',
+      [sequelize.fn('COALESCE', sequelize.fn('SUM', sequelize.col('amount')), 0), 'value'],
+    ],
+    where: {
+      FromCollectiveId: collectiveIds as number[],
+      status: 'PAID',
+      ...(createdAt ? { createdAt } : {}),
+    },
+    group: ['FromCollectiveId', 'type', 'currency'],
+    raw: true,
+  });
+
+  return (results as unknown as PaidExpensesAmountRow[]).map(row => ({ ...row, value: Number(row.value) }));
+}
 
 type GetContributionsAndContributorsCountOptions = DateRangeOptions & {
   loaders?: Loaders | null;
@@ -149,6 +214,15 @@ type SumCollectivesTransactionsOptions = {
   extraAttributes?: GroupByAttribute[];
   /** Set to false when only extraAttributes are read (e.g. COUNT(DISTINCT ...)): amounts in mixed currencies are then summed as-is */
   groupByCurrency?: boolean;
+  transaction?: SequelizeTransaction;
+};
+
+/** Where clause built incrementally by `sumCollectivesTransactions` */
+type SumWhere = {
+  [key: string]: unknown;
+  [key: symbol]: unknown;
+  [Op.and]?: unknown[];
+  createdAt?: Record<symbol, Date>;
 };
 
 type GetYearlyBudgetAmountOptions = {
@@ -159,6 +233,7 @@ type GetYearlyBudgetAmountOptions = {
 type GetCurrentCollectiveBalancesOptions = {
   loaders?: Loaders | null;
   withBlockedFunds?: boolean;
+  transaction?: SequelizeTransaction;
 };
 
 type GetCurrentCollectiveTransactionStatsOptions = {
@@ -205,7 +280,7 @@ export async function sumTransactionsInCurrency(
 ): Promise<number> {
   let total = 0;
 
-  for (const result of Object.values(results)) {
+  for (const result of Object.values(results) as Array<Record<string, unknown>>) {
     const resultCurrency = result['currency'] as SupportedCurrency;
     const resultValue = result['value'] as number;
     const fxRate = await getFxRate(resultCurrency, currency);
@@ -236,9 +311,9 @@ export async function getCollectiveIds(collective: Collective, includeChildren?:
 
 export async function getBalanceAmount(
   collective: Collective,
-  { loaders, endDate, includeChildren, withBlockedFunds, version, currency }: GetBalanceAmountOptions = {},
+  { loaders, endDate, includeChildren, withBlockedFunds, version, currency, transaction }: GetBalanceAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveAmount;
@@ -250,13 +325,14 @@ export async function getBalanceAmount(
   };
 
   // Optimized version using loaders
-  if (loaders && version === DEFAULT_BUDGET_VERSION) {
+  if (loaders && !transaction && version === DEFAULT_BUDGET_VERSION) {
     const balanceLoader = loaders.Collective.balance.buildLoader(transactionArgs);
     result = (await balanceLoader.load(collective.id)) as CollectiveAmount;
   } else {
     const results = await getBalances([collective.id], {
       ...transactionArgs,
       version,
+      transaction,
     });
     // Coming from sumCollectivesTransactions, we're guaranteed to have only one result per Collective
     result = results[collective.id];
@@ -279,6 +355,7 @@ export async function getBalances(
     version = DEFAULT_BUDGET_VERSION,
     useMaterializedView = FAST_BALANCE,
     loaders = null,
+    transaction = undefined,
   }: GetBalancesOptions = {},
 ): Promise<TotalsByCollective> {
   // Note: Historical balances (endDate path) don't support withBlockedFunds - the slow path will throw
@@ -287,15 +364,21 @@ export async function getBalances(
   if (useMaterializedView !== true) {
     // Fast path disabled
   } else if (includeChildren) {
-    if (!endDate && !withBlockedFunds && version === DEFAULT_BUDGET_VERSION) {
+    // The consolidated path reads the checkpoints outside of `transaction`, so it can't see its uncommitted entries
+    if (!endDate && !withBlockedFunds && !transaction && version === DEFAULT_BUDGET_VERSION) {
       fastResults = await getCurrentConsolidatedBalances(collectiveIds, { loaders });
     }
   } else if (endDate) {
-    if (FAST_BALANCE_SUPPORTED_VERSIONS.includes(version) && !withBlockedFunds) {
+    // The historical path reads a materialized view, which can't see uncommitted entries of `transaction`
+    if (FAST_BALANCE_SUPPORTED_VERSIONS.includes(version) && !withBlockedFunds && !transaction) {
       fastResults = await getHistoricalCollectiveBalances(collectiveIds, endDate);
     }
   } else if (version === DEFAULT_BUDGET_VERSION) {
-    fastResults = await getCurrentCollectiveBalances(collectiveIds, { loaders, withBlockedFunds });
+    fastResults = await getCurrentCollectiveBalances(collectiveIds, {
+      loaders: transaction ? null : loaders,
+      withBlockedFunds,
+      transaction,
+    });
   }
   const missingCollectiveIds = difference(collectiveIds.map(Number), Object.keys(fastResults).map(Number));
 
@@ -310,13 +393,14 @@ export async function getBalances(
     withBlockedFunds,
     excludeRefunds: false,
     hostCollectiveId: version === 'v3' ? { [Op.not]: null } : null,
+    transaction,
   });
 
   return { ...fastResults, ...results };
 }
 
 /**
- * Same as getBalances but uses each collective's budget version (from settings.budget.version)
+ * Same as getBalances but uses each collective's budget version (from data.budgetVersion)
  * instead of a single default. Required for Ready to Pay and other features where collectives
  * may have different budget versions (v2 vs v3).
  */
@@ -330,13 +414,13 @@ export async function getBalancesWithVersionPerCollective(
 
   const collectives = await models.Collective.findAll({
     where: { id: collectiveIds },
-    attributes: ['id', 'settings'],
+    attributes: ['id', 'data'],
     raw: true,
   });
 
   const idsByVersion = groupBy(collectiveIds, id => {
     const collective = collectives.find(c => c.id === id);
-    return collective?.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+    return getBudgetVersion(collective);
   });
 
   const allBalances: TotalsByCollective = {};
@@ -362,7 +446,7 @@ export async function getTotalAmountReceivedAmount(
     currency,
   }: GetTotalAmountReceivedAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveAmount;
@@ -411,7 +495,7 @@ export async function getTotalAmountSpentAmount(
     currency,
   }: GetTotalAmountSpentAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveAmount;
@@ -478,7 +562,7 @@ export async function getSumCollectivesAmountSpent(
     return fastResults;
   }
 
-  const column = ['v0', 'v1'].includes(version)
+  const column = (['v0', 'v1'] as (string | null)[]).includes(version)
     ? net
       ? 'netAmountInCollectiveCurrency'
       : 'amountInCollectiveCurrency'
@@ -506,9 +590,33 @@ export async function getSumCollectivesAmountSpent(
 
 export async function getTotalAmountPaidExpenses(
   collective: Collective,
-  { startDate, endDate, expenseType, currency }: GetTotalAmountPaidExpensesOptions = {},
+  { loaders, startDate, endDate, expenseType, currency }: GetTotalAmountPaidExpensesOptions = {},
 ): Promise<CurrencyAmount> {
   currency = currency || collective.currency;
+
+  if (loaders) {
+    const rows = await loaders.Collective.paidExpensesAmountsByType
+      .buildLoader({ startDate, endDate })
+      .load(collective.id);
+    const expenseTypes = isNil(expenseType) ? null : Array.isArray(expenseType) ? expenseType : [expenseType];
+    const totalsByCurrency: Partial<Record<SupportedCurrency, number>> = {};
+    for (const row of rows) {
+      if (!expenseTypes || expenseTypes.includes(row.type)) {
+        totalsByCurrency[row.currency] = (totalsByCurrency[row.currency] || 0) + row.value;
+      }
+    }
+
+    let value = 0;
+    for (const [resultCurrency, resultValue] of Object.entries(totalsByCurrency)) {
+      const fxRate = await loaders.CurrencyExchangeRate.cachedFxRate.load({
+        fromCurrency: resultCurrency as SupportedCurrency,
+        toCurrency: currency,
+      });
+      value += roundCentsAmount(resultValue * fxRate, currency);
+    }
+
+    return { value, currency };
+  }
 
   const where: {
     FromCollectiveId: number;
@@ -595,7 +703,7 @@ export async function getTotalAmountReceivedTimeSeries(
     includeChildren,
   }: GetTotalAmountReceivedTimeSeriesOptions = {},
 ): Promise<TimeSeriesResult> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveTotal;
@@ -629,7 +737,7 @@ export async function getTotalAmountReceivedTimeSeries(
 
   const nodes = result.groupBy?.date
     ? Object.values(result.groupBy.date).map(node => ({
-        date: node.date,
+        date: node.date!,
         amount: { value: roundCentsAmount(node.amount * fxRate, currency), currency },
       }))
     : [];
@@ -657,7 +765,7 @@ export async function getTotalAmountSpentTimeSeries(
     absoluteAmounts = true,
   }: GetTotalAmountSpentTimeSeriesOptions = {},
 ): Promise<TimeSeriesResult> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   let result: CollectiveTotal;
@@ -696,7 +804,7 @@ export async function getTotalAmountSpentTimeSeries(
           value = Math.abs(value);
         }
         return {
-          date: node.date,
+          date: node.date!,
           amount: { value, currency },
         };
       })
@@ -714,7 +822,7 @@ export async function getBalanceTimeSeries(
   collective: Collective,
   { startDate, endDate, timeUnit, currency, version, includeChildren }: GetBalanceTimeSeriesOptions = {},
 ): Promise<TimeSeriesResult> {
-  version = version || collective.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(collective);
   currency = currency || collective.currency;
 
   const balanceTimeSeriesPromise = sumCollectivesTransactions([collective.id], {
@@ -800,7 +908,7 @@ export async function getSumCollectivesAmountReceived(
     return fastResults;
   }
 
-  const column = ['v0', 'v1'].includes(version)
+  const column = (['v0', 'v1'] as (string | null)[]).includes(version)
     ? net
       ? 'netAmountInCollectiveCurrency'
       : 'amountInCollectiveCurrency'
@@ -830,7 +938,7 @@ export async function getTotalMoneyManagedAmount(
   host: Collective,
   { endDate, collectiveIds, currency, version = null, loaders = null }: GetTotalMoneyManagedAmountOptions = {},
 ): Promise<CurrencyAmount> {
-  version = version || host.settings?.budget?.version || DEFAULT_BUDGET_VERSION;
+  version = version || getBudgetVersion(host);
   currency = currency || host.currency;
 
   if (!collectiveIds) {
@@ -889,6 +997,7 @@ export async function sumCollectivesTransactions(
     groupByAttributes = [],
     extraAttributes = [],
     groupByCurrency = true,
+    transaction = undefined,
   }: SumCollectivesTransactionsOptions = {},
 ): Promise<TotalsByCollective> {
   const separatePaymentProcessorFees = parseToBoolean(config.ledger.separatePaymentProcessorFees) === true;
@@ -942,7 +1051,7 @@ export async function sumCollectivesTransactions(
 
   const include = [];
 
-  let where = {};
+  let where: SumWhere = {};
 
   if (ids) {
     if (includeGiftCards) {
@@ -973,7 +1082,7 @@ export async function sumCollectivesTransactions(
       });
       if (excludeInternals) {
         where[Op.and] = where[Op.and] || [];
-        where[Op.and].push(
+        where[Op.and]!.push(
           sequelize.literal(
             '(("collective"."id" = "fromCollective"."id") OR (COALESCE("collective"."ParentCollectiveId", "collective"."id") != COALESCE("fromCollective"."ParentCollectiveId", "fromCollective"."id")))',
           ),
@@ -989,7 +1098,7 @@ export async function sumCollectivesTransactions(
       where[Op.and] = where[Op.and] || [];
       // Include or not payment processor fee if it's net or not (if net include, if not not)
       if (['netAmountInCollectiveCurrency', 'netAmountInHostCurrency'].includes(column)) {
-        where[Op.and].push({
+        where[Op.and]!.push({
           [Op.or]: [
             {
               type: DEBIT,
@@ -999,7 +1108,7 @@ export async function sumCollectivesTransactions(
           ],
         });
       } else {
-        where[Op.and].push({ type: DEBIT, kind: { [Op.notIn]: ['HOST_FEE', 'PAYMENT_PROCESSOR_FEE'] } });
+        where[Op.and]!.push({ type: DEBIT, kind: { [Op.notIn]: ['HOST_FEE', 'PAYMENT_PROCESSOR_FEE'] } });
       }
       // This is usually to calculate for NET amount money received
     } else if (transactionType === 'CREDIT_WITH_CONTRIBUTIONS_HOST_FEE_AND_PAYMENT_PROCESSOR_FEE') {
@@ -1038,20 +1147,20 @@ export async function sumCollectivesTransactions(
   if (excludeRefunds) {
     where[Op.and] = where[Op.and] || [];
     // Exclude refunded transactions
-    where[Op.and].push({ RefundTransactionId: { [Op.is]: null } });
+    where[Op.and]!.push({ RefundTransactionId: { [Op.is]: null } });
     // Also exclude anything with isRefund=true (PAYMENT_PROCESSOR_COVER doesn't have RefundTransactionId set)
     if (
       separatePaymentProcessorFees &&
       transactionType === 'CREDIT_WITH_CONTRIBUTIONS_HOST_FEE_AND_PAYMENT_PROCESSOR_FEE'
     ) {
-      where[Op.and].push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
+      where[Op.and]!.push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
     } else if (
       separatePaymentProcessorFees &&
       transactionType === 'DEBIT_WITHOUT_CONTRIBUTIONS_HOST_FEE_AND_PAYMENT_PROCESSOR_FEE'
     ) {
-      where[Op.and].push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
+      where[Op.and]!.push({ [Op.or]: [{ isRefund: { [Op.not]: true } }, { kind: 'PAYMENT_PROCESSOR_COVER' }] });
     } else {
-      where[Op.and].push({ isRefund: { [Op.not]: true } });
+      where[Op.and]!.push({ isRefund: { [Op.not]: true } });
     }
   }
 
@@ -1090,7 +1199,7 @@ export async function sumCollectivesTransactions(
   const attributes = [
     [collectiveId, 'CollectiveId'],
     [groupByCurrency ? currencyColumn : sequelize.fn('MAX', currencyColumn), 'currency'],
-    [amountColumns[column], column],
+    [amountColumns[column as keyof typeof amountColumns], column],
     ...extraAttributes,
     ...groupByAttributes,
   ] as FindAttributeOptions;
@@ -1110,13 +1219,14 @@ export async function sumCollectivesTransactions(
     include,
     group,
     raw: true,
+    transaction,
     // Ordering by latest transaction date makes sure we aggregate amounts in the currency of the latest transaction when aggregating below (to avoid converting back and forth between currencies)
     order: [[sequelize.literal('MAX("Transaction"."createdAt")'), 'DESC']],
   });
 
   for (const result of results) {
     const CollectiveId = result['CollectiveId'];
-    const value = result[column];
+    const value = (result as unknown as Record<string, number>)[column];
     const currency = result['currency'];
 
     // Initialize Collective total
@@ -1138,7 +1248,7 @@ export async function sumCollectivesTransactions(
       if (!totals[CollectiveId][field]) {
         totals[CollectiveId][field] = 0;
       }
-      totals[CollectiveId][field] += result[field];
+      (totals[CollectiveId][field] as number) += (result as unknown as Record<string, number>)[field as string];
     }
 
     // Add grouped by if any, with amount and extra attributes
@@ -1149,7 +1259,7 @@ export async function sumCollectivesTransactions(
       if (!totals[CollectiveId].groupBy[group]) {
         totals[CollectiveId].groupBy[group] = {};
       }
-      const key = result[group];
+      const key = (result as unknown as Record<string, string>)[group as string];
       if (!totals[CollectiveId].groupBy[group][key]) {
         totals[CollectiveId].groupBy[group][key] = { amount: 0, [group]: key };
       }
@@ -1159,13 +1269,15 @@ export async function sumCollectivesTransactions(
         if (!totals[CollectiveId].groupBy[group][key][field]) {
           totals[CollectiveId].groupBy[group][key][field] = 0;
         }
-        totals[CollectiveId].groupBy[group][key][field] += result[field];
+        (totals[CollectiveId].groupBy[group][key][field] as number) += (result as unknown as Record<string, number>)[
+          field as string
+        ];
       }
     }
   }
 
   if (withBlockedFunds) {
-    const blockedFundsResults = await getBlockedExpenseFunds(ids);
+    const blockedFundsResults = await getBlockedExpenseFunds(ids, { transaction });
     for (const collectiveId of ids) {
       if (blockedFundsResults[collectiveId]) {
         const { CollectiveId, currency, value } = blockedFundsResults[collectiveId];
@@ -1297,7 +1409,10 @@ export async function getYearlyBudgets(collectiveIds: number[] | readonly number
  * Calculate the total "blocked funds" for each collective
  * Expenses that are PROCESSING or SCHEDULED_FOR_PAYMENT are considered "blocked funds"
  */
-export async function getBlockedExpenseFunds(collectiveIds: number[] | readonly number[]): Promise<TotalsByCollective> {
+export async function getBlockedExpenseFunds(
+  collectiveIds: number[] | readonly number[],
+  { transaction }: { transaction?: SequelizeTransaction } = {},
+): Promise<TotalsByCollective> {
   const blockedFundResults = await models.Expense.findAll({
     attributes: [
       'CollectiveId',
@@ -1310,6 +1425,7 @@ export async function getBlockedExpenseFunds(collectiveIds: number[] | readonly 
     },
     group: ['CollectiveId', 'currency'],
     raw: true,
+    transaction,
   });
 
   const totals: TotalsByCollective = {};
@@ -1361,7 +1477,7 @@ export async function getHistoricalCollectiveBalances(
        tb."hostCurrency"
      FROM "TransactionBalances" tb
      INNER JOIN "Collectives" c ON tb."CollectiveId" = c."id"
-       AND COALESCE(c."settings"->'budget'->>'version', 'v2') IN (:supportedBudgetVersions)
+       AND ${sqlBudgetVersion('c')} IN (:supportedBudgetVersions)
      WHERE tb."CollectiveId" IN (:collectiveIds)
        AND tb."createdAt" < :endDate
      ORDER BY tb."CollectiveId", tb."rank" DESC`,
@@ -1389,24 +1505,26 @@ export async function getHistoricalCollectiveBalances(
 // Get current balance for collective using a combination of speed and accuracy.
 export async function getCurrentCollectiveBalances(
   collectiveIds: number[] | readonly number[],
-  { loaders = null, withBlockedFunds = false }: GetCurrentCollectiveBalancesOptions = {},
+  { loaders = null, withBlockedFunds = false, transaction = undefined }: GetCurrentCollectiveBalancesOptions = {},
 ): Promise<TotalsByCollective> {
-  const fastResults = loaders
-    ? await Promise.all(
-        collectiveIds.map(collectiveId => loaders.Collective.currentCollectiveBalance.load(collectiveId)),
-      ).then(results => results.filter(el => !!el))
-    : await sequelize.query<CurrentBalanceRow>(
-        `SELECT ccb.*
+  const fastResults =
+    loaders && !transaction
+      ? await Promise.all(
+          collectiveIds.map(collectiveId => loaders.Collective.currentCollectiveBalance.load(collectiveId)),
+        ).then(results => results.filter(el => !!el))
+      : await sequelize.query<CurrentBalanceRow>(
+          `SELECT ccb.*
          FROM "CurrentCollectiveBalance" ccb
          INNER JOIN "Collectives" c ON ccb."CollectiveId" = c."id"
-         AND COALESCE(c."settings"->'budget'->>'version', 'v2') = 'v2'
+         AND ${sqlBudgetVersion('c')} = 'v2'
          WHERE ccb."CollectiveId" IN (:collectiveIds)`,
-        {
-          replacements: { collectiveIds },
-          type: QueryTypes.SELECT,
-          raw: true,
-        },
-      );
+          {
+            replacements: { collectiveIds },
+            type: QueryTypes.SELECT,
+            raw: true,
+            transaction,
+          },
+        );
 
   const totals: TotalsByCollective = {};
 
@@ -1416,18 +1534,18 @@ export async function getCurrentCollectiveBalances(
     totals[CollectiveId] = {
       CollectiveId,
       currency: result['hostCurrency'] as SupportedCurrency,
-      value: result['netAmountInHostCurrency'],
+      value: (result as CurrentBalanceRow)['netAmountInHostCurrency'],
     };
     if (withBlockedFunds) {
-      totals[CollectiveId].value -= result['disputedNetAmountInHostCurrency'];
+      totals[CollectiveId].value -= (result as CurrentBalanceRow)['disputedNetAmountInHostCurrency'];
     }
   }
 
   if (withBlockedFunds) {
-    const blockedFundsResults = await getBlockedExpenseFunds(Object.keys(totals).map(Number));
+    const blockedFundsResults = await getBlockedExpenseFunds(Object.keys(totals).map(Number), { transaction });
     for (const collectiveId of Object.keys(totals)) {
-      if (blockedFundsResults[collectiveId]) {
-        const { CollectiveId, currency, value } = blockedFundsResults[collectiveId];
+      if (blockedFundsResults[collectiveId as unknown as number]) {
+        const { CollectiveId, currency, value } = blockedFundsResults[collectiveId as unknown as number];
 
         const targetCurrency = totals[CollectiveId].currency;
         const fxRate = await getFxRate(currency, targetCurrency);
@@ -1551,9 +1669,54 @@ export async function getCurrentCollectiveTransactionStats(
     totals[CollectiveId] = {
       CollectiveId,
       currency: result['hostCurrency'] as SupportedCurrency,
-      value: result[column] as number,
+      value: (result as unknown as Record<string, number>)[column as string],
     };
   }
 
   return totals;
+}
+
+/**
+ * Acquires a transaction-scoped lock on the balance of `collectiveId`, released when `transaction` commits or
+ * rolls back. Use it to make a "check balance, then debit" sequence atomic against concurrent debits: take
+ * the lock first, then read the balance with `{ transaction }` and write the ledger entries in the same
+ * transaction. Waits at most `timeoutMs` for the lock, then throws. The transaction's previous `lock_timeout`
+ * is restored once the lock is acquired.
+ *
+ * Keep the critical section to SQL on `transaction`: anything slow done while holding the lock (HTTP calls, queries
+ * on other connections) makes every other operation on this account wait, each holding a pooled connection.
+ */
+export async function lockCollectiveBalance(
+  collectiveId: number,
+  transaction: SequelizeTransaction,
+  { timeoutMs = 3 * 1000 }: { timeoutMs?: number } = {},
+): Promise<void> {
+  assert(collectiveId, 'Cannot lock the balance for account');
+  assert(transaction, 'lockCollectiveBalance must be called within a SQL transaction');
+
+  const [{ previousLockTimeout }] = await sequelize.query<{ previousLockTimeout: string }>(
+    `SELECT current_setting('lock_timeout') AS "previousLockTimeout"`,
+    { type: QueryTypes.SELECT, transaction },
+  );
+  await sequelize.query(`SELECT set_config('lock_timeout', :timeout, true)`, {
+    replacements: { timeout: `${Math.max(1, Math.round(timeoutMs))}ms` },
+    transaction,
+  });
+  try {
+    await sequelize.query('SELECT pg_advisory_xact_lock(:namespace, :collectiveId)', {
+      replacements: { namespace: POSTGRES_LOCK_NAMESPACES.COLLECTIVE_BALANCE, collectiveId },
+      transaction,
+    });
+  } catch (error) {
+    // 55P03 = lock_not_available (lock_timeout reached)
+    const dbError = error as { original?: { code?: string }; parent?: { code?: string } } | undefined;
+    if (dbError?.original?.code === '55P03' || dbError?.parent?.code === '55P03') {
+      throw new Error('Another operation on this account balance is in progress, please try again in a moment.');
+    }
+    throw error;
+  }
+  await sequelize.query(`SELECT set_config('lock_timeout', :previousLockTimeout, true)`, {
+    replacements: { previousLockTimeout },
+    transaction,
+  });
 }

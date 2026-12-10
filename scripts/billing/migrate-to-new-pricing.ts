@@ -259,9 +259,9 @@ export const SPECIAL_MIGRATION_LIST: MigrationEntry[] = [
  * Resolve the expected plan for a given migration entry from `SPECIAL_MIGRATION_LIST`.
  * If entry is null, we consider that there is no custom plan and default to `discover-1`.
  */
-export function resolvePlan(entry: MigrationEntry | null): Partial<PlatformSubscriptionPlan> {
+export function resolvePlan(entry: MigrationEntry | null | undefined): Partial<PlatformSubscriptionPlan> {
   if (!entry) {
-    return PlatformSubscriptionTiers.find(t => t.id === DEFAULT_TIER_ID);
+    return PlatformSubscriptionTiers.find(t => t.id === DEFAULT_TIER_ID)!;
   } else if (entry.plan === null) {
     return null;
   }
@@ -280,7 +280,9 @@ export function resolvePlan(entry: MigrationEntry | null): Partial<PlatformSubsc
   // Base plan + customization
   let basePlan;
   if ('basePlanId' in entry.plan) {
-    basePlan = PlatformSubscriptionTiers.find(t => t.id === entry.plan['basePlanId']);
+    basePlan = PlatformSubscriptionTiers.find(
+      t => t.id === (entry.plan as Pick<PlatformSubscriptionPlan, 'basePlanId'>)['basePlanId'],
+    );
     if (!basePlan) {
       throw new Error(`Base plan "${entry.plan.basePlanId}" not found in tier catalog.`);
     }
@@ -498,12 +500,19 @@ export async function main(
           transaction,
         });
 
-        // Update host to remove plan and set automaticBillingMigration
+        // Update host to remove plan and set automaticBillingMigration. Host settlement reads the date from
+        // `data` (admins cannot write it); the copy in `settings` only drives the dashboard banner.
         const newPlanAllowsHostFees = action.resolvedPlan.features?.[PlatformFeature.CHARGE_HOSTING_FEES] ?? false;
+        // Reload under a lock: `data` and `settings` are written whole, from this snapshot
+        await action.host.reload({ transaction, lock: transaction.LOCK.UPDATE });
         await action.host.update(
           {
             ...(!newPlanAllowsHostFees ? { hostFeePercent: 0 } : {}),
             plan: null,
+            data: {
+              ...action.host.data,
+              automaticBillingMigration: startDate,
+            },
             settings: {
               ...action.host.settings,
               automaticBillingMigration: startDate,

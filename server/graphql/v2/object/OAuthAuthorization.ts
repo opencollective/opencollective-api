@@ -8,7 +8,7 @@ import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 import { GraphQLApplication } from '../object/Application';
 import { GraphQLIndividual } from '../object/Individual';
 
-export const GraphQLOAuthAuthorization = new GraphQLObjectType({
+export const GraphQLOAuthAuthorization: GraphQLObjectType = new GraphQLObjectType({
   name: 'OAuthAuthorization',
   description: 'An OAuth authorization',
   fields: () => ({

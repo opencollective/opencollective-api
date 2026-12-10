@@ -58,7 +58,7 @@ const ModelsWithPublicIds = {
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       ALTER TABLE "KYCVerificationHistories" DROP CONSTRAINT IF EXISTS "KYCVerificationHistories_CreatedByUserId_fkey";
     `);
@@ -109,9 +109,9 @@ module.exports = {
         continue;
       }
 
-      const [[{ count }]] = await queryInterface.sequelize.query(`
+      const [[{ count }]] = (await queryInterface.sequelize.query(`
         SELECT COUNT(*) FROM "${tableName}";
-      `);
+      `)) as unknown as [[{ count: number }]];
 
       const bulkUpdateSize = 10000;
       console.log(`${count} records for ${tableName}, in ${Math.ceil(count / bulkUpdateSize)} batches`);
@@ -137,7 +137,7 @@ module.exports = {
     }
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     for (const [tableName] of Object.entries(ModelsWithPublicIds)) {
       console.log(`Dropping publicId column from ${tableName}`);
       await queryInterface.sequelize.query(`

@@ -1,19 +1,29 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 
 import OrderStatuses from '../../../../../../server/constants/order-status';
+import MemberRoles from '../../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
-import models, { sequelize } from '../../../../../../server/models';
+import models, {
+  AccountingCategory,
+  Collective,
+  ManualPaymentProvider,
+  sequelize,
+  User,
+} from '../../../../../../server/models';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
   fakeCollective,
   fakeEvent,
+  fakeIncognitoProfile,
   fakeManualPaymentProvider,
+  fakeMember,
+  FakeOrder,
   fakeOrder,
   fakePrivateHost,
   fakePrivateOrganization,
@@ -167,18 +177,18 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   before(resetTestDB);
 
   describe('hostContext filter', () => {
-    let host,
-      hostChild,
-      hostedCollective,
-      childAccount,
-      contributorUser,
+    let host: Collective,
+      hostChild: Collective,
+      hostedCollective: Collective,
+      childAccount: Collective,
+      contributorUser: User,
       recipientCollective,
-      orderToHost,
-      orderToHostChild,
-      orderToHostedCollective,
-      orderFromHost,
-      orderFromHostChild,
-      orderFromHostedCollective;
+      orderToHost: FakeOrder,
+      orderToHostChild: FakeOrder,
+      orderToHostedCollective: FakeOrder,
+      orderFromHost: FakeOrder,
+      orderFromHostChild: FakeOrder,
+      orderFromHostedCollective: FakeOrder;
 
     before(async () => {
       // Create a host account
@@ -490,7 +500,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
 
         // Should throw a Forbidden error
         expect(results.errors).to.exist;
-        expect(results.errors[0].message).to.include(
+        expect(results.errors![0].message).to.include(
           'You can only fetch orders from the host account or its children with host context set to INTERNAL',
         );
       });
@@ -558,7 +568,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
 
         // Should throw a Forbidden error
         expect(results.errors).to.exist;
-        expect(results.errors[0].message).to.include(
+        expect(results.errors![0].message).to.include(
           'You can only fetch orders from hosted accounts of the specified account',
         );
       });
@@ -598,17 +608,17 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('includeHostedAccounts (deprecated argument, without hostContext)', () => {
-    let host,
-      hostedCollective,
-      childAccount,
+    let host: Collective,
+      hostedCollective: Collective,
+      childAccount: Collective,
       contributorUser,
       recipientCollective,
-      orderToHost,
-      orderToHostedCollective,
-      orderToChildAccount,
-      orderFromHost,
-      orderFromHostedCollective,
-      orderFromChildAccount;
+      orderToHost: FakeOrder,
+      orderToHostedCollective: FakeOrder,
+      orderToChildAccount: FakeOrder,
+      orderFromHost: FakeOrder,
+      orderFromHostedCollective: FakeOrder,
+      orderFromChildAccount: FakeOrder;
 
     before(async () => {
       // Create a host account
@@ -766,20 +776,25 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('accountingCategory filter', () => {
-    let collective, category1, category2, orderWithCategory1, orderWithCategory2, orderWithoutCategory;
+    let collective: Collective,
+      category1: AccountingCategory,
+      category2: AccountingCategory,
+      orderWithCategory1: FakeOrder,
+      orderWithCategory2: FakeOrder,
+      orderWithoutCategory: FakeOrder;
 
     before(async () => {
       collective = await fakeCollective();
 
       // Create accounting categories
       category1 = await fakeAccountingCategory({
-        CollectiveId: collective.host.id,
+        CollectiveId: collective.host!.id,
         code: 'CATEGORY-001',
         kind: 'CONTRIBUTION',
       });
 
       category2 = await fakeAccountingCategory({
-        CollectiveId: collective.host.id,
+        CollectiveId: collective.host!.id,
         code: 'CATEGORY-002',
         kind: 'CONTRIBUTION',
       });
@@ -863,7 +878,13 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('createdBy argument', () => {
-    let collective, user1, user2, user3, orderByUser1, orderByUser2, orderByUser3;
+    let collective: Collective,
+      user1: User,
+      user2: User,
+      user3,
+      orderByUser1: FakeOrder,
+      orderByUser2: FakeOrder,
+      orderByUser3: FakeOrder;
 
     before(async () => {
       collective = await fakeCollective();
@@ -948,12 +969,12 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('No users found for the specified createdBy accounts');
+      expect(result.errors![0].message).to.include('No users found for the specified createdBy accounts');
     });
   });
 
   describe('searchTerm argument', () => {
-    let collective, collectiveAdmin, user1, user2, order1, order2;
+    let collective: Collective, collectiveAdmin: User, user1: User, user2: User, order1: FakeOrder, order2: FakeOrder;
 
     before(async () => {
       collectiveAdmin = await fakeUser();
@@ -1032,10 +1053,50 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.orders.totalCount).to.eq(0);
     });
+
+    describe('platform-wide search', () => {
+      const expectLoginRequired = result => {
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.eq('Unauthorized');
+        expect(result.errors[0].message).to.eq(
+          'You must be logged in to search contributions across all accounts. Pass `account` or `host` to search the contributions of specific accounts.',
+        );
+      };
+
+      it('requires unauthenticated users to pass an account scope', async () => {
+        expectLoginRequired(await graphqlQueryV2(ordersQuery, { searchTerm: 'Alice Anderson' }));
+        expectLoginRequired(await graphqlQueryV2(ordersQuery, { searchTerm: 'Alice Anderson', createdBy: [] }));
+      });
+
+      it('allows logged-in users to search across all accounts', async () => {
+        const result = await graphqlQueryV2(ordersQuery, { searchTerm: 'Alice Anderson' }, await fakeUser());
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.orders.nodes.map(node => node.legacyId)).to.include(order1.id);
+      });
+
+      it('allows unauthenticated users to search the contributions of an account or a contributor', async () => {
+        const scopes = [{ account: { legacyId: collective.id } }, { createdBy: [{ legacyId: user1.CollectiveId }] }];
+        for (const scope of scopes) {
+          const result = await graphqlQueryV2(ordersQuery, { ...scope, searchTerm: 'Alice Anderson' });
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.orders.totalCount).to.eq(1);
+          expect(result.data.orders.nodes[0].legacyId).to.eq(order1.id);
+        }
+      });
+
+      it('still allows unauthenticated users to list contributions across all accounts without a search term', async () => {
+        const result = await graphqlQueryV2(ordersQuery, {});
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.orders.nodes.map(node => node.legacyId)).to.include.members([order1.id, order2.id]);
+      });
+    });
   });
 
   describe('searchTerm argument (live collective joins)', () => {
-    let collective, fromUser, order;
+    let collective: Collective, fromUser, order: FakeOrder;
 
     before(async () => {
       collective = await fakeCollective({ name: 'Payee Collective Search', slug: 'payee-collective-search' });
@@ -1052,7 +1113,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
           },
         },
       });
-      const fromCollective = await models.Collective.findByPk(fromUser.CollectiveId);
+      const fromCollective = (await models.Collective.findByPk(fromUser.CollectiveId))!;
       await fromCollective.update({ name: 'Live From Collective Name', slug: 'live-from-collective-slug' });
     });
 
@@ -1177,7 +1238,13 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('searchTerm argument (search arms and regular conditions)', () => {
-    let sandbox, hostAdmin, host, hostedCollective, contributor, order, mentioningOrder;
+    let sandbox: SinonSandbox,
+      hostAdmin: User,
+      host: Collective,
+      hostedCollective: Collective,
+      contributor: User,
+      order: FakeOrder,
+      mentioningOrder: FakeOrder;
 
     /**
      * Runs the search with the search arms, then with the regular conditions, and expects the same contributions from
@@ -1260,7 +1327,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     it('searches the name and slug of both accounts and the description', async () => {
       await expectSearchResults('ursula', [order, mentioningOrder]);
       await expectSearchResults("Ursula O'Parity", [order]);
-      await expectSearchResults(contributor.collective.slug, [order]);
+      await expectSearchResults(contributor.collective!.slug, [order]);
       await expectSearchResults(hostedCollective.name, [order, mentioningOrder]);
       await expectSearchResults('yearly sponsorship', [order]);
       await expectSearchResults('no contribution matches this', []);
@@ -1273,9 +1340,9 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     it('searches exact slugs, public IDs and emails', async () => {
-      await expectSearchResults(`@${contributor.collective.slug}`, [order]);
+      await expectSearchResults(`@${contributor.collective!.slug}`, [order]);
       await expectSearchResults('@ursula-parity', []);
-      await expectSearchResults(contributor.collective.publicId, [order]);
+      await expectSearchResults(contributor.collective!.publicId, [order]);
       await expectSearchResults(mentioningOrder.publicId, [mentioningOrder]);
       await expectSearchResults('snapshot.parity@test.com', [order]);
       await expectSearchResults(contributor.email, [order]);
@@ -1300,7 +1367,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       }
     `;
 
-    let collective;
+    let collective: Collective;
 
     before(async () => {
       collective = await fakeCollective();
@@ -1350,7 +1417,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
         maxTotalCount: 0,
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('maxTotalCount must be at least 1');
+      expect(result.errors![0].message).to.eq('maxTotalCount must be at least 1');
     });
   });
 
@@ -1384,7 +1451,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
 
     const daysAgo = (days: number) => moment.utc().subtract(days, 'days').toDate();
     const orders: Record<string, { id: number }> = {};
-    let host, collective, contributor, otherContributor;
+    let host: Collective, collective: Collective, contributor: Collective | undefined, otherContributor;
 
     before(async () => {
       host = await fakeActiveHost();
@@ -1405,14 +1472,14 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       ) => {
         const order = await fakeOrder({
           CollectiveId: collective.id,
-          FromCollectiveId: fromCollective.id,
+          FromCollectiveId: fromCollective!.id,
           status: OrderStatuses.PAID,
         });
         for (const { createdAt, clearedAt, ...transaction } of transactions) {
           const { id } = await fakeTransaction({
             OrderId: order.id,
             CollectiveId: collective.id,
-            FromCollectiveId: fromCollective.id,
+            FromCollectiveId: fromCollective!.id,
             HostCollectiveId: host.id,
             kind: TransactionKind.CONTRIBUTION,
             clearedAt: clearedAt || createdAt,
@@ -1469,7 +1536,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
 
     it('returns the charged orders between two accounts', async () => {
       const ids = await queryOrderIds({
-        account: { legacyId: contributor.id },
+        account: { legacyId: contributor!.id },
         oppositeAccount: { legacyId: collective.id },
         filter: 'OUTGOING',
         chargedDateFrom: daysAgo(30),
@@ -1479,7 +1546,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('createdByUsers resolver', () => {
-    let collective, childAccount, user1, user2, user3;
+    let collective: Collective, childAccount, user1: User, user2: User, user3: User;
 
     before(async () => {
       collective = await fakeCollective();
@@ -1554,7 +1621,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include(
+      expect(result.errors![0].message).to.include(
         'The `filter` argument (INCOMING or OUTGOING) is required when querying createdByUsers',
       );
     });
@@ -1565,7 +1632,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include(
+      expect(result.errors![0].message).to.include(
         'The `account` argument (or using `account.orders`) is required when querying createdByUsers',
       );
     });
@@ -1637,7 +1704,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with hostContext', () => {
-      let host, hostedCollective, hostUser, hostedUser;
+      let host: Collective, hostedCollective, hostUser: User, hostedUser: User;
 
       before(async () => {
         host = await fakeActiveHost();
@@ -1707,7 +1774,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with status filter', () => {
-      let collective2, userPaid, userActive;
+      let collective2: Collective, userPaid: User, userActive: User;
 
       before(async () => {
         collective2 = await fakeCollective();
@@ -1756,7 +1823,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with OUTGOING filter', () => {
-      let fromCollective, recipient1, recipient2, outgoingUser1, outgoingUser2;
+      let fromCollective: Collective, recipient1, recipient2, outgoingUser1: User, outgoingUser2: User;
 
       before(async () => {
         fromCollective = await fakeCollective();
@@ -1797,6 +1864,117 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
   });
 
+  describe('incognito contributions', () => {
+    let host,
+      hostAdmin: User,
+      collective: Collective,
+      collectiveAdmin: User,
+      contributor: User,
+      incognitoProfile,
+      publicContributor: User,
+      randomUser: User;
+
+    before(async () => {
+      hostAdmin = await fakeUser();
+      host = await fakeActiveHost({ admin: hostAdmin });
+      collectiveAdmin = await fakeUser();
+      collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin, approvedAt: new Date() });
+      contributor = await fakeUser(null, { name: 'Secret Contributor' });
+      incognitoProfile = await fakeIncognitoProfile(contributor);
+      publicContributor = await fakeUser(null, { name: 'Public Contributor' });
+      randomUser = await fakeUser();
+
+      await fakeOrder({
+        CollectiveId: collective.id,
+        FromCollectiveId: incognitoProfile.id,
+        CreatedByUserId: contributor.id,
+        status: OrderStatuses.PAID,
+      });
+      await fakeOrder({
+        CollectiveId: collective.id,
+        FromCollectiveId: publicContributor.CollectiveId,
+        CreatedByUserId: publicContributor.id,
+        status: OrderStatuses.PAID,
+      });
+    });
+
+    describe('createdByUsers', () => {
+      const getCreatorIds = async remoteUser => {
+        const result = await graphqlQueryV2(
+          ordersWithCreatedByUsersQuery,
+          { account: { legacyId: collective.id }, filter: 'INCOMING' },
+          remoteUser,
+        );
+        expect(result.errors).to.not.exist;
+        const ids = result.data.orders.createdByUsers.nodes.map(node => node.legacyId);
+        expect(result.data.orders.createdByUsers.totalCount).to.eq(ids.length);
+        return ids;
+      };
+
+      it('does not reveal the creator of incognito contributions to unauthenticated users', async () => {
+        expect(await getCreatorIds(null)).to.deep.eq([publicContributor.CollectiveId]);
+      });
+
+      it('does not reveal the creator of incognito contributions to unrelated users', async () => {
+        expect(await getCreatorIds(randomUser)).to.deep.eq([publicContributor.CollectiveId]);
+      });
+
+      it('does not reveal the creator of incognito contributions to collective admins', async () => {
+        expect(await getCreatorIds(collectiveAdmin)).to.deep.eq([publicContributor.CollectiveId]);
+      });
+
+      it('does not leak the creator through the search term', async () => {
+        const result = await graphqlQueryV2(ordersWithCreatedByUsersQuery, {
+          account: { legacyId: collective.id },
+          filter: 'INCOMING',
+          createdByUsersSearchTerm: 'Secret Contributor',
+        });
+        expect(result.errors).to.not.exist;
+        expect(result.data.orders.createdByUsers.totalCount).to.eq(0);
+        expect(result.data.orders.createdByUsers.nodes).to.be.empty;
+      });
+
+      it('reveals the creator of incognito contributions to host admins', async () => {
+        const ids = await getCreatorIds(hostAdmin);
+        expect(ids).to.have.length(2);
+        expect(ids).to.include.members([contributor.CollectiveId, publicContributor.CollectiveId]);
+      });
+
+      it('reveals the creator of incognito contributions to the contributor themselves', async () => {
+        const ids = await getCreatorIds(contributor);
+        expect(ids).to.have.length(2);
+        expect(ids).to.include.members([contributor.CollectiveId, publicContributor.CollectiveId]);
+      });
+    });
+
+    describe('createdBy', () => {
+      const countOrdersCreatedByContributor = async remoteUser => {
+        const result = await graphqlQueryV2(
+          ordersQuery,
+          {
+            account: { legacyId: collective.id },
+            filter: 'INCOMING',
+            createdBy: [{ legacyId: contributor.CollectiveId }],
+          },
+          remoteUser,
+        );
+        expect(result.errors).to.not.exist;
+        return result.data.orders.totalCount;
+      };
+
+      it('cannot be used to find incognito contributions of a user without permission', async () => {
+        expect(await countOrdersCreatedByContributor(null)).to.eq(0);
+        expect(await countOrdersCreatedByContributor(randomUser)).to.eq(0);
+        expect(await countOrdersCreatedByContributor(collectiveAdmin)).to.eq(0);
+      });
+
+      it('returns incognito contributions to host admins and to the contributor themselves', async () => {
+        expect(await countOrdersCreatedByContributor(hostAdmin)).to.eq(1);
+        expect(await countOrdersCreatedByContributor(contributor)).to.eq(1);
+      });
+    });
+  });
+
   describe('oppositeAccountScope filter', () => {
     const oppositeAccountScopeQuery = gql`
       query OrdersWithOppositeAccountScope(
@@ -1833,8 +2011,11 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     `;
 
     describe('with a fiscal host as account + hostContext ALL', () => {
-      let host, hostedCollectiveA, hostedCollectiveB, externalCollective, externalUser;
-      let internalIncomingOrder, externalIncomingOrder, internalOutgoingOrder, externalOutgoingOrder;
+      let host: Collective, hostedCollectiveA, hostedCollectiveB, externalCollective, externalUser;
+      let internalIncomingOrder: FakeOrder,
+        externalIncomingOrder: FakeOrder,
+        internalOutgoingOrder: FakeOrder,
+        externalOutgoingOrder: FakeOrder;
 
       before(async () => {
         host = await fakeActiveHost();
@@ -1962,8 +2143,8 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with a fiscal host as account (hasMoneyManagement)', () => {
-      let host, hostedCollective, externalUser;
-      let internalOrder, externalOrder;
+      let host: Collective, hostedCollective, externalUser;
+      let internalOrder: FakeOrder, externalOrder: FakeOrder;
 
       before(async () => {
         host = await fakeActiveHost();
@@ -2013,8 +2194,11 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
     });
 
     describe('with a regular collective (account-level scoping)', () => {
-      let collective, childEvent, externalUser;
-      let internalIncomingOrder, externalIncomingOrder, internalOutgoingOrder, externalOutgoingOrder;
+      let collective: Collective, childEvent, externalUser;
+      let internalIncomingOrder: FakeOrder,
+        externalIncomingOrder: FakeOrder,
+        internalOutgoingOrder: FakeOrder,
+        externalOutgoingOrder: FakeOrder;
 
       before(async () => {
         collective = await fakeCollective();
@@ -2107,7 +2291,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
         });
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include('oppositeAccountScope requires');
+        expect(result.errors![0].message).to.include('oppositeAccountScope requires');
       });
 
       it('throws an error when oppositeAccountScope is used with the host argument', async () => {
@@ -2118,13 +2302,17 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
         });
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include('not supported with the `host` argument');
+        expect(result.errors![0].message).to.include('not supported with the `host` argument');
       });
     });
   });
 
   describe('manualPaymentProvider and OPENCOLLECTIVE+MANUAL filter', () => {
-    let hostForMpp, collectiveForMpp, providerMpp, orderWithMpp, hostAdminUser;
+    let hostForMpp: Collective,
+      collectiveForMpp,
+      providerMpp: ManualPaymentProvider,
+      orderWithMpp: FakeOrder,
+      hostAdminUser: User;
 
     before(async () => {
       hostAdminUser = await fakeUser();
@@ -2176,7 +2364,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('admin of the host');
+      expect(result.errors![0].message).to.include('admin of the host');
     });
 
     it('includes orders with ManualPaymentProviderId when filtering OPENCOLLECTIVE + MANUAL', async () => {
@@ -2199,16 +2387,16 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
   });
 
   describe('Order collection visibility for private organizations', () => {
-    let privateHost;
-    let privateCollective;
-    let privateCollective2;
-    let publicCollective;
-    let contributorUser;
-    let privateHostAdminUser;
-    let privateCollectiveAdminUser;
+    let privateHost: Collective;
+    let privateCollective: Collective;
+    let privateCollective2: Collective;
+    let publicCollective: Collective;
+    let contributorUser: User;
+    let privateHostAdminUser: User;
+    let privateCollectiveAdminUser: User;
     let privateCollective2AdminUser;
-    let randomUser;
-    let privateFromAccountOrder;
+    let randomUser: User;
+    let privateFromAccountOrder: FakeOrder;
 
     before(async () => {
       privateHostAdminUser = await fakeUser();
@@ -2342,7 +2530,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
         ]) {
           const result = await graphqlQueryV2(ordersPrivateOrgQuery, variables, randomUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(privateOrderForbiddenMessage);
+          expect(result.errors![0].message).to.eq(privateOrderForbiddenMessage);
         }
       });
 
@@ -2354,7 +2542,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
         ]) {
           const result = await graphqlQueryV2(ordersPrivateOrgQuery, variables, null);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(privateOrderForbiddenMessage);
+          expect(result.errors![0].message).to.eq(privateOrderForbiddenMessage);
         }
       });
 
@@ -2365,7 +2553,7 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
           privateCollectiveAdminUser,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(privateOrderForbiddenMessage);
+        expect(result.errors![0].message).to.eq(privateOrderForbiddenMessage);
       });
 
       it('can be queried by collective admin', async () => {
@@ -2396,13 +2584,218 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
 
         expect(result.errors).to.exist;
         expect(
-          result.errors.some(error => error.message === 'This account is private. You must be a member to view it.'),
+          result.errors!.some(error => error.message === 'This account is private. You must be a member to view it.'),
         ).to.be.true;
         const orderFromPrivateOrg = result.data.orders.nodes.find(
           node => node?.legacyId === privateFromAccountOrder.id,
         );
         expect(orderFromPrivateOrg?.fromAccount).to.be.null;
       });
+    });
+
+    describe('when listing the orders of a host', () => {
+      let privateHostAccountantUser: User;
+      let privateCollectiveAccountantUser: User;
+
+      before(async () => {
+        privateHostAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: privateHostAccountantUser.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+        privateCollectiveAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateCollective.id,
+          MemberCollectiveId: privateCollectiveAccountantUser.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+      });
+
+      it('only host admins and accountants can list the orders of every hosted account', async () => {
+        for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+          const result = await graphqlQueryV2(ordersPrivateOrgQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include.members(['Order to private collective 1', 'Order to private collective 2']);
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
+      });
+
+      it('admins and accountants of a hosted account only list the orders of their own account', async () => {
+        for (const user of [privateCollectiveAdminUser, privateCollectiveAccountantUser]) {
+          const result = await graphqlQueryV2(ordersPrivateOrgQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include('Order to private collective 1');
+          expect(descriptions).to.not.include('Order to private collective 2');
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
+      });
+
+      describe('through the host account, with the orders of its hosted accounts', () => {
+        const hostedAccountsOrdersQuery = gql`
+          query HostedAccountsOrders(
+            $account: AccountReferenceInput!
+            $hostContext: HostContext
+            $hostedAccounts: [AccountReferenceInput!]
+          ) {
+            orders(account: $account, filter: OUTGOING, hostContext: $hostContext, hostedAccounts: $hostedAccounts) {
+              totalCount
+              nodes {
+                description
+              }
+            }
+          }
+        `;
+
+        before(async () => {
+          await fakeOrder({
+            FromCollectiveId: privateCollective2.id,
+            CollectiveId: publicCollective.id,
+            description: 'Order from private collective 2',
+          });
+        });
+
+        const getVariables = () => [
+          { account: { legacyId: privateHost.id }, hostContext: 'ALL' },
+          { account: { legacyId: privateHost.id }, hostContext: 'HOSTED' },
+          {
+            account: { legacyId: privateHost.id },
+            hostContext: 'HOSTED',
+            hostedAccounts: [{ legacyId: privateCollective2.id }],
+          },
+        ];
+
+        it('is only available to the admins and accountants of a private host', async () => {
+          for (const variables of getVariables()) {
+            for (const user of [privateCollectiveAdminUser, privateCollectiveAccountantUser]) {
+              const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+              expect(result.errors).to.exist;
+              expect(result.errors[0].extensions.code).to.eq('Forbidden');
+              expect(result.data?.orders ?? null).to.be.null;
+            }
+
+            for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+              const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+              expect(result.errors).to.not.exist;
+              const descriptions = result.data.orders.nodes.map(n => n.description);
+              expect(descriptions).to.include('Order from private collective 2');
+            }
+          }
+        });
+
+        it('does not apply to an account that is not a host', async () => {
+          const variables = { account: { legacyId: privateCollective2.id }, hostContext: 'ALL' };
+          for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.not.exist;
+            const descriptions = result.data.orders.nodes.map(n => n.description);
+            expect(descriptions).to.include('Order from private collective 2');
+          }
+
+          for (const user of [privateCollectiveAdminUser, randomUser, null]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.exist;
+            expect(result.data?.orders ?? null).to.be.null;
+          }
+        });
+
+        it('is available to everyone for a public host', async () => {
+          const variables = { account: { legacyId: publicCollective.HostCollectiveId }, hostContext: 'ALL' };
+          for (const user of [null, randomUser]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.not.exist;
+          }
+        });
+      });
+
+      it('lists the orders of a public host to everyone', async () => {
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          const result = await graphqlQueryV2(
+            ordersPrivateOrgQuery,
+            { host: { legacyId: publicCollective.HostCollectiveId } },
+            user,
+          );
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include('Order to public collective');
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
+      });
+    });
+
+    it('createdByUsers keeps the creators of orders to private accounts visible to the sender', async () => {
+      const sender = await fakeUser();
+      await fakeOrder({
+        FromCollectiveId: sender.CollectiveId,
+        CollectiveId: privateCollective.id,
+        CreatedByUserId: sender.id,
+        status: OrderStatuses.PAID,
+      });
+
+      const variables = { account: { legacyId: sender.CollectiveId }, filter: 'OUTGOING' };
+      const resultAsSender = await graphqlQueryV2(ordersWithCreatedByUsersQuery, variables, sender);
+      expect(resultAsSender.errors).to.not.exist;
+      expect(resultAsSender.data.orders.totalCount).to.eq(1);
+      expect(resultAsSender.data.orders.createdByUsers.totalCount).to.eq(1);
+      expect(resultAsSender.data.orders.createdByUsers.nodes.map(n => n.legacyId)).to.deep.eq([sender.CollectiveId]);
+
+      const resultAsRandomUser = await graphqlQueryV2(ordersWithCreatedByUsersQuery, variables, randomUser);
+      expect(resultAsRandomUser.errors).to.not.exist;
+      expect(resultAsRandomUser.data.orders.totalCount).to.eq(0);
+      expect(resultAsRandomUser.data.orders.createdByUsers.totalCount).to.eq(0);
+      expect(resultAsRandomUser.data.orders.createdByUsers.nodes).to.be.empty;
+    });
+  });
+
+  describe('amount argument', () => {
+    const amountQuery = gql`
+      query OrdersByAmount($account: AccountReferenceInput!, $amount: AmountRangeInput!) {
+        orders(account: $account, amount: $amount) {
+          nodes {
+            legacyId
+          }
+        }
+      }
+    `;
+
+    let collective: Collective, freeOrderId: number, smallOrderId: number, bigOrderId: number;
+
+    before(async () => {
+      collective = await fakeCollective({ currency: 'USD' });
+      const createOrder = (totalAmount: number) =>
+        fakeOrder({ CollectiveId: collective.id, currency: 'USD', totalAmount, status: OrderStatuses.PAID });
+      freeOrderId = (await createOrder(0)).id;
+      smallOrderId = (await createOrder(1000)).id;
+      bigOrderId = (await createOrder(10000)).id;
+    });
+
+    const fetchOrderIds = async (amount: Record<string, unknown>) => {
+      const result = await graphqlQueryV2(amountQuery, { account: { legacyId: collective.id }, amount });
+      expect(result.errors).to.not.exist;
+      return result.data.orders.nodes.map(node => node.legacyId);
+    };
+
+    it('filters on a bound given as a value', async () => {
+      expect(await fetchOrderIds({ gte: { value: 50, currency: 'USD' } })).to.have.members([bigOrderId]);
+    });
+
+    it('filters on a zero upper bound', async () => {
+      expect(await fetchOrderIds({ lte: { valueInCents: 0, currency: 'USD' } })).to.have.members([freeOrderId]);
+    });
+
+    it('accepts a zero lower bound', async () => {
+      expect(await fetchOrderIds({ gte: { valueInCents: 0, currency: 'USD' } })).to.have.members([
+        freeOrderId,
+        smallOrderId,
+        bigOrderId,
+      ]);
+    });
+
+    it('filters on a range starting at zero', async () => {
+      const amount = { gte: { valueInCents: 0, currency: 'USD' }, lte: { valueInCents: 1000, currency: 'USD' } };
+      expect(await fetchOrderIds(amount)).to.have.members([freeOrderId, smallOrderId]);
     });
   });
 });

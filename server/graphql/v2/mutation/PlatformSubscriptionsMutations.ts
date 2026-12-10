@@ -1,7 +1,7 @@
 import assert from 'assert';
 
 import express from 'express';
-import { GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLString } from 'graphql';
 
 import { PlatformSubscriptionPlan, PlatformSubscriptionTiers } from '../../../constants/plans';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
@@ -11,7 +11,7 @@ import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../inpu
 import { GraphQLPlatformSubscriptionInput } from '../input/PlatformSubcriptionInput';
 import { GraphQLAccount } from '../interface/Account';
 
-const platformSubscriptionMutations = {
+const platformSubscriptionMutations: GraphQLFieldConfigMap<void, express.Request> = {
   updateAccountPlatformSubscription: {
     type: new GraphQLNonNull(GraphQLAccount),
     args: {

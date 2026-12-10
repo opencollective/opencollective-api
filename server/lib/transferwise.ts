@@ -34,6 +34,7 @@ import {
 import { FEATURE } from './allowed-features';
 import logger from './logger';
 import { lockUntilResolved } from './mutex';
+import { safeJsonStringify } from './safe-json-stringify';
 import { reportErrorToSentry } from './sentry';
 import { sleep } from './utils';
 import {
@@ -58,7 +59,7 @@ const axiosClient = axios.create({
         try {
           return parseLosslessJson(data);
         } catch (e) {
-          if (e.name === 'SyntaxError') {
+          if ((e as Error).name === 'SyntaxError') {
             return data;
           }
           throw e;
@@ -175,6 +176,20 @@ type WiseErrorData = {
   error_description?: string;
 };
 
+/**
+ * Wise does not always use `balance.insufficient-funds`: funding a batch group returns
+ * `ApiError(code=insufficient.funds, ...)` inside the message of a generic 422 error.
+ */
+const isInsufficientFundsError = (error: AxiosError<WiseErrorData>): boolean => {
+  if (error.response?.status !== 422) {
+    return false;
+  }
+  const data = error.response.data;
+  return (
+    data?.errorCode === 'balance.insufficient-funds' || /\binsufficient[.-]funds\b/.test(safeJsonStringify(data) || '')
+  );
+};
+
 const parseError = (
   error: AxiosError<WiseErrorData>,
   defaultMessage?: string,
@@ -197,6 +212,7 @@ const parseError = (
   if (error.response?.status === 422) {
     message =
       errorMessages[error.response.data?.errorCode] ||
+      (isInsufficientFundsError(error) && errorMessages['balance.insufficient-funds']) ||
       error.response.data.errorMessage ||
       `Validation error: ${message}`;
     code = `transferwise.error.validation`;
@@ -210,7 +226,7 @@ const parseError = (
 
 export async function getToken(connectedAccount: ConnectedAccount, refresh = false): Promise<string> {
   // OAuth token, require us to refresh every 12 hours
-  const checkTokenIsExpired = connectedAccount => {
+  const checkTokenIsExpired = (connectedAccount: ConnectedAccount) => {
     if (!isProduction && connectedAccount.refreshToken === null) {
       return false;
     } else if (refresh) {
@@ -249,8 +265,9 @@ export async function getToken(connectedAccount: ConnectedAccount, refresh = fal
       await connectedAccount.update({ token, refreshToken, data: { ...connectedAccount.data, ...data } });
       return token;
     } catch (e) {
-      if (e.extensions?.code) {
-        if (['invalid_token', 'invalid_grant'].includes(e.extensions.code)) {
+      const extensionsCode = (e as { extensions?: { code?: string } }).extensions?.code;
+      if (extensionsCode) {
+        if (['invalid_token', 'invalid_grant'].includes(extensionsCode)) {
           logger.error(
             `Invalid token for connected account #${connectedAccount.id}, disconnecting account from Wise and notificating admins...`,
             e,
@@ -261,7 +278,7 @@ export async function getToken(connectedAccount: ConnectedAccount, refresh = fal
             type: ActivityTypes.CONNECTED_ACCOUNT_REMOVED,
             data: {
               connectedAccount: connectedAccount.activity,
-              message: e.message,
+              message: (e as Error).message,
               collective: collective.minimal,
             },
             CollectiveId: connectedAccount.CollectiveId,
@@ -293,13 +310,14 @@ export async function getToken(connectedAccount: ConnectedAccount, refresh = fal
 }
 
 export const requestDataAndThrowParsedError = async <T extends { data?: Record<string, unknown> } = AxiosResponse>(
-  fn: (url, data?, options?) => Promise<AxiosResponse<T>>,
+  fn: (url: string, data?, options?) => Promise<AxiosResponse<T>>,
   url: string,
   {
     data,
     requestPath,
     connectedAccount,
     retries = 0,
+    isUserInput = false,
     ...options
   }: {
     data?: Record<string, unknown>;
@@ -309,6 +327,8 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
     requestPath?: string;
     connectedAccount?: ConnectedAccount;
     retries?: number;
+    /** The request data comes from the user: validation errors (422) are returned to them and not reported to Sentry */
+    isUserInput?: boolean;
   },
   defaultErrorMessage?: string,
 ): Promise<T['data']> => {
@@ -339,13 +359,13 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
     const signatureFailed = error?.response?.headers?.['x-2fa-approval-result'] === 'REJECTED';
     const hadSignature = options.headers?.['X-Signature'];
     if (signatureFailed && !hadSignature) {
-      const ott = error.response.headers['x-2fa-approval'];
+      const ott = error.response!.headers['x-2fa-approval'];
       const signature = signString(ott);
       options.headers = { ...options.headers, 'X-Signature': signature, 'x-2fa-approval': ott };
       return requestDataAndThrowParsedError(
         fn,
         url,
-        { data, requestPath, connectedAccount, retries, ...cloneDeep(options) },
+        { data, requestPath, connectedAccount, retries, isUserInput, ...cloneDeep(options) },
         defaultErrorMessage,
       );
     } else if (
@@ -361,14 +381,19 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
       return requestDataAndThrowParsedError(
         fn,
         url,
-        { data, requestPath, connectedAccount, retries: retries + 1, ...cloneDeep(options) },
+        { data, requestPath, connectedAccount, retries: retries + 1, isUserInput, ...cloneDeep(options) },
         defaultErrorMessage,
       );
     } else {
       debug(JSON.stringify(error.response?.data, null, 2) || error);
       const parsedError = parseError(error, defaultErrorMessage);
-      logger.error(parsedError.toString());
-      reportErrorToSentry(error, { feature: FEATURE.TRANSFERWISE, requestPath });
+      if (isUserInput && error?.response?.status === 422) {
+        // Wise rejected the data entered by the user (e.g. invalid account number), the message is shown to them
+        logger.warn(parsedError.toString());
+      } else {
+        logger.error(parsedError.toString());
+        reportErrorToSentry(error, { feature: FEATURE.TRANSFERWISE, requestPath });
+      }
       throw parsedError;
     }
   } finally {
@@ -446,6 +471,7 @@ export const createRecipientAccount = async (
     {
       data,
       connectedAccount,
+      isUserInput: true,
     },
     "There was an error while creating Wise's recipient",
   );
@@ -556,7 +582,7 @@ export const getProfile = async (connectedAccount: ConnectedAccount, profileId: 
   ).then(normalizeProfile);
 };
 
-export const listTransfers = async (connectedAccount: ConnectedAccount, params) => {
+export const listTransfers = async (connectedAccount: ConnectedAccount, params: Record<string, unknown>) => {
   return requestDataAndThrowParsedError(
     axiosClient.get,
     `/v1/transfers`,
@@ -734,7 +760,7 @@ export const listBalancesAccount = async (
     ).then(balances => (balances || []).map(normalizeBalance));
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error("There was an error while fetching Host's Wise account");
   }
 };
@@ -752,7 +778,7 @@ export const createBatchGroup = async (
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the batch group.');
   }
 };
@@ -766,7 +792,7 @@ export const getBatchGroup = async (connectedAccount: ConnectedAccount, batchGro
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while fetching the batch group.');
   }
 };
@@ -790,7 +816,7 @@ export const createBatchGroupTransfer = async (
     ).then(normalizeTransfer);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the Wise transfer in the batch group');
   }
 };
@@ -809,7 +835,7 @@ export const completeBatchGroup = async (
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the Wise transfer in the batch group');
   }
 };
@@ -828,7 +854,7 @@ export const cancelBatchGroup = async (
     }).then(normalizeBatchGroup);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE });
     throw new Error('There was an error while creating the Wise transfer in the batch group');
   }
 };
@@ -846,7 +872,7 @@ export const fundBatchGroup = async (
   batchGroupId: string,
   x2faApproval?: string,
 ): Promise<BatchGroup | OTTResponse> => {
-  const headers = { Authorization: `Bearer ${token}` };
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (x2faApproval) {
     headers['x-2fa-approval'] = x2faApproval;
   }
@@ -867,8 +893,13 @@ export const fundBatchGroup = async (
         return { headers, status };
       } else {
         const error = parseError(e, 'There was an error while funding the batch group');
-        logger.error(error);
-        reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+        if (isInsufficientFundsError(e)) {
+          // The host needs to top up their Wise balance, the message is shown to them
+          logger.warn(error.toString());
+        } else {
+          logger.error(error);
+          reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+        }
         throw error;
       }
     });
@@ -907,12 +938,12 @@ export const formatAccountDetails = (
 
   const separator = asSafeHTML ? '<br />' : '\n';
   const ignoredKeys = ['type', 'isManualBankTransfer', 'currency'];
-  const labels = {
+  const labels: Record<string, string> = {
     abartn: 'Routing Number: ',
     firstLine: '',
   };
 
-  const formatKey = s => {
+  const formatKey = (s: string) => {
     if (labels[s] !== undefined) {
       return labels[s];
     }
@@ -926,11 +957,11 @@ export const formatAccountDetails = (
     return asSafeHTML ? escape(String(value)) : String(value);
   };
 
-  const renderObject = (object, prefix = '', isTopLevel = true) =>
+  const renderObject = (object: object, prefix = '', isTopLevel = true): string[] =>
     Object.entries(object)
       .sort(a => (typeof a[1] === 'object' ? 1 : -1))
       .reduce((acc, [key, value]) => {
-        if (ignoredKeys.includes(key)) {
+        if (ignoredKeys.includes(key) || value === null || value === undefined) {
           return acc;
         }
         const formattedKey = formatKey(key);
@@ -947,7 +978,7 @@ export const formatAccountDetails = (
         const escapedValue = escapeValue(value);
         const keyLabel = asSafeHTML && isTopLevel ? `<strong>${escapedKey}</strong>` : escapedKey;
         return [...acc, `${prefix}${keyLabel}${escapedValue}`];
-      }, []);
+      }, [] as string[]);
 
   const lines = renderObject(payoutMethodData);
 
@@ -1002,8 +1033,8 @@ export const getOrRefreshToken = async ({
     return token;
   } catch (e) {
     debug(JSON.stringify(e));
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, ...errorMeta });
-    const error = parseError(e, "There was an error while refreshing host's Wise token");
+    reportErrorToSentry(e as Error, { feature: FEATURE.TRANSFERWISE, ...errorMeta });
+    const error = parseError(e as AxiosError<WiseErrorData>, "There was an error while refreshing host's Wise token");
     throw error;
   }
 };
@@ -1020,7 +1051,10 @@ export const listApplicationWebhooks = async (): Promise<Webhook[]> => {
     return webhooks;
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, requestPath: '/v3/applications/:key/subscriptions' });
+    reportErrorToSentry(e as Error, {
+      feature: FEATURE.TRANSFERWISE,
+      requestPath: '/v3/applications/:key/subscriptions',
+    });
     throw new Error("There was an error while listing Wise's application webhooks");
   }
 };
@@ -1037,7 +1071,10 @@ export const createApplicationWebhook = async (webhookInfo: WebhookCreateInput):
     return webhook;
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, requestPath: '/v3/applications/:key/subscriptions' });
+    reportErrorToSentry(e as Error, {
+      feature: FEATURE.TRANSFERWISE,
+      requestPath: '/v3/applications/:key/subscriptions',
+    });
     throw new Error("There was an error while creating Wise's application webhook");
   }
 };
@@ -1053,7 +1090,10 @@ export const deleteApplicationWebhook = async (id: string | number): Promise<Rec
       .then(getData);
   } catch (e) {
     logger.error(e);
-    reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE, requestPath: '/v3/applications/:key/subscriptions/:id' });
+    reportErrorToSentry(e as Error, {
+      feature: FEATURE.TRANSFERWISE,
+      requestPath: '/v3/applications/:key/subscriptions/:id',
+    });
     throw new Error("There was an error while deleting Wise's application webhook");
   }
 };

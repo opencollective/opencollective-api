@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 import bcrypt from 'bcrypt';
 import config from 'config';
 import type express from 'express';
@@ -5,7 +7,6 @@ import { omit } from 'lodash';
 
 import { activities } from '../constants';
 import { ENGINEERING_DOMAINS } from '../constants/engineering-domains';
-import { BadRequest } from '../graphql/errors';
 import * as auth from '../lib/auth';
 import cache, { sessionCache } from '../lib/cache';
 import { checkCaptcha, isCaptchaSetup } from '../lib/check-captcha';
@@ -14,7 +15,7 @@ import { generateKey } from '../lib/encryption';
 import errors from '../lib/errors';
 import { confirmGuestAccount } from '../lib/guest-accounts';
 import logger from '../lib/logger';
-import { lockUntilOrThrow } from '../lib/mutex';
+import { lockUntilOrThrow, MutexLockError } from '../lib/mutex';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../lib/rate-limit';
 import { HandlerType, reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import twoFactorAuthLib, { TwoFactorMethod } from '../lib/two-factor-authentication';
@@ -22,7 +23,7 @@ import * as webauthn from '../lib/two-factor-authentication/webauthn';
 import { isValidEmail, parseToBoolean } from '../lib/utils';
 import models, { sequelize } from '../models';
 
-const { Unauthorized, TooManyRequests } = errors;
+const { BadRequest, Unauthorized, TooManyRequests } = errors;
 
 const { User } = models;
 
@@ -79,7 +80,16 @@ export const signin = async (req: express.Request, res: express.Response, next: 
       });
       return;
     }
-    const user = await models.User.findOne({ where: { email: req.body.user.email.toLowerCase() } });
+    const email = req.body.user?.email;
+    if (typeof email !== 'string' || !email.trim()) {
+      res.status(400).send({
+        errorCode: 'INVALID_EMAIL',
+        message: 'A valid email is required to sign in',
+      });
+      return;
+    }
+
+    const user = await models.User.findOne({ where: { email: email.toLowerCase() } });
     if (!user) {
       res.status(400).send({
         errorCode: 'EMAIL_DOES_NOT_EXIST',
@@ -117,7 +127,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
       if (twoFactorAuthenticationEnabled && (await twoFactorAuthLib.userHasTwoFactorAuthEnabled(user))) {
         const supported2FAMethods = await twoFactorAuthLib.twoFactorMethodsSupportedByUser(user);
 
-        const authenticationOptions = {};
+        const authenticationOptions: { webauthn?: Awaited<ReturnType<typeof webauthn.authenticationOptions>> } = {};
 
         if (supported2FAMethods.includes(TwoFactorMethod.WEBAUTHN)) {
           authenticationOptions['webauthn'] = await webauthn.authenticationOptions(user, req);
@@ -162,7 +172,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
           { sendEvenIfNotProduction: true },
         );
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         res.status(500).send({
           error: { message: 'Error sending reset password email' },
         });
@@ -184,7 +194,7 @@ export const signin = async (req: express.Request, res: express.Response, next: 
           { sendEvenIfNotProduction: true },
         );
       } catch (e) {
-        reportErrorToSentry(e, { user });
+        reportErrorToSentry(e as Error, { user });
         res.status(500).send({
           error: { message: 'Error sending login email' },
         });
@@ -192,7 +202,10 @@ export const signin = async (req: express.Request, res: express.Response, next: 
       }
 
       // For e2e testing, we enable testuser+(admin|member)@opencollective.com to automatically receive the login link
-      if (!['production', 'staging'].includes(config.env) && user.email.match(/.*test.*@opencollective.com$/)) {
+      if (
+        !['production', 'staging'].includes(config.env as string) &&
+        user.email.match(/.*test.*@opencollective.com$/)
+      ) {
         res.send({ success: true, redirect: loginLink });
         return;
       }
@@ -233,10 +246,10 @@ function maskEmailForLogs(email: string): string {
 function logOtpForDebug(email: string, otp: string): void {
   // Allowlist only, so an unknown or future environment cannot leak OTPs: local development, and
   // the e2e stack - which runs the API as `OC_ENV=e2e` (`npm run start:e2e`) or as `OC_ENV=ci`
-  // (`scripts/run_e2e_tests.sh` inherits it from the workflow). Both read the OTP off these logs,
-  // so both stay allowed; `test`, `staging`, `production` and anything unknown fail closed.
+  // (the frontend's `test/playwright/run-local.sh` sets it). Both stay allowed so the OTP can be read
+  // off these logs; `test`, `staging`, `production` and anything unknown fail closed.
   const isDevelopment = config.env === 'development';
-  const isE2E = Boolean(process.env.E2E_TEST) && ['e2e', 'ci'].includes(config.env);
+  const isE2E = Boolean(process.env.E2E_TEST) && ['e2e', 'ci'].includes(config.env as string);
   if (!isDevelopment && !isE2E) {
     return;
   }
@@ -329,7 +342,7 @@ async function logOtpSecurityEvent(event: {
 async function rejectRateLimited(
   res: express.Response,
   rateLimitKey: string,
-  ctx: { email?: string; clientIP: string; route: 'signup' | 'resend-otp' | 'verify-email' },
+  ctx: { email?: string; clientIP?: string; route: 'signup' | 'resend-otp' | 'verify-email' },
 ): Promise<void> {
   await logOtpSecurityEvent({ event: 'otp_rate_limited', rateLimitKey, ...ctx });
   res.status(403).send({
@@ -461,7 +474,11 @@ export async function signup(req: express.Request, res: express.Response) {
   } catch (e) {
     // The sessionId is not returned on this path: drop the session so the caller can sign up again
     await sessionCache.delete(otpSessionKey);
-    reportErrorToSentry(e, { user, handler: HandlerType.EXPRESS, domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING });
+    reportErrorToSentry(e as Error, {
+      user,
+      handler: HandlerType.EXPRESS,
+      domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
+    });
     res.status(500).send({
       error: { message: 'Error sending OTP email', type: 'EMAIL_SEND_ERROR' },
     });
@@ -578,7 +595,11 @@ export async function resendEmailVerificationOTP(req: express.Request, res: expr
       { sendEvenIfNotProduction: true },
     );
   } catch (e) {
-    reportErrorToSentry(e, { user, handler: HandlerType.EXPRESS, domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING });
+    reportErrorToSentry(e as Error, {
+      user,
+      handler: HandlerType.EXPRESS,
+      domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
+    });
     res.status(500).send({
       error: { message: 'Error sending OTP email', type: 'EMAIL_SEND_ERROR' },
     });
@@ -642,8 +663,11 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
   let challengeIsOver = false;
 
   try {
+    // The lock key ends up in Redis and in `MutexLockError` messages (and thus in Sentry): never put the raw
+    // address in it (OC-API-71N).
+    const emailHash = createHash('sha256').update(sanitizedEmail).digest('hex');
     await lockUntilOrThrow(
-      `otp:verifyEmail:${sanitizedEmail}`,
+      `otp:verifyEmail:${emailHash}`,
       async () => {
         const otpSessionKey = `otp_signup_${sanitizedEmail}`;
         const otpSession: SignupRequestSession = await sessionCache.get(otpSessionKey);
@@ -736,8 +760,20 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
       },
     );
   } catch (e) {
-    reportErrorToSentry(e, {
-      extra: { email: sanitizedEmail },
+    if (e instanceof MutexLockError) {
+      // Another verification of the same challenge is in flight (e.g. a double submit): expected, and the
+      // challenge is untouched, so let the caller retry rather than reporting it.
+      res.status(409).send({
+        error: {
+          message: 'This code is already being verified, please try again in a moment.',
+          type: 'OTP_VERIFICATION_IN_PROGRESS',
+        },
+      });
+      return;
+    }
+
+    reportErrorToSentry(e as Error, {
+      extra: { email: maskEmailForLogs(sanitizedEmail) },
       handler: HandlerType.EXPRESS,
       domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
     });
@@ -788,21 +824,21 @@ export const exchangeLoginToken = async (req: express.Request, res: express.Resp
   }
 
   // If a guest signs in, it's safe to directly confirm its account
-  if (!req.remoteUser.confirmedAt) {
-    await confirmGuestAccount(req.remoteUser);
+  if (!req.remoteUser!.confirmedAt) {
+    await confirmGuestAccount(req.remoteUser!);
   }
 
   const twoFactorAuthenticationEnabled = parseToBoolean(config.twoFactorAuthentication.enabled);
-  if (twoFactorAuthenticationEnabled && (await twoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser))) {
-    const supported2FAMethods = await twoFactorAuthLib.twoFactorMethodsSupportedByUser(req.remoteUser);
+  if (twoFactorAuthenticationEnabled && (await twoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser!))) {
+    const supported2FAMethods = await twoFactorAuthLib.twoFactorMethodsSupportedByUser(req.remoteUser!);
 
-    const authenticationOptions = {};
+    const authenticationOptions: { webauthn?: Awaited<ReturnType<typeof webauthn.authenticationOptions>> } = {};
 
     if (supported2FAMethods.includes(TwoFactorMethod.WEBAUTHN)) {
-      authenticationOptions['webauthn'] = await webauthn.authenticationOptions(req.remoteUser, req);
+      authenticationOptions['webauthn'] = await webauthn.authenticationOptions(req.remoteUser!, req);
     }
 
-    const token = req.remoteUser.jwt(
+    const token = req.remoteUser!.jwt(
       {
         scope: 'twofactorauth',
         supported2FAMethods,
@@ -814,7 +850,7 @@ export const exchangeLoginToken = async (req: express.Request, res: express.Resp
     res.send({ token });
   } else {
     // Context: this is token generation after using a signin link (magic link) and no 2FA
-    const token = await req.remoteUser.generateSessionToken({
+    const token = await req.remoteUser!.generateSessionToken({
       sessionId: req.jwtPayload.sessionId,
       createActivity: true,
       updateLastLoginAt: true,
@@ -864,7 +900,7 @@ export const refreshToken = async (req: express.Request, res: express.Response, 
   }
 
   // Context: this is token generation when extending a session
-  const token = await req.remoteUser.generateSessionToken({
+  const token = await req.remoteUser!.generateSessionToken({
     sessionId: req.jwtPayload?.sessionId,
     createActivity: false,
     updateLastLoginAt: false,

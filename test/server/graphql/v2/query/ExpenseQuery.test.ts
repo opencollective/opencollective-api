@@ -4,7 +4,8 @@ import gql from 'fake-tag';
 import POLICIES from '../../../../../server/constants/policies';
 import roles from '../../../../../server/constants/roles';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
+import { Expense, User } from '../../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -23,13 +24,13 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
 
   describe('Permissions', () => {
     let expense,
-      draftExpense,
-      ownerUser,
-      collectiveAdminUser,
-      hostAdminUser,
-      hostAccountantUser,
-      randomUser,
-      payoutMethod;
+      draftExpense: Expense,
+      ownerUser: User,
+      collectiveAdminUser: User,
+      hostAdminUser: User,
+      hostAccountantUser: User,
+      randomUser: User,
+      payoutMethod: PayoutMethod;
 
     const expenseQuery = gql`
       query Expense($id: Int!, $draftKey: String) {
@@ -342,6 +343,38 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       expect(result.data.expense.legacyId).to.eq(expense.id);
     });
 
+    it('supports public ids, internal ids and encoded ids with the deprecated `id` argument', async () => {
+      const publicId = `${EntityShortIdPrefix.Expense}_${expense.id}_deprecated`;
+      await expense.update({ publicId });
+
+      const deprecatedIdQuery = gql`
+        query ExpenseByDeprecatedId($id: String!) {
+          expense(id: $id) {
+            id
+            legacyId
+          }
+        }
+      `;
+
+      const resultByPublicId = await graphqlQueryV2(deprecatedIdQuery, { id: publicId });
+      expectNoErrorsFromResult(resultByPublicId);
+      expect(resultByPublicId.data.expense.legacyId).to.eq(expense.id);
+
+      const resultByInternalId = await graphqlQueryV2(deprecatedIdQuery, { id: String(expense.id) });
+      expectNoErrorsFromResult(resultByInternalId);
+      expect(resultByInternalId.data.expense.legacyId).to.eq(expense.id);
+
+      const resultByEncodedId = await graphqlQueryV2(deprecatedIdQuery, { id: resultByPublicId.data.expense.id });
+      expectNoErrorsFromResult(resultByEncodedId);
+      expect(resultByEncodedId.data.expense.legacyId).to.eq(expense.id);
+
+      const resultUnknownPublicId = await graphqlQueryV2(deprecatedIdQuery, {
+        id: `${EntityShortIdPrefix.Expense}_doesNotExist`,
+      });
+      expectNoErrorsFromResult(resultUnknownPublicId);
+      expect(resultUnknownPublicId.data.expense).to.be.null;
+    });
+
     it('cannot see private details if not allowed', async () => {
       const queryParams = { id: draftExpense.id };
       const resultUnauthenticated = await graphqlQueryV2(expenseQuery, queryParams);
@@ -522,7 +555,7 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
   });
 
   describe('query comments', () => {
-    let collective, expense, collectiveAdmin;
+    let collective, expense: Expense, collectiveAdmin: User;
     const expenseQuery = gql`
       query Expense($id: Int!, $limit: Int, $offset: Int) {
         expense(expense: { legacyId: $id }) {
@@ -612,6 +645,94 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       comments.slice(0, limit).forEach((_, index) => {
         expect(result.data.expense.comments.nodes[index].html).to.equal(`comment ${index + 1}`);
       });
+    });
+
+    it('rejects an order by a field comments do not have', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          query ExpenseCommentsOrder($id: Int!) {
+            expense(expense: { legacyId: $id }) {
+              comments(orderBy: { field: EFFECTIVE_DATE, direction: DESC }) {
+                nodes {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: expense.id },
+        collectiveAdmin,
+      );
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.equal('Comments can only be ordered by CREATED_AT');
+    });
+
+    it('rejects a negative offset', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          query ExpenseCommentsNegativeOffset($id: Int!) {
+            expense(expense: { legacyId: $id }) {
+              comments(offset: -5, limit: 10) {
+                nodes {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: expense.id },
+        collectiveAdmin,
+      );
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.equal('Offset and limit must be positive');
+    });
+
+    it('returns an empty page for the largest offset', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          query ExpenseCommentsLargestOffset($id: Int!) {
+            expense(expense: { legacyId: $id }) {
+              comments(offset: 2147483647, limit: 10) {
+                nodes {
+                  id
+                }
+              }
+            }
+          }
+        `,
+        { id: expense.id },
+        collectiveAdmin,
+      );
+      expectNoErrorsFromResult(result);
+      expect(result.data.expense.comments.nodes).to.deep.equal([]);
+    });
+
+    it('uses the default order when orderBy is explicitly null', async () => {
+      const result = await graphqlQueryV2(
+        gql`
+          query ExpenseCommentsNullOrder($id: Int!) {
+            expense(expense: { legacyId: $id }) {
+              countOnly: comments(orderBy: null) {
+                totalCount
+              }
+              comments(orderBy: null, limit: 50) {
+                totalCount
+                nodes {
+                  createdAt
+                }
+              }
+            }
+          }
+        `,
+        { id: expense.id },
+        collectiveAdmin,
+      );
+      expectNoErrorsFromResult(result);
+      const { countOnly, comments } = result.data.expense;
+      expect(countOnly.totalCount).to.be.above(0);
+      expect(comments.nodes).to.have.length(comments.totalCount);
+      const dates = comments.nodes.map(node => new Date(node.createdAt).getTime());
+      expect(dates).to.deep.equal([...dates].sort((a, b) => a - b));
     });
   });
 });

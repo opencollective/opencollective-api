@@ -17,6 +17,7 @@
  */
 import '../../server/env';
 
+import { get } from 'lodash';
 import moment from 'moment';
 
 import ActivityTypes from '../../server/constants/activities';
@@ -24,6 +25,7 @@ import FEATURE from '../../server/constants/feature';
 import ORDER_STATUS from '../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../server/constants/paymentMethods';
 import logger from '../../server/lib/logger';
+import { getHostPaypalAccount } from '../../server/lib/paypal';
 import { reportErrorToSentry, reportMessageToSentry } from '../../server/lib/sentry';
 import { parseToBoolean } from '../../server/lib/utils';
 import models, { Collective, Op, Order } from '../../server/models';
@@ -31,6 +33,7 @@ import {
   fetchPaypalSubscription,
   markPaypalSubscriptionAsCancelledInDb,
 } from '../../server/paymentProviders/paypal/subscription';
+import { getPaypalHostForOrder } from '../../server/paymentProviders/paypal/subscription-host';
 import { PayPalSubscription } from '../../server/types/paypal';
 import { onlyExecuteInProdOnMondays, runCronJob } from '../utils';
 
@@ -43,7 +46,8 @@ const ACTIVITY_LOOKBACK_DAYS = 30;
 /** PayPal statuses that mean the subscription is definitely over */
 const TERMINAL_PAYPAL_STATUSES = ['CANCELLED', 'EXPIRED'] as const;
 
-type ReconciliationOutcome = 'cancelled' | 'cancelledWithActivity' | 'stillActive' | 'suspended' | 'skipped';
+type ReconciliationOutcome =
+  'cancelled' | 'cancelledWithActivity' | 'stillActive' | 'suspended' | 'notFound' | 'skipped';
 
 type RunOptions = {
   dryRun?: boolean;
@@ -68,7 +72,7 @@ const createSilentCancellationActivity = async (
     paypalStatus,
     statusUpdateTime,
     previousStatus,
-  }: { paypalStatus: PayPalSubscription['status']; statusUpdateTime?: Date; previousStatus: Order['status'] },
+  }: { paypalStatus: PayPalSubscription['status']; statusUpdateTime?: Date | null; previousStatus: Order['status'] },
 ): Promise<void> => {
   await models.Activity.create({
     type: ActivityTypes.SUBSCRIPTION_CANCELED,
@@ -80,9 +84,9 @@ const createSilentCancellationActivity = async (
     data: {
       notify: false, // Background reconciliation: the contributor is never emailed
       subscription: order.Subscription,
-      collective: order.collective.minimal,
+      collective: order.collective!.minimal,
       user: order.createdByUser?.minimal,
-      fromCollective: order.fromCollective.minimal,
+      fromCollective: order.fromCollective!.minimal,
       host: host.minimal,
       order: order.info,
       tier: order.Tier?.info,
@@ -141,10 +145,10 @@ const markContributionAsCancelled = async (
  */
 const reconcileStaleContribution = async (
   order: Order,
-  { dryRun }: { dryRun: boolean },
+  { dryRun, hostsCache }: { dryRun: boolean; hostsCache: Record<number, Collective> },
 ): Promise<ReconciliationOutcome> => {
-  const subscription = order.Subscription;
-  const paymentMethod = order.paymentMethod;
+  const subscription = order.Subscription!;
+  const paymentMethod = order.paymentMethod!;
 
   // When a contribution is edited, the subscription is re-pointed to a new PayPal subscription after
   // the previous one got cancelled on PayPal (see `setupPaypalSubscriptionForOrder`). Such rows are
@@ -156,16 +160,44 @@ const reconcileStaleContribution = async (
     return 'skipped';
   }
 
-  const host = await order.collective.getHostCollective();
+  // The subscription lives on the PayPal account of the host that charges it, which is not necessarily the
+  // collective's current host (e.g. collectives that changed host)
+  const host = await getPaypalHostForOrder(order, { hostsCache });
   if (!host) {
-    logger.warn(`Skipping order #${order.id}: collective ${order.collective.slug} has no host`);
+    logger.warn(`Skipping order #${order.id}: collective ${order.collective!.slug} has no host`);
     return 'skipped';
   } else if (!isHostSelected(host)) {
+    return 'skipped';
+  } else if (!(await getHostPaypalAccount(host))) {
+    // Handled by `scripts/paypal/disconnect-host.ts`
+    logger.warn(`Skipping order #${order.id}: PayPal host @${host.slug} is not connected to PayPal`);
     return 'skipped';
   }
 
   // PayPal is the source of truth: we only mark the contribution as cancelled if PayPal confirms it
-  const paypalSubscription = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId);
+  let paypalSubscription: PayPalSubscription;
+  try {
+    paypalSubscription = await fetchPaypalSubscription(host, subscription.paypalSubscriptionId, {
+      shouldReportErrors: false,
+    });
+  } catch (e) {
+    if (get(e, 'metadata.status') !== 404) {
+      throw e;
+    }
+
+    // The subscription does not exist on the host's PayPal account (e.g. the host connected another PayPal account).
+    // We can't know its status, so the contribution is left untouched for a manual review.
+    logger.warn(
+      `Order #${order.id}: PayPal subscription ${subscription.paypalSubscriptionId} not found on @${host.slug}'s PayPal account`,
+    );
+    reportMessageToSentry(`PayPal subscription not found on the host's PayPal account`, {
+      feature: FEATURE.PAYPAL_DONATIONS,
+      severity: 'warning',
+      extra: { orderId: order.id, paypalSubscriptionId: subscription.paypalSubscriptionId, hostSlug: host.slug },
+    });
+    return 'notFound';
+  }
+
   if (TERMINAL_PAYPAL_STATUSES.includes(paypalSubscription.status as (typeof TERMINAL_PAYPAL_STATUSES)[number])) {
     const msg = `Order #${order.id}: PayPal subscription ${subscription.paypalSubscriptionId} is ${paypalSubscription.status} on PayPal, marking the contribution as cancelled`;
     logger.info(dryRun ? `DRY RUN: ${msg}` : msg);
@@ -238,17 +270,19 @@ export const run = async (options: RunOptions = {}): Promise<void> => {
     cancelledWithActivity: 0,
     stillActive: 0,
     suspended: 0,
+    notFound: 0,
     skipped: 0,
     error: 0,
   };
 
+  const hostsCache: Record<number, Collective> = {};
   for (const order of orders) {
     try {
-      summary[await reconcileStaleContribution(order, { dryRun })]++;
+      summary[await reconcileStaleContribution(order, { dryRun, hostsCache })]++;
     } catch (e) {
       summary.error++;
-      logger.error(`Error while reconciling order #${order.id}: ${e.message}`);
-      reportErrorToSentry(e, {
+      logger.error(`Error while reconciling order #${order.id}: ${(e as Error).message}`);
+      reportErrorToSentry(e as Error, {
         feature: FEATURE.PAYPAL_DONATIONS,
         extra: { orderId: order.id, paypalSubscriptionId: order.Subscription?.paypalSubscriptionId },
       });

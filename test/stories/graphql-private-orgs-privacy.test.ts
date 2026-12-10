@@ -76,7 +76,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Account.stats': 'parent-gate',
 
   // ---- Host type nested fields ----
-  'Host.hostedAccounts': 'parent-gate', // Host itself is gated at entry; hostedAccounts inherits
+  'Host.hostedAccounts': 'entry-gate', // Private accounts are only listed to the people who have access to them
 
   // ---- Query.me ----
   'Query.me': 'no-private', // Returns the authenticated user, always accessible if logged in
@@ -114,6 +114,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   // ---- Mutations that return Account types - mutations are out of scope for the read-path audit ----
   'Mutation.createCollective': 'skipped',
   'Mutation.createIncognitoProfile': 'skipped',
+  'Mutation.createIndividual': 'skipped',
   'Mutation.createEvent': 'skipped',
   'Mutation.createFund': 'skipped',
   'Mutation.createProject': 'skipped',
@@ -160,7 +161,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Debit.oppositeAccount': 'parent-gate',
   'Debit.fromAccount': 'parent-gate',
   'Debit.toAccount': 'parent-gate',
-  'Debit.giftCardEmitterAccount': 'parent-gate',
+  'Debit.giftCardEmitterAccount': 'entry-gate',
 
   // ---- Event nested fields ----
   'Event.parentAccount': 'parent-gate',
@@ -224,10 +225,10 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Credit.oppositeAccount': 'parent-gate',
   'Credit.fromAccount': 'parent-gate',
   'Credit.toAccount': 'parent-gate',
-  'Credit.giftCardEmitterAccount': 'parent-gate',
+  'Credit.giftCardEmitterAccount': 'entry-gate',
 
   // ---- PaymentMethod ----
-  'PaymentMethod.account': 'admin-only',
+  'PaymentMethod.account': 'entry-gate',
   'PaymentMethod.limitedToHosts': 'admin-only',
 
   // ---- ConnectedAccount ----
@@ -239,10 +240,10 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'ActivitySubscription.individual': 'admin-only',
 
   // ---- Activity ----
-  'Activity.fromAccount': 'parent-gate',
-  'Activity.account': 'parent-gate',
-  'Activity.host': 'parent-gate',
-  'Activity.individual': 'parent-gate',
+  'Activity.fromAccount': 'entry-gate',
+  'Activity.account': 'entry-gate',
+  'Activity.host': 'entry-gate',
+  'Activity.individual': 'entry-gate',
 
   // ---- CommunityAssociatedAccount ----
   'CommunityAssociatedAccount.account': 'parent-gate',
@@ -299,7 +300,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   // ---- Order ----
   'Order.fromAccount': 'entry-gate',
   'Order.toAccount': 'parent-gate',
-  'Order.createdByAccount': 'parent-gate',
+  'Order.createdByAccount': 'entry-gate',
 
   // ---- Transaction interface ----
   'Transaction.host': 'parent-gate',
@@ -307,7 +308,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Transaction.oppositeAccount': 'parent-gate',
   'Transaction.fromAccount': 'parent-gate',
   'Transaction.toAccount': 'parent-gate',
-  'Transaction.giftCardEmitterAccount': 'parent-gate',
+  'Transaction.giftCardEmitterAccount': 'entry-gate',
 
   // ---- Expense ----
   'Expense.approvedBy': 'admin-only',
@@ -340,16 +341,16 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Conversation.fromAccount': 'entry-gate',
 
   // ---- Comment ----
-  'Comment.fromAccount': 'parent-gate',
-  'Comment.account': 'parent-gate',
+  'Comment.fromAccount': 'entry-gate',
+  'Comment.account': 'entry-gate',
 
   // ---- HostApplication ----
   'HostApplication.account': 'admin-only',
   'HostApplication.host': 'admin-only',
 
   // ---- Update ----
-  'Update.fromAccount': 'parent-gate',
-  'Update.account': 'parent-gate',
+  'Update.fromAccount': 'entry-gate',
+  'Update.account': 'entry-gate',
 
   // ---- Application / OAuth ----
   'Application.account': 'admin-only',

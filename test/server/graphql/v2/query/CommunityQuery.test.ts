@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import sinon from 'sinon';
+import type { InferCreationAttributes } from 'sequelize';
+import sinon, { SinonSandbox } from 'sinon';
 import { v4 as uuid } from 'uuid';
 
 import { CollectiveType } from '../../../../../server/constants/collectives';
@@ -10,7 +11,7 @@ import { US_TAX_FORM_THRESHOLD_POST_2026 } from '../../../../../server/constants
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import * as CommunitySearchLib from '../../../../../server/lib/community-search';
-import models, { sequelize } from '../../../../../server/models';
+import models, { Collective, sequelize, User } from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
@@ -29,6 +30,30 @@ import {
   randStr,
 } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
+
+/** A person or an organization expected in the search results */
+interface SearchPerson {
+  id: number;
+  name?: unknown;
+  CollectiveId?: number | null;
+  collective?: { name: string | null };
+}
+
+interface SnapshotTransactionSummary {
+  kind: string;
+  creditTotal: number;
+  creditCount: number;
+  debitTotal: number;
+  debitCount: number;
+}
+
+interface SnapshotNode {
+  name: string;
+  type: string;
+  isIncognito: boolean;
+  isGuest: boolean;
+  communityStats: { relations: string[]; transactionSummary: SnapshotTransactionSummary[] };
+}
 
 const communityQuery = gql`
   query Community(
@@ -78,7 +103,12 @@ const refreshCommunityMaterializedViews = async () => {
 };
 
 describe('server/graphql/v2/query/CommunityQuery', () => {
-  let host, hostAdmin, collective, contributor1, contributor2, expenseSubmitter;
+  let host: Collective,
+    hostAdmin: User,
+    collective: Collective,
+    contributor1: User,
+    contributor2: User,
+    expenseSubmitter: User;
 
   before(async () => {
     await resetTestDB();
@@ -202,7 +232,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         randomUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Only admins of the host can access the community endpoint');
+      expect(result.errors![0].message).to.include('Only admins of the host can access the community endpoint');
     });
 
     it('rejects non-host-admin even when using account argument', async () => {
@@ -218,7 +248,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         collectiveAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Only admins of the host can access the community endpoint');
+      expect(result.errors![0].message).to.include('Only admins of the host can access the community endpoint');
     });
   });
 
@@ -252,10 +282,10 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       const { community } = result.data;
       expect(community.totalCount).to.be.greaterThan(0);
 
-      const slugs = community.nodes.map(n => n.slug);
-      expect(slugs).to.include(contributor1.collective.slug);
-      expect(slugs).to.include(contributor2.collective.slug);
-      expect(slugs).to.include(expenseSubmitter.collective.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
+      expect(slugs).to.include(contributor1.collective!.slug);
+      expect(slugs).to.include(contributor2.collective!.slug);
+      expect(slugs).to.include(expenseSubmitter.collective!.slug);
     });
   });
 
@@ -273,7 +303,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       );
       expect(result.errors).to.not.exist;
       const { community } = result.data;
-      community.nodes.forEach(node => {
+      community.nodes.forEach((node: { slug: string; type: string }) => {
         expect(node.type).to.equal('INDIVIDUAL');
       });
     });
@@ -294,9 +324,9 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       );
       expect(result.errors).to.not.exist;
       const { community } = result.data;
-      const slugs = community.nodes.map(n => n.slug);
-      expect(slugs).to.include(contributor1.collective.slug);
-      expect(slugs).to.include(contributor2.collective.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
+      expect(slugs).to.include(contributor1.collective!.slug);
+      expect(slugs).to.include(contributor2.collective!.slug);
     });
 
     it('filters by ADMIN relation', async () => {
@@ -313,27 +343,31 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       );
       expect(result.errors).to.not.exist;
       const { community } = result.data;
-      const slugs = community.nodes.map(n => n.slug);
-      expect(slugs).to.include(expenseSubmitter.collective.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
+      expect(slugs).to.include(expenseSubmitter.collective!.slug);
     });
   });
 
   describe('missingInformation filter', () => {
-    let miHost, miHostAdmin, miCollective;
-    let completeOrg,
-      noLegalNameOrg,
-      noAddressOrg,
-      emptyAddressOrg,
-      noCountryOrg,
-      blankCountryOrg,
-      missingAllOrg,
-      taxFormMissingOrg,
-      taxFormReceivedOrg,
-      taxFormNotRequiredOrg;
+    let miHost: Collective, miHostAdmin: User, miCollective: Collective;
+    let completeOrg: Collective,
+      noLegalNameOrg: Collective,
+      noAddressOrg: Collective,
+      emptyAddressOrg: Collective,
+      noCountryOrg: Collective,
+      blankCountryOrg: Collective,
+      missingAllOrg: Collective,
+      taxFormMissingOrg: Collective,
+      taxFormReceivedOrg: Collective,
+      taxFormNotRequiredOrg: Collective;
 
     const completeInfo = { legalName: 'Some Legal Name', data: { taxableCountry: 'US' } };
 
-    const queryCommunity = async (host, variables = {}, user = miHostAdmin) => {
+    const queryCommunity = async (
+      host: Collective,
+      variables: Record<string, unknown> = {},
+      user: User = miHostAdmin,
+    ) => {
       const result = await graphqlQueryV2(
         communityQuery,
         { host: { legacyId: host.id }, type: ['ORGANIZATION'], limit: 100, offset: 0, ...variables },
@@ -371,7 +405,11 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         legalName: 'Some Legal Name',
         data: { taxableCountry: '' },
       });
-      missingAllOrg = await fakeCollective({ type: CollectiveType.ORGANIZATION, legalName: null, data: {} });
+      missingAllOrg = await fakeCollective({
+        type: CollectiveType.ORGANIZATION,
+        legalName: null as unknown as undefined,
+        data: {},
+      });
 
       // Locations: complete/noAddressOrg/... except noAddressOrg (no row) and emptyAddressOrg (empty address)
       await fakeLocation({ CollectiveId: completeOrg.id, address: '123 Main Street' });
@@ -498,7 +536,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     it('filters accounts missing a legal name (including empty strings)', async () => {
       const community = await queryCommunity(miHost, { missingInformation: ['LEGAL_NAME'] });
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       expect(slugs).to.include(noLegalNameOrg.slug);
       expect(slugs).to.include(missingAllOrg.slug);
       expect(slugs).to.not.include(completeOrg.slug);
@@ -508,7 +546,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     it('filters accounts missing an address (including empty addresses)', async () => {
       const community = await queryCommunity(miHost, { missingInformation: ['ADDRESS'] });
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       expect(slugs).to.include(noAddressOrg.slug);
       expect(slugs).to.include(emptyAddressOrg.slug);
       expect(slugs).to.include(missingAllOrg.slug);
@@ -519,7 +557,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     it('filters accounts missing a country of incorporation (including blank values)', async () => {
       const community = await queryCommunity(miHost, { missingInformation: ['COUNTRY_OF_INCORPORATION'] });
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       expect(slugs).to.include(noCountryOrg.slug);
       expect(slugs).to.include(blankCountryOrg.slug);
       expect(slugs).to.include(missingAllOrg.slug);
@@ -529,7 +567,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     it('filters accounts required to file a US tax form this year that has not been received', async () => {
       const community = await queryCommunity(miHost, { missingInformation: ['US_TAX_FORM_CURRENT_YEAR'] });
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       expect(slugs).to.include(taxFormMissingOrg.slug);
       expect(slugs).to.not.include(taxFormReceivedOrg.slug);
       expect(slugs).to.not.include(taxFormNotRequiredOrg.slug);
@@ -538,7 +576,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     describe('US tax form per year', () => {
       const previousYear = new Date().getUTCFullYear() - 1;
-      let previousYearOrg, previousYearReceivedOrg;
+      let previousYearOrg: Collective, previousYearReceivedOrg: Collective;
 
       const makeOrgWithExpense = async (paidAt: Date | undefined) => {
         const org = await fakeCollective({ type: CollectiveType.ORGANIZATION, ...completeInfo });
@@ -569,14 +607,14 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
       it('US_TAX_FORM_CURRENT_YEAR only considers the current year requirements', async () => {
         const community = await queryCommunity(miHost, { missingInformation: ['US_TAX_FORM_CURRENT_YEAR'] });
-        const slugs = community.nodes.map(n => n.slug);
+        const slugs = community.nodes.map((n: { slug: string }) => n.slug);
         expect(slugs).to.include(taxFormMissingOrg.slug);
         expect(slugs).to.not.include(previousYearOrg.slug);
       });
 
       it('US_TAX_FORM_PREVIOUS_YEAR only considers the previous year requirements', async () => {
         const community = await queryCommunity(miHost, { missingInformation: ['US_TAX_FORM_PREVIOUS_YEAR'] });
-        const slugs = community.nodes.map(n => n.slug);
+        const slugs = community.nodes.map((n: { slug: string }) => n.slug);
         expect(slugs).to.include(previousYearOrg.slug);
         expect(slugs).to.not.include(previousYearReceivedOrg.slug); // tax form received
         expect(slugs).to.not.include(taxFormMissingOrg.slug); // only required this year
@@ -586,7 +624,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         const community = await queryCommunity(miHost, {
           missingInformation: ['US_TAX_FORM_CURRENT_YEAR', 'US_TAX_FORM_PREVIOUS_YEAR'],
         });
-        const slugs = community.nodes.map(n => n.slug);
+        const slugs = community.nodes.map((n: { slug: string }) => n.slug);
         expect(slugs).to.include.members([taxFormMissingOrg.slug, previousYearOrg.slug]);
         expect(slugs).to.not.include(previousYearReceivedOrg.slug);
         expect(slugs).to.not.include(taxFormReceivedOrg.slug);
@@ -595,7 +633,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     it('combines multiple values with OR', async () => {
       const community = await queryCommunity(miHost, { missingInformation: ['LEGAL_NAME', 'ADDRESS'] });
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       expect(slugs).to.include(noLegalNameOrg.slug);
       expect(slugs).to.include(noAddressOrg.slug);
       expect(slugs).to.include(emptyAddressOrg.slug);
@@ -632,7 +670,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
       // The organization is part of the community...
       const unfiltered = await queryCommunity(noTaxFormHost, {}, noTaxFormHostAdmin);
-      expect(unfiltered.nodes.map(n => n.slug)).to.include(noTaxFormOrg.slug);
+      expect(unfiltered.nodes.map((n: { slug: string }) => n.slug)).to.include(noTaxFormOrg.slug);
 
       // ...but nothing matches the US tax form values without a tax form requirement
       const community = await queryCommunity(
@@ -655,16 +693,16 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       await refreshCommunityMaterializedViews();
 
       const before = await queryCommunity(miHost, { missingInformation: ['ADDRESS'] });
-      expect(before.nodes.map(n => n.slug)).to.not.include(clearedAddressOrg.slug);
+      expect(before.nodes.map((n: { slug: string }) => n.slug)).to.not.include(clearedAddressOrg.slug);
 
       // Clearing the address soft-deletes the location
       await location.destroy();
       const after = await queryCommunity(miHost, { missingInformation: ['ADDRESS'] });
-      expect(after.nodes.map(n => n.slug)).to.include(clearedAddressOrg.slug);
+      expect(after.nodes.map((n: { slug: string }) => n.slug)).to.include(clearedAddressOrg.slug);
     });
 
     it('uses the structured address when the formatted address is missing', async () => {
-      const addOrg = async location => {
+      const addOrg = async (location: Record<string, unknown>) => {
         const org = await fakeCollective({ type: CollectiveType.ORGANIZATION, ...completeInfo });
         await fakeLocation({ CollectiveId: org.id, ...location });
         await fakeMember({ CollectiveId: miCollective.id, MemberCollectiveId: org.id, role: MemberRoles.BACKER });
@@ -681,7 +719,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       await refreshCommunityMaterializedViews();
 
       const community = await queryCommunity(miHost, { missingInformation: ['ADDRESS'] });
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       expect(slugs).to.not.include(structuredOnlyOrg.slug);
       expect(slugs).to.include(blankStructuredOrg.slug);
     });
@@ -702,7 +740,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       expect(result.errors).to.not.exist;
       const { community } = result.data;
       expect(community.totalCount).to.equal(1);
-      expect(community.nodes[0].slug).to.equal(contributor1.collective.slug);
+      expect(community.nodes[0].slug).to.equal(contributor1.collective!.slug);
     });
 
     it('searches by slug', async () => {
@@ -710,7 +748,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         communityQuery,
         {
           host: { legacyId: host.id },
-          searchTerm: `@${contributor2.collective.slug}`,
+          searchTerm: `@${contributor2.collective!.slug}`,
           limit: 100,
           offset: 0,
         },
@@ -719,7 +757,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       expect(result.errors).to.not.exist;
       const { community } = result.data;
       expect(community.totalCount).to.equal(1);
-      expect(community.nodes[0].slug).to.equal(contributor2.collective.slug);
+      expect(community.nodes[0].slug).to.equal(contributor2.collective!.slug);
     });
 
     it('searches by id', async () => {
@@ -743,7 +781,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         communityQuery,
         {
           host: { legacyId: host.id },
-          searchTerm: contributor1.collective.publicId,
+          searchTerm: contributor1.collective!.publicId,
           limit: 100,
           offset: 0,
         },
@@ -752,13 +790,26 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       expect(result.errors).to.not.exist;
       const { community } = result.data;
       expect(community.totalCount).to.equal(1);
-      expect(community.nodes[0].slug).to.equal(contributor1.collective.slug);
+      expect(community.nodes[0].slug).to.equal(contributor1.collective!.slug);
     });
   });
 
   describe('searchTerm (matching accounts first and regular conditions)', () => {
-    let sandbox, searchHost, searchHostAdmin, searchCollective, otherCollective, collectiveAdmin;
-    let aaron, betty, carla, dora, eve, gina, hank, ivy, zeppelinOrg;
+    let sandbox: SinonSandbox,
+      searchHost: Collective,
+      searchHostAdmin: User,
+      searchCollective: Collective,
+      otherCollective: Collective,
+      collectiveAdmin: User;
+    let aaron: User,
+      betty: User,
+      carla: User,
+      dora: User,
+      eve: User,
+      gina: User,
+      hank: User,
+      ivy: User,
+      zeppelinOrg: Collective;
 
     /** A person of the community, with nothing random in the searched fields */
     const fakePerson = async (
@@ -780,7 +831,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
      */
     const expectSearchResults = async (
       variables: Record<string, unknown>,
-      expectedPeople,
+      expectedPeople: SearchPerson[],
       { accountsFirst = true, totalCount = expectedPeople.length, remoteUser = searchHostAdmin } = {},
     ) => {
       const search = async () => {
@@ -797,7 +848,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         );
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
-        expect(result.data.community.nodes.map(node => node.name)).to.deep.eq(
+        expect(result.data.community.nodes.map((node: { name: string }) => node.name)).to.deep.eq(
           expectedPeople.map(person => (person.collective || person).name),
         );
         expect(result.data.community.totalCount).to.eq(totalCount);
@@ -827,7 +878,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
       aaron = await fakePerson('Aaron Zeppelinsky', 'aaron');
       betty = await fakePerson('Betty Plain', 'betty');
-      await betty.collective.update({ slug: 'betty-slugonlymatch' });
+      await betty.collective!.update({ slug: 'betty-slugonlymatch' });
       carla = await fakePerson('Carla Plain', 'carla.mailonlymatch');
       dora = await fakePerson('Dora Plain', 'dora.zeppelin');
       eve = await fakePerson('Eve Deletedusermatch', 'eve.deletedusermatch');
@@ -851,7 +902,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
       // Deleted after the refresh: they both keep their row in the summary, and what made them match
       await eve.destroy();
-      await frank.collective.destroy();
+      await frank.collective!.destroy();
     });
 
     beforeEach(() => {
@@ -909,7 +960,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     it('returns the accounts matching by name, by slug or by the email of their user', async () => {
       // Aaron and Gina by name (and slug), Dora by email, Hank through another hosted collective, the organization
-      const everyone = [aaron, dora, gina, hank, zeppelinOrg];
+      const everyone: SearchPerson[] = [aaron, dora, gina, hank, zeppelinOrg];
       const accountIds = await expectSearchResults({ searchTerm: 'zeppelin' }, everyone);
       // Looked up on the whole platform: one more account, from another host
       expect(accountIds).to.have.length(everyone.length + 1);
@@ -984,7 +1035,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
     it('uses the regular conditions when too many accounts match', async () => {
       // 6 accounts match on the platform, by name or by email
       sandbox.stub(CommunitySearchLib.COMMUNITY_SEARCH_LIMITS, 'maxAccounts').value(5);
-      const everyone = [aaron, dora, gina, hank, zeppelinOrg];
+      const everyone: SearchPerson[] = [aaron, dora, gina, hank, zeppelinOrg];
       await expectSearchResults({ searchTerm: 'zeppelin' }, everyone, { accountsFirst: false });
       await expectSearchResults({ searchTerm: 'zeppelin', relation: ['ADMIN'] }, [gina], { accountsFirst: false });
       await expectSearchResults({ searchTerm: 'zeppelin', limit: 2, offset: 2 }, [gina, hank], {
@@ -1002,7 +1053,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
     });
 
     it('uses the regular conditions for a term without 3 consecutive letters or digits', async () => {
-      const everyone = [aaron, dora, gina, hank, zeppelinOrg];
+      const everyone: SearchPerson[] = [aaron, dora, gina, hank, zeppelinOrg];
       await expectSearchResults({ searchTerm: 'ze' }, everyone, { accountsFirst: false });
       await expectSearchResults({ searchTerm: 'zep' }, everyone);
       await expectSearchResults({ searchTerm: '% L' }, [ivy], { accountsFirst: false });
@@ -1030,7 +1081,12 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
   });
 
   describe('order among accounts with the same name or total', () => {
-    let sandbox, tiedHost, tiedHostAdmin, twins, abeAndZed, everyoneById;
+    let sandbox: SinonSandbox,
+      tiedHost: Collective,
+      tiedHostAdmin: User,
+      twins: (Collective | undefined)[],
+      abeAndZed: (Collective | undefined)[],
+      everyoneById: (Collective | undefined)[];
 
     /** All the pages of a list, as the IDs of their accounts in the order they were returned */
     const fetchAllPages = async (variables: Record<string, unknown>, limit: number) => {
@@ -1043,7 +1099,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         );
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
-        ids.push(...result.data.community.nodes.map(node => node.id));
+        ids.push(...result.data.community.nodes.map((node: { id: string }) => node.id));
         if (result.data.community.nodes.length < limit) {
           return ids;
         }
@@ -1051,8 +1107,12 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
     };
 
     /** Expects every account once across the pages, in this order, with or without the matching accounts first */
-    const expectPages = async (variables: Record<string, unknown>, expectedAccounts, { accountsFirst = true } = {}) => {
-      const expectedIds = expectedAccounts.map(account => idEncode(account.id, IDENTIFIER_TYPES.ACCOUNT));
+    const expectPages = async (
+      variables: Record<string, unknown>,
+      expectedAccounts: (Collective | undefined)[],
+      { accountsFirst = true } = {},
+    ) => {
+      const expectedIds = expectedAccounts.map(account => idEncode(account!.id, IDENTIFIER_TYPES.ACCOUNT));
       const findAccountIds = sandbox.spy(CommunitySearchLib, 'findCommunitySearchAccountIds');
       expect(await fetchAllPages(variables, 3)).to.deep.eq(expectedIds);
       expect(Boolean(findAccountIds.called && (await findAccountIds.lastCall.returnValue))).to.eq(accountsFirst);
@@ -1118,8 +1178,11 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         ['one', twins[0]],
         ['two', twins[0]],
         ['three', abe],
-      ]) {
-        await models.User.create({ email: `${name}.sharedmailmatch@community-search.test`, CollectiveId: account.id });
+      ] as [string, Collective | undefined][]) {
+        await models.User.create({
+          email: `${name}.sharedmailmatch@community-search.test`,
+          CollectiveId: account!.id,
+        } as InferCreationAttributes<User>);
       }
 
       const variables = { orderBy: { field: 'NAME', direction: 'ASC' }, searchTerm: 'sharedmailmatch' };
@@ -1160,10 +1223,10 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       );
       expect(result.errors).to.not.exist;
       const { community } = result.data;
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       // contributor1 contributed $5000 (500000 cents) which is >= $2000, contributor2 only $1000 which is not
-      expect(slugs).to.include(contributor1.collective.slug);
-      expect(slugs).to.not.include(contributor2.collective.slug);
+      expect(slugs).to.include(contributor1.collective!.slug);
+      expect(slugs).to.not.include(contributor2.collective!.slug);
     });
 
     it('filters by maximum total contributed', async () => {
@@ -1179,10 +1242,10 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       );
       expect(result.errors).to.not.exist;
       const { community } = result.data;
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       // Only contributor2 contributed $1000 which is <= $2000
-      expect(slugs).to.include(contributor2.collective.slug);
-      expect(slugs).to.not.include(contributor1.collective.slug);
+      expect(slugs).to.include(contributor2.collective!.slug);
+      expect(slugs).to.not.include(contributor1.collective!.slug);
     });
   });
 
@@ -1200,25 +1263,25 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       );
       expect(result.errors).to.not.exist;
       const { community } = result.data;
-      const slugs = community.nodes.map(n => n.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
       // expenseSubmitter had $2000 in expenses
-      expect(slugs).to.include(expenseSubmitter.collective.slug);
+      expect(slugs).to.include(expenseSubmitter.collective!.slug);
     });
   });
 
   describe('year filter', () => {
     const currentYear = new Date().getUTCFullYear();
     const previousYear = currentYear - 1;
-    let yearHost,
-      yearHostAdmin,
-      yearCollective,
-      lastYearContributor,
-      thisYearContributor,
-      lastYearPayee,
-      mixedYearsAccount,
-      currentYearOnlyContributor;
+    let yearHost: Collective,
+      yearHostAdmin: User,
+      yearCollective: Collective,
+      lastYearContributor: User,
+      thisYearContributor: User,
+      lastYearPayee: User,
+      mixedYearsAccount: User,
+      currentYearOnlyContributor: User;
 
-    const addTransactions = async (kind, from, amount, date) => {
+    const addTransactions = async (kind: TransactionKind, from: User, amount: number, date: Date) => {
       const TransactionGroup = uuid();
       const isExpense = kind === TransactionKind.EXPENSE;
       await fakeTransaction({
@@ -1247,14 +1310,14 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       });
     };
 
-    const query = async variables => {
+    const query = async (variables: Record<string, unknown>) => {
       const result = await graphqlQueryV2(
         communityQuery,
         { host: { legacyId: yearHost.id }, limit: 100, offset: 0, ...variables },
         yearHostAdmin,
       );
       expect(result.errors).to.not.exist;
-      return result.data.community.nodes.map(n => n.slug);
+      return result.data.community.nodes.map((n: { slug: string }) => n.slug);
     };
 
     before(async () => {
@@ -1302,22 +1365,22 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       const gte = amount(100000);
 
       const lastYear = await query({ totalContributed: { gte, year: previousYear } });
-      expect(lastYear).to.include(lastYearContributor.collective.slug);
-      expect(lastYear).to.not.include(thisYearContributor.collective.slug); // only $100 last year
+      expect(lastYear).to.include(lastYearContributor.collective!.slug);
+      expect(lastYear).to.not.include(thisYearContributor.collective!.slug); // only $100 last year
 
       const thisYear = await query({ totalContributed: { gte, year: currentYear } });
-      expect(thisYear).to.include(thisYearContributor.collective.slug);
-      expect(thisYear).to.not.include(lastYearContributor.collective.slug);
+      expect(thisYear).to.include(thisYearContributor.collective!.slug);
+      expect(thisYear).to.not.include(lastYearContributor.collective!.slug);
 
       // Without a year, all-time totals apply
       const allTime = await query({ totalContributed: { gte } });
-      expect(allTime).to.include.members([lastYearContributor.collective.slug, thisYearContributor.collective.slug]);
+      expect(allTime).to.include.members([lastYearContributor.collective!.slug, thisYearContributor.collective!.slug]);
     });
 
     it('filters totalExpended within the given year only', async () => {
       const gte = amount(100000);
-      expect(await query({ totalExpended: { gte, year: previousYear } })).to.include(lastYearPayee.collective.slug);
-      expect(await query({ totalExpended: { gte, year: currentYear } })).to.not.include(lastYearPayee.collective.slug);
+      expect(await query({ totalExpended: { gte, year: previousYear } })).to.include(lastYearPayee.collective!.slug);
+      expect(await query({ totalExpended: { gte, year: currentYear } })).to.not.include(lastYearPayee.collective!.slug);
     });
 
     it('supports a different year for contributed and expended', async () => {
@@ -1326,23 +1389,23 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         totalExpended: { gte: amount(100000), year: previousYear },
       });
       // Both conditions must hold (AND), each against its own year
-      expect(slugs).to.include(mixedYearsAccount.collective.slug);
-      expect(slugs).to.not.include(lastYearPayee.collective.slug); // paid last year, no contribution this year
-      expect(slugs).to.not.include(lastYearContributor.collective.slug); // no contribution this year
-      expect(slugs).to.not.include(thisYearContributor.collective.slug); // contributed this year, not paid last year
+      expect(slugs).to.include(mixedYearsAccount.collective!.slug);
+      expect(slugs).to.not.include(lastYearPayee.collective!.slug); // paid last year, no contribution this year
+      expect(slugs).to.not.include(lastYearContributor.collective!.slug); // no contribution this year
+      expect(slugs).to.not.include(thisYearContributor.collective!.slug); // contributed this year, not paid last year
 
       const onlyContributed = await query({
         totalContributed: { gte: amount(100000), year: currentYear },
         totalExpended: { lte: amount(0), year: previousYear },
       });
-      expect(onlyContributed).to.not.include(lastYearPayee.collective.slug);
+      expect(onlyContributed).to.not.include(lastYearPayee.collective!.slug);
     });
 
     it('orders by the totals of the requested year', async () => {
       const orderBy = { field: 'TOTAL_CONTRIBUTED', direction: 'DESC' };
-      const positions = slugs => [
-        slugs.indexOf(lastYearContributor.collective.slug),
-        slugs.indexOf(thisYearContributor.collective.slug),
+      const positions = (slugs: string[]) => [
+        slugs.indexOf(lastYearContributor.collective!.slug),
+        slugs.indexOf(thisYearContributor.collective!.slug),
       ];
 
       // Last year: lastYearContributor ($5000) is ahead of thisYearContributor ($100)
@@ -1362,8 +1425,8 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         orderBy: { field: 'TOTAL_CONTRIBUTED', direction: 'ASC' },
         totalContributed: { lte: amount(100000), year: previousYear },
       });
-      const idxNoActivity = slugs.indexOf(currentYearOnlyContributor.collective.slug);
-      const idxWithActivity = slugs.indexOf(thisYearContributor.collective.slug);
+      const idxNoActivity = slugs.indexOf(currentYearOnlyContributor.collective!.slug);
+      const idxWithActivity = slugs.indexOf(thisYearContributor.collective!.slug);
       expect(idxNoActivity).to.be.at.least(0);
       expect(idxWithActivity).to.be.at.least(0);
       expect(idxNoActivity).to.be.lessThan(idxWithActivity); // $0 before $100, not NULLs last
@@ -1371,7 +1434,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
 
     it('treats accounts without activity in the year as having a zero total', async () => {
       const slugs = await query({ totalContributed: { lte: amount(0), year: previousYear - 5 } });
-      expect(slugs).to.include.members([lastYearContributor.collective.slug, thisYearContributor.collective.slug]);
+      expect(slugs).to.include.members([lastYearContributor.collective!.slug, thisYearContributor.collective!.slug]);
     });
 
     it('returns nothing for a year without matching activity', async () => {
@@ -1434,7 +1497,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         hostAdmin,
       );
       expect(result.errors).to.not.exist;
-      const names = result.data.community.nodes.map(n => n.name);
+      const names = result.data.community.nodes.map((n: { name: string }) => n.name);
       const sorted = [...names].sort((a, b) => a.localeCompare(b));
       expect(names).to.deep.equal(sorted);
     });
@@ -1455,9 +1518,9 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       const { community } = result.data;
       expect(community.nodes.length).to.be.greaterThan(0);
       // contributor1 ($5000) should come before contributor2 ($1000) when ordered by total contributed DESC
-      const slugs = community.nodes.map(n => n.slug);
-      const idx1 = slugs.indexOf(contributor1.collective.slug);
-      const idx2 = slugs.indexOf(contributor2.collective.slug);
+      const slugs = community.nodes.map((n: { slug: string }) => n.slug);
+      const idx1 = slugs.indexOf(contributor1.collective!.slug);
+      const idx2 = slugs.indexOf(contributor2.collective!.slug);
       if (idx1 !== -1 && idx2 !== -1) {
         expect(idx1).to.be.lessThan(idx2);
       }
@@ -1512,7 +1575,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       }
     `;
 
-    let snapshotHost, snapshotHostAdmin, snapshotCollective;
+    let snapshotHost: Collective, snapshotHostAdmin: User, snapshotCollective: Collective;
 
     before(async () => {
       // 1. Host Admin (snapshotHostAdmin) — already set up via fakeActiveHost
@@ -1674,14 +1737,14 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       const guestCollective = guestUser.collective;
       await fakeMember({
         CollectiveId: snapshotCollective.id,
-        MemberCollectiveId: guestCollective.id,
+        MemberCollectiveId: guestCollective!.id,
         role: MemberRoles.BACKER,
       });
       const tg5 = uuid();
       await fakeTransaction({
         type: 'CREDIT',
         kind: TransactionKind.CONTRIBUTION,
-        FromCollectiveId: guestCollective.id,
+        FromCollectiveId: guestCollective!.id,
         CollectiveId: snapshotCollective.id,
         HostCollectiveId: snapshotHost.id,
         amount: 5000,
@@ -1693,7 +1756,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         type: 'DEBIT',
         kind: TransactionKind.CONTRIBUTION,
         FromCollectiveId: snapshotCollective.id,
-        CollectiveId: guestCollective.id,
+        CollectiveId: guestCollective!.id,
         HostCollectiveId: snapshotHost.id,
         amount: -5000,
         currency: 'USD',
@@ -1705,7 +1768,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       const incognitoUser = await fakeUser({}, { name: 'Real Contributor User' });
       await fakeMember({
         CollectiveId: snapshotCollective.id,
-        MemberCollectiveId: incognitoUser.collective.id,
+        MemberCollectiveId: incognitoUser.collective!.id,
         role: MemberRoles.BACKER,
       });
       const incognitoProfile = await fakeIncognitoProfile(incognitoUser);
@@ -1718,7 +1781,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       await fakeTransaction({
         type: 'CREDIT',
         kind: TransactionKind.CONTRIBUTION,
-        FromCollectiveId: incognitoUser.collective.id,
+        FromCollectiveId: incognitoUser.collective!.id,
         CollectiveId: snapshotCollective.id,
         HostCollectiveId: snapshotHost.id,
         amount: 5000,
@@ -1730,7 +1793,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         type: 'DEBIT',
         kind: TransactionKind.CONTRIBUTION,
         FromCollectiveId: snapshotCollective.id,
-        CollectiveId: incognitoUser.collective.id,
+        CollectiveId: incognitoUser.collective!.id,
         HostCollectiveId: snapshotHost.id,
         amount: -5000,
         currency: 'USD',
@@ -1774,14 +1837,14 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       expect(result.errors).to.not.exist;
 
       const community = result.data.community.nodes
-        .map(n => ({
+        .map((n: SnapshotNode) => ({
           name: n.name,
           type: n.type,
           isIncognito: n.isIncognito,
           isGuest: n.isGuest,
           relations: [...n.communityStats.relations].sort(),
           transactionSummary: n.communityStats.transactionSummary
-            .map(s => ({
+            .map((s: SnapshotTransactionSummary) => ({
               kind: s.kind,
               creditTotal: s.creditTotal,
               creditCount: s.creditCount,
@@ -1790,7 +1853,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
             }))
             .sort((a, b) => String(a.kind).localeCompare(String(b.kind))),
         }))
-        .sort((a, b) => a.name.localeCompare(b.name));
+        .sort((a: SnapshotNode, b: SnapshotNode) => a.name.localeCompare(b.name));
 
       expect(community).to.matchSnapshot();
     });
@@ -1811,7 +1874,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('not hosted by the host provided');
+      expect(result.errors![0].message).to.include('not hosted by the host provided');
     });
   });
 
@@ -1829,7 +1892,11 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       }
     `;
 
-    let privateHost, privateHostAdmin, privateCollective, incognitoUser, expensePayee;
+    let privateHost: Collective,
+      privateHostAdmin: User,
+      privateCollective: Collective,
+      incognitoUser: User,
+      expensePayee: User;
 
     before(async () => {
       privateHostAdmin = await fakeUser();
@@ -1849,12 +1916,12 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       const expense = await fakeExpense({
         HostCollectiveId: privateHost.id,
         CollectiveId: formerCollective.id,
-        FromCollectiveId: expensePayee.collective.id,
+        FromCollectiveId: expensePayee.collective!.id,
         status: ExpenseStatuses.PAID,
       });
       await fakeActivity({
         type: 'collective.expense.paid',
-        FromCollectiveId: expensePayee.collective.id,
+        FromCollectiveId: expensePayee.collective!.id,
         CollectiveId: formerCollective.id,
         HostCollectiveId: privateHost.id,
         ExpenseId: expense.id,
@@ -1872,9 +1939,11 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
 
-      const emailBySlug = Object.fromEntries(result.data.community.nodes.map(node => [node.slug, node.email]));
-      expect(emailBySlug[incognitoUser.collective.slug]).to.equal(incognitoUser.email);
-      expect(emailBySlug[expensePayee.collective.slug]).to.equal(expensePayee.email);
+      const emailBySlug = Object.fromEntries(
+        result.data.community.nodes.map((node: { slug: string; email: string | null }) => [node.slug, node.email]),
+      );
+      expect(emailBySlug[incognitoUser.collective!.slug]).to.equal(incognitoUser.email);
+      expect(emailBySlug[expensePayee.collective!.slug]).to.equal(expensePayee.email);
     });
   });
 });

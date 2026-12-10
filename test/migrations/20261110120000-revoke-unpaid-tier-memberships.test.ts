@@ -6,7 +6,7 @@ import migration from '../../migrations/20261110120000-revoke-unpaid-tier-member
 import OrderStatuses from '../../server/constants/order-status';
 import roles from '../../server/constants/roles';
 import { TransactionKind } from '../../server/constants/transaction-kind';
-import models, { sequelize } from '../../server/models';
+import models, { Collective, sequelize } from '../../server/models';
 import type Order from '../../server/models/Order';
 import type Tier from '../../server/models/Tier';
 import { fakeCollective, fakeMember, fakeOrder, fakeTier, fakeTransaction, fakeUser } from '../test-helpers/fake-data';
@@ -15,7 +15,7 @@ import { resetTestDB } from '../utils';
 const MIGRATION_NAME = '20261110120000-revoke-unpaid-tier-memberships';
 
 describe(`migrations/${MIGRATION_NAME}`, () => {
-  let collective, goldTier: Tier, silverTier: Tier;
+  let collective: Collective, goldTier: Tier, silverTier: Tier;
 
   before(async () => {
     await resetTestDB();
@@ -111,8 +111,8 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
   };
 
   const snapshot = async ({ order, member }: { order: Order; member: { id: number } }) => {
-    const o = await models.Order.findByPk(order.id, { raw: true });
-    const m = await models.Member.findByPk(member.id, { paranoid: false, raw: true });
+    const o = (await models.Order.findByPk(order.id, { raw: true }))!;
+    const m = (await models.Member.findByPk(member.id, { paranoid: false, raw: true }))!;
     return {
       TierId: o.TierId,
       updatedAt: o.updatedAt.toISOString(),
@@ -225,7 +225,7 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
     }
 
     // Migration log
-    const migrationLog = await models.MigrationLog.findOne({ where: { description: MIGRATION_NAME } });
+    const migrationLog = (await models.MigrationLog.findOne({ where: { description: MIGRATION_NAME } }))!;
     expect(migrationLog.data['orders'].map(o => o.id).sort()).to.deep.eq(
       [
         exploitedActive.order.id,
@@ -252,7 +252,7 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
       await order.reload();
       expect(order.TierId).to.eq(goldTier.id);
       expect(order.data.pendingTierChange).to.not.exist;
-      const restoredMember = await models.Member.findByPk(member.id);
+      const restoredMember = (await models.Member.findByPk(member.id))!;
       expect(restoredMember.TierId).to.eq(goldTier.id);
     }
     expect(await models.MigrationLog.count({ where: { description: MIGRATION_NAME } })).to.eq(0);
@@ -307,7 +307,7 @@ describe(`migrations/${MIGRATION_NAME}`, () => {
     await migration.up(sequelize.getQueryInterface());
 
     expect(await snapshot(chargeDue)).to.deep.eq(before);
-    const migrationLog = await models.MigrationLog.findOne({ where: { description: MIGRATION_NAME } });
+    const migrationLog = (await models.MigrationLog.findOne({ where: { description: MIGRATION_NAME } }))!;
     expect(migrationLog).to.exist;
     expect(migrationLog.data['orders']).to.deep.eq([]);
     expect(migrationLog.data['membersMovedToNoTier']).to.deep.eq([]);

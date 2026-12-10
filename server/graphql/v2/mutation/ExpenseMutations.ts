@@ -5,6 +5,7 @@ import express from 'express';
 import {
   GraphQLBoolean,
   GraphQLEnumType,
+  GraphQLFieldConfigMap,
   GraphQLInputObjectType,
   GraphQLInt,
   GraphQLList,
@@ -12,7 +13,8 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
-import { groupBy, isNil, pick, size } from 'lodash';
+import { groupBy, isNil, omit, pick, size, uniq } from 'lodash';
+import type Stripe from 'stripe';
 import { v4 as uuid } from 'uuid';
 
 import ActivityTypes from '../../../constants/activities';
@@ -20,17 +22,20 @@ import { Service } from '../../../constants/connected-account';
 import expenseStatus from '../../../constants/expense-status';
 import logger from '../../../lib/logger';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit from '../../../lib/rate-limit';
 import { reportErrorToSentry } from '../../../lib/sentry';
-import stripe, { convertToStripeAmount } from '../../../lib/stripe';
+import stripe, { CANCELLABLE_PAYMENT_INTENT_STATUSES, convertToStripeAmount } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication/lib';
-import models from '../../../models';
+import models, { sequelize } from '../../../models';
+import type Collective from '../../../models/Collective';
 import { CommentType } from '../../../models/Comment';
 import ExpenseModel, { ExpenseLockableFields } from '../../../models/Expense';
 import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
 import { createComment } from '../../common/comment';
 import {
   approveExpense,
+  assertCanUseAsDraftPayee,
   canDeleteExpense,
   canEditExpenseAccountingCategory,
   canEditPaidBy,
@@ -65,6 +70,7 @@ import {
   unscheduleExpensePayment,
 } from '../../common/expenses';
 import { checkRemoteUserCanUseExpenses, enforceScope } from '../../common/scope-check';
+import { assertSlugIsAvailable } from '../../common/user';
 import { Forbidden, NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../../errors';
 import { Loaders } from '../../loaders';
 import { GraphQLExpenseLockableFields } from '../enum/ExpenseLockableFields';
@@ -94,8 +100,8 @@ import { GraphQLExpense } from '../object/Expense';
 import GraphQLStripePaymentIntent from '../object/StripePaymentIntent';
 
 const populatePayoutMethodId = async (
-  payoutMethod: { id?: string | number; legacyId?: number },
-  { loaders = null }: { loaders?: Loaders } = {},
+  payoutMethod: { id?: string | number | null; legacyId?: number },
+  { loaders = null }: { loaders?: Loaders | null } = {},
 ) => {
   if (isEntityPublicId(payoutMethod?.id as string, EntityShortIdPrefix.PayoutMethod)) {
     const id = await (loaders
@@ -111,7 +117,7 @@ const populatePayoutMethodId = async (
   }
 };
 
-const expenseMutations = {
+const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createExpense: {
     type: new GraphQLNonNull(GraphQLExpense),
     description: 'Submit an expense to a collective. Scope: "expenses".',
@@ -148,9 +154,10 @@ const expenseMutations = {
 
       const fromCollective = await fetchAccountWithReference(args.expense.payee, { throwIfMissing: true });
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      await assertCanSeeAccount(req, collective);
       const host = await collective.getHostCollective({ loaders: req.loaders });
-      const accountsFor2FA = [fromCollective, collective, host].filter(Boolean);
-      await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
+      const accountsFor2FA = [fromCollective, collective, host].filter(Boolean) as Collective[];
+      await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA as Collective[]);
 
       const payoutMethod = args.expense.payoutMethod;
       await populatePayoutMethodId(payoutMethod, { loaders: req.loaders });
@@ -232,7 +239,10 @@ const expenseMutations = {
       // Support deprecated `attachments` field
       const items = args.expense.items || args.expense.attachments;
       const expense = args.expense;
-      const existingExpense = await fetchExpenseWithReference(expense, { loaders: req.loaders, throwIfMissing: true });
+      const existingExpense = (await fetchExpenseWithReference(expense, {
+        loaders: req.loaders,
+        throwIfMissing: true,
+      }))!;
       const requestedPayee =
         isExistingAccountReference(expense.payee) &&
         (await fetchAccountWithReference(expense.payee, { throwIfMissing: false }));
@@ -247,8 +257,8 @@ const expenseMutations = {
         ? groupBy(
             await Promise.all(
               items
-                ?.filter(item => isEntityPublicId(item.id, EntityShortIdPrefix.ExpenseItem))
-                .map(item =>
+                ?.filter((item: { id?: string }) => isEntityPublicId(item.id, EntityShortIdPrefix.ExpenseItem))
+                .map((item: { id?: string }) =>
                   models.ExpenseItem.findOne({ where: { publicId: item.id }, attributes: ['publicId', 'id'] }).then(
                     expenseItem => {
                       if (!expenseItem) {
@@ -263,7 +273,7 @@ const expenseMutations = {
           )
         : {};
 
-      const itemsWithIds = items?.map(item => ({
+      const itemsWithIds = items?.map((item: { id?: string }) => ({
         ...item,
         id: isEntityPublicId(item.id, EntityShortIdPrefix.ExpenseItem)
           ? mapItemPublicIdToId[item.id][0].id
@@ -282,7 +292,7 @@ const expenseMutations = {
       const attachedFiles =
         expense.attachedFiles &&
         (await Promise.all(
-          expense.attachedFiles?.map(async attachedFile => {
+          expense.attachedFiles?.map(async (attachedFile: { id?: string; url: string }) => {
             if (isEntityPublicId(attachedFile.id, EntityShortIdPrefix.ExpenseAttachedFile)) {
               return {
                 id: await req.loaders.ExpenseAttachedFile.idByPublicId.load(attachedFile.id),
@@ -362,7 +372,7 @@ const expenseMutations = {
       checkRemoteUserCanUseExpenses(req);
 
       const expenseId = await getDatabaseIdFromExpenseReference(args.expense);
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         // Need to load the collective/fromCollective because canEditPaidBy checks these
         include: [
           { model: models.Collective, as: 'collective', required: true },
@@ -383,11 +393,11 @@ const expenseMutations = {
         throwIfMissing: true,
       });
 
-      if (expense.collective.id === destinationAccount.id) {
+      if (expense.collective!.id === destinationAccount.id) {
         throw new Unauthorized('The expense is already on this account');
       }
 
-      const currentAccountParentId = expense.collective.ParentCollectiveId ?? expense.collective.id;
+      const currentAccountParentId = expense.collective!.ParentCollectiveId ?? expense.collective!.id;
       const destinationAccountParentId = destinationAccount.ParentCollectiveId ?? destinationAccount.id;
 
       // Check that destination account is within the same Collective
@@ -416,7 +426,7 @@ const expenseMutations = {
     async resolve(_: void, args, req: express.Request): Promise<ExpenseModel> {
       checkRemoteUserCanUseExpenses(req);
 
-      const expense = await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true });
+      const expense = (await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true }))!;
       expense.collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
       if (!(await canEditExpenseAccountingCategory(req, expense, { throw: true }))) {
         throw new Forbidden("You don't have permission to edit the accounting category for this expense");
@@ -453,7 +463,7 @@ const expenseMutations = {
       checkRemoteUserCanUseExpenses(req);
 
       const expenseId = await getDatabaseIdFromExpenseReference(args.expense);
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         // Need to load the collective because canDeleteExpense checks expense.collective.HostCollectiveId
         include: [
           { model: models.Collective, as: 'collective', include: [{ association: 'host' }] },
@@ -470,7 +480,9 @@ const expenseMutations = {
       }
 
       // Check if 2FA is enforced on any of the account remote user is admin of
-      const accountsFor2FA = [expense.fromCollective, expense.collective, expense.collective.host].filter(Boolean);
+      const accountsFor2FA = [expense.fromCollective, expense.collective, expense.collective!.host].filter(
+        Boolean,
+      ) as Collective[];
       await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
 
       // Load items before deleting: they get soft-deleted in `afterDestroy`, and we want them in the activity
@@ -589,13 +601,13 @@ const expenseMutations = {
         checkRemoteUserCanUseExpenses(req);
       }
 
-      let expense = await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true });
+      let expense = (await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true }))!;
       expense.collective = await expense.getCollective();
       expense.collective.host = await expense.collective.getHostCollective({ loaders: req.loaders });
 
       // Enforce 2FA for processing expenses, except for `PAY` action which handles it internally (with rolling limit)
       if (!['PAY', 'SCHEDULE_FOR_PAYMENT'].includes(args.action)) {
-        const accountsFor2FA = [expense.collective.host, expense.collective].filter(Boolean);
+        const accountsFor2FA = [expense.collective.host, expense.collective].filter(Boolean) as Collective[];
         await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
       }
 
@@ -719,36 +731,37 @@ const expenseMutations = {
       if (!collective) {
         throw new ValidationFailed('Collective not found');
       }
+      await assertCanSeeAccount(req, collective);
 
-      collective = await models.Collective.findByPk(collective.id, {
+      collective = (await models.Collective.findByPk(collective.id, {
         include: [
           { association: 'host', required: false },
           { association: 'parent', required: false },
         ],
-      });
+      }))!;
 
       checkCanReceiveExpense(collective);
       checkCanCreateExpenseForCollective(collective, req);
 
-      const collectiveWithAccounts = await models.Collective.findByPk(collective.id, {
+      const collectiveWithAccounts = (await models.Collective.findByPk(collective.id, {
         include: [
           { association: 'host', required: false },
           { association: 'parent', required: false },
         ],
-      });
+      }))!;
       const fromCollective = await remoteUser.getCollective({ loaders: req.loaders });
       await checkExpenseType(
         expenseData.type,
         fromCollective,
         collectiveWithAccounts,
-        collectiveWithAccounts.parent,
-        collectiveWithAccounts.host,
+        collectiveWithAccounts.parent!,
+        collectiveWithAccounts.host!,
         null,
         remoteUser,
         req,
       );
 
-      const draftKey = process.env.OC_ENV === 'e2e' || process.env.OC_ENV === 'ci' ? 'draft-key' : uuid();
+      const draftKey = uuid();
       const currency = expenseData.currency || collective.currency;
       const items = await prepareExpenseItemInputs(req, currency, expenseData.items, {
         expenseType: expenseData.type,
@@ -756,20 +769,34 @@ const expenseMutations = {
       const attachedFiles = await prepareAttachedFiles(req, expenseData.attachedFiles);
       const invoiceFile = await prepareInvoiceFile(req, expenseData.invoiceFile);
 
+      const assertCanUseAsPayee = (payeeAccount: Collective): Promise<void> =>
+        assertCanUseAsDraftPayee(req, payeeAccount, collective, expenseData.type);
+
       let payee;
       if (expenseData.payee?.legacyId || expenseData.payee?.id) {
-        payee = (
-          await fetchAccountWithReference(
-            { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
-            { throwIfMissing: true },
-          )
-        )?.minimal;
+        const payeeAccount = await fetchAccountWithReference(
+          { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
+          { throwIfMissing: true },
+        );
+        await assertCanUseAsPayee(payeeAccount);
+        payee = payeeAccount.minimal;
       } else {
+        // An existing account can also be referenced by its slug
+        const payeeAccount =
+          expenseData.payee?.slug && (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()));
+        if (payeeAccount) {
+          await assertCanUseAsPayee(payeeAccount);
+        }
         payee = expenseData.payee;
       }
 
       if (payee?.email) {
         payee.email = payee.email.toLowerCase();
+      }
+
+      // Fail early rather than when the invitee submits the expense
+      if (payee?.organization?.slug) {
+        await assertSlugIsAvailable(payee.organization.slug);
       }
 
       const amount = models.Expense.computeTotalAmountForExpense(items, expenseData.tax);
@@ -840,7 +867,7 @@ const expenseMutations = {
         throw new RateLimitExceeded();
       }
 
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         include: [{ model: models.Collective, as: 'collective' }],
       });
       if (!expense) {
@@ -852,7 +879,7 @@ const expenseMutations = {
       }
 
       const draftKey = expense.data.draftKey;
-      await sendDraftExpenseInvite(req, expense, expense.collective, draftKey);
+      await sendDraftExpenseInvite(req, expense, expense.collective!, draftKey!);
 
       return expense;
     },
@@ -871,7 +898,7 @@ const expenseMutations = {
 
       const expenseId = await getDatabaseIdFromExpenseReference(args.expense);
 
-      const expense = await models.Expense.findByPk(expenseId, {
+      const expense = await models.Expense.findByPk(expenseId!, {
         include: [
           { model: models.Collective, as: 'collective', required: true },
           { model: models.Collective, as: 'fromCollective', required: true },
@@ -882,8 +909,8 @@ const expenseMutations = {
         throw new NotFound('Expense not found');
       }
 
-      const payee = expense.fromCollective;
-      const payer = expense.collective;
+      const payee = expense.fromCollective!;
+      const payer = expense.collective!;
 
       if (!(await canPayExpense(req, expense))) {
         throw new Forbidden("You don't have permission to pay this expense");
@@ -895,16 +922,32 @@ const expenseMutations = {
       }
 
       const isPlatformHost = payeeHostStripeAccount.username === config.stripe.accountId;
+      const stripeRequestOptions = !isPlatformHost ? { stripeAccount: payeeHostStripeAccount.username } : undefined;
+      // Stripe calls happen between reads and writes here, and webhooks update the same `data` concurrently:
+      // always write from a fresh copy, under the expense row lock that the webhook handlers also take.
+      const updateExpenseData = (getData: (data: ExpenseModel['data']) => ExpenseModel['data']) =>
+        sequelize.transaction(async transaction => {
+          const lockedExpense = await models.Expense.findByPk(expense.id, {
+            transaction,
+            lock: transaction.LOCK.UPDATE,
+          });
+          await lockedExpense!.update({ data: getData(lockedExpense!.data ?? {}) }, { transaction });
+          expense.data = lockedExpense!.data;
+        });
+
+      // Archived intents can still be confirmed (e.g. after a decline, or a failure once processing): list them
+      // before touching the stored one, so they can be cancelled before a new intent is created.
+      const archivedStripePaymentIntentIds = uniq(
+        (expense.data?.previousStripePaymentIntents ?? [])
+          .filter(pi => pi?.id && !['canceled', 'succeeded'].includes(pi.status))
+          .map(pi => pi.id),
+      );
 
       const storedStripePaymentIntent = expense.data?.stripePaymentIntent;
       if (storedStripePaymentIntent?.id) {
         const stripePaymentIntent = await stripe.paymentIntents.retrieve(
           storedStripePaymentIntent.id,
-          !isPlatformHost
-            ? {
-                stripeAccount: payeeHostStripeAccount.username,
-              }
-            : undefined,
+          stripeRequestOptions,
         );
 
         const matchesExpense =
@@ -920,6 +963,52 @@ const expenseMutations = {
             stripeAccountPublishableSecret: payeeHostStripeAccount.data.publishableKey,
           };
         }
+
+        // The stored intent is outdated (e.g. the expense amount changed): cancel it so that only one
+        // intent can be confirmed for this expense.
+        // Archive the intent as cancelled, so it isn't fetched again on the next call.
+        const archivedStripePaymentIntent = CANCELLABLE_PAYMENT_INTENT_STATUSES.includes(stripePaymentIntent.status)
+          ? await stripe.paymentIntents.cancel(stripePaymentIntent.id, undefined, stripeRequestOptions)
+          : stripePaymentIntent;
+
+        await updateExpenseData(data => ({
+          // A webhook may have made another intent current in the meantime: only detach the one we cancelled
+          ...(data.stripePaymentIntent?.id === stripePaymentIntent.id ? omit(data, ['stripePaymentIntent']) : data),
+          previousStripePaymentIntents: [...(data.previousStripePaymentIntents ?? []), archivedStripePaymentIntent],
+        }));
+      }
+
+      const refreshedStripePaymentIntents = new Map<string, Stripe.PaymentIntent>();
+      for (const archivedStripePaymentIntentId of archivedStripePaymentIntentIds) {
+        try {
+          const archivedStripePaymentIntent = await stripe.paymentIntents.retrieve(
+            archivedStripePaymentIntentId,
+            stripeRequestOptions,
+          );
+          refreshedStripePaymentIntents.set(
+            archivedStripePaymentIntentId,
+            CANCELLABLE_PAYMENT_INTENT_STATUSES.includes(archivedStripePaymentIntent.status)
+              ? await stripe.paymentIntents.cancel(archivedStripePaymentIntentId, undefined, stripeRequestOptions)
+              : archivedStripePaymentIntent,
+          );
+        } catch (e) {
+          // Don't block the payment (e.g. intent on a Stripe account the host no longer uses). The webhook
+          // still refuses to record a second payment for the expense if this intent ever succeeds.
+          logger.warn(
+            `Could not cancel archived payment intent ${archivedStripePaymentIntentId}: ${(e as Error).message}`,
+          );
+          reportErrorToSentry(e as Error, { req, extra: { expenseId: expense.id, archivedStripePaymentIntentId } });
+        }
+      }
+
+      // Store the up-to-date statuses, so that terminal intents are skipped on the next call
+      if (refreshedStripePaymentIntents.size > 0) {
+        await updateExpenseData(data => ({
+          ...data,
+          previousStripePaymentIntents: (data.previousStripePaymentIntents ?? []).map(
+            pi => refreshedStripePaymentIntents.get(pi?.id) ?? pi,
+          ),
+        }));
       }
 
       let stripeCustomerAccount = await payer.getCustomerStripeAccount(payeeHostStripeAccount.username);
@@ -971,11 +1060,17 @@ const expenseMutations = {
             : undefined,
         );
 
-        await expense.update({
-          data: {
-            ...expense.data,
-            stripePaymentIntent: stripePaymentIntent,
-          },
+        await updateExpenseData(data => {
+          // Keep any intent a webhook made current in the meantime in the history, so it can still be resolved
+          const current = data.stripePaymentIntent;
+          const replacesCurrent = current?.id && current.id !== stripePaymentIntent.id;
+          return {
+            ...data,
+            previousStripePaymentIntents: replacesCurrent
+              ? [...(data.previousStripePaymentIntents ?? []), current]
+              : data.previousStripePaymentIntents,
+            stripePaymentIntent,
+          };
         });
 
         return {

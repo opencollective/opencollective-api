@@ -8,12 +8,16 @@ import { TransactionKind } from '../../../constants/transaction-kind';
 import { getCollectiveIds } from '../../../lib/budget';
 import { getFxRate } from '../../../lib/currency';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
 import queries from '../../../lib/queries';
 import sequelize, { QueryTypes } from '../../../lib/sequelize';
 import { computeDatesAsISOStrings } from '../../../lib/utils';
 import models, { Collective } from '../../../models';
 import { checkRemoteUserCanRoot } from '../../common/scope-check';
-import { ValidationFailed } from '../../errors';
+import { getAccountAmountWeight, getAccountBalanceWeight, getTimeSeriesListSize } from '../../cost/argument-costs';
+import { isArgumentSet } from '../../cost/arguments';
+import { CostTier } from '../../cost/extensions';
+import { Forbidden, ValidationFailed } from '../../errors';
 import { GraphQLContributionFrequency } from '../enum/ContributionFrequency';
 import { GraphQLCurrency } from '../enum/Currency';
 import { GraphQLExpenseType } from '../enum/ExpenseType';
@@ -41,6 +45,8 @@ type ContributionAmountRow = {
   amount: number;
   currency: string;
 };
+
+const MONTH = 30 * 24 * 60 * 60 * 1000;
 
 const TransactionArgs = {
   net: {
@@ -95,6 +101,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         description: `The resource public id (ie: ${Collective.nanoIdPrefix}_xxxxxxxx)`,
       },
       balanceWithBlockedFunds: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query } },
         description: 'Amount of money in cents in the currency of the collective currently available to spend',
         deprecationReason: '2022-12-13: Use balance + withBlockedFunds instead',
         type: new GraphQLNonNull(GraphQLAmount),
@@ -103,6 +111,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       balance: {
+        // Batched by a loader, reads a materialized view unless it includes the children
+        extensions: { cost: { weight: getAccountBalanceWeight } },
         description: 'Amount of money in cents in the currency of the collective',
         type: new GraphQLNonNull(GraphQLAmount),
         args: {
@@ -114,6 +124,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           },
         },
         resolve(account, args, req) {
+          if (args.withBlockedFunds && args.dateTo) {
+            throw new ValidationFailed('withBlockedFunds cannot be used together with dateTo');
+          }
           return account.getBalanceAmount({
             loaders: req.loaders,
             endDate: args.dateTo,
@@ -124,6 +137,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       consolidatedBalance: {
+        // Loads the children, then their balances
+        extensions: { cost: { weight: CostTier.Aggregate } },
         description: 'The consolidated amount of all the events and projects combined.',
         deprecationReason: '2022-09-02: Use balance + includeChildren instead',
         type: new GraphQLNonNull(GraphQLAmount),
@@ -156,6 +171,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       monthlySpending: {
+        extensions: { cost: { weight: CostTier.Aggregate } },
         description: 'Average amount spent per month based on the last 90 days',
         type: new GraphQLNonNull(GraphQLAmount),
         async resolve(collective) {
@@ -174,6 +190,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       totalAmountSpent: {
+        // Batched by a loader, reads a materialized view unless filtered
+        extensions: { cost: { weight: getAccountAmountWeight } },
         description: 'Total amount spent',
         type: new GraphQLNonNull(GraphQLAmount),
         args: {
@@ -214,6 +232,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       totalAmountReceived: {
+        // Batched by a loader, reads a materialized view unless filtered
+        extensions: { cost: { weight: getAccountAmountWeight } },
         description: 'Total amount received',
         type: new GraphQLNonNull(GraphQLAmount),
         args: {
@@ -254,6 +274,13 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       amountPledgedTimeSeries: {
+        // Defaults to the next 24 months
+        extensions: {
+          cost: {
+            weight: CostTier.Aggregate,
+            listSize: getTimeSeriesListSize({ defaultDateFromOffset: 0, defaultDateToOffset: 24 * MONTH }),
+          },
+        },
         description: 'Amount pledged time series',
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
         args: {
@@ -327,7 +354,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
 
           const years = Number(moment(dateTo).diff(moment(), 'years').toFixed(0));
           const months = Number(moment(dateTo).diff(moment(), 'month').toFixed(0));
-          const projectedPledges = [];
+          const projectedPledges: (Omit<ActivePledgeRow, 'nextChargeAt'> & { nextChargeAt: string })[] = [];
           activePledges.forEach(pledge => {
             if (pledge.interval === 'year') {
               for (let i = 0; i <= years; i++) {
@@ -430,6 +457,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       totalAmountReceivedTimeSeries: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query, listSize: getTimeSeriesListSize() } },
         description: 'Total amount received time series',
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
         args: {
@@ -460,6 +489,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       totalAmountSpentTimeSeries: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query, listSize: getTimeSeriesListSize() } },
         description: 'Total amount spent time series',
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
         args: {
@@ -490,6 +521,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       balanceTimeSeries: {
+        extensions: { cost: { weight: CostTier.Aggregate, listSize: getTimeSeriesListSize() } },
         description: 'Balance time series',
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
         args: {
@@ -520,6 +552,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       totalPaidExpenses: {
+        extensions: { cost: { weight: CostTier.Aggregate } },
         description: 'Total of paid expenses to the account, filter per expense type',
         type: new GraphQLNonNull(GraphQLAmount),
         args: {
@@ -529,8 +562,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             description: 'Filter by ExpenseType',
           },
         },
-        async resolve(collective, args) {
+        async resolve(collective, args, req) {
           return collective.getTotalPaidExpensesAmount({
+            loaders: req.loaders,
             startDate: args.dateFrom,
             endDate: args.dateTo,
             currency: args.currency,
@@ -539,16 +573,26 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       yearlyBudget: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query } },
         type: new GraphQLNonNull(GraphQLAmount),
         async resolve(collective, args, req) {
           return collective.getYearlyBudgetAmount({ loaders: req.loaders });
         },
       },
       yearlyBudgetManaged: {
+        // Sums the yearly budgets of all the hosted accounts
+        extensions: { cost: { weight: CostTier.Report } },
         type: new GraphQLNonNull(GraphQLAmount),
         deprecationReason: '2023-03-01: This field will be removed soon, please use totalMoneyManaged',
-        async resolve(collective) {
+        async resolve(collective, _, req) {
           if (collective.hasMoneyManagement) {
+            if (!canSeeAllHostedAccounts(req, collective)) {
+              throw new Forbidden(
+                'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
+              );
+            }
+
             return {
               value: await queries.getTotalAnnualBudgetForHost(collective.id),
               currency: collective.currency,
@@ -562,6 +606,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       totalNetAmountReceived: {
+        // Batched by a loader, reads a materialized view unless filtered
+        extensions: { cost: { weight: getAccountAmountWeight } },
         description: 'Total net amount received',
         deprecationReason: '2022-12-13: Use totalAmountReceived + net=true instead',
         type: new GraphQLNonNull(GraphQLAmount),
@@ -587,6 +633,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       totalNetAmountReceivedTimeSeries: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query, listSize: getTimeSeriesListSize() } },
         description: 'Total net amount received time series',
         deprecationReason: '2022-12-13: Use totalAmountReceivedTimeSeries + net=true instead',
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
@@ -615,6 +663,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       activeRecurringContributions: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query } },
         type: GraphQLJSON,
         deprecationReason: '2022-10-21: Use activeRecurringContributionsV2 while we migrate to better semantics.',
         resolve(collective, args, req) {
@@ -625,6 +675,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       activeRecurringContributionsV2: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query } },
         type: GraphQLAmount,
         deprecationReason:
           '2024-03-04: Use activeRecurringContributionsBreakdown while we migrate to better semantics.',
@@ -645,7 +697,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           });
           const stats = await loader.load(collective.id);
           return {
-            value: stats[key],
+            value: stats[key as 'monthly' | 'yearly'],
             currency: collective.currency,
           };
         },
@@ -653,6 +705,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
       activeRecurringContributionsBreakdown: {
         description: 'Returns some statistics about active recurring contributions, broken down by frequency',
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLAmountStats))),
+        // Monthly and yearly, or the requested frequency
+        extensions: { cost: { weight: CostTier.Query, listSize: args => (isArgumentSet(args.frequency) ? 1 : 2) } },
         args: {
           frequency: {
             type: GraphQLContributionFrequency,
@@ -675,9 +729,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             currency,
           });
           const stats = await loader.load(collective.id);
-          const getStatsForInterval = interval => ({
+          const getStatsForInterval = (interval: 'monthly' | 'yearly') => ({
             label: interval,
-            count: stats[`${interval}Count`],
+            count: stats[`${interval}Count` as const],
             amount: stats[interval],
             currency,
           });
@@ -685,11 +739,12 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           if (interval) {
             return [getStatsForInterval(interval)];
           } else {
-            return ['monthly', 'yearly'].map(getStatsForInterval);
+            return (['monthly', 'yearly'] as const).map(getStatsForInterval);
           }
         },
       },
       expensesTags: {
+        extensions: { cost: { weight: CostTier.Aggregate } },
         type: new GraphQLList(GraphQLAmountStats),
         description: 'Returns expense tags for collective sorted by popularity',
         args: {
@@ -709,7 +764,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             includeChildren,
           });
 
-          return tags.reduce((acc, t, i) => {
+          return tags.reduce<typeof tags>((acc, t, i) => {
             if (i < args.truncate - 1) {
               return [...acc, t];
             } else {
@@ -724,6 +779,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       expensesTagsTimeSeries: {
+        // One node per tag in each period
+        extensions: { cost: { weight: CostTier.Aggregate, listSize: getTimeSeriesListSize({ labels: 10 }) } },
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
         args: {
           ...TimeSeriesArgs, // dateFrom / dateTo / timeUnit
@@ -753,6 +810,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       contributionsCount: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query } },
         type: new GraphQLNonNull(GraphQLInt),
         args: {
           ...pick(TransactionArgs, ['dateFrom', 'dateTo', 'includeChildren']),
@@ -771,6 +830,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       contributorsCount: {
+        // Batched by a loader
+        extensions: { cost: { weight: CostTier.Query } },
         type: new GraphQLNonNull(GraphQLInt),
         args: {
           ...pick(TransactionArgs, ['dateFrom', 'dateTo', 'includeChildren']),
@@ -790,6 +851,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
       },
       contributionsAmount: {
         type: new GraphQLList(GraphQLAmountStats),
+        // One-time and recurring, per currency
+        extensions: { cost: { weight: CostTier.Aggregate, listSize: 20 } },
         description: 'Return amount stats for contributions (default, and only for now: one-time vs recurring)',
         args: {
           ...pick(TransactionArgs, ['dateFrom', 'dateTo', 'includeChildren', 'kind']),
@@ -832,6 +895,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       contributionsAmountTimeSeries: {
+        // One-time and recurring in each period
+        extensions: { cost: { weight: CostTier.Aggregate, listSize: getTimeSeriesListSize({ labels: 2 }) } },
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
         description: 'Return amount time series for contributions (default, and only for now: one-time vs recurring)',
         args: {
@@ -845,6 +910,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           const timeUnit = args.timeUnit || getTimeUnit(getNumberOfDays(dateFrom, dateTo, collective) || 1);
           const collectiveIds = await getCollectiveIds(collective, args.includeChildren);
           const kinds = args.kind ? intersection(args.kind, [CONTRIBUTION, ADDED_FUNDS]) : [CONTRIBUTION];
+          // The default dates (account creation to now) only shape the time unit and the response. Filtering on
+          // them would add nothing, and the wide date range makes Postgres scan the platform-wide
+          // "Transactions_Orders_by_date" index instead of starting from the account's orders.
           const results = await sequelize.query<ContributionAmountRow>(
             `
             SELECT
@@ -861,8 +929,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
               AND o."FromCollectiveId" NOT IN (:collectiveIds)
               AND t."type" = 'CREDIT'
               AND t."kind" = 'CONTRIBUTION'
-              ${dateFrom ? `AND COALESCE(t."clearedAt", t."createdAt") >= :startDate` : ``}
-              ${dateTo ? `AND COALESCE(t."clearedAt", t."createdAt") <= :endDate` : ``}
+              ${args.dateFrom ? `AND COALESCE(t."clearedAt", t."createdAt") >= :startDate` : ``}
+              ${args.dateTo ? `AND COALESCE(t."clearedAt", t."createdAt") <= :endDate` : ``}
             GROUP BY "date", "label", t."currency"
             ORDER BY "date", ABS(SUM(t."amount")) DESC
             `,
@@ -889,6 +957,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         },
       },
       managedAmount: {
+        // Host-wide, batched by a loader
+        extensions: { cost: { weight: CostTier.Aggregate } },
         type: GraphQLAmount,
         description:
           '[Root only] The total amount managed by the account, including all its children accounts (events and projects), calculated using existing balance checkpoint. This is not a real-time value and may not reflect the current state of the account.',

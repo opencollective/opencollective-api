@@ -15,7 +15,7 @@ import { flatten, get, uniq } from 'lodash';
 
 import OrderStatuses from '../../server/constants/order-status';
 import logger from '../../server/lib/logger';
-import models, { Op } from '../../server/models';
+import models, { Collective, Op } from '../../server/models';
 import Order from '../../server/models/Order';
 import Transaction from '../../server/models/Transaction';
 import { paypalRequestV2 } from '../../server/paymentProviders/paypal/api';
@@ -25,9 +25,10 @@ import {
   fetchPaypalSubscription,
   fetchPaypalTransactionsForSubscription,
 } from '../../server/paymentProviders/paypal/subscription';
+import { PaypalTransaction } from '../../server/types/paypal';
 
-const getUnrecordedTransactions = async (host, order) => {
-  const paypalSubscriptionId = order.Subscription.paypalSubscriptionId;
+const getUnrecordedTransactions = async (host: Collective, order: Order) => {
+  const paypalSubscriptionId = order.Subscription!.paypalSubscriptionId;
   const responseTransactions = await fetchPaypalTransactionsForSubscription(host, paypalSubscriptionId);
   const totalPages = responseTransactions.total_pages;
   if (totalPages > 1) {
@@ -35,7 +36,7 @@ const getUnrecordedTransactions = async (host, order) => {
   }
 
   // Reconcile transactions
-  const dbTransactions = order.Transactions;
+  const dbTransactions = order.Transactions!;
   const paypalTransactions = (responseTransactions['transactions'] as Record<string, unknown>[]) || [];
   const completedPayPalTransactions = paypalTransactions.filter(t => t['status'] === 'COMPLETED');
   if (dbTransactions.length !== completedPayPalTransactions.length) {
@@ -44,7 +45,7 @@ const getUnrecordedTransactions = async (host, order) => {
     );
   }
 
-  const hasPayPalSaleId = id =>
+  const hasPayPalSaleId = (id: unknown) =>
     dbTransactions.find(dbTransaction => getCaptureIdFromPaypalTransaction(dbTransaction) === id);
   return completedPayPalTransactions.filter(paypalTransaction => !hasPayPalSaleId(paypalTransaction.id));
 };
@@ -94,7 +95,7 @@ const main = async () => {
   }
 
   // Collective has changed host, so we must find the previous host
-  const allTransactions = flatten(orders.map(o => o.Transactions));
+  const allTransactions = flatten(orders.map(o => o.Transactions!));
   const allHostIds = uniq(allTransactions.map(t => t.HostCollectiveId));
   if (allHostIds.length !== 1) {
     throw new Error(`Collective ${collectiveSlug} has multiple hosts, or some transactions are missing`);
@@ -115,7 +116,8 @@ const main = async () => {
 
   // Refund all transactions that are not recorded in the DB
   for (const paypalTransaction of notRecordedPaypalTransactions) {
-    const amount = get(paypalTransaction, 'amount_with_breakdown.gross_amount');
+    const amount = get(paypalTransaction, 'amount_with_breakdown.gross_amount') as
+      PaypalTransaction['amount_with_breakdown']['gross_amount'] | undefined;
     const amountStr = amount ? `${amount['currency_code']} ${amount['value']}` : '~';
     console.log(
       `    -> [${paypalTransaction.time}] PayPal transaction ${paypalTransaction.id} for ${amountStr} needs to be refunded`,
@@ -143,7 +145,7 @@ const main = async () => {
 
   // Cancel the order / subscription
   for (const order of orders) {
-    const paypalSubscriptionId = order.Subscription.paypalSubscriptionId;
+    const paypalSubscriptionId = order.Subscription!.paypalSubscriptionId;
     const subscription = await fetchPaypalSubscription(host, paypalSubscriptionId);
 
     // Cancel on PayPal
@@ -161,7 +163,7 @@ const main = async () => {
     // Cancel in DB
     if (options['fix']) {
       await order.update({ status: OrderStatuses.CANCELLED });
-      await order.Subscription.update({ isActive: false, deactivatedAt: new Date() });
+      await order.Subscription!.update({ isActive: false, deactivatedAt: new Date() });
     }
   }
 };

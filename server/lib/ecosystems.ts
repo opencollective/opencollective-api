@@ -218,7 +218,7 @@ export function findRepoMetadata(packages: EcosystemsPackage[]): RepoMetadata | 
   return null;
 }
 
-async function fetchFromEcosystems<T>(apiUrl: string, path: string, params: Record<string, string>): Promise<T> {
+async function fetchFromEcosystems<T>(apiUrl: string, path: string, params: Record<string, string>): Promise<T | null> {
   const url = new URL(path, apiUrl);
   Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
 

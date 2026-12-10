@@ -32,8 +32,8 @@ const run = async () => {
   });
 
   for (const collective of collectives) {
-    const admins = collective.members.length;
-    const minAdminsPolicy = await getPolicy(collective.host, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
+    const admins = collective.members!.length;
+    const minAdminsPolicy = await getPolicy(collective.host!, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
     const requiredAdmins = minAdminsPolicy?.numberOfAdmins;
     if (admins < requiredAdmins) {
       logger.info(

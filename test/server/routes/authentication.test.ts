@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import type { Express } from 'express';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 import request from 'supertest';
 
 import OAuthScopes from '../../../server/constants/oauth-scopes';
@@ -105,7 +105,7 @@ describe('REST session authentication and connected-account rate limiting', () =
 
   describe('Wise batch payments', () => {
     let hostId: string;
-    let payBatchSpy;
+    let payBatchSpy: SinonStub;
 
     beforeEach(async () => {
       const host = await fakeActiveHost({
@@ -115,6 +115,9 @@ describe('REST session authentication and connected-account rate limiting', () =
       hostId = idEncode(host.id, IDENTIFIER_TYPES.ACCOUNT);
       payBatchSpy = sandbox.stub(transferwise, 'payExpensesBatchGroup').resolves({
         id: 'test-batch',
+        version: 1,
+        name: 'test-batch',
+        sourceCurrency: 'USD',
         status: 'COMPLETED',
         transferIds: [],
       });

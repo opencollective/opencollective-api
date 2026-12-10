@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 
 import { checkRemoteUserCanUseAccount, requireSessionToken } from '../../common/scope-check';
 import { NotFound } from '../../errors';
@@ -9,7 +9,7 @@ import {
 } from '../input/OAuthAuthorizationReferenceInput';
 import { GraphQLOAuthAuthorization } from '../object/OAuthAuthorization';
 
-const oAuthAuthorizationMutations = {
+const oAuthAuthorizationMutations: GraphQLFieldConfigMap<void, Request> = {
   revokeOAuthAuthorization: {
     type: new GraphQLNonNull(GraphQLOAuthAuthorization),
     description: 'Revoke an OAuth authorization. Scope: "account".',
@@ -24,7 +24,7 @@ const oAuthAuthorizationMutations = {
       requireSessionToken(req);
 
       const userToken = await fetchOAuthAuthorizationWithReference(args.oAuthAuthorization);
-      if (!userToken || userToken.user.id !== req.remoteUser.id) {
+      if (!userToken || userToken.user!.id !== req.remoteUser.id) {
         throw new NotFound();
       }
 

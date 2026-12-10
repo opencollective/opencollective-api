@@ -5,7 +5,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import OAuthScopes from '../../../server/constants/oauth-scopes';
 import roles from '../../../server/constants/roles';
 import { getSanitizers } from '../../../server/lib/import-export/sanitize';
-import { sequelize } from '../../../server/models';
+import { Collective, Location, sequelize, User } from '../../../server/models';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -52,7 +52,15 @@ const accountQuery = gql`
 // Exercise each permission-granting resolver independently: requesting a sibling field must not be
 // necessary for authorization, and access to one account must never authorize another account.
 describe('private profile information entrypoints', () => {
-  let hostAdmin, host, collective, target, location, unrelated, otherHostAdmin, otherHost, unrelatedCollectiveAdmin;
+  let hostAdmin: User,
+    host: Collective,
+    collective: Collective,
+    target: User,
+    location: Location,
+    unrelated: User,
+    otherHostAdmin: User,
+    otherHost: Collective,
+    unrelatedCollectiveAdmin: User;
 
   before(resetTestDB);
   beforeEach(async () => {
@@ -91,7 +99,7 @@ describe('private profile information entrypoints', () => {
     });
 
     it('reveals private fields only to the paying host, not unrelated users or collective/host admins', async () => {
-      const allowed = await graphqlQueryV2(accountQuery, { slug: target.collective.slug }, hostAdmin);
+      const allowed = await graphqlQueryV2(accountQuery, { slug: target.collective!.slug }, hostAdmin);
       expect(allowed.errors).to.not.exist;
       expect(allowed.data.account).to.include({ legalName: 'Private legal name', email: target.email });
       expect(allowed.data.account.emails).to.include(target.email);
@@ -102,7 +110,7 @@ describe('private profile information entrypoints', () => {
       const hostAccountant = await fakeUser();
       await host.addUserWithRole(hostAccountant, roles.ACCOUNTANT);
       for (const viewer of [...deniedViewers(), collectiveAdmin, hostAccountant]) {
-        const result = await graphqlQueryV2(accountQuery, { slug: target.collective.slug }, viewer);
+        const result = await graphqlQueryV2(accountQuery, { slug: target.collective!.slug }, viewer);
         expect(result.errors).to.not.exist;
         expectRedacted(result.data.account);
         expect(result.data.account).to.include({ email: null, emails: null, newsletterOptIn: null });
@@ -122,11 +130,11 @@ describe('private profile information entrypoints', () => {
           }
           ${privateFields}
         `,
-        { allowed: target.collective.slug, denied: unrelated.collective.slug },
+        { allowed: target.collective!.slug, denied: unrelated.collective!.slug },
         hostAdmin,
       );
       expect(result.errors).to.not.exist;
-      expect(result.data.allowed.legalName).to.equal(target.collective.legalName);
+      expect(result.data.allowed.legalName).to.equal(target.collective!.legalName);
       expectRedacted(result.data.denied);
     });
 
@@ -141,11 +149,11 @@ describe('private profile information entrypoints', () => {
         }
         ${privateFields}
       `;
-      const allowed = await graphqlQueryV2(query, { slug: target.collective.slug }, hostAdmin);
+      const allowed = await graphqlQueryV2(query, { slug: target.collective!.slug }, hostAdmin);
       expect(allowed.errors).to.not.exist;
       expect(allowed.data.individual.email).to.equal(target.email);
       for (const viewer of deniedViewers()) {
-        const result = await graphqlQueryV2(query, { slug: target.collective.slug }, viewer);
+        const result = await graphqlQueryV2(query, { slug: target.collective!.slug }, viewer);
         expect(result.errors).to.not.exist;
         expectRedacted(result.data.individual);
         expect(result.data.individual).to.include({ email: null, emails: null });
@@ -154,7 +162,7 @@ describe('private profile information entrypoints', () => {
 
     it('retains scope checks even when the paying host is authorized', async () => {
       const token = await fakePersonalToken({ UserId: hostAdmin.id, scope: [OAuthScopes.expenses] });
-      const result = await personalTokenGraphqlQueryV2(accountQuery, { slug: target.collective.slug }, token);
+      const result = await personalTokenGraphqlQueryV2(accountQuery, { slug: target.collective!.slug }, token);
       expect(result.errors).to.not.exist;
       expectRedacted(result.data.account);
       expect(result.data.account.emails).to.be.null;
@@ -171,11 +179,11 @@ describe('private profile information entrypoints', () => {
           HostCollectiveId: otherHost.id,
           status,
         });
-        const current = await graphqlQueryV2(accountQuery, { slug: target.collective.slug }, hostAdmin);
+        const current = await graphqlQueryV2(accountQuery, { slug: target.collective!.slug }, hostAdmin);
         expect(current.errors).to.not.exist;
         expect(current.data.account.email).to.equal(target.email);
         expect(current.data.account.location.address).to.equal(location.address);
-        const previous = await graphqlQueryV2(accountQuery, { slug: target.collective.slug }, otherHostAdmin);
+        const previous = await graphqlQueryV2(accountQuery, { slug: target.collective!.slug }, otherHostAdmin);
         expect(previous.errors).to.not.exist;
         expectRedacted(previous.data.account);
         expect(previous.data.account.email).to.be.null;
@@ -249,8 +257,8 @@ describe('private profile information entrypoints', () => {
       for (const viewer of [hostAdmin, target]) {
         const result = await graphqlQueryV2(query, { slug: incognito.slug }, viewer);
         expect(result.errors).to.not.exist;
-        expect(result.data.account.mainProfile.slug).to.equal(target.collective.slug);
-        expect(result.data.account.legalName).to.equal(target.collective.legalName);
+        expect(result.data.account.mainProfile.slug).to.equal(target.collective!.slug);
+        expect(result.data.account.legalName).to.equal(target.collective!.legalName);
         expect(result.data.account.email).to.be.null;
       }
     });
@@ -271,7 +279,7 @@ describe('private profile information entrypoints', () => {
       `;
       const allowed = await graphqlQueryV2(query, { id: order.id }, hostAdmin);
       expect(allowed.errors).to.not.exist;
-      expect(allowed.data.order.fromAccount.legalName).to.equal(target.collective.legalName);
+      expect(allowed.data.order.fromAccount.legalName).to.equal(target.collective!.legalName);
       expect(allowed.data.order.fromAccount.location.address).to.equal(location.address);
       for (const viewer of deniedViewers()) {
         const result = await graphqlQueryV2(query, { id: order.id }, viewer);
@@ -303,7 +311,7 @@ describe('private profile information entrypoints', () => {
       `;
       const allowed = await graphqlQueryV2(query, { id: expense.id }, hostAdmin);
       expect(allowed.errors).to.not.exist;
-      expect(allowed.data.expense.payee.legalName).to.equal(target.collective.legalName);
+      expect(allowed.data.expense.payee.legalName).to.equal(target.collective!.legalName);
       expect(allowed.data.expense.payeeLocation.address).to.equal('Historical address');
       for (const viewer of deniedViewers()) {
         const result = await graphqlQueryV2(query, { id: expense.id }, viewer);
@@ -332,7 +340,7 @@ describe('private profile information entrypoints', () => {
         `;
         const allowed = await graphqlQueryV2(query, { id: transaction.uuid }, hostAdmin);
         expect(allowed.errors).to.not.exist;
-        expect(allowed.data.transaction[field].legalName).to.equal(target.collective.legalName);
+        expect(allowed.data.transaction[field].legalName).to.equal(target.collective!.legalName);
         expect(allowed.data.transaction[field].location.address).to.equal(location.address);
         for (const viewer of deniedViewers()) {
           const result = await graphqlQueryV2(query, { id: transaction.uuid }, viewer);
@@ -359,12 +367,12 @@ describe('private profile information entrypoints', () => {
           }
         }
       `;
-      const allowed = await graphqlQuery(query, { slug: target.collective.slug }, hostAdmin);
+      const allowed = await graphqlQuery(query, { slug: target.collective!.slug }, hostAdmin);
       expect(allowed.errors).to.not.exist;
       expect(allowed.data.Collective.email).to.equal(target.email);
       expect(allowed.data.Collective.location.address).to.equal(location.address);
       for (const viewer of deniedViewers()) {
-        const result = await graphqlQuery(query, { slug: target.collective.slug }, viewer);
+        const result = await graphqlQuery(query, { slug: target.collective!.slug }, viewer);
         expect(result.errors).to.not.exist;
         expect(result.data.Collective).to.include({ email: null, newsletterOptIn: null, location: null });
       }
@@ -412,12 +420,12 @@ describe('private profile information entrypoints', () => {
       });
       const sanitizers = getSanitizers();
       const allowed = makeRequest(hostAdmin);
-      const visible = await sanitizers.Collective(target.collective, allowed);
-      expect(visible).to.have.property('legalName', target.collective.legalName);
+      const visible = await sanitizers.Collective!(target.collective, allowed);
+      expect(visible).to.have.property('legalName', target.collective!.legalName);
       expect(await sanitizers.Location(location, allowed)).to.not.equal(null);
       for (const viewer of deniedViewers()) {
         const req = makeRequest(viewer);
-        const redacted = await sanitizers.Collective(target.collective, req);
+        const redacted = await sanitizers.Collective!(target.collective, req);
         expect(redacted).to.include({ legalName: null, location: null });
         expect(await sanitizers.Location(location, req)).to.be.null;
       }
@@ -432,7 +440,7 @@ describe('private profile information entrypoints', () => {
         MemberCollectiveId: incognito.id,
         role: roles.BACKER,
       });
-      const sanitize = getSanitizers().Collective;
+      const sanitize = getSanitizers().Collective!;
       const allowed = await sanitize(incognito, makeRequest(hostAdmin));
       expect(allowed).to.have.property('CreatedByUserId', target.id);
       for (const viewer of [...deniedViewers(), collectiveAdmin]) {
@@ -473,8 +481,8 @@ describe('private profile information entrypoints', () => {
       `;
       const allowed = await graphqlQueryV2(query, { hostId: host.id }, hostAdmin);
       expect(allowed.errors).to.not.exist;
-      const person = allowed.data.community.nodes.find(node => node.slug === target.collective.slug);
-      expect(person).to.include({ legalName: target.collective.legalName, email: target.email });
+      const person = allowed.data.community.nodes.find(node => node.slug === target.collective!.slug);
+      expect(person).to.include({ legalName: target.collective!.legalName, email: target.email });
       for (const viewer of deniedViewers()) {
         const result = await graphqlQueryV2(query, { hostId: host.id }, viewer);
         expect(result.errors).to.exist;
@@ -482,7 +490,7 @@ describe('private profile information entrypoints', () => {
       }
       const otherCommunity = await graphqlQueryV2(query, { hostId: otherHost.id }, otherHostAdmin);
       expect(otherCommunity.errors).to.not.exist;
-      expect(otherCommunity.data.community.nodes.map(node => node.slug)).to.not.include(target.collective.slug);
+      expect(otherCommunity.data.community.nodes.map(node => node.slug)).to.not.include(target.collective!.slug);
     });
   });
 });

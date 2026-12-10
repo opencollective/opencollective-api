@@ -2,12 +2,15 @@ import { expect } from 'chai';
 import config from 'config';
 import { sql } from 'kysely';
 import { times } from 'lodash';
+import { QueryTypes } from 'sequelize';
 
 import { CollectiveType } from '../../../server/graphql/v1/CollectiveInterface';
+import type { AmountRangeInputType } from '../../../server/graphql/v2/input/AmountRangeInput';
 import { getKysely } from '../../../server/lib/kysely';
 import { EntityShortIdPrefix } from '../../../server/lib/permalink/entity-map';
 import {
   buildKyselySearchConditions,
+  buildSearchCollectivesQuery,
   buildSearchConditions,
   canonicalizeIntegerSearchText,
   getColletiveTagFrequencies,
@@ -21,7 +24,7 @@ import {
   searchCollectivesInDB,
 } from '../../../server/lib/sql-search';
 import { getOrCreateHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import models, { Collective, Op, sequelize } from '../../../server/models';
+import models, { Collective, Op, sequelize, User } from '../../../server/models';
 import { newUser } from '../../stores';
 import {
   fakeCollective,
@@ -69,6 +72,37 @@ describe('server/lib/search', () => {
 
         const [results] = await searchCollectivesInDB(publicReq, term);
         expect(results.map(c => c.id)).to.deep.eq([exactSlug.id, ...exactNames.map(c => c.id).reverse(), partial.id]);
+      });
+
+      it('ranks single-word searches like the per-row concat() tsquery it replaces', async () => {
+        const prefix = `tsq${randStr()}`.toLowerCase();
+        await fakeCollective({ name: prefix, slug: prefix });
+        await fakeCollective({ name: `${prefix}abc Club`, slug: `${prefix}-club` });
+        await fakeCollective({ name: 'Other', description: `About ${prefix}xyz and a ${prefix}`, tags: [prefix] });
+        await fakeCollective({
+          name: 'A Stopword Team',
+          longDescription: `<p>${prefix}long ${prefix}long a story</p>`,
+        });
+        await fakeCollective({ name: 'Unrelated', description: 'Nothing to see here' });
+
+        // Prefixes of a fixture word, a full word, a stop word (empty ranking tsquery) and a term without matches
+        for (const term of [prefix.slice(0, 5), prefix, `${prefix}long`, 'a', 's', `${prefix}nomatch`]) {
+          const { pageSql, replacements } = await buildSearchCollectivesQuery(publicReq, term, 0, 100);
+          const legacyPageSql = pageSql.replaceAll(`(:sanitizedTerm::text || ':*')`, `concat(:sanitizedTerm, ':*')`);
+          expect(legacyPageSql).to.not.eq(pageSql);
+          const run = async (query: string) => {
+            const rows = await sequelize.query<{ id: number; __sort__: number }>(query, {
+              type: QueryTypes.SELECT,
+              replacements,
+            });
+            return rows.map(row => [row.id, row.__sort__]);
+          };
+          const results = await run(pageSql);
+          expect(results, term).to.deep.eq(await run(legacyPageSql));
+          if (term !== `${prefix}nomatch`) {
+            expect(results, term).to.not.be.empty;
+          }
+        }
       });
     });
 
@@ -228,7 +262,7 @@ describe('server/lib/search', () => {
     });
 
     describe('ignores diacritics', () => {
-      let accountWithDiacritics;
+      let accountWithDiacritics: Collective;
 
       before(async () => {
         accountWithDiacritics = await fakeCollective({ name: 'Árvíztűrő tükörfúrógép' });
@@ -284,7 +318,7 @@ describe('server/lib/search', () => {
 
     describe('Filters', () => {
       // A unique tag isolates the accounts created by each test from the rest of the DB
-      const searchWithTag = async (tag, options = {}) => {
+      const searchWithTag = async (tag: string, options = {}) => {
         const [results] = await searchCollectivesInDB(publicReq, '', 0, 100, { tags: [tag], ...options });
         return results.map(c => c.id);
       };
@@ -362,7 +396,7 @@ describe('server/lib/search', () => {
     });
 
     describe('Consolidated balance across currencies', () => {
-      let tag, usdCollective, jpyCollective;
+      let tag: string, usdCollective: Collective, jpyCollective: Collective;
 
       before(async () => {
         // 1 USD = 150 JPY: ¥100,000 is about $667. 1 USD = 10 NOK: 1 NOK cent is 0.1 USD cent
@@ -375,7 +409,7 @@ describe('server/lib/search', () => {
         for (const [collective, host, currency, amount] of [
           [usdCollective, usdHost, 'USD', 5000e2],
           [jpyCollective, jpyHost, 'JPY', 100000e2],
-        ]) {
+        ] as [Collective, Collective, 'USD' | 'JPY', number][]) {
           await fakeTransaction({
             type: 'CREDIT',
             CollectiveId: collective.id,
@@ -400,7 +434,7 @@ describe('server/lib/search', () => {
       });
 
       it('filters by balance, converting the bound from its currency', async () => {
-        const search = async consolidatedBalance => {
+        const search = async (consolidatedBalance: AmountRangeInputType) => {
           const [results] = await searchCollectivesInDB(publicReq, '', 0, 10, { tags: [tag], consolidatedBalance });
           return results.map(c => c.id).sort();
         };
@@ -494,7 +528,7 @@ describe('server/lib/search', () => {
         await sequelize.query('REFRESH MATERIALIZED VIEW "TransactionBalances"');
         await sequelize.query('REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"');
 
-        const search = async consolidatedBalance => {
+        const search = async (consolidatedBalance: AmountRangeInputType) => {
           const [results] = await searchCollectivesInDB(publicReq, '', 0, 10, { tags: [yenTag], consolidatedBalance });
           return results.map(c => c.id);
         };
@@ -505,7 +539,7 @@ describe('server/lib/search', () => {
     });
 
     describe('Private collectives', () => {
-      let fixture;
+      let fixture: Awaited<ReturnType<typeof createPrivateAccountFixture>>;
 
       before(async () => {
         fixture = await createPrivateAccountFixture();
@@ -654,7 +688,7 @@ describe('server/lib/search', () => {
     });
 
     describe('Accounts hidden from search (hideFromSearch)', () => {
-      let host, hostAdmin, platformTipsAccount;
+      let host: Collective, hostAdmin: User, platformTipsAccount: Collective;
 
       before(async () => {
         await resetTestDB();
@@ -723,7 +757,7 @@ describe('server/lib/search', () => {
 
   describe('Tag frequencies', () => {
     const tags = ['café', 'c++', '日本', 'r&d', 'music'];
-    let collective;
+    let collective: Collective;
 
     before(async () => {
       collective = await fakeCollective({ tags });
@@ -867,11 +901,14 @@ describe('server/lib/search', () => {
       stringArrayFields: ['tags'],
     };
 
-    const testBuildSearchConditionsWithCustomConfig = (searchTerm, fieldsConfig) => {
+    const testBuildSearchConditionsWithCustomConfig = (
+      searchTerm: string,
+      fieldsConfig: Parameters<typeof buildSearchConditions>[1],
+    ) => {
       return buildSearchConditions(searchTerm, fieldsConfig);
     };
 
-    const testBuildSearchConditions = searchTerm => {
+    const testBuildSearchConditions = (searchTerm: string) => {
       return testBuildSearchConditionsWithCustomConfig(searchTerm, TEST_FIELDS_CONFIGURATION);
     };
 
@@ -887,7 +924,12 @@ describe('server/lib/search', () => {
     });
 
     it('matches numbers on text fields with the typed text', () => {
-      const pattern = term => buildSearchConditions(term, { textFields: ['description'] })[0]['description'][Op.iLike];
+      const pattern = (term: string) =>
+        (
+          buildSearchConditions(term, { textFields: ['description'] })[0] as unknown as {
+            description: { [Op.iLike]: string };
+          }
+        )['description'][Op.iLike];
       expect(pattern('12345678901234567890')).to.eq('%12345678901234567890%');
       expect(pattern('007')).to.eq('%007%');
       expect(pattern('100.00')).to.eq('%100.00%');
@@ -1074,7 +1116,7 @@ describe('server/lib/search', () => {
       expect(
         testBuildSearchConditionsWithCustomConfig('   hello   WorlD   ', {
           ...fieldsConfig,
-          stringArrayTransformFn: value => value.toUpperCase(),
+          stringArrayTransformFn: (value: string) => value.toUpperCase(),
         }),
       ).to.deep.eq([{ tags: { [Op.overlap]: ['HELLO WORLD'] } }]);
     });

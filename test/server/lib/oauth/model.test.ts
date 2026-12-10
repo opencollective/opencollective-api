@@ -10,7 +10,7 @@ import {
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import { stub } from 'sinon';
+import { SinonStub, stub } from 'sinon';
 
 import { activities } from '../../../../server/constants';
 import OAuthModel, {
@@ -32,7 +32,7 @@ import { resetTestDB } from '../../../utils';
  * see the integration tests in `test/server/routes/oauth.test.ts`.
  */
 describe('server/lib/oauth/model', () => {
-  let configStub;
+  let configStub: null | SinonStub;
 
   before(async () => {
     await resetTestDB();
@@ -251,7 +251,7 @@ describe('server/lib/oauth/model', () => {
       expect(activity.data.application.id).to.eq(application.id);
       expect(activity.data.application.name).to.eq(application.name);
       expect(activity.data.application.description).to.eq(application.description);
-      expect(activity.data.scope).deep.to.eq(['email']);
+      expect(activity.data.scope).to.deep.eq(['email']);
     });
 
     it('create the DB entry with PKCE properties', async () => {

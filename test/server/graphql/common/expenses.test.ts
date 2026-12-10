@@ -8,10 +8,13 @@ import { expenseStatus } from '../../../../server/constants';
 import { CollectiveType } from '../../../../server/constants/collectives';
 import FEATURE from '../../../../server/constants/feature';
 import { EXPENSE_PERMISSION_ERROR_CODES } from '../../../../server/constants/permissions';
+import PlatformConstants from '../../../../server/constants/platform';
 import POLICIES from '../../../../server/constants/policies';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { allowContextPermission, PERMISSION_TYPE } from '../../../../server/graphql/common/context-permissions';
 import {
+  approveExpense,
+  assertPayeeHasSamePrivacyAsAccount,
   canApprove,
   canAttachReceipts,
   canComment,
@@ -42,10 +45,15 @@ import {
   checkHasBalanceToPayExpense,
   getExpenseAmountInDifferentCurrency,
   isAccountHolderNameAndLegalNameMatch,
+  markExpenseAsIncomplete,
+  markExpenseAsSpam,
+  rejectExpense,
+  requestExpenseReApproval,
+  unapproveExpense,
 } from '../../../../server/graphql/common/expenses';
 import { createTransactionsFromPaidExpense } from '../../../../server/lib/transactions';
-import models, { Collective } from '../../../../server/models';
-import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
+import models, { Collective, Expense } from '../../../../server/models';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import {
   fakeCollective,
   fakeCurrencyExchangeRate,
@@ -125,15 +133,15 @@ describe('server/graphql/common/expenses', () => {
     const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
     collective = collective || (await fakeCollective({ HostCollectiveId: host?.id }));
     const expense = await fakeExpense({
-      CollectiveId: collective.id,
+      CollectiveId: collective!.id,
       FromCollectiveId: expenseOwner.CollectiveId,
       PayoutMethodId: payoutMethod.id,
       UserId: expenseOwner.id,
     });
-    await collective.addUserWithRole(collectiveAdmin, 'ADMIN');
-    await collective.addUserWithRole(collectiveAccountant, 'ACCOUNTANT');
-    await collective.host.addUserWithRole(hostAdmin, 'ADMIN');
-    await collective.host.addUserWithRole(hostAccountant, 'ACCOUNTANT');
+    await collective!.addUserWithRole(collectiveAdmin, 'ADMIN');
+    await collective!.addUserWithRole(collectiveAccountant, 'ACCOUNTANT');
+    await collective!.host.addUserWithRole(hostAdmin, 'ADMIN');
+    await collective!.host.addUserWithRole(hostAccountant, 'ACCOUNTANT');
 
     await Promise.all(
       [
@@ -156,9 +164,9 @@ describe('server/graphql/common/expenses', () => {
       name,
       expense,
       collective,
-      host: collective.host,
+      host: collective!.host,
       collectiveAdmin,
-      isSelfHosted: collective.host.id === collective.id,
+      isSelfHosted: collective!.host.id === collective!.id,
       req: {
         public: makeRequest(),
         randomUser: makeRequest(randomUser),
@@ -182,11 +190,11 @@ describe('server/graphql/common/expenses', () => {
 
     // Virtual card
     contexts.virtualCard = await prepareContext({ name: 'virtualCard' });
-    await contexts.virtualCard.expense.update({ type: 'CHARGE' });
+    await contexts.virtualCard.expense!.update({ type: 'CHARGE' });
 
     // Manually created virtual card charge
     contexts.manuallyCreatedVirtualCardCharge = await prepareContext({ name: 'manuallyCreatedVirtualCardCharge' });
-    await contexts.manuallyCreatedVirtualCardCharge.expense.update({
+    await contexts.manuallyCreatedVirtualCardCharge.expense!.update({
       type: 'CHARGE',
       data: { isManualVirtualCardCharge: true },
     });
@@ -207,37 +215,37 @@ describe('server/graphql/common/expenses', () => {
 
     // A host with loose expense permissions
     contexts.collectiveWithSpecialPayoutPolicy = await prepareContext({ name: 'collectiveWithSpecialPayoutPolicy' });
-    const updatedCollective = await contexts.collectiveWithSpecialPayoutPolicy.collective.update({
+    const updatedCollective = await contexts.collectiveWithSpecialPayoutPolicy.collective!.update({
       data: { policies: { [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true } },
     });
-    contexts.collectiveWithSpecialPayoutPolicy.expense.collective = updatedCollective;
+    contexts.collectiveWithSpecialPayoutPolicy.expense!.collective = updatedCollective;
 
     contexts.settlement = await prepareContext({
       name: 'settlement',
     });
-    await contexts.settlement.expense.update({
+    await contexts.settlement.expense!.update({
       type: 'SETTLEMENT',
       FromCollectiveId: platform.id,
     });
-    contexts.settlement.expense.fromCollective = await Collective.findByPk(platform.id);
+    contexts.settlement.expense!.fromCollective = await Collective.findByPk(platform.id);
 
     contexts.platformBilling = await prepareContext({
       name: 'platformBilling',
     });
 
-    await contexts.platformBilling.expense.update({
+    await contexts.platformBilling.expense!.update({
       type: 'PLATFORM_BILLING',
       FromCollectiveId: platform.id,
     });
 
-    contexts.platformBilling.expense.fromCollective = platform;
+    contexts.platformBilling.expense!.fromCollective = platform;
   });
 
   beforeEach(async () => {
-    await contexts.settlement.expense.update({ type: 'SETTLEMENT' });
-    await contexts.virtualCard.expense.update({ type: 'CHARGE' });
-    await contexts.platformBilling.expense.update({ type: 'PLATFORM_BILLING' });
-    await contexts.manuallyCreatedVirtualCardCharge.expense.update({
+    await contexts.settlement.expense!.update({ type: 'SETTLEMENT' });
+    await contexts.virtualCard.expense!.update({ type: 'CHARGE' });
+    await contexts.platformBilling.expense!.update({ type: 'PLATFORM_BILLING' });
+    await contexts.manuallyCreatedVirtualCardCharge.expense!.update({
       type: 'CHARGE',
       data: { isManualVirtualCardCharge: true },
     });
@@ -256,7 +264,7 @@ describe('server/graphql/common/expenses', () => {
           await fn(contexts[key]);
         } catch (e) {
           // Add context information to error message
-          e.message = `Error in context ${key}: ${e.message}`;
+          (e as Error).message = `Error in context ${key}: ${(e as Error).message}`;
           throw e;
         }
       }
@@ -441,6 +449,76 @@ describe('server/graphql/common/expenses', () => {
     });
   });
 
+  describe('canSeeExpensePayoutMethodPrivateDetails: COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS policy', () => {
+    const policyData = { policies: { [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true } };
+
+    /** Creates an account with the policy enabled, and returns a fresh request for its admin */
+    const setup = async (accountValues = {}) => {
+      const host = await fakeHost();
+      const collectiveAdmin = await fakeUser();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, data: policyData, ...accountValues });
+      await collective.addUserWithRole(collectiveAdmin, 'ADMIN');
+      await collectiveAdmin.populateRoles();
+      return { host, collective, collectiveAdmin, getReq: () => makeRequest(collectiveAdmin) };
+    };
+
+    it('lets collective admins see payout details of the expenses managed by the host that approved the account', async () => {
+      const { host, collective, getReq } = await setup();
+      const pendingExpense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        status: expenseStatus.PENDING,
+      });
+      const paidExpense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        status: expenseStatus.PAID,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), pendingExpense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), paidExpense)).to.be.true;
+    });
+
+    it('lets collective admins see payout details of the expenses of projects and events', async () => {
+      const { collective, collectiveAdmin } = await setup();
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
+      const event = await fakeEvent({ ParentCollectiveId: collective.id });
+      const projectExpense = await fakeExpense({ CollectiveId: project.id, status: expenseStatus.PENDING });
+      const eventExpense = await fakeExpense({ CollectiveId: event.id, status: expenseStatus.PENDING });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), projectExpense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), eventExpense)).to.be.true;
+    });
+
+    it('does not apply while the host application is still pending', async () => {
+      const { collective, getReq } = await setup({ isActive: false, approvedAt: null });
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: null,
+        status: expenseStatus.PENDING,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), expense)).to.be.false;
+    });
+
+    it('does not apply to expenses paid by a previous host', async () => {
+      const { collective, getReq } = await setup();
+      const previousHost = await fakeHost();
+      const previousHostAdmin = await fakeUser();
+      await previousHost.addUserWithRole(previousHostAdmin, 'ADMIN');
+      await previousHostAdmin.populateRoles();
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        HostCollectiveId: previousHost.id,
+        status: expenseStatus.PAID,
+      });
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(getReq(), expense)).to.be.false;
+      // The host that paid the expense keeps its access
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(previousHostAdmin), expense)).to.be.true;
+    });
+  });
+
   describe('canSeeExpenseInvoiceInfo', () => {
     it('can see only with the allowed roles', async () => {
       await runForAllContexts(async context => {
@@ -565,7 +643,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     it('can edit virtual card charges', async () => {
-      await contexts.virtualCard.expense.update({ status: 'PROCESSING' });
+      await contexts.virtualCard.expense!.update({ status: 'PROCESSING' });
       expect(await checkAllPermissions(canEditExpense, contexts.virtualCard)).to.deep.equal({
         public: false,
         randomUser: false,
@@ -584,7 +662,7 @@ describe('server/graphql/common/expenses', () => {
         const { expense } = context;
         const expensePayee = await fakeUser();
         await expensePayee.populateRoles();
-        await expense.update({ status: 'DRAFT', data: { payee: { id: expensePayee.collective.id } } });
+        await expense.update({ status: 'DRAFT', data: { payee: { id: expensePayee.collective!.id } } });
         if (isPlatformGeneratedContext(context)) {
           expect(await canEditExpense(makeRequest(expensePayee), expense)).to.be.false;
           expect(await canEditExpense(context.req.platformAdmin, expense)).to.be.true;
@@ -1527,7 +1605,7 @@ describe('server/graphql/common/expenses', () => {
   });
 
   describe('when the host is blocked for unpaid platform billing', () => {
-    let host, collective, hostAdmin, req, expense;
+    let host: Collective, collective: Collective, hostAdmin, req: Request, expense;
 
     before(async () => {
       host = await fakeHost();
@@ -1588,17 +1666,17 @@ describe('server/graphql/common/expenses', () => {
   describe('canApprove', () => {
     it('only if pending or rejected', async () => {
       const { expense, req } = contexts.normal;
-      await expense.update({ status: 'PENDING' });
+      await expense!.update({ status: 'PENDING' });
       expect(await canApprove(req.hostAdmin, expense)).to.be.true;
-      await expense.update({ status: 'APPROVED' });
+      await expense!.update({ status: 'APPROVED' });
       expect(await canApprove(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PROCESSING' });
+      await expense!.update({ status: 'PROCESSING' });
       expect(await canApprove(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'ERROR' });
+      await expense!.update({ status: 'ERROR' });
       expect(await canApprove(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PAID' });
+      await expense!.update({ status: 'PAID' });
       expect(await canApprove(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'REJECTED' });
+      await expense!.update({ status: 'REJECTED' });
       expect(await canApprove(req.hostAdmin, expense)).to.be.true;
     });
     it('lets the billed host approve a settlement, including against a per-host platform-tips account', async () => {
@@ -1671,7 +1749,7 @@ describe('server/graphql/common/expenses', () => {
 
     it('throws informative error if options.throw is set', async () => {
       const { expense, req } = contexts.normal;
-      await expense.update({ status: 'PENDING' });
+      await expense!.update({ status: 'PENDING' });
       expect(await getApolloErrorCode(canApprove(req.public, expense, { throw: true }))).to.be.equal(
         EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_USER_FEATURE,
       );
@@ -1679,33 +1757,33 @@ describe('server/graphql/common/expenses', () => {
         EXPENSE_PERMISSION_ERROR_CODES.MINIMAL_CONDITION_NOT_MET,
       );
 
-      await expense.update({ status: 'APPROVED' });
+      await expense!.update({ status: 'APPROVED' });
       expect(await getApolloErrorCode(canApprove(req.public, expense, { throw: true }))).to.be.equal(
         EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_STATUS,
       );
     });
 
     describe('enforces EXPENSE_AUTHOR_CANNOT_APPROVE policy', () => {
-      let newExpense;
+      let newExpense: Expense;
       before(async () => {
         const { expense, collective, collectiveAdmin } = contexts.normal;
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
         newExpense = await fakeExpense({
-          CollectiveId: collective.id,
-          FromCollectiveId: collectiveAdmin.CollectiveId,
+          CollectiveId: collective!.id,
+          FromCollectiveId: collectiveAdmin!.CollectiveId,
           PayoutMethodId: payoutMethod.id,
-          UserId: collectiveAdmin.id,
+          UserId: collectiveAdmin!.id,
         });
 
-        await expense.update({ status: 'PENDING' });
+        await expense!.update({ status: 'PENDING' });
       });
 
       beforeEach(async () => {
         const { collective } = contexts.normal;
-        await collective.host.setPolicies({
+        await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: false, amountInCents: 0 },
         });
-        await collective.setPolicies({
+        await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: false, amountInCents: 0 },
         });
         await newExpense.update({ amount: 10e2 });
@@ -1713,7 +1791,7 @@ describe('server/graphql/common/expenses', () => {
 
       it('by collective policy', async () => {
         const { collective, req } = contexts.normal;
-        newExpense.collective = await collective.setPolicies({
+        newExpense.collective = await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true, amountInCents: 0 },
         });
         expect(await getApolloErrorCode(canApprove(req.collectiveAdmin, newExpense, { throw: true }))).to.be.equal(
@@ -1721,7 +1799,7 @@ describe('server/graphql/common/expenses', () => {
         );
         expect(await canApprove(req.collectiveAdmin, newExpense)).to.be.false;
 
-        newExpense.collective = await collective.setPolicies({
+        newExpense.collective = await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true, amountInCents: 20e2 },
         });
 
@@ -1737,10 +1815,10 @@ describe('server/graphql/common/expenses', () => {
 
       it('by host policy', async () => {
         const { req, collective } = contexts.normal;
-        await collective.setPolicies({
+        await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: false, amountInCents: 0 },
         });
-        collective.host = await collective.host.setPolicies({
+        collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
             enabled: true,
             amountInCents: 0,
@@ -1751,7 +1829,7 @@ describe('server/graphql/common/expenses', () => {
 
         expect(await canApprove(req.collectiveAdmin, newExpense)).to.be.true;
 
-        newExpense.collective.host = await collective.host.setPolicies({
+        newExpense.collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
             enabled: true,
             amountInCents: 0,
@@ -1765,7 +1843,7 @@ describe('server/graphql/common/expenses', () => {
         );
         expect(await canApprove(req.collectiveAdmin, newExpense)).to.be.false;
 
-        newExpense.collective.host = await collective.host.setPolicies({
+        newExpense.collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
             enabled: true,
             amountInCents: 20e2,
@@ -1786,10 +1864,10 @@ describe('server/graphql/common/expenses', () => {
 
       it('by collective uses the stricter collective threshold when host policy applies', async () => {
         const { req, collective } = contexts.normal;
-        await collective.setPolicies({
+        await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true, amountInCents: 10e2 },
         } as Parameters<typeof collective.setPolicies>[0]);
-        collective.host = await collective.host.setPolicies({
+        collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
             enabled: true,
             amountInCents: 20e2,
@@ -1807,10 +1885,10 @@ describe('server/graphql/common/expenses', () => {
 
       it('by a single-admin collective falls back to the collective policy when the host exempts single-admin collectives', async () => {
         const { req, collective } = contexts.normal;
-        await collective.setPolicies({
+        await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true, amountInCents: 20e2 },
         });
-        collective.host = await collective.host.setPolicies({
+        collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
             enabled: true,
             amountInCents: 10e2,
@@ -1834,24 +1912,24 @@ describe('server/graphql/common/expenses', () => {
 
       it('allows the author to approve when no policy is enabled', async () => {
         const { req, collective } = contexts.normal;
-        await collective.setPolicies({
+        await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: false, amountInCents: 0 },
         });
-        collective.host = await collective.host.setPolicies({
+        collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: false, amountInCents: 0 },
         });
         newExpense.collective = collective;
-        await newExpense.update({ UserId: req.collectiveAdmin.remoteUser.id, amount: 100e2 });
+        await newExpense.update({ UserId: req.collectiveAdmin!.remoteUser.id, amount: 100e2 });
 
         expect(await canApprove(req.collectiveAdmin, newExpense)).to.be.true;
       });
 
       it('does not apply a host policy that is not enabled for hosted collectives', async () => {
         const { req, collective } = contexts.normal;
-        await collective.setPolicies({
+        await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: false, amountInCents: 0 },
         });
-        collective.host = await collective.host.setPolicies({
+        collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
             enabled: true,
             amountInCents: 0,
@@ -1860,17 +1938,17 @@ describe('server/graphql/common/expenses', () => {
           },
         });
         newExpense.collective = collective;
-        await newExpense.update({ UserId: req.collectiveAdmin.remoteUser.id, amount: 100e2 });
+        await newExpense.update({ UserId: req.collectiveAdmin!.remoteUser.id, amount: 100e2 });
 
         expect(await canApprove(req.collectiveAdmin, newExpense)).to.be.true;
       });
 
       it('allows a fiscal-host admin to approve an expense authored by someone else', async () => {
         const { req, collective } = contexts.normal;
-        await collective.setPolicies({
+        await collective!.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true, amountInCents: 0 },
         });
-        collective.host = await collective.host.setPolicies({
+        collective!.host = await collective!.host.setPolicies({
           [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: {
             enabled: true,
             amountInCents: 0,
@@ -1879,7 +1957,7 @@ describe('server/graphql/common/expenses', () => {
           },
         });
         newExpense.collective = collective;
-        await newExpense.update({ UserId: req.collectiveAdmin.remoteUser.id, amount: 100e2 });
+        await newExpense.update({ UserId: req.collectiveAdmin!.remoteUser.id, amount: 100e2 });
 
         expect(await canApprove(req.hostAdmin, newExpense)).to.be.true;
       });
@@ -2056,8 +2134,8 @@ describe('server/graphql/common/expenses', () => {
 
     describe('manually created virtual card charges', () => {
       it('allows host admins to approve', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PENDING' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PENDING' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canApprove(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
@@ -2067,8 +2145,8 @@ describe('server/graphql/common/expenses', () => {
       });
 
       it('does not allow other roles to approve', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PENDING' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PENDING' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canApprove(
             contexts.manuallyCreatedVirtualCardCharge.req.collectiveAdmin,
@@ -2096,40 +2174,40 @@ describe('server/graphql/common/expenses', () => {
       });
 
       it('only allows approval when status is PENDING, REJECTED, or INCOMPLETE', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PENDING' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PENDING' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canApprove(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
             contexts.manuallyCreatedVirtualCardCharge.expense,
           ),
         ).to.be.true;
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'REJECTED' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'REJECTED' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canApprove(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
             contexts.manuallyCreatedVirtualCardCharge.expense,
           ),
         ).to.be.true;
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'INCOMPLETE' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'INCOMPLETE' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canApprove(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
             contexts.manuallyCreatedVirtualCardCharge.expense,
           ),
         ).to.be.true;
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'APPROVED' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'APPROVED' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canApprove(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
             contexts.manuallyCreatedVirtualCardCharge.expense,
           ),
         ).to.be.false;
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PAID' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PAID' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canApprove(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
@@ -2150,7 +2228,7 @@ describe('server/graphql/common/expenses', () => {
         ['PENDING', 'APPROVED', 'INCOMPLETE', 'DRAFT'].forEach(status => {
           it(`lets only the platform admin edit the expense in ${status}`, async () => {
             const { expense } = getContext();
-            await expense.update({ status });
+            await expense!.update({ status });
             expect(await checkAllPermissions(canEditExpense, getContext())).to.deep.equal(
               platformGeneratedMutationPermissions,
             );
@@ -2158,7 +2236,7 @@ describe('server/graphql/common/expenses', () => {
 
           it(`lets only the platform admin edit items in ${status}`, async () => {
             const { expense } = getContext();
-            await expense.update({ status });
+            await expense!.update({ status });
             expect(await checkAllPermissions(canEditItems, getContext())).to.deep.equal(
               platformGeneratedMutationPermissions,
             );
@@ -2166,7 +2244,7 @@ describe('server/graphql/common/expenses', () => {
 
           it(`lets only the platform admin edit the title in ${status}`, async () => {
             const { expense } = getContext();
-            await expense.update({ status });
+            await expense!.update({ status });
             expect(await checkAllPermissions(canEditTitle, getContext())).to.deep.equal(
               platformGeneratedMutationPermissions,
             );
@@ -2177,7 +2255,7 @@ describe('server/graphql/common/expenses', () => {
           if (type === 'PLATFORM_BILLING') {
             it(`lets only the platform admin approve in ${status}`, async () => {
               const { expense } = getContext();
-              await expense.update({ status });
+              await expense!.update({ status });
               expect(await checkAllPermissions(canApprove, getContext())).to.deep.equal(
                 platformGeneratedMutationPermissions,
               );
@@ -2185,7 +2263,7 @@ describe('server/graphql/common/expenses', () => {
           } else {
             it(`lets the billed host or platform admin approve in ${status}`, async () => {
               const { expense } = getContext();
-              await expense.update({ status });
+              await expense!.update({ status });
               expect(await checkAllPermissions(canApprove, getContext())).to.deep.equal(settlementApprovePermissions);
             });
           }
@@ -2194,13 +2272,13 @@ describe('server/graphql/common/expenses', () => {
         if (type === 'SETTLEMENT') {
           it('does not let the billed host edit after changing status to PENDING (the production attack)', async () => {
             const { expense, req } = getContext();
-            await expense.update({ status: 'APPROVED' });
+            await expense!.update({ status: 'APPROVED' });
             expect(await canEditItems(req.hostAdmin, expense)).to.be.false;
             expect(await canEditItems(req.collectiveAdmin, expense)).to.be.false;
             expect(await canEditExpense(req.hostAdmin, expense)).to.be.false;
             expect(await canEditExpense(req.collectiveAdmin, expense)).to.be.false;
 
-            await expense.update({ status: 'PENDING' });
+            await expense!.update({ status: 'PENDING' });
             expect(await canEditItems(req.hostAdmin, expense)).to.be.false;
             expect(await canEditExpense(req.hostAdmin, expense)).to.be.false;
             expect(await canApprove(req.hostAdmin, expense)).to.be.true;
@@ -2210,13 +2288,13 @@ describe('server/graphql/common/expenses', () => {
         } else {
           it('does not let the billed host edit or approve after changing status to PENDING (the production attack)', async () => {
             const { expense, req } = getContext();
-            await expense.update({ status: 'APPROVED' });
+            await expense!.update({ status: 'APPROVED' });
             expect(await canEditItems(req.hostAdmin, expense)).to.be.false;
             expect(await canEditItems(req.collectiveAdmin, expense)).to.be.false;
             expect(await canEditExpense(req.hostAdmin, expense)).to.be.false;
             expect(await canEditExpense(req.collectiveAdmin, expense)).to.be.false;
 
-            await expense.update({ status: 'PENDING' });
+            await expense!.update({ status: 'PENDING' });
             expect(await canApprove(req.hostAdmin, expense)).to.be.false;
             expect(await canApprove(req.collectiveAdmin, expense)).to.be.false;
             expect(await canApprove(req.platformAdmin, expense)).to.be.true;
@@ -2225,7 +2303,7 @@ describe('server/graphql/common/expenses', () => {
 
         it('throws MINIMAL_CONDITION_NOT_MET when the billed host tries to edit', async () => {
           const { expense, req } = getContext();
-          await expense.update({ status: 'APPROVED' });
+          await expense!.update({ status: 'APPROVED' });
           expect(await getApolloErrorCode(canEditExpense(req.hostAdmin, expense, { throw: true }))).to.equal(
             EXPENSE_PERMISSION_ERROR_CODES.MINIMAL_CONDITION_NOT_MET,
           );
@@ -2236,7 +2314,7 @@ describe('server/graphql/common/expenses', () => {
             EXPENSE_PERMISSION_ERROR_CODES.MINIMAL_CONDITION_NOT_MET,
           );
 
-          await expense.update({ status: 'PENDING' });
+          await expense!.update({ status: 'PENDING' });
           if (type === 'PLATFORM_BILLING') {
             expect(await getApolloErrorCode(canApprove(req.hostAdmin, expense, { throw: true }))).to.equal(
               EXPENSE_PERMISSION_ERROR_CODES.MINIMAL_CONDITION_NOT_MET,
@@ -2254,22 +2332,22 @@ describe('server/graphql/common/expenses', () => {
 
         it('still forbids platform admins from editing paid or processing expenses', async () => {
           const { expense, req } = getContext();
-          await expense.update({ status: 'PAID' });
+          await expense!.update({ status: 'PAID' });
           expect(await canEditExpense(req.platformAdmin, expense)).to.be.false;
           expect(await canEditItems(req.platformAdmin, expense)).to.be.false;
           expect(await getApolloErrorCode(canEditExpense(req.platformAdmin, expense, { throw: true }))).to.equal(
             EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_STATUS,
           );
 
-          await expense.update({ status: 'PROCESSING' });
+          await expense!.update({ status: 'PROCESSING' });
           expect(await canEditExpense(req.platformAdmin, expense)).to.be.false;
-          await expense.update({ status: 'SCHEDULED_FOR_PAYMENT' });
+          await expense!.update({ status: 'SCHEDULED_FOR_PAYMENT' });
           expect(await canEditExpense(req.platformAdmin, expense)).to.be.false;
         });
 
         it('does not let the billed host approve an already-approved expense', async () => {
           const { expense, req } = getContext();
-          await expense.update({ status: 'APPROVED' });
+          await expense!.update({ status: 'APPROVED' });
           expect(await canApprove(req.hostAdmin, expense)).to.be.false;
           expect(await canApprove(req.platformAdmin, expense)).to.be.false;
           expect(await getApolloErrorCode(canApprove(req.platformAdmin, expense, { throw: true }))).to.equal(
@@ -2321,17 +2399,17 @@ describe('server/graphql/common/expenses', () => {
   describe('canReject', () => {
     it('only if pending', async () => {
       const { expense, req } = contexts.normal;
-      await expense.update({ status: 'PENDING' });
+      await expense!.update({ status: 'PENDING' });
       expect(await canReject(req.hostAdmin, expense)).to.be.true;
-      await expense.update({ status: 'APPROVED' });
+      await expense!.update({ status: 'APPROVED' });
       expect(await canReject(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PROCESSING' });
+      await expense!.update({ status: 'PROCESSING' });
       expect(await canReject(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'ERROR' });
+      await expense!.update({ status: 'ERROR' });
       expect(await canReject(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PAID' });
+      await expense!.update({ status: 'PAID' });
       expect(await canReject(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'REJECTED' });
+      await expense!.update({ status: 'REJECTED' });
       expect(await canReject(req.hostAdmin, expense)).to.be.false;
     });
 
@@ -2361,8 +2439,8 @@ describe('server/graphql/common/expenses', () => {
 
     describe('manually created virtual card charges', () => {
       it('allows host admins to reject', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PENDING' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PENDING' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canReject(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
@@ -2372,8 +2450,8 @@ describe('server/graphql/common/expenses', () => {
       });
 
       it('allows collective admins to reject', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PENDING' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PENDING' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canReject(
             contexts.manuallyCreatedVirtualCardCharge.req.collectiveAdmin,
@@ -2383,8 +2461,8 @@ describe('server/graphql/common/expenses', () => {
       });
 
       it('does not allow other roles to reject', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PENDING' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PENDING' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canReject(
             contexts.manuallyCreatedVirtualCardCharge.req.expenseOwner,
@@ -2406,8 +2484,8 @@ describe('server/graphql/common/expenses', () => {
       });
 
       it('does not allow rejection of non-manually-created charges', async () => {
-        await contexts.virtualCard.expense.update({ status: 'PENDING' });
-        await contexts.virtualCard.expense.reload();
+        await contexts.virtualCard.expense!.update({ status: 'PENDING' });
+        await contexts.virtualCard.expense!.reload();
         expect(await canReject(contexts.virtualCard.req.hostAdmin, contexts.virtualCard.expense)).to.be.false;
       });
     });
@@ -2416,17 +2494,17 @@ describe('server/graphql/common/expenses', () => {
   describe('canUnapprove', () => {
     it('only if approved', async () => {
       const { expense, req } = contexts.normal;
-      await expense.update({ status: 'PENDING' });
+      await expense!.update({ status: 'PENDING' });
       expect(await canUnapprove(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'APPROVED' });
+      await expense!.update({ status: 'APPROVED' });
       expect(await canUnapprove(req.hostAdmin, expense)).to.be.true;
-      await expense.update({ status: 'PROCESSING' });
+      await expense!.update({ status: 'PROCESSING' });
       expect(await canUnapprove(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'ERROR' });
+      await expense!.update({ status: 'ERROR' });
       expect(await canUnapprove(req.hostAdmin, expense)).to.be.true;
-      await expense.update({ status: 'PAID' });
+      await expense!.update({ status: 'PAID' });
       expect(await canUnapprove(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'REJECTED' });
+      await expense!.update({ status: 'REJECTED' });
       expect(await canUnapprove(req.hostAdmin, expense)).to.be.false;
     });
 
@@ -2449,21 +2527,145 @@ describe('server/graphql/common/expenses', () => {
     });
   });
 
+  describe('status transitions with concurrent updates', () => {
+    const loadStaleExpense = async (status: string) => {
+      const { expense } = contexts.normal;
+      await expense!.reload(); // Other tests update the row directly, bypassing this instance
+      await expense!.update({ status, data: { ...expense!.data, isLocked: false } });
+      return models.Expense.findByPk(expense!.id);
+    };
+
+    for (const [name, action] of [
+      ['unapproveExpense', unapproveExpense],
+      ['requestExpenseReApproval', requestExpenseReApproval],
+    ] as const) {
+      describe(name, () => {
+        it('does not revert an expense that was paid concurrently', async () => {
+          const staleExpense = (await loadStaleExpense('APPROVED'))!;
+          // Simulate a concurrent payment that completed after the expense was loaded
+          await models.Expense.update({ status: 'PAID' }, { where: { id: staleExpense.id } });
+
+          await expect(action(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+            /The status of this expense changed \(PAID\)/,
+          );
+          await contexts.normal.expense!.reload();
+          expect(contexts.normal.expense!.status).to.eq('PAID');
+        });
+
+        it('does not update an expense that is being paid', async () => {
+          const staleExpense = (await loadStaleExpense('APPROVED'))!;
+          // Simulate a concurrent payment that is in progress (see `lockExpense`)
+          await models.Expense.update(
+            { data: { ...staleExpense.data, isLocked: true } },
+            { where: { id: staleExpense.id } },
+          );
+
+          await expect(action(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+            /currently being processed/,
+          );
+          await contexts.normal.expense!.reload();
+          expect(contexts.normal.expense!.status).to.eq('APPROVED');
+        });
+
+        it('updates the status when there is no concurrent update', async () => {
+          const staleExpense = await loadStaleExpense('APPROVED');
+          const result = await action(contexts.normal.req.hostAdmin, staleExpense);
+          expect(result.status).to.eq('PENDING');
+          await contexts.normal.expense!.reload();
+          expect(contexts.normal.expense!.status).to.eq('PENDING');
+        });
+      });
+    }
+
+    it('approveExpense does not override a concurrent status change', async () => {
+      const staleExpense = (await loadStaleExpense('PENDING'))!;
+      await models.Expense.update({ status: 'REJECTED' }, { where: { id: staleExpense.id } });
+      await expect(approveExpense(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(REJECTED\)/,
+      );
+      await contexts.normal.expense!.reload();
+      expect(contexts.normal.expense!.status).to.eq('REJECTED');
+    });
+
+    it('is a no-op when a concurrent request already made the same transition', async () => {
+      const staleExpense = (await loadStaleExpense('APPROVED'))!;
+      await models.Expense.update({ status: 'PENDING' }, { where: { id: staleExpense.id } });
+      const countActivities = () =>
+        models.Activity.count({ where: { ExpenseId: staleExpense.id, type: 'collective.expense.unapproved' } });
+      const activitiesBefore = await countActivities();
+
+      const result = await unapproveExpense(contexts.normal.req.hostAdmin, staleExpense);
+      expect(result.status).to.eq('PENDING');
+      expect(await countActivities()).to.eq(activitiesBefore);
+    });
+
+    it('markExpenseAsIncomplete does not override a concurrent payment', async () => {
+      const staleExpense = (await loadStaleExpense('APPROVED'))!;
+      await models.Expense.update({ status: 'PAID' }, { where: { id: staleExpense.id } });
+      await expect(markExpenseAsIncomplete(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(PAID\)/,
+      );
+      await contexts.normal.expense!.reload();
+      expect(contexts.normal.expense!.status).to.eq('PAID');
+    });
+
+    it('markExpenseAsSpam does not override a concurrent status change, nor limit the submitter', async () => {
+      const staleExpense = (await loadStaleExpense('REJECTED'))!;
+      await models.Expense.update({ status: 'APPROVED' }, { where: { id: staleExpense.id } });
+      await expect(markExpenseAsSpam(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(APPROVED\)/,
+      );
+      await contexts.normal.expense!.reload();
+      expect(contexts.normal.expense!.status).to.eq('APPROVED');
+      const submitter = (await models.User.findByPk(contexts.normal.expense!.UserId))!;
+      expect(submitter.data?.features?.USE_EXPENSES).to.not.eq(false);
+    });
+
+    it('rejectExpense does not override a concurrent status change', async () => {
+      const staleExpense = (await loadStaleExpense('PENDING'))!;
+      await models.Expense.update({ status: 'PAID' }, { where: { id: staleExpense.id } });
+      await expect(rejectExpense(contexts.normal.req.hostAdmin, staleExpense)).to.be.rejectedWith(
+        /The status of this expense changed \(PAID\)/,
+      );
+      await contexts.normal.expense!.reload();
+      expect(contexts.normal.expense!.status).to.eq('PAID');
+    });
+  });
+
   describe('canMarkAsUnpaid', () => {
     it('only if paid', async () => {
       const { expense, req } = contexts.normal;
-      await expense.update({ status: 'PENDING' });
+      await expense!.update({ status: 'PENDING' });
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'APPROVED' });
+      await expense!.update({ status: 'APPROVED' });
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PROCESSING' });
+      await expense!.update({ status: 'PROCESSING' });
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'ERROR' });
+      await expense!.update({ status: 'ERROR' });
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PAID' });
+      await expense!.update({ status: 'PAID' });
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.true;
-      await expense.update({ status: 'REJECTED' });
+      await expense!.update({ status: 'REJECTED' });
       expect(await canMarkAsUnpaid(req.hostAdmin, expense)).to.be.false;
+    });
+
+    it('only by the current host of the account', async () => {
+      const oldHostAdmin = await fakeUser();
+      const newHostAdmin = await fakeUser();
+      const oldHost = await fakeHost({ admin: oldHostAdmin });
+      const newHost = await fakeHost({ admin: newHostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: oldHost.id });
+      const expense = await fakeExpense({ CollectiveId: collective.id, HostCollectiveId: oldHost.id, status: 'PAID' });
+      await Promise.all([oldHostAdmin, newHostAdmin].map(u => u.populateRoles()));
+      expect(await canMarkAsUnpaid(makeRequest(oldHostAdmin), expense)).to.be.true;
+
+      await collective.update({ HostCollectiveId: newHost.id, approvedAt: new Date() });
+      await expense.reload({ include: [{ association: 'collective' }] });
+      expect(await canMarkAsUnpaid(makeRequest(oldHostAdmin), expense)).to.be.false;
+      expect(await canMarkAsUnpaid(makeRequest(newHostAdmin), expense)).to.be.false;
+      expect(await getApolloErrorCode(canMarkAsUnpaid(makeRequest(oldHostAdmin), expense, { throw: true }))).to.equal(
+        EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+      );
     });
 
     describe('only with the allowed roles', () => {
@@ -2494,7 +2696,7 @@ describe('server/graphql/common/expenses', () => {
       let expense;
       before(async () => {
         expense = contexts.virtualCard.expense;
-        await expense.update({ status: 'PAID', type: 'CHARGE' });
+        await expense!.update({ status: 'PAID', type: 'CHARGE' });
       });
       for (const [c] of Object.entries(contexts.virtualCard.req)) {
         it(c, async () => {
@@ -2506,8 +2708,8 @@ describe('server/graphql/common/expenses', () => {
 
     describe('manually created virtual card charges', () => {
       it('allows host admins to mark as unpaid', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PAID' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PAID' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canMarkAsUnpaid(
             contexts.manuallyCreatedVirtualCardCharge.req.hostAdmin,
@@ -2517,8 +2719,8 @@ describe('server/graphql/common/expenses', () => {
       });
 
       it('does not allow other roles to mark as unpaid', async () => {
-        await contexts.manuallyCreatedVirtualCardCharge.expense.update({ status: 'PAID' });
-        await contexts.manuallyCreatedVirtualCardCharge.expense.reload();
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.update({ status: 'PAID' });
+        await contexts.manuallyCreatedVirtualCardCharge.expense!.reload();
         expect(
           await canMarkAsUnpaid(
             contexts.manuallyCreatedVirtualCardCharge.req.collectiveAdmin,
@@ -2569,9 +2771,9 @@ describe('server/graphql/common/expenses', () => {
     it('allows the submitter to comment when the payee is a vendor', async () => {
       const { collective, host, req } = contexts.normal;
       const submitter = await fakeUser();
-      const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+      const vendor = await fakeVendor({ ParentCollectiveId: host!.id });
       const expense = await fakeExpense({
-        CollectiveId: collective.id,
+        CollectiveId: collective!.id,
         FromCollectiveId: vendor.id,
         UserId: submitter.id,
         status: 'APPROVED',
@@ -2587,19 +2789,19 @@ describe('server/graphql/common/expenses', () => {
   describe('canUnschedulePayment', () => {
     it('only if scheduled for payment', async () => {
       const { expense, req } = contexts.normal;
-      await expense.update({ status: 'PENDING' });
+      await expense!.update({ status: 'PENDING' });
       expect(await canUnschedulePayment(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'APPROVED' });
+      await expense!.update({ status: 'APPROVED' });
       expect(await canUnschedulePayment(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PROCESSING' });
+      await expense!.update({ status: 'PROCESSING' });
       expect(await canUnschedulePayment(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'ERROR' });
+      await expense!.update({ status: 'ERROR' });
       expect(await canUnschedulePayment(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PAID' });
+      await expense!.update({ status: 'PAID' });
       expect(await canUnschedulePayment(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'REJECTED' });
+      await expense!.update({ status: 'REJECTED' });
       expect(await canUnschedulePayment(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'SCHEDULED_FOR_PAYMENT' });
+      await expense!.update({ status: 'SCHEDULED_FOR_PAYMENT' });
       expect(await canUnschedulePayment(req.hostAdmin, expense)).to.be.true;
     });
 
@@ -2637,24 +2839,74 @@ describe('server/graphql/common/expenses', () => {
     });
   });
 
+  describe('assertPayeeHasSamePrivacyAsAccount', () => {
+    const MESSAGE = 'Expenses between a private account and a public account are not allowed.';
+    const build = (type: CollectiveType, isPrivate: boolean, id = 4242) =>
+      models.Collective.build({ id, type, isPrivate });
+    const privateOrganization = build(CollectiveType.ORGANIZATION, true);
+    const publicOrganization = build(CollectiveType.ORGANIZATION, false);
+    const privateCollective = build(CollectiveType.COLLECTIVE, true);
+    const publicCollective = build(CollectiveType.COLLECTIVE, false);
+
+    it('accepts payees with the same privacy as the account', () => {
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicOrganization, publicCollective, 'INVOICE')).to.not.throw();
+      expect(() =>
+        assertPayeeHasSamePrivacyAsAccount(privateOrganization, privateCollective, 'INVOICE'),
+      ).to.not.throw();
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicCollective, publicOrganization, 'GRANT')).to.not.throw();
+    });
+
+    it('refuses to mix private and public accounts', () => {
+      expect(() => assertPayeeHasSamePrivacyAsAccount(privateOrganization, publicCollective, 'INVOICE')).to.throw(
+        MESSAGE,
+      );
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicOrganization, privateCollective, 'INVOICE')).to.throw(
+        MESSAGE,
+      );
+      expect(() => assertPayeeHasSamePrivacyAsAccount(privateCollective, publicCollective, 'RECEIPT')).to.throw(
+        MESSAGE,
+      );
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicCollective, privateCollective, 'GRANT')).to.throw(MESSAGE);
+    });
+
+    it('accepts individuals on any account', () => {
+      for (const isPrivate of [true, false]) {
+        const individual = build(CollectiveType.USER, isPrivate);
+        expect(() => assertPayeeHasSamePrivacyAsAccount(individual, publicCollective, 'INVOICE')).to.not.throw();
+        expect(() => assertPayeeHasSamePrivacyAsAccount(individual, privateCollective, 'INVOICE')).to.not.throw();
+      }
+    });
+
+    it('lets the platform bill private accounts, and nothing else', () => {
+      const platform = build(CollectiveType.ORGANIZATION, false, PlatformConstants.PlatformCollectiveId);
+      expect(() =>
+        assertPayeeHasSamePrivacyAsAccount(platform, privateOrganization, 'PLATFORM_BILLING'),
+      ).to.not.throw();
+      expect(() => assertPayeeHasSamePrivacyAsAccount(platform, privateOrganization, 'INVOICE')).to.throw(MESSAGE);
+      expect(() =>
+        assertPayeeHasSamePrivacyAsAccount(publicOrganization, privateOrganization, 'PLATFORM_BILLING'),
+      ).to.throw(MESSAGE);
+    });
+  });
+
   describe('canVerifyDraftExpense', () => {
     it('only if DRAFT/UNVERIFIED', async () => {
       const { expense, req } = contexts.normal;
-      await expense.update({ status: 'DRAFT' });
+      await expense!.update({ status: 'DRAFT' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.true;
-      await expense.update({ status: 'UNVERIFIED' });
+      await expense!.update({ status: 'UNVERIFIED' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.true;
-      await expense.update({ status: 'APPROVED' });
+      await expense!.update({ status: 'APPROVED' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PROCESSING' });
+      await expense!.update({ status: 'PROCESSING' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'ERROR' });
+      await expense!.update({ status: 'ERROR' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'PAID' });
+      await expense!.update({ status: 'PAID' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'REJECTED' });
+      await expense!.update({ status: 'REJECTED' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.false;
-      await expense.update({ status: 'SCHEDULED_FOR_PAYMENT' });
+      await expense!.update({ status: 'SCHEDULED_FOR_PAYMENT' });
       expect(await canVerifyDraftExpense(req.hostAdmin, expense)).to.be.false;
     });
 
@@ -2702,7 +2954,7 @@ describe('server/graphql/common/expenses', () => {
 
     it('can only be seen by host admin', async () => {
       let context = contexts.normal;
-      await context.expense.update({ status: 'DRAFT' });
+      await context.expense!.update({ status: 'DRAFT' });
       expect(await checkAllPermissions(canSeeDraftKey, context)).to.deep.equal({
         public: false,
         randomUser: false,
@@ -2716,7 +2968,7 @@ describe('server/graphql/common/expenses', () => {
       });
 
       context = contexts.selfHosted;
-      await context.expense.update({ status: 'DRAFT' });
+      await context.expense!.update({ status: 'DRAFT' });
       expect(await checkAllPermissions(canSeeDraftKey, context)).to.deep.equal({
         public: false,
         randomUser: false,
@@ -2770,7 +3022,7 @@ describe('server/graphql/common/expenses', () => {
             value: 1100,
             currency: 'USD',
             exchangeRate: {
-              date: amount.exchangeRate.date, // We don't really care about the date
+              date: amount.exchangeRate!.date, // We don't really care about the date
               fromCurrency: 'EUR',
               isApproximate: true,
               source: 'OPENCOLLECTIVE',
@@ -2796,7 +3048,7 @@ describe('server/graphql/common/expenses', () => {
             value: 714, // 1 * (1 / 1.4)
             currency: 'USD',
             exchangeRate: {
-              date: amount.exchangeRate.date, // We don't really care about the date
+              date: amount.exchangeRate!.date, // We don't really care about the date
               fromCurrency: 'EUR',
               isApproximate: false,
               source: 'WISE',
@@ -2809,7 +3061,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('PayPal', async () => {
-      let expense;
+      let expense: Expense;
 
       before(async () => {
         const payoutMethod = await fakePayoutMethod({ service: 'PAYPAL', type: PayoutMethodTypes.PAYPAL } as Parameters<
@@ -2831,7 +3083,7 @@ describe('server/graphql/common/expenses', () => {
             value: 1100,
             currency: 'USD',
             exchangeRate: {
-              date: amount.exchangeRate.date, // We don't really care about the date
+              date: amount.exchangeRate!.date, // We don't really care about the date
               fromCurrency: 'EUR',
               isApproximate: true,
               source: 'OPENCOLLECTIVE',
@@ -2859,7 +3111,7 @@ describe('server/graphql/common/expenses', () => {
             value: 1600,
             currency: 'USD',
             exchangeRate: {
-              date: amount.exchangeRate.date, // We don't really care about the date
+              date: amount.exchangeRate!.date, // We don't really care about the date
               fromCurrency: 'EUR',
               isApproximate: false,
               source: 'PAYPAL',
@@ -2872,7 +3124,7 @@ describe('server/graphql/common/expenses', () => {
     });
 
     describe('Manual', async () => {
-      let expense;
+      let expense: Expense;
 
       before(async () => {
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
@@ -2892,7 +3144,7 @@ describe('server/graphql/common/expenses', () => {
             value: 1100,
             currency: 'USD',
             exchangeRate: {
-              date: amount.exchangeRate.date, // We don't really care about the date
+              date: amount.exchangeRate!.date, // We don't really care about the date
               fromCurrency: 'EUR',
               isApproximate: true,
               source: 'OPENCOLLECTIVE',
@@ -2903,7 +3155,7 @@ describe('server/graphql/common/expenses', () => {
         });
 
         it("when it's paid and the expense currency matches the host currency", async () => {
-          await createTransactionsFromPaidExpense(expense.collective.host, expense, undefined, 1.6);
+          await createTransactionsFromPaidExpense(expense.collective!.host, expense, undefined, 1.6);
           await expense.update({ status: 'PAID' });
 
           const amount = await getExpenseAmountInDifferentCurrency(expense, 'USD', contexts.normal.req.public);
@@ -2935,7 +3187,7 @@ describe('server/graphql/common/expenses', () => {
           value: 1100, // Falls back on the mocked 1.1 internal rate, not on the 1.6 EUR->USD rate
           currency: 'GBP',
           exchangeRate: {
-            date: amount.exchangeRate.date,
+            date: amount.exchangeRate!.date,
             fromCurrency: 'EUR',
             isApproximate: true,
             source: 'OPENCOLLECTIVE',
@@ -2970,16 +3222,16 @@ describe('server/graphql/common/expenses', () => {
         const amount = await getExpenseAmountInDifferentCurrency(expense, 'GBP', makeRequest());
         expect(amount.value).to.eq(8800);
         expect(amount.currency).to.eq('GBP');
-        expect(amount.exchangeRate.fromCurrency).to.eq('EUR');
-        expect(amount.exchangeRate.toCurrency).to.eq('GBP');
-        expect(amount.exchangeRate.value).to.be.closeTo(0.88, 0.00001);
-        expect(amount.exchangeRate.isApproximate).to.be.false;
+        expect(amount.exchangeRate!.fromCurrency).to.eq('EUR');
+        expect(amount.exchangeRate!.toCurrency).to.eq('GBP');
+        expect(amount.exchangeRate!.value).to.be.closeTo(0.88, 0.00001);
+        expect(amount.exchangeRate!.isApproximate).to.be.false;
       });
     });
   });
 
   describe('checkHasBalanceToPayExpense', () => {
-    let host, collective, payoutMethod;
+    let host: Collective, collective: Collective, payoutMethod: PayoutMethod;
     before(async () => {
       host = await fakeHost({ currency: 'USD' });
       collective = await fakeCollective({ currency: 'USD', HostCollectiveId: host.id });

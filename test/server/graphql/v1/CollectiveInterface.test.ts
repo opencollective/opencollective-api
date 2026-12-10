@@ -3,8 +3,10 @@ import gqlV1 from 'fake-tag';
 
 import roles from '../../../../server/constants/roles';
 import { executeOrder } from '../../../../server/lib/payments';
+import { Collective, ConnectedAccount, User } from '../../../../server/models';
 import * as store from '../../../stores';
 import {
+  fakeActiveHost,
   fakeCollective,
   fakeConnectedAccount,
   fakeMember,
@@ -55,7 +57,7 @@ const connectedAccountsQuery = gqlV1 /* GraphQL */ `
 `;
 
 describe('server/graphql/v1/CollectiveInterface', () => {
-  let adminUser, backerUser, user, incognitoCollective, hostCollective, collective, hostAdmin;
+  let adminUser, backerUser, user, incognitoCollective: Collective, hostCollective, collective, hostAdmin;
 
   before(async () => {
     await utils.resetTestDB();
@@ -103,8 +105,8 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
       expect(collectiveData.members.length).to.equal(4);
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
 
     it("doesn't leak incognito info when querying the api logged in as another backer", async () => {
@@ -114,8 +116,8 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
 
     it('do not expose incognito email to the collective admin', async () => {
@@ -125,7 +127,7 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
+      const incognitoMember = collectiveData.members.find(m => m.member?.id === incognitoCollective.id);
       expect(incognitoMember.member.slug).to.not.be.null;
     });
 
@@ -136,13 +138,13 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
   });
 
   describe('connectedAccounts', () => {
-    let publicCollective, collectiveAdmin, nonAdminUser, connectedAccount;
+    let publicCollective: Collective, collectiveAdmin: User, nonAdminUser: User, connectedAccount: ConnectedAccount;
 
     /** Asserts that the response carries no connected account data at all */
     const expectNoConnectedAccountsLeak = res => {
@@ -240,8 +242,8 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
   /** Extracts the names of the member accounts (backers) returned by the query */
   const getMemberNames = result => (result.data.Collective.members || []).map(m => m.member?.name);
 
-  let rootAdmin, privateOrgAdmin, otherPrivateOrgAdmin, randomUser, publicBacker;
-  let publicCollective, privateOrg, publicOrg;
+  let rootAdmin: User, privateOrgAdmin: User, otherPrivateOrgAdmin: User, randomUser: User, publicBacker: User;
+  let publicCollective: Collective, privateOrg: Collective, publicOrg: Collective;
 
   before(async () => {
     await utils.resetTestDB();
@@ -347,5 +349,70 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
       expect(result.errors).to.not.exist;
       expect(getMemberSlugs(result)).to.include(privateOrg.slug);
     });
+  });
+});
+
+describe('server/graphql/v1/CollectiveInterface - hostCollective', () => {
+  const hostCollectiveQuery = gqlV1 /* GraphQL */ `
+    query Collective($slug: String) {
+      Collective(slug: $slug) {
+        id
+        hostCollective {
+          id
+          slug
+          name
+        }
+      }
+    }
+  `;
+
+  let randomUser, privateOrgAdmin, privateOrg, publicOrg, accountLinkedToPrivateOrg, accountLinkedToPublicOrg;
+
+  before(async () => {
+    await utils.resetTestDB();
+    randomUser = await fakeUser();
+    privateOrgAdmin = await fakeUser();
+    privateOrg = await fakePrivateOrganization({ admin: privateOrgAdmin });
+    publicOrg = await fakeOrganization();
+    const linkedTo = (account: Collective) =>
+      ({ hostCollective: { id: account.id } }) as Parameters<typeof fakeCollective>[0]['settings'];
+    accountLinkedToPrivateOrg = await fakeCollective({ settings: linkedTo(privateOrg) });
+    accountLinkedToPublicOrg = await fakeCollective({ settings: linkedTo(publicOrg) });
+  });
+
+  it('is null when the account set in the settings is private and the user cannot see it', async () => {
+    for (const remoteUser of [null, randomUser]) {
+      const result = await utils.graphqlQuery(
+        hostCollectiveQuery,
+        { slug: accountLinkedToPrivateOrg.slug },
+        remoteUser,
+      );
+      expect(result.errors).to.not.exist;
+      expect(result.data.Collective.id).to.eq(accountLinkedToPrivateOrg.id);
+      expect(result.data.Collective.hostCollective).to.be.null;
+    }
+  });
+
+  it('returns the private account set in the settings to people who can see it', async () => {
+    const result = await utils.graphqlQuery(
+      hostCollectiveQuery,
+      { slug: accountLinkedToPrivateOrg.slug },
+      privateOrgAdmin,
+    );
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.hostCollective.slug).to.eq(privateOrg.slug);
+  });
+
+  it('returns a public account set in the settings', async () => {
+    const result = await utils.graphqlQuery(hostCollectiveQuery, { slug: accountLinkedToPublicOrg.slug });
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.hostCollective.slug).to.eq(publicOrg.slug);
+  });
+
+  it('returns the host itself when no account is set in the settings', async () => {
+    const host = await fakeActiveHost();
+    const result = await utils.graphqlQuery(hostCollectiveQuery, { slug: host.slug });
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.hostCollective.id).to.eq(host.id);
   });
 });

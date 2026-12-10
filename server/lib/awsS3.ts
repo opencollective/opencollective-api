@@ -71,16 +71,16 @@ export const uploadToS3 = async (
     try {
       const command = new PutObjectCommand(params);
       const result = (await s3.send(command)) as PutObjectCommandOutput;
-      return { s3Data: result, url: getS3URL(params.Bucket, params.Key) };
+      return { s3Data: result, url: getS3URL(params.Bucket!, params.Key!) };
     } catch (err) {
       if (err) {
         logger.error('Error uploading file to S3: ', err);
-        reportErrorToSentry(err);
+        reportErrorToSentry(err as Error);
         throw err;
       }
     }
   } else if (config.env === 'development') {
-    const filePath = path.resolve('/tmp', params.Key);
+    const filePath = path.resolve('/tmp', params.Key!);
     if (!filePath.startsWith('/tmp')) {
       throw new Error('Invalid file path');
     }
@@ -88,7 +88,7 @@ export const uploadToS3 = async (
     const isBuffer = params.Body instanceof Buffer;
     fs.writeFile(
       filePath,
-      isBuffer ? new Uint8Array(params.Body as Buffer) : params.Body.toString('utf8'),
+      isBuffer ? new Uint8Array(params.Body as Buffer) : params.Body!.toString('utf8'),
       logger.info,
     );
     return { url: `file://${filePath}` };
@@ -146,6 +146,36 @@ export const parseS3Url = (s3Url: string): { bucket: string; key: string } => {
 };
 
 /**
+ * Whether `parseS3Url` reads back the path exactly as it is written in `s3Url`: no query string or fragment,
+ * no dot segments, no encoded or alternative path separators and no control characters. Links built from
+ * user-controlled values (e.g. account names in keys) could otherwise resolve to a different key.
+ */
+export const isUnambiguousS3Url = (s3Url: string): boolean => {
+  if (typeof s3Url !== 'string' || /[?#\\]/.test(s3Url)) {
+    return false;
+  } else if ([...s3Url].some(char => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)) {
+    return false; // Control characters (e.g. tabs and newlines are silently removed by `new URL`)
+  }
+
+  try {
+    parseS3Url(s3Url);
+  } catch {
+    return false;
+  }
+
+  const rawPath = s3Url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '');
+  const segments = rawPath.split('/');
+  if (/%2f/i.test(rawPath)) {
+    return false;
+  } else if (segments.slice(0, -1).some(segment => /%5c/i.test(segment))) {
+    // `getS3URL` only encodes the last segment, where `%5C` reads back to a literal backslash in the key
+    return false;
+  }
+
+  return segments.every(segment => !/^(?:\.|%2e){1,2}$/i.test(segment));
+};
+
+/**
  * Generate an S3 URL from a bucket and key.
  */
 export const getS3URL = (bucket: string, key: string): string => {
@@ -171,7 +201,12 @@ export const getFileInfoFromS3 = async (s3Url: string): Promise<HeadObjectOutput
   return s3.send(command) as Promise<HeadObjectOutput>;
 };
 
-export const getFileFromS3 = async (s3Url: string): Promise<Buffer> => {
+/**
+ * Same as `getFileFromS3`, but also returns the object's user-defined metadata (keys are lowercased by S3).
+ */
+export const getFileWithMetadataFromS3 = async (
+  s3Url: string,
+): Promise<{ body: Buffer; metadata: Record<string, string> }> => {
   if (!s3) {
     throw new Error('S3 is not set');
   }
@@ -184,7 +219,12 @@ export const getFileFromS3 = async (s3Url: string): Promise<Buffer> => {
     throw new Error('Failed to get file from S3');
   }
 
-  return Buffer.from(body);
+  return { body: Buffer.from(body), metadata: data.Metadata || {} };
+};
+
+export const getFileFromS3 = async (s3Url: string): Promise<Buffer> => {
+  const { body } = await getFileWithMetadataFromS3(s3Url);
+  return body;
 };
 
 /**
@@ -358,7 +398,10 @@ const getBucketCorsRules = async (bucket: string): Promise<CORSRule[]> => {
     const { CORSRules } = await s3.send(new GetBucketCorsCommand({ Bucket: bucket }));
     return CORSRules || [];
   } catch (e) {
-    if (e?.name === 'NoSuchCORSConfiguration' || e?.Code === 'NoSuchCORSConfiguration') {
+    if (
+      (e as Error)?.name === 'NoSuchCORSConfiguration' ||
+      (e as { Code?: string })?.Code === 'NoSuchCORSConfiguration'
+    ) {
       return [];
     }
     throw e;

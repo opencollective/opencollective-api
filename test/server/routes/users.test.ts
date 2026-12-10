@@ -1,9 +1,11 @@
 import { expect } from 'chai';
+import * as cheerio from 'cheerio';
+import config from 'config';
 import type { JwtPayload } from 'jsonwebtoken';
 import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
 import type { SinonSpy } from 'sinon';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonStub } from 'sinon';
 import request from 'supertest';
 
 import ActivityTypes from '../../../server/constants/activities';
@@ -319,7 +321,7 @@ describe('server/routes/users', () => {
     const signinUrl = `/users/signin?api_key=${application.api_key}`;
     const exchangeLoginTokenUrl = `/users/exchange-login-token?api_key=${application.api_key}`;
     const refreshTokenUrl = `/users/refresh-token?api_key=${application.api_key}`;
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();
@@ -444,7 +446,7 @@ describe('server/routes/users', () => {
         });
         expect.fail('Should have thrown');
       } catch (e) {
-        expect(e.message).to.equal('Database error');
+        expect((e as Error).message).to.equal('Database error');
       }
 
       expect(sentNewPasswordSigninEmails()).to.have.lengthOf(0);
@@ -463,6 +465,134 @@ describe('server/routes/users', () => {
       expect(response.statusCode).to.equal(200);
       expect(response.body.token).to.exist;
       expect(sentNewPasswordSigninEmails()).to.have.lengthOf(0);
+    });
+  });
+
+  describe('sign-in and reset password emails', () => {
+    const signinUrl = `/users/signin?api_key=${application.api_key}`;
+    let sandbox: SinonSandbox, sendMessageStub: SinonStub, ipCounter: number;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      sendMessageStub = sandbox.stub(emailLib, 'sendMessage').resolves();
+      ipCounter = 0;
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    const requestEmail = async (email: string, body: Record<string, unknown>) => {
+      sendMessageStub.resetHistory();
+      const response = await request(expressApp)
+        .post(signinUrl)
+        .send({ user: { email }, ...body })
+        .set('X-Forwarded-For', `10.0.0.${++ipCounter}`);
+      expect(response.statusCode).to.equal(200);
+      expect(sendMessageStub.callCount).to.equal(1);
+      const [recipient, , html] = sendMessageStub.firstCall.args;
+      expect(recipient).to.equal(email);
+      return html as string;
+    };
+
+    /** All the URLs the email points to (links, images, structured data targets) */
+    const getUrls = (html: string) => {
+      const $ = cheerio.load(html);
+      const urls = [];
+      $('a[href], img[src], link[content], link[href]').each((_, el) => {
+        const $el = $(el);
+        urls.push({ tag: el.tagName, url: $el.attr('href') ?? $el.attr('src') ?? $el.attr('content') });
+      });
+      return urls;
+    };
+
+    const isOnWebsite = (url: string) => url === config.host.website || url.startsWith(`${config.host.website}/`);
+    const getHostname = (url: string) => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return null;
+      }
+    };
+    const getOffsiteUrls = (html: string) =>
+      getUrls(html)
+        .filter(({ url }) => !isOnWebsite(url))
+        .map(({ tag, url }) => `${tag} ${url}`)
+        .sort();
+
+    const getSigninLinks = (html: string) =>
+      getUrls(html).filter(({ url }) => url.includes('/signin/') && !url.includes('user-security'));
+
+    for (const [label, redirect] of [
+      ['an image', `"><img src='https://example.org/c?x=`],
+      [
+        'a link',
+        `"><a href='https://example.org/page'>Continue</a><link itemprop="target" content="https://example.org/`,
+      ],
+    ]) {
+      it(`the sign-in email only links to the website with a redirect containing quotes and markup (${label})`, async () => {
+        const user = await fakeUser();
+        const referenceHtml = await requestEmail(user.email, { sendLink: true, redirect: '/' });
+        const html = await requestEmail(user.email, { sendLink: true, redirect });
+
+        // Same elements pointing outside of the website (footer links) as a regular sign-in email
+        expect(getOffsiteUrls(html)).to.deep.equal(getOffsiteUrls(referenceHtml));
+        expect(cheerio.load(html)('img').length).to.equal(cheerio.load(referenceHtml)('img').length);
+        expect(getUrls(html).some(({ url }) => getHostname(url) === 'example.org')).to.be.false;
+
+        // The redirect markup is not printed as is
+        expect(html).to.not.include(redirect);
+        expect(html).to.not.include(`'https://example.org/`);
+
+        // The security settings link points to the user's settings
+        const securityLinks = getUrls(html).filter(({ url }) => url.includes('user-security'));
+        expect(securityLinks).to.have.length(1);
+        expect(isOnWebsite(securityLinks[0].url)).to.be.true;
+        expect(new URL(securityLinks[0].url).searchParams.get('next')).to.match(/^\/[^/]+\/admin\/user-security$/);
+
+        // The sign-in links still carry the redirect in the `next` parameter
+        const signinLinks = getSigninLinks(html);
+        expect(signinLinks.map(({ tag }) => tag)).to.deep.equal(['a', 'a', 'link']);
+        for (const { url } of signinLinks) {
+          expect(isOnWebsite(url)).to.be.true;
+          expect(new URL(url).searchParams.get('next')).to.equal(redirect);
+        }
+      });
+    }
+
+    it('the sign-in email keeps the encoded redirect sent by the website', async () => {
+      const user = await fakeUser();
+      const html = await requestEmail(user.email, { sendLink: true, redirect: encodeURIComponent('/dashboard') });
+      const signinLinks = getSigninLinks(html);
+      expect(signinLinks).to.have.length(3);
+      for (const { url } of signinLinks) {
+        expect(url).to.match(new RegExp(`^${config.host.website}/signin/[^?]+\\?next=%2Fdashboard$`));
+      }
+    });
+
+    it('the sign-in and reset password templates print the link as an attribute value', () => {
+      const link = `${config.host.website}/signin/token?next="><img src='https://example.org/c'>`;
+      for (const [template, data] of [
+        ['user.new.token', { loginLink: link, securitySettingsLink: `${config.host.website}/settings` }],
+        ['user.resetPassword', { resetPasswordLink: link }],
+      ] as const) {
+        const { html } = emailLib.generateEmailFromTemplate(template, 'user@example.com', {
+          ...data,
+          clientIP: '1.1.1.1',
+        });
+        expect(getUrls(html).filter(({ url }) => getHostname(url) === 'example.org')).to.have.length(0);
+        expect(getUrls(html).filter(({ url }) => url === link).length).to.be.greaterThan(0);
+      }
+    });
+
+    it('the reset password email links to the reset password page', async () => {
+      const user = await fakeUser();
+      const html = await requestEmail(user.email, { resetPassword: true });
+      const resetLinks = getUrls(html).filter(({ url }) => url.includes('/reset-password/'));
+      expect(resetLinks).to.have.length(2);
+      for (const { url } of resetLinks) {
+        expect(url).to.match(new RegExp(`^${config.host.website}/reset-password/[^/?&"]+$`));
+      }
     });
   });
 });

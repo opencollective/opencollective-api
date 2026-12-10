@@ -4,7 +4,7 @@ import config from 'config';
 import gql from 'fake-tag';
 import jwt from 'jsonwebtoken';
 import { generateSecret } from 'otplib';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 import request from 'supertest';
 
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
@@ -12,6 +12,7 @@ import roles from '../../../../../server/constants/roles';
 import { idDecode, idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
+import RateLimit from '../../../../../server/lib/rate-limit';
 import models from '../../../../../server/models';
 import {
   fakeApplication,
@@ -26,7 +27,7 @@ import { graphqlQueryV2 } from '../../../../utils';
 
 describe('server/graphql/v2/mutation/IndividualMutations', () => {
   describe('setPassword', () => {
-    let sandbox, expressApp;
+    let sandbox: SinonSandbox, expressApp;
 
     before(async () => {
       sandbox = createSandbox();
@@ -57,7 +58,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
     it('should throw if not authenticated', async () => {
       const result = await graphqlQueryV2(setPasswordMutation, { password: 'newpassword' });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('rejects login tokens before setting a password or issuing a session', async () => {
@@ -65,8 +66,8 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const result = await graphqlQueryV2(setPasswordMutation, { password: 'newpassword' }, user, { scope: 'login' });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
-      expect(result.errors[0].message).to.equal('A session or reset-password token is required to set passwords.');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].message).to.equal('A session or reset-password token is required to set passwords.');
       await user.reload();
       expect(user.passwordHash).to.be.null;
     });
@@ -77,7 +78,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const result = await graphqlQueryV2(setPasswordMutation, { password: newPassword }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.setPassword.token).to.exist;
-      expect(result.data.setPassword.individual.slug).to.equal(user.collective.slug);
+      expect(result.data.setPassword.individual.slug).to.equal(user.collective!.slug);
 
       // Check that the password was set
       await user.reload();
@@ -91,11 +92,11 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
 
       let result = await graphqlQueryV2(setPasswordMutation, { password: '' }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Password must be at least 6 characters long.');
+      expect(result.errors![0].message).to.equal('Password must be at least 6 characters long.');
 
       result = await graphqlQueryV2(setPasswordMutation, { password: 'aaa' }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Password must be at least 6 characters long.');
+      expect(result.errors![0].message).to.equal('Password must be at least 6 characters long.');
     });
 
     it('should enforce 2FA if enabled on the account', async () => {
@@ -104,7 +105,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const user = await fakeUser({ twoFactorAuthToken: encryptedToken, passwordHash: null });
       const result = await graphqlQueryV2(setPasswordMutation, { password: 'newPassword' }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Two-factor authentication required');
+      expect(result.errors![0].message).to.equal('Two-factor authentication required');
     });
 
     it('should throw an error if rate limit is exceeded', async () => {
@@ -112,7 +113,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const user = await fakeUser({ passwordHash: null });
       const result = await graphqlQueryV2(setPasswordMutation, { password: 'xxxxxxxx' }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Rate limit exceeded');
+      expect(result.errors![0].message).to.equal('Rate limit exceeded');
     });
 
     describe('when a password is already set', () => {
@@ -124,7 +125,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data.setPassword.token).to.exist;
-        expect(result.data.setPassword.individual.slug).to.equal(user.collective.slug);
+        expect(result.data.setPassword.individual.slug).to.equal(user.collective!.slug);
 
         // Check that the password was set
         await user.reload();
@@ -139,7 +140,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         await user.setPassword('oldpassword');
         const result = await graphqlQueryV2(setPasswordMutation, { password: 'newpassword' }, user);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('Submit current password to change password.');
+        expect(result.errors![0].message).to.equal('Submit current password to change password.');
       });
 
       it('should throw an error if the provided current password is incorrect', async () => {
@@ -151,7 +152,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
           user,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('Invalid current password while attempting to change password.');
+        expect(result.errors![0].message).to.equal('Invalid current password while attempting to change password.');
       });
     });
 
@@ -240,7 +241,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('OAuth and Personal Tokens are not allowed to set passwords.');
+        expect(result.errors![0].message).to.equal('OAuth and Personal Tokens are not allowed to set passwords.');
 
         await user.reload();
         expect(user.passwordHash).to.be.null;
@@ -261,7 +262,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('OAuth and Personal Tokens are not allowed to set passwords.');
+        expect(result.errors![0].message).to.equal('OAuth and Personal Tokens are not allowed to set passwords.');
 
         await user.reload();
         expect(user.passwordHash).to.be.null;
@@ -285,7 +286,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
     it('should error if the token is invalid', async () => {
       const result = await graphqlQueryV2(confirmEmailMutation, { token: 'invalidtoken' });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Invalid email confirmation token');
+      expect(result.errors![0].message).to.equal('Invalid email confirmation token');
     });
 
     it('cannot be used with a OAuth or personal token', async () => {
@@ -301,7 +302,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         userToken,
       );
       expect(resultOauth.errors).to.exist;
-      expect(resultOauth.errors[0].message).to.equal('A session token is required to confirm email while signed in.');
+      expect(resultOauth.errors![0].message).to.equal('A session token is required to confirm email while signed in.');
 
       const personalToken = await fakePersonalToken({ UserId: user.id });
       const resultPersonalToken = await graphqlQueryV2(
@@ -314,7 +315,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         personalToken,
       );
       expect(resultPersonalToken.errors).to.exist;
-      expect(resultPersonalToken.errors[0].message).to.equal(
+      expect(resultPersonalToken.errors![0].message).to.equal(
         'A session token is required to confirm email while signed in.',
       );
     });
@@ -327,8 +328,8 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         });
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Forbidden');
-        expect(result.errors[0].message).to.equal('A session token is required to confirm email while signed in.');
+        expect(result.errors![0].extensions.code).to.equal('Forbidden');
+        expect(result.errors![0].message).to.equal('A session token is required to confirm email while signed in.');
         await user.reload();
         expect(user.emailWaitingForValidation).to.exist;
       });
@@ -340,7 +341,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const result = await graphqlQueryV2(confirmEmailMutation, { token: user.emailConfirmationToken }); // Unauthenticated
       expect(result.errors).to.not.exist;
       expect(result.data.confirmEmail.sessionToken).to.not.exist; // Do not log in if not authenticated already
-      expect(result.data.confirmEmail.individual.slug).to.equal(user.collective.slug);
+      expect(result.data.confirmEmail.individual.slug).to.equal(user.collective!.slug);
 
       await user.reload();
       expect(user.email).to.equal(newEmail);
@@ -354,7 +355,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const result = await graphqlQueryV2(confirmEmailMutation, { token: user.emailConfirmationToken }, user); // Authenticated
       expect(result.errors).to.not.exist;
       expect(result.data.confirmEmail.sessionToken).to.exist;
-      expect(result.data.confirmEmail.individual.slug).to.equal(user.collective.slug);
+      expect(result.data.confirmEmail.individual.slug).to.equal(user.collective!.slug);
 
       await user.reload();
       expect(user.email).to.equal(newEmail);
@@ -374,7 +375,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
   });
 
   describe('requestEmailChange', () => {
-    let sandbox, sendEmailStub;
+    let sandbox: SinonSandbox, sendEmailStub: SinonStub;
 
     before(() => {
       sandbox = createSandbox();
@@ -412,7 +413,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
     it('should throw if not authenticated', async () => {
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('stores the new email as pending, sends the confirmation and lets confirmEmail apply it', async () => {
@@ -422,7 +423,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
 
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: newEmail.toUpperCase() }, user);
       expect(result.errors).to.not.exist;
-      expect(result.data.requestEmailChange.slug).to.equal(user.collective.slug);
+      expect(result.data.requestEmailChange.slug).to.equal(user.collective!.slug);
       expect(result.data.requestEmailChange.email).to.equal(previousEmail);
       expect(result.data.requestEmailChange.emailWaitingForValidation).to.equal(newEmail);
 
@@ -483,7 +484,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
 
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: otherUser.email.toUpperCase() }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('A user with that email already exists');
+      expect(result.errors![0].message).to.equal('A user with that email already exists');
       await user.reload();
       expect(user.emailWaitingForValidation).to.be.null;
       expect(sendEmailStub.called).to.be.false;
@@ -496,7 +497,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
 
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: pendingEmail }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('A user with that email already exists');
+      expect(result.errors![0].message).to.equal('A user with that email already exists');
       await user.reload();
       expect(user.emailWaitingForValidation).to.be.null;
       expect(sendEmailStub.called).to.be.false;
@@ -513,7 +514,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
 
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: pendingEmail }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('A user with that email already exists');
+      expect(result.errors![0].message).to.equal('A user with that email already exists');
       expect(sendEmailStub.called).to.be.false;
     });
 
@@ -523,10 +524,10 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const otherUser = await fakeUser();
 
       const first = await graphqlQueryV2(requestEmailChangeMutation, { email: otherUser.email }, user);
-      expect(first.errors[0].message).to.equal('A user with that email already exists');
+      expect(first.errors![0].message).to.equal('A user with that email already exists');
 
       const second = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
-      expect(second.errors[0].message).to.equal('Rate limit exceeded');
+      expect(second.errors![0].message).to.equal('Rate limit exceeded');
     });
 
     it('applies the rate limit to concurrent requests', async () => {
@@ -548,7 +549,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const user = await fakeUser({ confirmedAt: new Date() });
 
       const first = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
-      expect(first.errors[0].message).to.equal('Error while sending the verification email, please try again later');
+      expect(first.errors![0].message).to.equal('Error while sending the verification email, please try again later');
 
       const second = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
       expect(second.errors).to.not.exist;
@@ -565,7 +566,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const user = await fakeUser({ confirmedAt: null });
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to verify your account before changing your email address');
+      expect(result.errors![0].message).to.equal('You need to verify your account before changing your email address');
     });
 
     it('should enforce 2FA if enabled on the account', async () => {
@@ -573,7 +574,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const user = await fakeUser({ confirmedAt: new Date(), twoFactorAuthToken: crypto.encrypt(secret) });
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Two-factor authentication required');
+      expect(result.errors![0].message).to.equal('Two-factor authentication required');
       await user.reload();
       expect(user.emailWaitingForValidation).to.be.null;
       expect(sendEmailStub.called).to.be.false;
@@ -584,7 +585,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       const user = await fakeUser({ confirmedAt: new Date() });
       const result = await graphqlQueryV2(requestEmailChangeMutation, { email: randEmail() }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Rate limit exceeded');
+      expect(result.errors![0].message).to.equal('Rate limit exceeded');
     });
 
     it('rejects login tokens', async () => {
@@ -593,7 +594,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         scope: 'login',
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
       await user.reload();
       expect(user.emailWaitingForValidation).to.be.null;
     });
@@ -617,7 +618,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         userToken,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'OAuth and Personal Tokens are not allowed to change the email address.',
       );
       await user.reload();
@@ -638,7 +639,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
         personalToken,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'OAuth and Personal Tokens are not allowed to change the email address.',
       );
       await user.reload();
@@ -670,7 +671,7 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
     it('fails if not authenticated', async () => {
       const result = await graphqlQueryV2(createIncognitoProfileMutation, {});
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('creates an incognito profile with the correct fields', async () => {
@@ -709,6 +710,139 @@ describe('server/graphql/v2/mutation/IndividualMutations', () => {
       expect(members).to.have.length(1);
       expect(members[0].role).to.equal(roles.ADMIN);
       expect(members[0].MemberCollectiveId).to.equal(user.CollectiveId);
+    });
+  });
+
+  describe('createIndividual', () => {
+    let sandbox: SinonSandbox, emailSendSpy: SinonSpy;
+
+    const createIndividualMutation = gql`
+      mutation CreateIndividual($individual: IndividualCreateInput!) {
+        createIndividual(individual: $individual) {
+          id
+          name
+          type
+        }
+      }
+    `;
+
+    before(async () => {
+      sandbox = createSandbox();
+      await startTestServer();
+    });
+
+    beforeEach(() => {
+      emailSendSpy = sandbox.spy(emailLib, 'send');
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    after(async () => {
+      await stopTestServer();
+    });
+
+    it('fails if not authenticated', async () => {
+      const result = await graphqlQueryV2(createIndividualMutation, { individual: { email: randEmail() } });
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
+    });
+
+    it('creates a profile that requires completion, without emailing the person', async () => {
+      const remoteUser = await fakeUser();
+      const email = randEmail();
+      const result = await graphqlQueryV2(
+        createIndividualMutation,
+        { individual: { email: `  ${email.toUpperCase()} `, name: 'Jane Doe', legalName: 'Jane Legal Doe' } },
+        remoteUser,
+      );
+
+      expect(result.errors).to.not.exist;
+      const individual = result.data.createIndividual;
+      expect(individual.type).to.equal('INDIVIDUAL');
+      expect(individual.name).to.equal('Jane Doe');
+
+      const user = (await models.User.findOne({ where: { email }, include: [{ association: 'collective' }] }))!;
+      expect(user).to.exist;
+      expect(idEncode(user.CollectiveId, IDENTIFIER_TYPES.ACCOUNT)).to.equal(individual.id);
+      expect(user.collective!.legalName).to.equal('Jane Legal Doe');
+      expect(user.collective!.CreatedByUserId).to.equal(user.id);
+      expect(user.data.creationRequest!.createdByUserId).to.equal(remoteUser.id);
+      expect(user.collective!.data.requiresProfileCompletion).to.be.true;
+      expect(emailSendSpy.called).to.be.false;
+    });
+
+    it('fails when the email already has an account', async () => {
+      const remoteUser = await fakeUser();
+      const existingUser = await fakeUser();
+      for (const email of [existingUser.email, existingUser.email.toUpperCase(), remoteUser.email]) {
+        const result = await graphqlQueryV2(createIndividualMutation, { individual: { email } }, remoteUser);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+      }
+    });
+
+    it('fails when the email is pending validation or belongs to a deleted user', async () => {
+      const remoteUser = await fakeUser();
+      const pendingEmail = randEmail();
+      await fakeUser({ emailWaitingForValidation: pendingEmail });
+      const deletedUser = await fakeUser();
+      await deletedUser.destroy();
+
+      for (const email of [pendingEmail, deletedUser.email]) {
+        const result = await graphqlQueryV2(createIndividualMutation, { individual: { email } }, remoteUser);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].extensions.code).to.equal('EMAIL_ALREADY_EXISTS');
+      }
+    });
+
+    it('fails when the email is blank', async () => {
+      const remoteUser = await fakeUser();
+      const result = await graphqlQueryV2(createIndividualMutation, { individual: { email: '  ' } }, remoteUser);
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.equal('Email is required');
+    });
+
+    it('fails when the email is malformed', async () => {
+      const remoteUser = await fakeUser();
+      const result = await graphqlQueryV2(
+        createIndividualMutation,
+        { individual: { email: 'not-an-email' } },
+        remoteUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.equal('Email must be valid');
+    });
+
+    it('is not allowed with a personal token', async () => {
+      const remoteUser = await fakeUser();
+      const personalToken = await fakePersonalToken({ user: remoteUser, scope: [OAuthScopes.account] });
+      const email = randEmail();
+      const result = await graphqlQueryV2(
+        createIndividualMutation,
+        { individual: { email } },
+        remoteUser,
+        null,
+        null,
+        null,
+        personalToken,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
+      expect(await models.User.count({ where: { email } })).to.equal(0);
+    });
+
+    it('is rate limited per signed-in user', async () => {
+      // Rate limits are ignored in tests, as for v1 `createUser`: simulate the limit being reached.
+      sandbox.stub(RateLimit.prototype, 'registerCall').resolves(false);
+      const remoteUser = await fakeUser();
+      const email = randEmail();
+      const result = await graphqlQueryV2(createIndividualMutation, { individual: { email } }, remoteUser);
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('RateLimitExceeded');
+      expect(await models.User.count({ where: { email } })).to.equal(0);
     });
   });
 });

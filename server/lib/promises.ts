@@ -10,7 +10,7 @@ export const runWithTimeout = async <T>(
   timeoutInMs = 10000,
   message = `Promise did not resolve within ${timeoutInMs}ms`,
 ): Promise<T> => {
-  let timeout: NodeJS.Timeout;
+  let timeout: NodeJS.Timeout | undefined;
 
   const result = await Promise.race([
     promise,

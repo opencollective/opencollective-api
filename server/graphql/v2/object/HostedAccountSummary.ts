@@ -1,8 +1,11 @@
+import type express from 'express';
 import { GraphQLFloat, GraphQLInt, GraphQLObjectType } from 'graphql';
 import { min, round } from 'lodash';
 import moment from 'moment';
 
 import { roundCentsAmount } from '../../../lib/currency';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
+import type { Collective } from '../../../models';
 import { GraphQLAveragePeriod } from '../enum/AveragePeriod';
 
 import { GraphQLAmount } from './Amount';
@@ -159,12 +162,18 @@ export const HostedAccountSummary = new GraphQLObjectType({
 });
 
 // It is OK to consider 1.4 months when calculating an average but it is misleading to consider 0.4 months.
-const roundAveragePeriod = value => (value < 1 ? 1 : round(value, 1));
+const roundAveragePeriod = (value: number) => (value < 1 ? 1 : round(value, 1));
 
-export const resolveHostedAccountSummary = async (account, args, req) => {
+export const resolveHostedAccountSummary = async (
+  account: Collective,
+  args: { dateFrom?: Date; dateTo?: Date },
+  req: express.Request,
+) => {
   // Unhosted accounts (e.g. returned by `hostedAccounts(isUnhosted: true)`) don't have a current host,
   // and the summary is computed in the context of the current fiscal host.
   if (!account.HostCollectiveId) {
+    return null;
+  } else if (account.isPrivate && !(await canSeePrivateAccount(req, account))) {
     return null;
   }
 
@@ -182,8 +191,8 @@ export const resolveHostedAccountSummary = async (account, args, req) => {
   let month = roundAveragePeriod(monthsSinceApproved);
   let year = roundAveragePeriod(yearsSinceApproved);
   if (args.dateFrom) {
-    month = roundAveragePeriod(min([monthsSinceApproved, moment().diff(moment(args.dateFrom), 'months', true)]));
-    year = roundAveragePeriod(min([yearsSinceApproved, moment().diff(moment(args.dateFrom), 'years', true)]));
+    month = roundAveragePeriod(min([monthsSinceApproved, moment().diff(moment(args.dateFrom), 'months', true)])!);
+    year = roundAveragePeriod(min([yearsSinceApproved, moment().diff(moment(args.dateFrom), 'years', true)])!);
   }
   return { host, summary, periods: { month, year } };
 };

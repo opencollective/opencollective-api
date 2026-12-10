@@ -24,11 +24,11 @@ export async function run(): Promise<void> {
   }
 
   const text = `The Daily Cron Job completed today, but these jobs failed:\n\n${failedJobs.map(job => `- ${job}`).join('\n')}\n\nSee Sentry (handler: CRON) and the scheduler logs.`;
-  if (config.slack.webhooks.engineeringAlerts) {
+  if (config.slack!.webhooks!.engineeringAlerts) {
     try {
       await slackLib.postMessageToOpenCollectiveSlack(text, OPEN_COLLECTIVE_SLACK_CHANNEL.ENGINEERING_ALERTS);
     } catch (error) {
-      reportErrorToSentry(error, { handler: HandlerType.CRON, extra: { failedJobs } });
+      reportErrorToSentry(error as Error, { handler: HandlerType.CRON, extra: { failedJobs } });
     }
   }
 

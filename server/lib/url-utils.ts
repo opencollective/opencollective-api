@@ -1,11 +1,21 @@
 import config from 'config';
 import isURL from 'validator/lib/isURL';
 
-export const getEditRecurringContributionsUrl = collective => {
-  return `${config.host.website}/dashboard/${collective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`;
+import { CollectiveType } from '../constants/collectives';
+
+/**
+ * Link to the recurring contributions of `collective`, used in contribution emails.
+ *
+ * A user's slug changes after the email is sent (guest accounts are renamed when they are confirmed), so for users
+ * the link goes through `/dashboard/me`, which the dashboard resolves to the signed-in user's profile.
+ * See https://github.com/opencollective/opencollective/issues/8916.
+ */
+export const getEditRecurringContributionsUrl = (collective: { slug: string; type: string }): string => {
+  const slug = collective.type === CollectiveType.USER ? 'me' : collective.slug;
+  return `${config.host.website}/dashboard/${slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`;
 };
 
-export const getHostname = url => {
+export const getHostname = (url: string) => {
   return new URL(url).hostname.replace(/^www\./, '');
 };
 
@@ -29,7 +39,7 @@ export const isValidRESTServiceURL = (url: string): boolean => {
 
 export function isValidURL(url: string) {
   const isDevEnv =
-    ['development', 'test', 'e2e', 'ci'].includes(config.env) ||
+    (['development', 'test', 'e2e', 'ci'] as Array<string | undefined>).includes(config.env) ||
     process.env.E2E_TEST ||
     process.env.NODE_ENV !== 'production';
   return isURL(url, {

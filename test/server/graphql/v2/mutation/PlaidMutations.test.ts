@@ -1,13 +1,17 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import { PlaidApi } from 'plaid';
 import sinon from 'sinon';
 
 import PlatformConstants from '../../../../../server/constants/platform';
 import * as PlaidClient from '../../../../../server/lib/plaid/client';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
-import models, { ConnectedAccount } from '../../../../../server/models';
-import { plaidItemPublicTokenExchangeResponse, plaidLinkTokenCreateResponse } from '../../../../mocks/plaid';
+import models, { Collective, ConnectedAccount } from '../../../../../server/models';
+import {
+  makePlaidClientStub,
+  PlaidClientStub,
+  plaidItemPublicTokenExchangeResponse,
+  plaidLinkTokenCreateResponse,
+} from '../../../../mocks/plaid';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -18,9 +22,9 @@ import {
 import { generateValid2FAHeader, graphqlQueryV2 } from '../../../../utils';
 
 describe('server/graphql/v2/mutation/PlaidMutations', () => {
-  let platform;
+  let platform: null | Collective;
   let sandbox: sinon.SinonSandbox;
-  let stubPlaidAPI: sinon.SinonStubbedInstance<PlaidApi>;
+  let stubPlaidAPI: PlaidClientStub;
 
   const GENERATE_PLAID_LINK_TOKEN_MUTATION = gql`
     mutation GeneratePlaidLinkToken($host: AccountReferenceInput!) {
@@ -72,10 +76,12 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
 
   beforeEach(async () => {
     // Stub plaid
-    stubPlaidAPI = sandbox.createStubInstance(PlaidApi);
-    stubPlaidAPI.linkTokenCreate = sandbox.stub().resolves(plaidLinkTokenCreateResponse);
-    stubPlaidAPI.itemPublicTokenExchange = sandbox.stub().resolves(plaidItemPublicTokenExchangeResponse);
-    sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+    stubPlaidAPI = makePlaidClientStub(sandbox);
+    stubPlaidAPI.link.createToken = sandbox.stub().resolves(plaidLinkTokenCreateResponse);
+    stubPlaidAPI.item.exchangePublicToken = sandbox.stub().resolves(plaidItemPublicTokenExchangeResponse);
+    sandbox
+      .stub(PlaidClient, 'getPlaidClient')
+      .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
   });
 
   afterEach(() => {
@@ -92,7 +98,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
         remoteUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Off-platform transactions are not enabled for this account');
+      expect(result.errors![0].message).to.equal('Off-platform transactions are not enabled for this account');
     });
 
     it('should generate a Plaid Link token', async () => {
@@ -102,7 +108,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
         CollectiveId: host.id,
         plan: { features: { OFF_PLATFORM_TRANSACTIONS: true } },
       });
-      await platform.addUserWithRole(remoteUser, 'ADMIN');
+      await platform!.addUserWithRole(remoteUser, 'ADMIN');
       const result = await graphqlQueryV2(
         GENERATE_PLAID_LINK_TOKEN_MUTATION,
         { host: { legacyId: host.id } },
@@ -116,8 +122,8 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
         expiration: '2075-01-01T00:00:00Z',
         requestId: 'valid-request-id',
       });
-      expect(stubPlaidAPI.linkTokenCreate).to.have.been.calledOnce;
-      expect(stubPlaidAPI.linkTokenCreate).to.have.been.calledOnceWith({
+      expect(stubPlaidAPI.link.createToken).to.have.been.calledOnce;
+      expect(stubPlaidAPI.link.createToken).to.have.been.calledOnceWith({
         /* eslint-disable camelcase */
         user: { client_user_id: remoteUser.id.toString() },
         client_name: 'Open Collective',
@@ -140,13 +146,13 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
         remoteUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You do not have permission to connect a Plaid account');
+      expect(result.errors![0].message).to.equal('You do not have permission to connect a Plaid account');
     });
 
     it('should connect a Plaid account', async () => {
       const remoteUser = await fakeUser({ data: { isRoot: true } });
       const host = await fakeActiveHost({ admin: remoteUser });
-      await platform.addUserWithRole(remoteUser, 'ADMIN');
+      await platform!.addUserWithRole(remoteUser, 'ADMIN');
       await fakePlatformSubscription({
         CollectiveId: host.id,
         plan: { features: { OFF_PLATFORM_TRANSACTIONS: true } },
@@ -181,8 +187,8 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
         },
       });
 
-      expect(stubPlaidAPI.itemPublicTokenExchange).to.have.been.calledOnce;
-      expect(stubPlaidAPI.itemPublicTokenExchange).to.have.been.calledOnceWith({
+      expect(stubPlaidAPI.item.exchangePublicToken).to.have.been.calledOnce;
+      expect(stubPlaidAPI.item.exchangePublicToken).to.have.been.calledOnceWith({
         /* eslint-disable camelcase */
         public_token: 'public-sandbox-valid',
         /* eslint-enable camelcase */
@@ -192,7 +198,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
     it('requires 2FA to generate the link token when the admin has it enabled', async () => {
       const remoteUser = await fakeUser({ data: { isRoot: true } }, {}, { enable2FA: true });
       const host = await fakeActiveHost({ admin: remoteUser });
-      await platform.addUserWithRole(remoteUser, 'ADMIN');
+      await platform!.addUserWithRole(remoteUser, 'ADMIN');
       await fakePlatformSubscription({
         CollectiveId: host.id,
         plan: { features: { OFF_PLATFORM_TRANSACTIONS: true } },
@@ -204,7 +210,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
         remoteUser,
       );
       expect(withoutToken.errors).to.exist;
-      expect(withoutToken.errors[0].extensions.code).to.equal('2FA_REQUIRED');
+      expect(withoutToken.errors![0].extensions.code).to.equal('2FA_REQUIRED');
 
       const withToken = await graphqlQueryV2(
         GENERATE_PLAID_LINK_TOKEN_MUTATION,
@@ -221,7 +227,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
     it('does not ask for a fresh 2FA token to connect once it was already settled while generating the link', async () => {
       const remoteUser = await fakeUser({ data: { isRoot: true } }, {}, { enable2FA: true });
       const host = await fakeActiveHost({ admin: remoteUser });
-      await platform.addUserWithRole(remoteUser, 'ADMIN');
+      await platform!.addUserWithRole(remoteUser, 'ADMIN');
       await fakePlatformSubscription({
         CollectiveId: host.id,
         plan: { features: { OFF_PLATFORM_TRANSACTIONS: true } },
@@ -260,7 +266,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
     it('still requires 2FA to connect when coming back in a session that never validated it', async () => {
       const remoteUser = await fakeUser({ data: { isRoot: true } }, {}, { enable2FA: true });
       const host = await fakeActiveHost({ admin: remoteUser });
-      await platform.addUserWithRole(remoteUser, 'ADMIN');
+      await platform!.addUserWithRole(remoteUser, 'ADMIN');
       await fakePlatformSubscription({
         CollectiveId: host.id,
         plan: { features: { OFF_PLATFORM_TRANSACTIONS: true } },
@@ -291,7 +297,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
       const connectSession = { sessionId: randStr('session-') };
       const withoutToken = await graphqlQueryV2(CONNECT_PLAID_ACCOUNT_MUTATION, variables, remoteUser, connectSession);
       expect(withoutToken.errors).to.exist;
-      expect(withoutToken.errors[0].extensions.code).to.equal('2FA_REQUIRED');
+      expect(withoutToken.errors![0].extensions.code).to.equal('2FA_REQUIRED');
 
       const withToken = await graphqlQueryV2(
         CONNECT_PLAID_ACCOUNT_MUTATION,
@@ -314,7 +320,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
         CollectiveId: host.id,
         plan: { features: { OFF_PLATFORM_TRANSACTIONS: true } },
       });
-      await platform.addUserWithRole(admin, 'ADMIN');
+      await platform!.addUserWithRole(admin, 'ADMIN');
       return { admin, host };
     };
 
@@ -341,14 +347,10 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
       // call to `linkTokenCreate` a unique token so tests can't accidentally share a cached session.
       let linkTokenCounter = 0;
       /* eslint-disable camelcase */
-      stubPlaidAPI.linkTokenCreate = sandbox.stub().callsFake(async () => ({
-        status: 200,
-        statusText: 'OK',
-        data: {
-          link_token: `link-token-${++linkTokenCounter}`,
-          expiration: '2075-01-01T00:00:00Z',
-          request_id: `request-id-${linkTokenCounter}`,
-        },
+      stubPlaidAPI.link.createToken = sandbox.stub().callsFake(async () => ({
+        link_token: `link-token-${++linkTokenCounter}`,
+        expiration: '2075-01-01T00:00:00Z',
+        request_id: `request-id-${linkTokenCounter}`,
       }));
       /* eslint-enable camelcase */
     });
@@ -367,7 +369,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
       const attackResult = await connectAccount(attackerAdmin, attackerHost, linkToken);
 
       expect(attackResult.errors).to.exist;
-      expect(attackResult.errors[0].message).to.equal(
+      expect(attackResult.errors![0].message).to.equal(
         'This bank connection request could not be verified. Please restart the connection process from your dashboard.',
       );
 
@@ -401,7 +403,7 @@ describe('server/graphql/v2/mutation/PlaidMutations', () => {
       const result = await connectAccount(admin, host, 'a-link-token-we-never-generated');
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'This bank connection request could not be verified. Please restart the connection process from your dashboard.',
       );
       expect(await ConnectedAccount.count({ where: { CollectiveId: host.id } })).to.equal(0);

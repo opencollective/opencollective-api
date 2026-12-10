@@ -15,11 +15,11 @@ import { runCronJob } from '../utils';
 
 const processVirtualCard = async (expenses: Array<Expense>) => {
   const virtualCard = expenses[0].virtualCard as VirtualCard;
-  const host = expenses[0].host;
-  const collective = expenses[0].collective;
+  const host = expenses[0].host!;
+  const collective = expenses[0].collective!;
 
   const oldestPendingExpense = minBy(expenses, 'createdAt');
-  const maxDaysPending = moment().diff(moment(oldestPendingExpense.createdAt), 'days');
+  const maxDaysPending = moment().diff(moment(oldestPendingExpense!.createdAt), 'days');
 
   const data = {
     expenses: expenses.map(e => ({

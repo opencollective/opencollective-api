@@ -7,7 +7,7 @@ import status from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../server/constants/platform';
 import roles from '../../../server/constants/roles';
-import models from '../../../server/models';
+import models, { Collective, Tier, User } from '../../../server/models';
 import { randEmail } from '../../stores';
 import {
   fakeActiveHost,
@@ -22,7 +22,7 @@ import * as utils from '../../utils';
 
 describe('server/models/Order', () => {
   const sandbox = sinon.createSandbox();
-  let user, collective, tier, order;
+  let user: User, collective: Collective, tier: Tier, order;
 
   afterEach(() => {
     sandbox.restore();
@@ -163,7 +163,7 @@ describe('server/models/Order', () => {
   });
 
   describe('getOrCreateMembers', () => {
-    let platform;
+    let platform: Collective;
 
     before(async () => {
       platform =
@@ -188,9 +188,7 @@ describe('server/models/Order', () => {
     });
 
     it('does not register the contributor as a backer of the platform when the host uses the new platform tips ledger', async () => {
-      // `newPlatformTipsLedger` is an internal settings flag that is not part of the `Settings` type
-      const settings = { newPlatformTipsLedger: true } as Parameters<typeof fakeActiveHost>[0]['settings'];
-      const host = await fakeActiveHost({ settings });
+      const host = await fakeActiveHost({ data: { newPlatformTipsLedger: true } });
       const collective = await fakeCollective({ HostCollectiveId: host.id });
       const order = await fakeOrder({ CollectiveId: collective.id, platformTipAmount: 500 });
 

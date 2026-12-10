@@ -1,4 +1,5 @@
-import { GraphQLFieldConfig, GraphQLList, GraphQLNonNull, GraphQLObjectType } from 'graphql';
+import type express from 'express';
+import { GraphQLFieldConfig, GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLObjectType } from 'graphql';
 import type { FileUpload } from 'graphql-upload/processRequest.mjs';
 import { difference } from 'lodash';
 
@@ -7,7 +8,7 @@ import { getExpenseOCRParser, runOCRForExpenseFile, userCanUseOCR } from '../../
 import { parseToBoolean } from '../../../lib/utils';
 import models, { UploadedFile } from '../../../models';
 import { checkRemoteUserCanUseExpenses } from '../../common/scope-check';
-import { RateLimitExceeded } from '../../errors';
+import { BadRequest, RateLimitExceeded, Unauthorized } from '../../errors';
 import { GraphQLOCRParsingOptionsInputType } from '../input/OCRParsingOptionsInput';
 import { GraphQLUploadFileInput } from '../input/UploadFileInput';
 import { GraphQLFileInfo } from '../interface/FileInfo';
@@ -31,9 +32,11 @@ const GraphQLUploadFileResult = new GraphQLObjectType({
 // and files will be returned directly.
 const MAX_UPLOAD_TIME = 10e3;
 
-const uploadedFileMutations = {
+const uploadedFileMutations: GraphQLFieldConfigMap<void, express.Request> = {
   uploadFile: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLUploadFileResult))),
+    // At most 15 files per call
+    extensions: { cost: { listSize: 15 } },
     args: {
       files: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLUploadFileInput))),
@@ -54,7 +57,7 @@ const uploadedFileMutations = {
     ): Promise<Array<UploadFileResult>> {
       const mutationStartDate = new Date();
       if (!req.remoteUser) {
-        throw new Error('You need to be logged in to upload files');
+        throw new Unauthorized('You need to be logged in to upload files');
       }
 
       // Limit on `kind` for this first release. If removing this, remember to update the part about `parseDocument`
@@ -63,7 +66,7 @@ const uploadedFileMutations = {
       const supportedKinds = ['EXPENSE_ITEM', 'EXPENSE_ATTACHED_FILE', 'EXPENSE_INVOICE', 'RECEIPT_EMBEDDED_IMAGE'];
       const unSupportedKinds = difference(allKinds, supportedKinds);
       if (unSupportedKinds.length > 0) {
-        throw new Error(`This mutation does not support the kinds ${unSupportedKinds.join(', ')}`);
+        throw new BadRequest(`This mutation does not support the kinds ${unSupportedKinds.join(', ')}`);
       }
 
       // Since we're only supporting for expense at the moment, we check the expenses scope

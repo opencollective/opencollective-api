@@ -20,7 +20,7 @@ const program = new Command()
 
 const main = async () => {
   const options = program.opts();
-  const where = {};
+  const where: Record<string, unknown> = {};
   if (options.data) {
     where['data'] = { [options.data]: { [Op.ne]: null } };
   } else if (options.group) {
@@ -46,7 +46,7 @@ const main = async () => {
         validateOppositeTransaction: !options.ignoreOppositeTransaction,
       });
     } catch (e) {
-      console.error(`${transaction.type} Transaction #${transaction.id} is invalid: ${e.message}`);
+      console.error(`${transaction.type} Transaction #${transaction.id} is invalid: ${(e as Error).message}`);
       nbInvalid++;
     }
   }

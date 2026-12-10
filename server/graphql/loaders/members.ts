@@ -7,7 +7,7 @@ import models, { Collective, Member, sequelize, Tier } from '../../models';
 
 export const generateAdminUsersEmailsForCollectiveLoader = () => {
   return new DataLoader(
-    async (collectives: Collective[]) => {
+    async (collectives: readonly Collective[]) => {
       const [userCollectives, otherCollectives] = partition(collectives, collective => collective.type === 'USER');
       const queries = [];
 
@@ -70,7 +70,7 @@ export const generateAdminMemberCollectiveIdsOfCollectiveLoader = () => {
 };
 
 export const generateCountAdminMembersOfCollective = () => {
-  return new DataLoader(async (collectiveIds: number[]): Promise<number[]> => {
+  return new DataLoader(async (collectiveIds: readonly number[]): Promise<number[]> => {
     const adminsByCollective = await models.Member.findAll({
       group: ['CollectiveId'],
       attributes: ['CollectiveId', [sequelize.fn('COUNT', sequelize.col('MemberCollectiveId')), 'adminCount']],
@@ -131,7 +131,7 @@ export const getMemberIsActiveSQLCondition = (memberAlias: string): string => `(
 )`;
 
 export const generateMemberIsActiveLoader = (req: Express.Request) => {
-  return new DataLoader(async (memberIds: number[]): Promise<boolean[]> => {
+  return new DataLoader(async (memberIds: readonly number[]): Promise<boolean[]> => {
     const membersToProcess = (await req.loaders.Member.byId.loadMany(memberIds)) as Member[];
     const activeMemberIds = new Set<number>();
 
@@ -190,7 +190,7 @@ export const generateMemberIsActiveLoader = (req: Express.Request) => {
 };
 
 export const generateRemoteUserIsAdminOfHostedAccountLoader = req => {
-  return new DataLoader(async (hostIds: number[]): Promise<boolean[]> => {
+  return new DataLoader(async (hostIds: readonly number[]): Promise<boolean[]> => {
     if (!req.remoteUser) {
       return hostIds.map(() => false);
     }
@@ -227,7 +227,7 @@ export const generateRemoteUserIsAdminOfHostedAccountLoader = req => {
  * aka he is an admin of an account that contributes to the collective.
  */
 export const generateRemoteUserIsIndirectFinancialContributor = (req: Express.Request) => {
-  return new DataLoader(async (collectiveIds: number[]): Promise<boolean[]> => {
+  return new DataLoader(async (collectiveIds: readonly number[]): Promise<boolean[]> => {
     if (!req.remoteUser) {
       return collectiveIds.map(() => false);
     }

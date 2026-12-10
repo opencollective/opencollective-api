@@ -1,12 +1,12 @@
 /* eslint-disable no-console */
 
-import hyperwatch from '@hyperwatch/hyperwatch';
+import hyperwatch, { type Log } from '@hyperwatch/hyperwatch';
 import config from 'config';
 import type { Application, NextFunction, Request, Response } from 'express';
 import expressBasicAuth from 'express-basic-auth';
-import type { Server } from 'http';
+import type { IncomingMessage, Server } from 'http';
 import { get, pick } from 'lodash';
-import type { Socket } from 'net';
+import type { Duplex } from 'stream';
 
 import { md5, parseToBoolean } from './utils';
 
@@ -20,11 +20,24 @@ const computeMask = (req: Request) => {
     'x-requested-with',
   ]);
 
-  const maskString = Object.keys(maskHeaders)
+  const maskString = (Object.keys(maskHeaders) as Array<keyof typeof maskHeaders>)
     .map(key => [key, maskHeaders[key]].join(':'))
     .join(';');
 
   return md5(maskString);
+};
+
+/**
+ * Adds to the log the one of our services the API recognized as making the request
+ * (`identifyService`), as `opencollective.service` (name, verified), so that Watch displays the
+ * API's own decision instead of checking the `oc-secret` header a second time.
+ */
+export const setService = (log: Log, req: Request): Log => {
+  if (req.service) {
+    log = log.setIn(['opencollective', 'service', 'name'], req.service.name);
+    log = log.setIn(['opencollective', 'service', 'verified'], req.service.verified);
+  }
+  return log;
 };
 
 /**
@@ -65,7 +78,7 @@ const load = (app: Application, server?: Server) => {
         // The WebSocket upgrades go through the app like HTTP requests, so basic auth applies to both
         middleware: hyperwatchBasicAuth,
         // We don't serve any other WebSocket: close the upgrades that Hyperwatch doesn't own instead of leaving them hanging
-        fallback: (req: Request, socket: Socket) => {
+        fallback: (_req: IncomingMessage, socket: Duplex) => {
           socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
           socket.destroy();
         },
@@ -103,6 +116,8 @@ const load = (app: Application, server?: Server) => {
           }
         }
 
+        log = setService(log, req);
+
         if (req.personalToken) {
           log = log.setIn(['opencollective', 'personalToken', 'id'], req.personalToken.id);
         }
@@ -116,9 +131,9 @@ const load = (app: Application, server?: Server) => {
           }
         }
 
-        expressInput.success(log);
+        expressInput.success!(log);
       } catch (err) {
-        expressInput.reject(err);
+        expressInput.reject!(err);
       }
     };
 
@@ -145,7 +160,7 @@ const load = (app: Application, server?: Server) => {
 
   // Configure logs
 
-  const formatRequest = log => {
+  const formatRequest = (log: Log) => {
     if (!log.has('graphql')) {
       return lib.formatter.request(log);
     }

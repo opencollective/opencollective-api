@@ -20,6 +20,7 @@ import { TransactionTypes } from '../constants/transactions';
 import type { Loaders } from '../graphql/loaders';
 import { ManualPaymentProvider, Op, sequelize } from '../models';
 import Activity from '../models/Activity';
+import type Collective from '../models/Collective';
 import { ManualPaymentProviderTypes, sanitizeManualPaymentProviderInstructions } from '../models/ManualPaymentProvider';
 import Order from '../models/Order';
 import PaymentMethod from '../models/PaymentMethod';
@@ -62,6 +63,11 @@ const debug = debugLib('payments');
 
 type loaders = Loaders;
 
+type PaymentProviderGroup = { types: Record<string, PaymentProviderService> };
+
+/** An order whose `collective`, `fromCollective` and `createdByUser` associations were preloaded */
+type PopulatedOrder = Order & { collective: Collective; fromCollective: Collective; createdByUser: User };
+
 /** Check if paymentMethod has a given fully qualified name
  *
  * Payment Provider names are composed by service and type joined with
@@ -81,7 +87,7 @@ type loaders = Loaders;
  * > isProvider('stripe.creditcard', { service: 'stripe', type: 'creditcard' })
  * true
  */
-export function isProvider(fqn, paymentMethod: PaymentMethod): boolean {
+export function isProvider(fqn: string, paymentMethod: PaymentMethod): boolean {
   const pmFqn = `${paymentMethod.service}.${paymentMethod.type || PAYMENT_METHOD_TYPE.DEFAULT}`;
   return fqn === pmFqn;
 }
@@ -95,12 +101,22 @@ export function isProvider(fqn, paymentMethod: PaymentMethod): boolean {
  * @return the payment method's JS module.
  */
 export function findPaymentMethodProvider(
-  paymentMethod: PaymentMethod,
+  paymentMethod: PaymentMethod | null | undefined,
+  options: { throwIfMissing: false },
+): PaymentProviderService | null | undefined;
+export function findPaymentMethodProvider(
+  paymentMethod: PaymentMethod | null | undefined,
+  options?: { throwIfMissing?: true },
+): PaymentProviderService;
+export function findPaymentMethodProvider(
+  paymentMethod: PaymentMethod | null | undefined,
   { throwIfMissing = true }: { throwIfMissing?: boolean } = {},
-): PaymentProviderService {
+): PaymentProviderService | null | undefined {
   const provider = get(paymentMethod, 'service') || PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE;
   const methodType = get(paymentMethod, 'type') || PAYMENT_METHOD_TYPE.DEFAULT;
-  let paymentMethodProvider = paymentProviders[provider];
+  let paymentMethodProvider: PaymentProviderService | PaymentProviderGroup | undefined = (
+    paymentProviders as unknown as Record<string, PaymentProviderService | PaymentProviderGroup>
+  )[provider];
   if (!paymentMethodProvider) {
     if (throwIfMissing) {
       throw new Error(`No payment provider found for ${provider}`);
@@ -109,11 +125,11 @@ export function findPaymentMethodProvider(
     }
   }
 
-  paymentMethodProvider = paymentMethodProvider.types[methodType];
+  paymentMethodProvider = (paymentMethodProvider as PaymentProviderGroup).types[methodType];
   if (!paymentMethodProvider && throwIfMissing) {
     throw new Error(`No payment provider found for ${provider}:${methodType}`);
   }
-  return paymentMethodProvider;
+  return paymentMethodProvider as PaymentProviderService | undefined;
 }
 
 /** Process an order using its payment information
@@ -151,7 +167,7 @@ export async function pauseOrder(order: Order, reason: string, pausedBy: Order['
   // If externally manage subscription, cancel on the payment provider first
   const paymentMethodProvider = findPaymentMethodProvider(order.paymentMethod);
   if (isPaymentProviderWithExternalRecurring(paymentMethodProvider)) {
-    await paymentMethodProvider.pauseSubscription(order, reason);
+    await paymentMethodProvider.pauseSubscription!(order, reason);
   }
 
   // Then pause the order in the database
@@ -170,7 +186,7 @@ export async function pauseOrderInDb(order: Order, reason: string, pausedBy: Ord
 
   const subscription = order.Subscription || (await order.getSubscription());
   if (subscription?.isActive) {
-    await order.Subscription.update({
+    await subscription.update({
       isActive: false,
       deactivatedAt: new Date(),
     });
@@ -191,7 +207,7 @@ export async function resumeOrder(order: Order, reason: string): Promise<void> {
   // If externally manage subscription, resume on the payment provider first
   const paymentMethodProvider = findPaymentMethodProvider(order.paymentMethod);
   if (isPaymentProviderWithExternalRecurring(paymentMethodProvider)) {
-    const { resumed } = await paymentMethodProvider.resumeSubscription(order, reason);
+    const { resumed } = await paymentMethodProvider.resumeSubscription!(order, reason);
     if (!resumed) {
       throw new Error('Failed to resume contribution');
     }
@@ -209,7 +225,7 @@ export async function resumeOrderInDb(order: Order, reason: string): Promise<voi
 
   const subscription = order.Subscription || (await order.getSubscription());
   if (subscription) {
-    await order.Subscription.update({
+    await subscription.update({
       isActive: true,
       deactivatedAt: null,
       nextChargeDate: moment().isAfter(subscription.nextChargeDate) ? new Date() : subscription.nextChargeDate,
@@ -243,7 +259,7 @@ export async function refundTransaction(
   const paymentMethodProvider = transaction.PaymentMethod
     ? findPaymentMethodProvider(transaction.PaymentMethod)
     : // TODO: Drop this in favor of findPaymentMethodProvider when persisting PaymentIntents as Payment Methods
-      ['us_bank_account', 'sepa_debit'].includes(transaction.data?.charge?.payment_method_details?.type)
+      ['us_bank_account', 'sepa_debit'].includes(transaction.data?.charge?.payment_method_details?.type as string)
       ? (paymentProviders.stripe.types.paymentintent as PaymentProviderServiceWithInternalRecurringManagement)
       : (paymentProviders.opencollective.types.manual as PaymentProviderServiceWithInternalRecurringManagement);
 
@@ -259,7 +275,8 @@ export async function refundTransaction(
     });
   } catch (e) {
     if (
-      (e.message.includes('has already been refunded') || e.message.includes('has been charged back')) &&
+      ((e as Error).message.includes('has already been refunded') ||
+        (e as Error).message.includes('has been charged back')) &&
       paymentMethodProvider &&
       paymentMethodProvider.refundTransactionOnlyInDatabase
     ) {
@@ -315,13 +332,13 @@ const makeRefundDescription = (refundKind: RefundKind, referencedTransaction: Tr
 export const buildRefundForTransaction = (
   t: Transaction,
   user?: User | null,
-  data?: TransactionData,
+  data?: TransactionData | null,
   amounts?: {
     /** If the payment processor fee is not recorded as a separate transaction, use this field to refund it as part of the main transaction */
     refundedPaymentProcessorFeeInHostCurrency?: number;
     /** If the refunded amount is different from the original transaction amount */
     refundedAmountInHostCurrency?: number;
-  },
+  } | null,
   refundKind?: RefundKind,
 ): TransactionCreationAttributes => {
   const { refundedPaymentProcessorFeeInHostCurrency, refundedAmountInHostCurrency } = amounts || {};
@@ -414,7 +431,7 @@ export const refundPaymentProcessorFeeToCollective = async (
     sqlTransaction = undefined,
   }: {
     /** If the refunded amount is different from the original transaction amount */
-    hostCoverInHostCurrency?: number;
+    hostCoverInHostCurrency?: number | null;
     sqlTransaction?: SequelizeTransaction;
     createdAt?: Date;
     data?: { hostFeeMigration?: string };
@@ -425,8 +442,8 @@ export const refundPaymentProcessorFeeToCollective = async (
   }
 
   // Handle processor fees as separate transactions
-  let processorFeeTransaction;
-  const runInTransaction = async sqlTransaction => {
+  let processorFeeTransaction: Transaction | null | undefined;
+  const runInTransaction = async (sqlTransaction: SequelizeTransaction) => {
     if (!transaction.paymentProcessorFeeInHostCurrency) {
       processorFeeTransaction = await transaction.getPaymentProcessorFeeTransaction(null, { sqlTransaction });
       if (!processorFeeTransaction) {
@@ -495,14 +512,14 @@ async function refundPaymentProcessorFee(
   transactionGroup: string,
   clearedAt?: Date,
   refundKind?: RefundKind,
-  { sqlTransaction = undefined } = {},
+  { sqlTransaction = undefined }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<void> {
-  const runInTransaction = async sqlTransaction => {
+  const runInTransaction = async (sqlTransaction: SequelizeTransaction) => {
     const isLegacyPaymentProcessorFee = Boolean(transaction.paymentProcessorFeeInHostCurrency);
     let originalProcessorFeeInHostCurrency = transaction.paymentProcessorFeeInHostCurrency;
 
     // Load processor fee transaction if using separate transactions
-    let processorFeeTransaction;
+    let processorFeeTransaction: Transaction | null | undefined;
     if (!transaction.paymentProcessorFeeInHostCurrency) {
       // Always refund the CREDIT leg (vendor side): `transaction` stays a DEBIT for expenses paid to the collective itself
       processorFeeTransaction = await transaction.getPaymentProcessorFeeTransaction(
@@ -510,14 +527,18 @@ async function refundPaymentProcessorFee(
         { sqlTransaction },
       );
       if (!processorFeeTransaction) {
-        // If there is no processor fee on the original transaction and no separate processor fee transaction, there is nothing to refund
-        reportMessageToSentry('No processor fee found for refund with refundedPaymentProcessorFee set', {
-          severity: 'warning',
-          extra: {
-            refundedPaymentProcessorFee: refundedPaymentProcessorFeeInHostCurrency,
-            transaction: transaction.info,
-          },
-        });
+        // If there is no processor fee on the original transaction and no separate processor fee transaction, there is nothing to refund.
+        // This is the normal case for fee-less transactions (added funds, most manual payments), so only report when
+        // the processor says it returned a fee we never recorded.
+        if (refundedPaymentProcessorFeeInHostCurrency) {
+          reportMessageToSentry('No processor fee found for refund with refundedPaymentProcessorFee set', {
+            severity: 'warning',
+            extra: {
+              refundedPaymentProcessorFee: refundedPaymentProcessorFeeInHostCurrency,
+              transaction: transaction.info,
+            },
+          });
+        }
         return;
       } else {
         originalProcessorFeeInHostCurrency = processorFeeTransaction.amountInHostCurrency;
@@ -602,11 +623,11 @@ export async function refundHostFee(
   transactionGroup: string,
   clearedAt?: Date,
   refundKind?: RefundKind,
-  { sqlTransaction = undefined } = {},
+  { sqlTransaction = undefined }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<void> {
-  const runInTransaction = async sqlTransaction => {
+  const runInTransaction = async (sqlTransaction: SequelizeTransaction) => {
     const hostFeeTransaction = await transaction.getHostFeeTransaction({ type: CREDIT }, { sqlTransaction });
-    const buildRefund = transaction => {
+    const buildRefund = (transaction: Transaction) => {
       return {
         ...buildRefundForTransaction(
           transaction,
@@ -655,7 +676,7 @@ export async function refundHostFee(
           if (!hostFeeShareSettlement || hostFeeShareSettlement.status === TransactionSettlementStatus.OWED) {
             // If the Host Fee Share is not INVOICED or SETTLED, we don't need to care about recording it.
             // Otherwise, the Host Fee Share refund will be marked as OWED and deduced from the next invoice.
-            // A missing settlement row (inconsistent data, see scripts/ledger/create-debts-for-platform-tips.ts)
+            // A missing settlement row (inconsistent data from legacy debt backfills)
             // means the debt was never invoiced, so it gets the same treatment as OWED.
             await hostFeeShareSettlement?.update(
               { status: TransactionSettlementStatus.SETTLED },
@@ -695,7 +716,7 @@ async function refundTax(
   refundKind?: RefundKind,
   { sqlTransaction = undefined }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<void> {
-  const runInTransaction = async sqlTransaction => {
+  const runInTransaction = async (sqlTransaction: SequelizeTransaction) => {
     const taxTransaction = await transaction.getTaxTransaction(null, { sqlTransaction });
     if (taxTransaction) {
       const taxRefundData = {
@@ -747,7 +768,7 @@ export async function createRefundTransaction(
   refundKind: RefundKind = RefundKind.REFUND,
   { sqlTransaction = undefined }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<Transaction> {
-  const runInTransaction = async sqlTransaction => {
+  const runInTransaction = async (sqlTransaction: SequelizeTransaction) => {
     /* If the transaction passed isn't the one from the collective
      * perspective, the opposite transaction is retrieved.
      *
@@ -780,7 +801,7 @@ export async function createRefundTransaction(
     }
 
     const transactionGroup = transactionGroupId || uuid();
-    const buildRefund = transaction => {
+    const buildRefund = (transaction: Transaction) => {
       return {
         ...buildRefundForTransaction(
           transaction,
@@ -852,7 +873,7 @@ export async function createRefundTransaction(
         if (!tipSettlement || tipSettlement.status === TransactionSettlementStatus.OWED) {
           // If the tip is not INVOICED or SETTLED, we don't need to care about recording it.
           // Otherwise, the tip refund will be marked as OWED and deduced from the next invoice.
-          // A missing settlement row (inconsistent data, see scripts/ledger/create-debts-for-platform-tips.ts)
+          // A missing settlement row (inconsistent data from legacy debt backfills)
           // means the debt was never invoiced, so it gets the same treatment as OWED.
           await tipSettlement?.update({ status: TransactionSettlementStatus.SETTLED }, { transaction: sqlTransaction });
           tipRefundSettlementStatus = TransactionSettlementStatus.SETTLED;
@@ -1083,7 +1104,7 @@ export const executeOrder = async (
      immediately. If the payment method is manual the host admin will have to
      process it manually and potentially can set a date using the confirm
      contribution modal. */
-  if (order.processedAt && !options.isAddedFund && order.paymentMethod.type !== 'manual') {
+  if (order.processedAt && !options.isAddedFund && order.paymentMethod!.type !== 'manual') {
     return Promise.reject(new Error(`This order (#${order.id}) has already been processed at ${order.processedAt}`));
   }
   debug('executeOrder', user.email, order.description, order.totalAmount, options);
@@ -1120,7 +1141,7 @@ export const executeOrder = async (
       recordPaymentOutcome({
         provider,
         flow: MetricFlow.CONTRIBUTION,
-        method: order.paymentMethod.type,
+        method: order.paymentMethod!.type,
         outcome: MetricEvent.SUCCEEDED,
       });
     }
@@ -1139,15 +1160,15 @@ export const executeOrder = async (
 
     // Register user as collective backer (don't do for internal transfers)
     // Or in the case of tickets register the user as an ATTENDEE
-    if (order.fromCollective?.ParentCollectiveId !== order.collective.id) {
+    if (order.fromCollective?.ParentCollectiveId !== order.collective!.id) {
       await order.getOrCreateMembers();
     }
   }
 
   // If the user asked for it, mark the payment method as saved for future financial contributions
   if (order.data && order.data.savePaymentMethod) {
-    order.paymentMethod.saved = true;
-    order.paymentMethod.save();
+    order.paymentMethod!.saved = true;
+    order.paymentMethod!.save();
   }
 
   sendEmailNotifications(order, transaction, {
@@ -1156,7 +1177,7 @@ export const executeOrder = async (
 
   // Register gift card emitter as collective backer too
   if (transaction && transaction.UsingGiftCardFromCollectiveId) {
-    await order.collective.findOrAddUserWithRole(
+    await order.collective!.findOrAddUserWithRole(
       { id: user.id, CollectiveId: transaction.UsingGiftCardFromCollectiveId },
       roles.BACKER,
       { TierId: get(order, 'tier.id') },
@@ -1165,7 +1186,7 @@ export const executeOrder = async (
   }
 };
 
-const validatePayment = (payment): void => {
+const validatePayment = (payment: { amount?: number; interval?: string | null; currency?: string }): void => {
   if (payment.interval && !includes(['month', 'year'], payment.interval)) {
     throw new Error('Interval should be null, month or year.');
   }
@@ -1181,8 +1202,8 @@ const recordOrderConfirmation = async (
   { firstPayment }: { firstPayment?: boolean } = {},
 ): Promise<void> => {
   const attachments = [];
-  const { collective, interval, fromCollective, paymentMethod } = order;
-  const user = await order.getUserForActivity();
+  const { collective, interval, fromCollective, paymentMethod } = order as PopulatedOrder;
+  const user = (await order.getUserForActivity())!;
   const host = await collective.getHostCollective();
   const parentCollective = await collective.getParentCollective();
   const customMessage = collective.settings?.customEmailMessage || parentCollective?.settings?.customEmailMessage;
@@ -1269,11 +1290,13 @@ const recordOrderConfirmation = async (
 
 // Assumes one-time payments,
 export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
-  const { collective, fromCollective } = order;
-  const user = order.createdByUser;
-  const host = await collective.getHostCollective();
+  const { collective, fromCollective } = order as PopulatedOrder;
+  const user = order.createdByUser!;
+  const host = (await collective.getHostCollective())!;
 
-  // Use manual payment provider if available, otherwise fall back to legacy manual bank transfer
+  // v1 `createOrder` requires a manual payment provider and sets `ManualPaymentProviderId` for manual payments.
+  // Migration 20260115143930 backfilled providers only for legacy bank-transfer orders that it matches, so some
+  // legacy orders can still have no provider. There is no legacy fallback any more, so a missing provider is an error.
   let providerAccount;
   let providerInstructions;
   let providerName;
@@ -1287,7 +1310,9 @@ export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
     providerName = manualPaymentProvider.name || null;
     providerAccount =
       manualPaymentProvider.type === ManualPaymentProviderTypes.BANK_TRANSFER
-        ? formatAccountDetails(manualPaymentProvider.data?.accountDetails, { asSafeHTML: true })
+        ? formatAccountDetails(manualPaymentProvider.data?.accountDetails as Record<string, unknown>, {
+            asSafeHTML: true,
+          })
         : '';
   }
 
@@ -1299,7 +1324,7 @@ export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
     host: host.info,
     fromCollective: fromCollective.activity,
     subscriptionsLink: getEditRecurringContributionsUrl(fromCollective),
-    instructions: null,
+    instructions: null as string | null,
     paymentMethodName: providerName,
   };
 
@@ -1308,16 +1333,16 @@ export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
       account: providerAccount,
       reference: order.id,
       amount: formatCurrency(order.totalAmount, order.currency, 2),
-      collective: order.collective.name,
+      collective: order.collective!.name,
       // @deprecated but we still have some entries in the DB
       OrderId: order.id,
     };
     data.instructions = sanitizeManualPaymentProviderInstructions(
-      providerInstructions.replace(/{([\s\S]+?)}/g, (match, key) => {
+      providerInstructions.replace(/{([\s\S]+?)}/g, (match, key: keyof typeof formatValues) => {
         if (key === 'account') {
           return sanitizeHTML(formatValues.account, optsSanitizeOnlyTextFormatting);
         } else if (key && !isNil(formatValues[key])) {
-          return escape(formatValues[key] || '');
+          return escape((formatValues[key] || '') as string);
         } else {
           return match;
         }
@@ -1351,9 +1376,9 @@ export async function getOrderPaymentProcessingUrl(order: Order): Promise<string
 }
 
 const sendOrderProcessingEmail = async (order: Order): Promise<void> => {
-  const { collective, fromCollective } = order;
-  const user = order.createdByUser;
-  const host = await collective.getHostCollective();
+  const { collective, fromCollective } = order as PopulatedOrder;
+  const user = order.createdByUser!;
+  const host = (await collective.getHostCollective())!;
 
   const data = {
     order: order.info,
@@ -1376,9 +1401,9 @@ const sendOrderProcessingEmail = async (order: Order): Promise<void> => {
 };
 
 export const sendOrderFailedEmail = async (order: Order, reason: string): Promise<void> => {
-  const user = order.createdByUser;
-  const { collective, fromCollective } = order;
-  const host = await collective.getHostCollective();
+  const user = order.createdByUser!;
+  const { collective, fromCollective } = order as PopulatedOrder;
+  const host = (await collective.getHostCollective())!;
 
   const data = {
     order: order.info,
@@ -1402,8 +1427,8 @@ export const sendOrderFailedEmail = async (order: Order, reason: string): Promis
 };
 
 const sendManualPendingOrderEmail = async (order: Order): Promise<void> => {
-  const { collective, fromCollective } = order;
-  const host = await collective.getHostCollective();
+  const { collective, fromCollective } = order as PopulatedOrder;
+  const host = (await collective.getHostCollective())!;
 
   // Include incognito admins so the host can contact them to reconcile the bank transfer.
   const fromCollectiveAdmins = await fromCollective.getAdminUsers();
@@ -1430,7 +1455,7 @@ const sendManualPendingOrderEmail = async (order: Order): Promise<void> => {
 };
 
 export const sendReminderPendingOrderEmail = async (order: Order): Promise<void> => {
-  const { collective, fromCollective } = order;
+  const { collective, fromCollective } = order as PopulatedOrder;
   const host = await collective.getHostCollective();
 
   // It could be that pending orders are from pledged collective and don't have an host
@@ -1458,7 +1483,9 @@ export const sendReminderPendingOrderEmail = async (order: Order): Promise<void>
   });
 };
 
-export const sendExpiringCreditCardUpdateEmail = async (data): Promise<void> => {
+export const sendExpiringCreditCardUpdateEmail = async (
+  data: { id?: number; CollectiveId?: number } & Record<string, unknown>,
+): Promise<void> => {
   data = {
     ...data,
     updateDetailsLink: `${config.host.website}/paymentmethod/${data.id}/update`,
@@ -1536,7 +1563,7 @@ export const isPlatformTipEligible = async (order: Order): Promise<boolean> => {
 
 export const getHostFeePercent = async (
   order: Order,
-  { loaders = null }: { loaders?: loaders } = {},
+  { loaders = null }: { loaders?: loaders | null } = {},
 ): Promise<number | null> => {
   const collective =
     order.collective || (await loaders?.Collective.byId.load(order.CollectiveId)) || (await order.getCollective());
@@ -1681,14 +1708,17 @@ export const getHostFeePercent = async (
   // Just in case, default on the platform (not used in normal operation)
   possibleValues.push(config.fees.default.hostPercent);
 
-  // Pick the first that is set as a Number
-  return possibleValues.find(isNumber);
+  // Pick the first that is set as a Number (the platform default above guarantees there is one)
+  return possibleValues.find(isNumber)!;
 };
 
 export const getHostFeeSharePercent = async (
   order: Order,
-  { loaders = null, sqlTransaction = undefined }: { loaders?: loaders; sqlTransaction?: SequelizeTransaction } = {},
-): Promise<number> => {
+  {
+    loaders = null,
+    sqlTransaction = undefined,
+  }: { loaders?: loaders | null; sqlTransaction?: SequelizeTransaction } = {},
+): Promise<number | undefined> => {
   if (!order.collective) {
     if (loaders && !sqlTransaction) {
       order.collective = await loaders.Collective.byId.load(order.CollectiveId);
@@ -1697,7 +1727,7 @@ export const getHostFeeSharePercent = async (
     }
   }
 
-  const host = await order.collective.getHostCollective({ loaders, transaction: sqlTransaction });
+  const host = (await order.collective!.getHostCollective({ loaders, transaction: sqlTransaction }))!;
 
   const plan = host.getLegacyPlan();
 

@@ -106,14 +106,14 @@ function getPlanChangeType(
 ): 'DOWNGRADE' | 'UPGRADE' | 'CUSTOM' | 'NO_CHANGE' {
   // Try with the plan type first (Free/Basic/Pro)
   const PLAN_TYPE_ORDER: Record<PlatformSubscriptionTierTypes, number> = { Discover: 0, Basic: 1, Pro: 2 };
-  const typePrev = PLAN_TYPE_ORDER[prev.type];
-  const typeNext = PLAN_TYPE_ORDER[next.type];
+  const typePrev = prev.type !== undefined ? PLAN_TYPE_ORDER[prev.type] : undefined;
+  const typeNext = next.type !== undefined ? PLAN_TYPE_ORDER[next.type] : undefined;
   if (typePrev !== undefined && typeNext !== undefined && typePrev !== typeNext) {
     return typeNext < typePrev ? 'DOWNGRADE' : 'UPGRADE';
   }
 
   // Otherwise, use the rank in the plans list (based on plan ID)
-  const getTierKey = plan => plan.basePlanId ?? plan.id;
+  const getTierKey = (plan: Partial<Pick<PlatformSubscriptionPlan, 'basePlanId' | 'id'>>) => plan.basePlanId ?? plan.id;
   const indexPrev = PlatformSubscriptionTiers.findIndex(t => t.id === getTierKey(prev));
   const indexNext = PlatformSubscriptionTiers.findIndex(t => t.id === getTierKey(next));
   if (indexPrev !== -1 && indexNext !== -1) {
@@ -209,7 +209,8 @@ class PlatformSubscription extends Model<
     const billingStart = PlatformSubscription.periodStartDate(
       PlatformSubscription.getBillingPeriodRange(billingPeriod),
     );
-    const billingEnd = PlatformSubscription.periodEndDate(PlatformSubscription.getBillingPeriodRange(billingPeriod));
+    // The billing period range always has a finite end
+    const billingEnd = PlatformSubscription.periodEndDate(PlatformSubscription.getBillingPeriodRange(billingPeriod))!;
 
     let subBillingStart = billingStart;
     if (moment.utc(this.startDate).isAfter(billingStart)) {
@@ -217,7 +218,8 @@ class PlatformSubscription extends Model<
     }
     let subBillingEnd = billingEnd;
     if (moment.utc(this.endDate).isBefore(billingEnd)) {
-      subBillingEnd = this.endDate;
+      // `isBefore` is false for a null (open-ended) end date
+      subBillingEnd = this.endDate!;
     }
 
     return [subBillingStart, subBillingEnd];
@@ -459,13 +461,13 @@ class PlatformSubscription extends Model<
     // Refunds only count against the contribution they reverse, when recorded before the end of the
     // billing period: later refunds never change a bill.
     const crowdfunding: Billing['crowdfunding'] = { totalAmount: 0, feePercent: 0, fee: 0 };
-    const feeSubscriptions = subscriptions.filter(sub => sub.plan.pricing?.crowdfundingFeePercent > 0);
+    const feeSubscriptions = subscriptions.filter(sub => (sub.plan.pricing?.crowdfundingFeePercent ?? 0) > 0);
     if (feeSubscriptions.length > 0) {
       // A single FX date for the whole bill: the end of the billing period (capped to today for the
       // current period), so that recomputing a past bill gives the same amounts
       const billingPeriodEnd = PlatformSubscription.periodEndDate(
         PlatformSubscription.getBillingPeriodRange(billingPeriod),
-      );
+      )!;
       const hostIds = await PlatformSubscription.getBilledHostIds(collectiveId, billingPeriod);
       const fxDate = moment.min(moment.utc(billingPeriodEnd), moment.utc()).toDate();
       // Each subscription window is charged at its own plan's rate
@@ -473,7 +475,8 @@ class PlatformSubscription extends Model<
       let amount = 0;
       let fee = 0;
       for (const sub of feeSubscriptions) {
-        const feePercent = sub.plan.pricing.crowdfundingFeePercent;
+        // Set and positive, see `feeSubscriptions`
+        const feePercent = sub.plan.pricing!.crowdfundingFeePercent!;
         const [subBillingStart, subBillingEnd] = sub.overlapWith(billingPeriod);
         const subAmount = await PlatformSubscription.sumCrowdfundingContributions(
           collectiveId,
@@ -622,7 +625,7 @@ class PlatformSubscription extends Model<
   }
 
   static periodStartDate(period: Range<Date>): Date {
-    const start = period[0];
+    const start = period[0]!;
     if (start.value === -Infinity || start.value === null) {
       return new Date(0);
     }
@@ -639,7 +642,7 @@ class PlatformSubscription extends Model<
   }
 
   static periodEndDate(period: Range<Date>): Date | null {
-    const end = period[1];
+    const end = period[1]!;
     if (end.value === Infinity || end.value === null) {
       return null;
     }
@@ -734,7 +737,7 @@ class PlatformSubscription extends Model<
         },
       );
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
 
     return subscription;
@@ -880,7 +883,7 @@ class PlatformSubscription extends Model<
 
         return sortResultsSimple(collectiveIds, rows, result => result.CollectiveId);
       }),
-      hasPlatformTips: new DataLoader<number, boolean | undefined>(async collectiveIds => {
+      hasPlatformTips: new DataLoader<number, boolean | null | undefined>(async collectiveIds => {
         const rows = (await PlatformSubscription.findAll({
           raw: true,
           mapToModel: false,

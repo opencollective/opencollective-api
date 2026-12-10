@@ -4,7 +4,7 @@ import sinon from 'sinon';
 
 import orderStatus from '../../../../server/constants/order-status';
 import * as LibCurrency from '../../../../server/lib/currency';
-import type { Transaction } from '../../../../server/models';
+import type { Collective, Transaction, User } from '../../../../server/models';
 import models from '../../../../server/models';
 import ManualPaymentMethod from '../../../../server/paymentProviders/opencollective/manual';
 import * as store from '../../../stores';
@@ -17,7 +17,7 @@ const processOrder = async (provider, order): Promise<Transaction> =>
 describe('server/paymentProviders/opencollective/manual', () => {
   const hostFeePercent = 5;
 
-  let sandbox, user, host, collective;
+  let sandbox, user: User, host: Collective, collective: Collective;
 
   /** Create a test PENDING order from `user` to `collective` */
   const createOrder = async (amount = 5000, collective, options = undefined) => {

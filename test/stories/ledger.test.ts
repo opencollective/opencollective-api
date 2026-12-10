@@ -8,17 +8,18 @@ import config from 'config';
 import { set } from 'lodash';
 import moment from 'moment';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import Stripe from 'stripe';
 
 import { run as runSettlementScript } from '../../cron/monthly/host-settlement';
+import { SupportedCurrency } from '../../server/constants/currencies';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../server/constants/paymentMethods';
 import PlatformConstants from '../../server/constants/platform';
 import { TransactionKind } from '../../server/constants/transaction-kind';
 import { markExpenseAsUnpaid, payExpense } from '../../server/graphql/common/expenses';
 import { roundCentsAmount } from '../../server/lib/currency';
 import { createRefundTransaction, executeOrder, findPaymentMethodProvider } from '../../server/lib/payments';
-import models, { sequelize } from '../../server/models';
+import models, { Collective, sequelize, User } from '../../server/models';
 import { PayoutMethodTypes } from '../../server/models/PayoutMethod';
 import paymentProviders from '../../server/paymentProviders';
 import * as webhook from '../../server/paymentProviders/stripe/webhook';
@@ -54,7 +55,7 @@ const SNAPSHOT_COLUMNS_MULTI_CURRENCIES = [
   ...SNAPSHOT_COLUMNS.slice(3),
 ];
 
-const RATES = {
+const RATES: Record<string, Record<string, number>> = {
   USD: { EUR: 0.84, JPY: 110.94 },
   EUR: { USD: 1.19, JPY: 132.45 },
   JPY: { EUR: 0.0075, USD: 0.009 },
@@ -64,8 +65,8 @@ const RATES = {
  * Setup all tests with a similar environment, the only variables being the host/collective currencies
  */
 const setupTestData = async (
-  hostCurrency,
-  collectiveCurrency,
+  hostCurrency: SupportedCurrency,
+  collectiveCurrency: SupportedCurrency,
   selfContribution = false,
   contributionFromCollective = false,
 ) => {
@@ -112,18 +113,20 @@ const setupTestData = async (
     currency: collectiveCurrency,
     FromCollectiveId: FromCollectiveId,
     CollectiveId: collective.id,
-    PaymentMethodId: null,
+    PaymentMethodId: null as unknown as number,
   };
 
   return { collective, host, hostAdmin, ocInc, contributorUser, baseOrderData };
 };
 
+type TestData = Awaited<ReturnType<typeof setupTestData>>;
+
 /**
  * Creates the settlement expenses and pay them
  */
-const executeAllSettlement = async remoteUser => {
+const executeAllSettlement = async (remoteUser: User) => {
   await runSettlementScript(moment().add(1, 'month').toDate());
-  const settlementExpense = await models.Expense.findOne();
+  const settlementExpense = (await models.Expense.findOne())!;
   expect(settlementExpense, 'Settlement expense has not been created').to.exist;
   await settlementExpense.update({ status: 'APPROVED' });
   await payExpense(makeRequest(remoteUser), {
@@ -134,7 +137,13 @@ const executeAllSettlement = async remoteUser => {
 };
 
 describe('test/stories/ledger', () => {
-  let collective, host, hostAdmin, ocInc, contributorUser, baseOrderData, sandbox;
+  let collective: TestData['collective'],
+    host: TestData['host'],
+    hostAdmin: TestData['hostAdmin'],
+    ocInc: TestData['ocInc'],
+    contributorUser: TestData['contributorUser'],
+    baseOrderData: TestData['baseOrderData'],
+    sandbox: SinonSandbox;
 
   beforeEach(() => {
     sandbox = createSandbox();
@@ -210,7 +219,9 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(9500); // 1000 - 5% host fee
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(10000);
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(9500);
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(10000);
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(10000);
         expect(await host.getBalance({ useMaterializedView })).to.eq(500); // 5% host fee
         expect(await ocInc.getBalance({ useMaterializedView })).to.eq(0);
       }
@@ -232,7 +243,9 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(8550); // (10000 Total - 1000 platform tip) - 5% host fee (450)
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(9000);
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(8550);
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(10000); // Tip is still on host's account
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(10000); // Tip is still on host's account
         expect(await host.getBalance({ useMaterializedView })).to.eq(1450);
         expect(await host.getBalanceWithBlockedFunds({ useMaterializedView })).to.eq(1450);
         // TODO We should have a "Projected balance" that removes everything owed
@@ -261,7 +274,9 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(8550); // (10000 Total - 1000 platform tip) - 5% host fee (450)
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(9000);
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(8550);
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(8932); // 10000 - 1000 (platform tip) - 68 (host fee share)
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(8932); // 10000 - 1000 (platform tip) - 68 (host fee share)
         expect(await host.getBalance({ useMaterializedView })).to.eq(382); // 450 (host fee) - 68 (host fee share)
         expect(await host.getBalanceWithBlockedFunds({ useMaterializedView })).to.eq(382);
         expect(await ocInc.getBalance({ useMaterializedView })).to.eq(1068); // 1000 (platform tip) + 98 (host fee share)
@@ -302,7 +317,7 @@ describe('test/stories/ledger', () => {
         where: { OrderId: order.id, kind: 'CONTRIBUTION', type: 'CREDIT' },
       });
 
-      await createRefundTransaction(contributionTransaction, 0, null, null);
+      await createRefundTransaction(contributionTransaction!, 0, null, null);
 
       // Check data
       await snapshotLedger(SNAPSHOT_COLUMNS);
@@ -314,7 +329,9 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(0);
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(0);
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(0);
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(-1268);
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(-1268);
         expect(await host.getBalance({ useMaterializedView })).to.eq(-1268); // Will be -200 after settlement (platform tip)
         expect(await host.getBalanceWithBlockedFunds({ useMaterializedView })).to.eq(-1268);
         expect(await ocInc.getBalance({ useMaterializedView })).to.eq(1068);
@@ -357,8 +374,16 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(150000 - 100000 - 500); // $1500 (contribution) - $1000 (expense) - $5 (expense processor fee) = $495
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(150000); // $1500 (contribution)
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(150000); // $1500 (contribution)
-        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(100000); // $1000 (expense)
-        expect(await collective.getTotalAmountSpent({ useMaterializedView, net: true })).to.eq(100000 + 500); // $1000 (expense) + $5 (expense processor fee)
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(100000); // $1000 (expense)
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView, net: true } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(100000 + 500); // $1000 (expense) + $5 (expense processor fee)
       }
 
       await markExpenseAsUnpaid({ remoteUser: hostAdmin } as any, expense.id, false);
@@ -369,10 +394,20 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(150000); // $1500 (contribution)
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(150000); // $1500 (contribution)
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(150000); // $1500 (contribution)
-        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(0); // Expense refunded => no amount spent
-        expect(await collective.getTotalAmountSpent({ useMaterializedView, net: true })).to.eq(0); // Expense refunded => no amount spent
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(0); // Expense refunded => no amount spent
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView, net: true } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(0); // Expense refunded => no amount spent
 
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(150000 - 500);
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(150000 - 500);
         expect(await host.getBalance({ useMaterializedView })).to.eq(-500);
       }
     });
@@ -407,8 +442,16 @@ describe('test/stories/ledger', () => {
       await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTransactionStats"`);
       for (const useMaterializedView of [false, true]) {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(150000 - 100000 - 500);
-        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(100000);
-        expect(await collective.getTotalAmountSpent({ useMaterializedView, net: true })).to.eq(100000 + 500);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(100000);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView, net: true } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(100000 + 500);
       }
 
       await markExpenseAsUnpaid(makeRequest(hostAdmin), expense.id, true);
@@ -419,10 +462,20 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(150000);
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(150000);
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(150000);
-        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(0);
-        expect(await collective.getTotalAmountSpent({ useMaterializedView, net: true })).to.eq(0);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(0);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView, net: true } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(0);
 
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(150000);
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(150000);
         expect(await host.getBalance({ useMaterializedView })).to.eq(0);
       }
     });
@@ -463,7 +516,9 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(8350); // (10000 Total - 1000 platform tip) - 5% host fee (450) - 200 processor fees
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(9000);
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(8350);
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(8732); // 10000 - 1000 - 200 - 68
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(8732); // 10000 - 1000 - 200 - 68
       }
 
       // ---- Refund transaction -----
@@ -471,7 +526,7 @@ describe('test/stories/ledger', () => {
         where: { OrderId: order.id, kind: 'CONTRIBUTION', type: 'CREDIT' },
       });
 
-      await createRefundTransaction(contributionTransaction, 0, null, null);
+      await createRefundTransaction(contributionTransaction!, 0, null, null);
 
       // Check data
       await snapshotLedger(SNAPSHOT_COLUMNS_MULTI_CURRENCIES);
@@ -480,7 +535,9 @@ describe('test/stories/ledger', () => {
         expect(await collective.getBalance({ useMaterializedView })).to.eq(0);
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(0); // refunds should not count in amountReceived
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(0);
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(-1268);
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(-1268);
         expect(await host.getBalance({ useMaterializedView })).to.eq(-1268); // Will be +200 after settlement (platform tip refund) +68 (host fee share refund)
         expect(await host.getBalanceWithBlockedFunds({ useMaterializedView })).to.eq(-1268);
         expect(await ocInc.getBalance({ useMaterializedView })).to.eq(Math.round(1068 * hostToPlatformFxRate));
@@ -497,7 +554,12 @@ describe('test/stories/ledger', () => {
   describe('Level 3: Host and collective with different currencies (Host=EUR, Collective=JPY) 🤯️', () => {
     beforeEach(async () => {
       ({ collective, host, hostAdmin, ocInc, contributorUser, baseOrderData } = await setupTestData('EUR', 'JPY'));
-      await host.update({ settings: { ...host.settings, features: { crossCurrencyManualTransactions: true } } });
+      await host.update({
+        settings: {
+          ...host.settings,
+          features: { crossCurrencyManualTransactions: true } as Collective['settings']['features'],
+        },
+      });
     });
 
     it('Refunded contribution with host fees, payment processor fees and indirect platform tip', async () => {
@@ -549,7 +611,9 @@ describe('test/stories/ledger', () => {
       for (const useMaterializedView of [false, true]) {
         expect(await host.getBalance({ useMaterializedView })).to.eq(expectedHostProfitInHostCurrency);
         expect(await host.getBalanceWithBlockedFunds({ useMaterializedView })).to.eq(expectedHostProfitInHostCurrency);
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(expectedNetAmountInHostCurrency);
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(expectedNetAmountInHostCurrency);
 
         expect(await ocInc.getBalance({ useMaterializedView })).to.eq(
           Math.round(expectedPlatformProfitInHostCurrency * hostToPlatformFxRate),
@@ -594,7 +658,7 @@ describe('test/stories/ledger', () => {
         where: { OrderId: order.id, kind: 'CONTRIBUTION', type: 'CREDIT' },
       });
 
-      await createRefundTransaction(contributionTransaction, 0, null, null);
+      await createRefundTransaction(contributionTransaction!, 0, null, null);
 
       // Check data
       await snapshotLedger(SNAPSHOT_COLUMNS_MULTI_CURRENCIES);
@@ -604,9 +668,9 @@ describe('test/stories/ledger', () => {
         expect(await collective.getTotalAmountReceived({ useMaterializedView })).to.eq(0);
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(0);
 
-        expect(await host.getTotalMoneyManaged({ useMaterializedView })).to.eq(
-          -platformTipInHostCurrency - processorFeeInHostCurrency - expectedHostFeeShareInHostCurrency,
-        );
+        expect(
+          await host.getTotalMoneyManaged({ useMaterializedView } as Parameters<typeof host.getTotalMoneyManaged>[0]),
+        ).to.eq(-platformTipInHostCurrency - processorFeeInHostCurrency - expectedHostFeeShareInHostCurrency);
         expect(await host.getBalance({ useMaterializedView })).to.eq(
           -platformTipInHostCurrency - processorFeeInHostCurrency - expectedHostFeeShareInHostCurrency,
         );
@@ -627,7 +691,12 @@ describe('test/stories/ledger', () => {
   });
 
   describe('Level 4: Refund added funds️', async () => {
-    const refundTransaction = async (collective, host, contributorUser, baseOrderData) => {
+    const refundTransaction = async (
+      collective: TestData['collective'],
+      host: TestData['host'],
+      contributorUser: TestData['contributorUser'],
+      baseOrderData: TestData['baseOrderData'],
+    ) => {
       const order = await fakeOrder(baseOrderData);
       set(order, 'data.hostFeePercent', 0);
       order.paymentMethod = {
@@ -649,7 +718,7 @@ describe('test/stories/ledger', () => {
       });
 
       const paymentMethod = findPaymentMethodProvider(order.paymentMethod);
-      await paymentMethod.refundTransaction(contributionTransaction);
+      await paymentMethod.refundTransaction(contributionTransaction!);
       await snapshotLedger(SNAPSHOT_COLUMNS);
 
       await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTransactionStats"`);
@@ -673,12 +742,12 @@ describe('test/stories/ledger', () => {
 
   describe('Level 5: Refund Expenses️', async () => {
     const refundTransaction = async (
-      collective,
-      fromCollective,
-      host,
-      hostAdmin,
-      contributorUser,
-      baseOrderData,
+      collective: TestData['collective'],
+      fromCollective: Collective,
+      host: TestData['host'],
+      hostAdmin: TestData['hostAdmin'],
+      contributorUser: TestData['contributorUser'],
+      baseOrderData: TestData['baseOrderData'],
       { feesPayer = 'COLLECTIVE', paymentProcessorFeeInHostCurrency = 0 } = {},
     ) => {
       const order = await fakeOrder(baseOrderData);
@@ -722,8 +791,16 @@ describe('test/stories/ledger', () => {
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(
           9500 - paymentProcessorFeeInHostCurrency,
         );
-        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(1000); // TODO: This is failing with the materialized view
-        expect(await collective.getTotalAmountSpent({ useMaterializedView, net: true })).to.eq(1000);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(1000);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView, net: true } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(1000);
       }
 
       // ---- Refund transaction -----
@@ -733,7 +810,7 @@ describe('test/stories/ledger', () => {
 
       // In practice we do not refund expenses, but we want to test the ledger and stats in this case
       const paymentProvider = paymentProviders.opencollective.types.default;
-      await paymentProvider.refundTransaction(expenseTransaction, null, null, null, { ignoreBalanceCheck: true });
+      await paymentProvider.refundTransaction(expenseTransaction!, null, null, null, { ignoreBalanceCheck: true });
       await snapshotLedger(SNAPSHOT_COLUMNS);
 
       await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTransactionStats"`);
@@ -743,8 +820,16 @@ describe('test/stories/ledger', () => {
         expect(await collective.getTotalAmountReceived({ useMaterializedView, net: true })).to.eq(
           9500 - paymentProcessorFeeInHostCurrency,
         );
-        expect(await collective.getTotalAmountSpent({ useMaterializedView })).to.eq(0);
-        expect(await collective.getTotalAmountSpent({ useMaterializedView, net: true })).to.eq(0);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(0);
+        expect(
+          await collective.getTotalAmountSpent({ useMaterializedView, net: true } as Parameters<
+            typeof collective.getTotalAmountSpent
+          >[0]),
+        ).to.eq(0);
       }
     };
 
@@ -791,7 +876,14 @@ describe('test/stories/ledger', () => {
   });
 
   describe('Level 6: Disputed Transactions', async () => {
-    const disputeTransaction = async (collective, fromCollective, host, hostAdmin, contributorUser, baseOrderData) => {
+    const disputeTransaction = async (
+      collective: TestData['collective'],
+      fromCollective: Collective,
+      host: TestData['host'],
+      hostAdmin: TestData['hostAdmin'],
+      contributorUser: TestData['contributorUser'],
+      baseOrderData: TestData['baseOrderData'],
+    ) => {
       const order = await fakeOrder(baseOrderData);
       order.paymentMethod = {
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,

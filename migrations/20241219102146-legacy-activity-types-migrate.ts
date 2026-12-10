@@ -18,7 +18,7 @@
  * @type {import('sequelize-cli').Migration}
  */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       UPDATE "Activities"
       SET
@@ -28,7 +28,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       UPDATE "Activities"
       SET type = REPLACE(type, 'collective.', 'group.')

@@ -53,7 +53,7 @@ export const GraphQLPlatformSubscription = new GraphQLObjectType({
   }),
 });
 
-export const GraphQLPlatformBilling = new GraphQLObjectType({
+export const GraphQLPlatformBilling: GraphQLObjectType = new GraphQLObjectType({
   name: 'PlatformBilling',
   fields: () => ({
     billingPeriod: {
@@ -61,6 +61,7 @@ export const GraphQLPlatformBilling = new GraphQLObjectType({
     },
     subscriptions: {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLPlatformSubscription))),
+      extensions: { cost: { listSize: 10 } },
     },
     utilization: {
       type: new GraphQLNonNull(GraphQLPlatformUtilization),
@@ -119,6 +120,8 @@ export const GraphQLPlatformBilling = new GraphQLObjectType({
     },
     expenses: {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLExpense))),
+      // One per billing period
+      extensions: { cost: { listSize: 100 } },
       resolve(billing: Billing, _, req) {
         checkRemoteUserCanUseExpenses(req);
         return Expense.findAll({
@@ -188,7 +191,7 @@ const GraphQLPlatformBillingMonth = new GraphQLEnumType({
         (acc, billingMonth) => ({
           ...acc,
           [billingMonth]: {
-            value: BillingMonth[billingMonth],
+            value: BillingMonth[billingMonth as keyof typeof BillingMonth],
           },
         }),
         {},
@@ -287,6 +290,7 @@ const GraphQLPlatformBillingBase = new GraphQLObjectType({
           }),
         ),
       ),
+      extensions: { cost: { listSize: 10 } },
     },
   }),
 });

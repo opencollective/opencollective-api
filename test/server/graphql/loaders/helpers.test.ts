@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { createSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, stub } from 'sinon';
 
 import { buildLoaderForAssociation } from '../../../../server/graphql/loaders/helpers';
 import models from '../../../../server/models';
@@ -8,7 +8,7 @@ import { fakeCollective, fakeHost } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
 describe('server/graphql/loaders/helpers', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(async () => {
     await resetTestDB();

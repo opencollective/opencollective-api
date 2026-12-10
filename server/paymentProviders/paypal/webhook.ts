@@ -2,14 +2,16 @@ import assert from 'assert';
 
 import Debug from 'debug';
 import { Request } from 'express';
-import { get, omit, toNumber } from 'lodash';
+import { get, isPlainObject, omit, toNumber } from 'lodash';
 import moment from 'moment';
 
+import { Service } from '../../constants/connected-account';
 import FEATURE from '../../constants/feature';
 import OrderStatus from '../../constants/order-status';
 import { PAYMENT_METHOD_SERVICE } from '../../constants/paymentMethods';
 import { TransactionKind } from '../../constants/transaction-kind';
 import { TransactionTypes } from '../../constants/transactions';
+import errors from '../../lib/errors';
 import logger from '../../lib/logger';
 import { applyPendingTierChangeAfterCharge } from '../../lib/order-tier-change';
 import { createRefundTransaction, pauseOrderInDb } from '../../lib/payments';
@@ -18,6 +20,9 @@ import { recordOrderProcessed } from '../../lib/recurring-contributions';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import { MetricEvent, MetricFlow, MetricProvider, recordPaymentOutcome } from '../../lib/sentry/metrics';
 import models from '../../models';
+import Collective from '../../models/Collective';
+import ConnectedAccount from '../../models/ConnectedAccount';
+import { OrderLockedError } from '../../models/Order';
 import { PayoutWebhookRequest, PaypalCapture, PaypalRefund } from '../../types/paypal';
 
 import { paypalRequestV2 } from './api';
@@ -32,12 +37,14 @@ import { CANCEL_PAYPAL_EDITED_SUBSCRIPTION_REASON, markPaypalSubscriptionAsCance
 
 const debug = Debug('paypal:webhook');
 
-const getPaypalAccount = async host => {
+const MAX_POSTGRES_INTEGER = 2147483647;
+
+const getPaypalAccount = async (host: Collective) => {
   if (!host) {
     throw new Error('PayPal webhook: no host found');
   }
 
-  return host.getAccountForPaymentProvider('paypal');
+  return host.getAccountForPaymentProvider('paypal' as Service) as Promise<ConnectedAccount>;
 };
 
 // Kept exported for https://github.com/opencollective/opencollective/issues/8789 - wire into EventHandlers when enabling webhook-driven payout sync (cron currently handles this).
@@ -55,9 +62,9 @@ export async function handlePayoutTransactionUpdate(req: Request): Promise<void>
     return;
   }
 
-  const host = await expense.collective.getHostCollective();
+  const host = await expense.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${expense.collective.slug}`);
+    throw new Error(`No host found for collective ${expense.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
@@ -102,12 +109,12 @@ const loadSubscriptionForWebhookEvent = async (
       return null;
     }
   } else if (order.isLocked()) {
-    throw new Error('This order is already been processed, please try again later');
+    throw new OrderLockedError();
   }
 
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${order.collective.slug}`);
+    throw new Error(`No host found for collective ${order.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
@@ -126,7 +133,20 @@ async function handleSaleCompleted(req: Request): Promise<void> {
 
   // 2. Lock & process the order
   let transaction;
-  const { order } = await loadSubscriptionForWebhookEvent(req, subscriptionId);
+  const result = await loadSubscriptionForWebhookEvent(req, subscriptionId, { throwIfMissing: false });
+  if (!result) {
+    // Not an error: e.g. a late payment on a subscription that was replaced, or a subscription created outside of
+    // Open Collective on the host's PayPal account. Failing would only make PayPal retry the event for days.
+    // The daily PayPal ledger sync (`cron/daily/51-synchronize-paypal-ledger.ts`) records the payments we know about.
+    reportMessageToSentry(`No order found for PayPal subscription sale`, {
+      feature: FEATURE.PAYPAL_DONATIONS,
+      severity: 'warning',
+      extra: { body: req.body },
+    });
+    return;
+  }
+
+  const { order } = result;
   await order.lock(async () => {
     // `lock` works on its own copy of the row: reload to get what was committed before the lock was acquired
     // (e.g. a tier change), rather than what was loaded before waiting for it.
@@ -149,23 +169,29 @@ async function handleSaleCompleted(req: Request): Promise<void> {
     recordPaymentOutcome({
       provider: MetricProvider.PAYPAL,
       flow: MetricFlow.CONTRIBUTION,
-      method: order.paymentMethod.type,
+      method: order.paymentMethod!.type,
       outcome: MetricEvent.SUCCEEDED,
     });
 
-    // 2.3 Mark order/subscription as active
-    if (order.status !== OrderStatus.ACTIVE) {
+    // 2.3 Mark order/subscription as active, unless the contribution was ended before this sale arrived:
+    // a late sale for an earlier billing cycle must not resume a cancelled or paused contribution.
+    const isEnded = [OrderStatus.CANCELLED, OrderStatus.PAUSED, OrderStatus.EXPIRED, OrderStatus.REJECTED].includes(
+      order.status,
+    );
+    if (!isEnded && order.status !== OrderStatus.ACTIVE) {
       await order.update({ status: OrderStatus.ACTIVE, processedAt: new Date() });
     }
 
     const nextChargeDate = moment().add(1, order.interval);
-    await order.Subscription.update({
-      chargeNumber: (order.Subscription.chargeNumber || 0) + 1,
-      nextChargeDate: nextChargeDate,
-      nextPeriodStart: nextChargeDate,
-      isActive: true,
-      activatedAt: order.Subscription.activatedAt || new Date(),
+    await order.Subscription!.update({
+      chargeNumber: (order.Subscription!.chargeNumber || 0) + 1,
       lastChargedAt: transaction.clearedAt || transaction.createdAt,
+      ...(!isEnded && {
+        nextChargeDate: nextChargeDate,
+        nextPeriodStart: nextChargeDate,
+        isActive: true,
+        activatedAt: order.Subscription!.activatedAt || new Date(),
+      }),
     });
   });
 
@@ -173,7 +199,7 @@ async function handleSaleCompleted(req: Request): Promise<void> {
   await applyPendingTierChangeAfterCharge(order, transaction);
 
   // 4. Send "Thank you" (order.processed) email & record activity
-  const isFirstPayment = order.Subscription.chargeNumber === 1;
+  const isFirstPayment = order.Subscription!.chargeNumber === 1;
   await recordOrderProcessed(order, transaction, { isFirstPayment });
 
   // 5. Register user as a member, since the transaction is not created in `processOrder`
@@ -207,13 +233,13 @@ async function handleCaptureCompleted(req: Request): Promise<void> {
     logger.debug(`No pending order found for capture ${capture.id}`);
     return;
   } else if (order.isLocked()) {
-    throw new Error('This order is already been processed, please try again later');
+    throw new OrderLockedError();
   }
 
   // Validate webhook event
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${order.collective.slug}`);
+    throw new Error(`No host found for collective ${order.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
@@ -241,12 +267,17 @@ async function handleCaptureCompleted(req: Request): Promise<void> {
     recordPaymentOutcome({
       provider: MetricProvider.PAYPAL,
       flow: MetricFlow.CONTRIBUTION,
-      method: order.paymentMethod.type,
+      method: order.paymentMethod!.type,
       outcome: MetricEvent.SUCCEEDED,
     });
 
     await order.update({ processedAt: new Date(), status: OrderStatus.PAID });
   });
+
+  // Already recorded (e.g. by the synchronous `processPaypalOrder`), which also handles members & emails
+  if (!transaction) {
+    return;
+  }
 
   await Promise.all([
     // Register user as a member, since the transaction is not created in `processOrder`
@@ -302,25 +333,27 @@ async function handleSaleRefunded(req: Request): Promise<void> {
     return;
   } else if (transaction.data?.isRefundedFromOurSystem) {
     return;
-  } else if (transaction.Order.isLocked()) {
-    throw new Error('This order is already been processed, please try again later');
+  } else if (transaction.Order!.isLocked()) {
+    throw new OrderLockedError();
   }
 
-  const host = await transaction.Order.collective.getHostCollective();
+  const host = await transaction.Order!.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${transaction.Order.collective.slug}`);
+    throw new Error(`No host found for collective ${transaction.Order!.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
   await validateWebhookEvent(paypalAccount, req);
 
-  await transaction.Order.lock(async () => {
+  await transaction.Order!.lock(async () => {
     const reloadedTransaction = await models.Transaction.findByPk(transaction.id);
-    if (reloadedTransaction.data.isRefundedFromOurSystem || reloadedTransaction.RefundTransactionId) {
+    if (reloadedTransaction!.data!.isRefundedFromOurSystem || reloadedTransaction!.RefundTransactionId) {
       return;
     }
 
-    const rawRefundedPaypalFee = <string>get(refund, 'transaction_fee.value', '0.00');
+    // v1 Refund resources report the returned PayPal fee as `refund_from_transaction_fee`
+    const rawRefundedPaypalFee: string =
+      get(refund, 'refund_from_transaction_fee.value') || get(refund, 'transaction_fee.value', '0.00');
     const refundedPaypalFee = getRefundedPaypalFeeInHostCurrency(transaction, rawRefundedPaypalFee);
     await createRefundTransaction(
       transaction,
@@ -333,11 +366,12 @@ async function handleSaleRefunded(req: Request): Promise<void> {
 
 /**
  * Handles `PAYMENT.SALE.REVERSED` (chargeback / reversal on a subscription sale).
- * resource = Sale object in reversed state; `resource.id` is the original sale ID.
+ * resource = Refund object (resource_type "refund"): `resource.sale_id` is the original sale ID and
+ * `resource.id` is the reversal ID. Falls back to `resource.id` if `sale_id` is missing.
  */
 async function handleSaleReversed(req: Request): Promise<void> {
   const sale = req.body.resource;
-  const saleId = sale?.id;
+  const saleId = sale?.sale_id || sale?.id;
   if (!saleId) {
     logger.debug('PayPal: PAYMENT.SALE.REVERSED - no id in resource, ignoring');
     return;
@@ -349,21 +383,21 @@ async function handleSaleReversed(req: Request): Promise<void> {
     return;
   } else if (transaction.data?.isRefundedFromOurSystem) {
     return;
-  } else if (transaction.Order.isLocked()) {
-    throw new Error('This order is already been processed, please try again later');
+  } else if (transaction.Order!.isLocked()) {
+    throw new OrderLockedError();
   }
 
-  const host = await transaction.Order.collective.getHostCollective();
+  const host = await transaction.Order!.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${transaction.Order.collective.slug}`);
+    throw new Error(`No host found for collective ${transaction.Order!.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
   await validateWebhookEvent(paypalAccount, req);
 
-  await transaction.Order.lock(async () => {
+  await transaction.Order!.lock(async () => {
     const reloadedTransaction = await models.Transaction.findByPk(transaction.id);
-    if (reloadedTransaction.data.isRefundedFromOurSystem || reloadedTransaction.RefundTransactionId) {
+    if (reloadedTransaction!.data!.isRefundedFromOurSystem || reloadedTransaction!.RefundTransactionId) {
       return;
     }
 
@@ -377,22 +411,22 @@ async function handleSaleReversed(req: Request): Promise<void> {
 }
 
 async function handleCaptureRefunded(req: Request): Promise<void> {
-  // Validate webhook event
+  // Validate webhook event. The host comes from the URL and the event is not verified yet: unknown hosts get a 404.
   const host = await models.Collective.findByPk(req.params.hostId);
-  if (!host) {
-    throw new Error(`No host found for ID ${req.params.hostId}`);
+  const paypalAccount = await host?.getAccountForPaymentProvider(Service.PAYPAL, { throwIfMissing: false });
+  if (!paypalAccount) {
+    throw new errors.NotFound(`No host connected to PayPal found for ID ${req.params.hostId}`);
   }
 
-  const paypalAccount = await getPaypalAccount(host);
   await validateWebhookEvent(paypalAccount, req);
 
   // Retrieve the data for this event
   const refund = req.body.resource;
-  const refundDetails = (await paypalRequestV2(`payments/refunds/${refund.id}`, host, 'GET')) as PaypalRefund;
+  const refundDetails = (await paypalRequestV2(`payments/refunds/${refund.id}`, host!, 'GET')) as PaypalRefund;
   const refundLinks = <Record<string, string>[]>refundDetails.links;
   const captureLink = refundLinks.find(l => l.rel === 'up' && l.method === 'GET');
   const capturePath = captureLink.href.replace(/^.+\/v2\//, ''); // https://api.sandbox.paypal.com/v2/payments/captures/... -> payments/captures/...
-  const captureDetails = (await paypalRequestV2(capturePath, host, 'GET')) as PaypalCapture;
+  const captureDetails = (await paypalRequestV2(capturePath, host!, 'GET')) as PaypalCapture;
 
   // Load associated transaction, make sure they're not refunded already
   const transaction = await models.Transaction.findOne({
@@ -423,14 +457,14 @@ async function handleCaptureRefunded(req: Request): Promise<void> {
   } else if (transaction.data?.isRefundedFromOurSystem) {
     // Ignore
     return;
-  } else if (transaction.Order.isLocked()) {
-    throw new Error('This order is already been processed, please try again later');
+  } else if (transaction.Order!.isLocked()) {
+    throw new OrderLockedError();
   }
 
-  await transaction.Order.lock(async () => {
+  await transaction.Order!.lock(async () => {
     // Reload the transaction to make sure it hasn't been refunded already in the meantime
     const reloadedTransaction = await models.Transaction.findByPk(transaction.id);
-    if (reloadedTransaction.data.isRefundedFromOurSystem || reloadedTransaction.RefundTransactionId) {
+    if (reloadedTransaction!.data!.isRefundedFromOurSystem || reloadedTransaction!.RefundTransactionId) {
       return;
     }
 
@@ -508,9 +542,9 @@ async function handleSubscriptionActivated(req: Request): Promise<void> {
   const subscription = req.body.resource;
   const email = subscription.subscriber?.email_address;
   if (email) {
-    const { order } = await loadSubscriptionForWebhookEvent(req, subscription.id);
-    if (order.paymentMethod.name !== email) {
-      await order.paymentMethod.update({ name: email });
+    const { order } = (await loadSubscriptionForWebhookEvent(req, subscription.id))!;
+    if (order.paymentMethod!.name !== email) {
+      await order.paymentMethod!.update({ name: email });
     }
   }
 }
@@ -566,12 +600,30 @@ async function webhook(req: Request): Promise<void> {
   debug('new event', req.body);
   assert(req.params?.hostId, 'hostId is required');
 
+  // Malformed requests (scanners, forged events) are rejected with a 400 without being reported. Host IDs are
+  // checked here, as passing `NaN` or an out-of-range integer to a query would fail in the database.
+  if (!/^\d+$/.test(req.params.hostId) || Number(req.params.hostId) > MAX_POSTGRES_INTEGER) {
+    throw new errors.BadRequest('Invalid host ID');
+  }
+
+  const eventType = get(req, 'body.event_type') as string | WatchedPaypalWebhookEvent;
+  const handler = getEventHandler(eventType);
+  if (handler !== ignoreWebhookEvent && !isPlainObject(req.body?.resource)) {
+    throw new errors.BadRequest('Invalid PayPal webhook event: missing resource');
+  }
+
   try {
-    const eventType = get(req, 'body.event_type') as string | WatchedPaypalWebhookEvent;
-    const handler = getEventHandler(eventType);
     await handler(req);
   } catch (e) {
-    reportErrorToSentry(e, {
+    if (e instanceof OrderLockedError) {
+      // Another process (e.g. the synchronous contribution flow) is working on this order: PayPal will retry
+      logger.info(`PayPal webhook: order locked while handling ${eventType} event ${req.body.id}, PayPal will retry`);
+      throw new errors.ConflictError(e.message);
+    } else if (e instanceof errors.NotFound) {
+      throw e;
+    }
+
+    reportErrorToSentry(e as Error, {
       req,
       feature: FEATURE.PAYPAL_DONATIONS,
       extra: { body: req.body },

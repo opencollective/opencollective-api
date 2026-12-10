@@ -1,6 +1,5 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import { PlaidApi } from 'plaid';
 import sinon from 'sinon';
 
 import { activities } from '../../../server/constants';
@@ -14,13 +13,23 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import * as GoCardlessConnect from '../../../server/lib/gocardless/connect';
 import * as PlaidClient from '../../../server/lib/plaid/client';
 import * as SentryLib from '../../../server/lib/sentry';
-import { Activity, PlatformSubscription, RequiredLegalDocument } from '../../../server/models';
+import {
+  Activity,
+  Collective,
+  ConnectedAccount,
+  PlatformSubscription,
+  RequiredLegalDocument,
+  TransactionsImport,
+  TransactionsImportRow,
+  User,
+} from '../../../server/models';
 import {
   BillingMonth,
   BillingPeriod,
   consolidateSubscriptionsForBillingPeriod,
   UtilizationType,
 } from '../../../server/models/PlatformSubscription';
+import { makePlaidClientStub, PlaidClientStub } from '../../mocks/plaid';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -31,6 +40,7 @@ import {
   fakeManualPaymentProvider,
   fakeOrder,
   fakePaymentMethod,
+  fakePayoutMethod,
   fakeProject,
   fakeRequiredLegalDocument,
   fakeTransaction,
@@ -48,10 +58,26 @@ async function fakeExpensePaidWithActivity(data) {
     HostCollectiveId: expense.HostCollectiveId,
     CollectiveId: expense.CollectiveId,
     ExpenseId: expense.id,
+    UserId: expense.UserId,
+    FromCollectiveId: expense.FromCollectiveId,
     createdAt: expense.createdAt,
   });
 
   return expense;
+}
+
+/**
+ * Creates `count` paid expenses (with their activity) in parallel. They share a single submitter and payout
+ * method, which billing does not look at, to avoid creating hundreds of unrelated users/accounts.
+ */
+async function fakeManyExpensesPaidWithActivity(count: number, data) {
+  const user = await fakeUser();
+  const payoutMethod = await fakePayoutMethod({ CollectiveId: user.CollectiveId });
+  return Promise.all(
+    Array.from({ length: count }, () =>
+      fakeExpensePaidWithActivity({ ...data, UserId: user.id, PayoutMethodId: payoutMethod.id }),
+    ),
+  );
 }
 
 describe('server/models/PlatformSubscriptions', () => {
@@ -580,14 +606,20 @@ describe('server/models/PlatformSubscriptions', () => {
       });
 
       describe('Off-platform transactions', () => {
-        let admin, host, connectedAccount, transactionsImport, row;
+        let admin: User,
+          host: Collective,
+          connectedAccount: ConnectedAccount,
+          transactionsImport: TransactionsImport,
+          row: TransactionsImportRow;
 
         describe('Plaid', () => {
-          let stubPlaidAPI: sinon.SinonStubbedInstance<PlaidApi>;
+          let stubPlaidAPI: PlaidClientStub;
 
           beforeEach(async () => {
-            stubPlaidAPI = sandbox.createStubInstance(PlaidApi);
-            sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+            stubPlaidAPI = makePlaidClientStub(sandbox);
+            sandbox
+              .stub(PlaidClient, 'getPlaidClient')
+              .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
 
             admin = await fakeUser();
             host = await fakeActiveHost({ admin });
@@ -619,8 +651,8 @@ describe('server/models/PlatformSubscriptions', () => {
             await row.reload({ paranoid: false });
             expect(row.deletedAt).to.be.null; // Rows should be preserved
 
-            expect(stubPlaidAPI.itemRemove).to.have.been.calledOnce;
-            expect(stubPlaidAPI.itemRemove).to.have.been.calledWith({
+            expect(stubPlaidAPI.item.remove).to.have.been.calledOnce;
+            expect(stubPlaidAPI.item.remove).to.have.been.calledWith({
               /* eslint-disable camelcase */
               access_token: connectedAccount.token,
               /* eslint-enable camelcase */
@@ -641,7 +673,7 @@ describe('server/models/PlatformSubscriptions', () => {
             await row.reload({ paranoid: false });
             expect(row.deletedAt).to.be.null; // Rows should be preserved
 
-            expect(stubPlaidAPI.itemRemove).to.not.have.been.called;
+            expect(stubPlaidAPI.item.remove).to.not.have.been.called;
           });
         });
 
@@ -1243,25 +1275,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       let billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
       expect(billing).to.containSubset({
@@ -1379,25 +1411,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
       expect(billing).to.containSubset({
@@ -1440,25 +1472,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       await sub.update({
         period: [

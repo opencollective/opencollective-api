@@ -1,5 +1,13 @@
 import config from 'config';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import type express from 'express';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfig,
+  GraphQLFieldResolver,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLString,
+} from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
 import { get, pick } from 'lodash';
 import assert from 'node:assert';
@@ -31,7 +39,11 @@ const DEFAULT_COLLECTIVE_SETTINGS = {
   features: { conversations: true },
 };
 
-async function createCollective(_, args, req) {
+async function createCollective(
+  _: void,
+  args: Parameters<GraphQLFieldResolver<void, express.Request>>[1],
+  req: express.Request,
+) {
   // Ok for non-authenticated users, we only check scope
   checkRemoteUserCanUseAccount(req, { signedOutMessage: 'You need to be logged in to create a collective' });
 
@@ -39,7 +51,7 @@ async function createCollective(_, args, req) {
   const isProd = config.env === 'production';
   const { remoteUser, loaders } = req;
 
-  let host: Collective, validatedRepositoryInfo;
+  let host: Collective | null | undefined, validatedRepositoryInfo;
 
   if (args.host) {
     host = await fetchAccountWithReference(args.host, { loaders, throwIfMissing: true });
@@ -67,12 +79,8 @@ async function createCollective(_, args, req) {
       isPrivate,
     };
 
-    if (!isProd && args.testPayload) {
-      collectiveData['data'] = args.testPayload.data;
-    }
-
     if (!canUseSlug(collectiveData.slug, remoteUser)) {
-      throw new Error(`The slug '${collectiveData.slug}' is not allowed.`);
+      throw new ValidationFailed(`The slug '${collectiveData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
     }
     const collectiveWithSlug = await models.Collective.findOne({ where: { slug: collectiveData.slug }, transaction });
 
@@ -83,7 +91,7 @@ async function createCollective(_, args, req) {
     }
 
     // Throw validation error if you have not invited enough admins
-    const minAdminsPolicy = await getPolicy(host, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
+    const minAdminsPolicy = await getPolicy(host!, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
     const requiredAdmins = minAdminsPolicy?.numberOfAdmins || 0;
     const adminsIncludingInvitedCount = (args.inviteMembers?.length || 0) + 1;
     if (requiredAdmins > adminsIncludingInvitedCount) {
@@ -115,9 +123,9 @@ async function createCollective(_, args, req) {
             }
           }
         }
-        shouldAutomaticallyApprove = bypassGithubValidation;
+        shouldAutomaticallyApprove = bypassGithubValidation as unknown as boolean;
       } catch (error) {
-        throw new ValidationFailed(error.message);
+        throw new ValidationFailed((error as Error).message);
       }
 
       if (githubHandle.includes('/')) {
@@ -143,7 +151,7 @@ async function createCollective(_, args, req) {
     try {
       collective = await models.Collective.create(collectiveData, { transaction });
     } catch (error) {
-      if (error.name === 'SequelizeUniqueConstraintError') {
+      if ((error as Error).name === 'SequelizeUniqueConstraintError') {
         throw new ValidationFailed('An account already exists for this URL, please choose another one.', null, {
           extraInfo: { slugExists: true },
         });
@@ -234,7 +242,7 @@ async function createCollective(_, args, req) {
   return collective;
 }
 
-const createCollectiveMutation = {
+const createCollectiveMutation: GraphQLFieldConfig<void, express.Request> = {
   type: GraphQLCollective,
   description: 'Create a Collective. Scope: "account".',
   args: {
@@ -257,10 +265,6 @@ const createCollectiveMutation = {
     applicationData: {
       type: GraphQLJSON,
       description: 'Further information about collective applying to host',
-    },
-    testPayload: {
-      type: GraphQLJSON,
-      description: 'Additional data for the collective creation. This argument has no effect in production',
     },
     skipDefaultAdmin: {
       description: 'Create a Collective without a default admin (authenticated user or user)',

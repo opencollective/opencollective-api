@@ -4,11 +4,12 @@ import sinon, { createSandbox } from 'sinon';
 
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
+import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import * as GoCardlessConnect from '../../../../../server/lib/gocardless/connect';
 import * as paypal from '../../../../../server/lib/paypal';
 import * as PlaidConnect from '../../../../../server/lib/plaid/connect';
-import models from '../../../../../server/models';
+import models, { Collective, ConnectedAccount, User } from '../../../../../server/models';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
@@ -16,6 +17,7 @@ import {
   fakeConnectedAccount,
   fakeOrder,
   fakePaymentMethod,
+  fakeTransaction,
   fakeUser,
 } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
@@ -131,7 +133,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         { connectedAccount: { legacyId: plaidAccount.id }, accountingCategory: categoryRef },
         admin,
       );
-      expect(unsupportedResult.errors[0].message).to.eq(
+      expect(unsupportedResult.errors![0].message).to.eq(
         'Balance accounting categories are not supported for plaid connected accounts',
       );
 
@@ -147,7 +149,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         },
         admin,
       );
-      expect(foreignResult.errors[0].message).to.eq('This accounting category is not allowed for this host');
+      expect(foreignResult.errors![0].message).to.eq('This accounting category is not allowed for this host');
 
       // Non-balance kind
       const expenseCategory = await fakeAccountingCategory({ CollectiveId: host.id, kind: 'EXPENSE' });
@@ -159,7 +161,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         },
         admin,
       );
-      expect(wrongKindResult.errors[0].message).to.eq('This accounting category is not a balance or clearing account');
+      expect(wrongKindResult.errors![0].message).to.eq('This accounting category is not a balance or clearing account');
 
       // Non-admin
       const randomUser = await fakeUser();
@@ -168,7 +170,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         { connectedAccount: { legacyId: stripeAccount.id }, accountingCategory: categoryRef },
         randomUser,
       );
-      expect(nonAdminResult.errors[0].message).to.eq("You don't have permission to edit this collective");
+      expect(nonAdminResult.errors![0].message).to.eq("You don't have permission to edit this collective");
     });
   });
 
@@ -186,7 +188,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         }
       }
     `;
-    let user, collective;
+    let user: User, collective: Collective;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeActiveHost({
@@ -221,9 +223,9 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       expect(result.data).to.exist;
       expect(result.data.createConnectedAccount).to.exist;
 
-      const createdConnectedAccount = await models.ConnectedAccount.findByPk(
+      const createdConnectedAccount = (await models.ConnectedAccount.findByPk(
         result.data.createConnectedAccount.legacyId,
-      );
+      ))!;
       expect(createdConnectedAccount.toJSON()).to.deep.include(connectedAccount);
       expect(paypal.validateConnectedAccount).to.have.been.calledOnce;
       expect(paypal.setupPaypalWebhookForHost).to.have.been.calledOnce;
@@ -254,8 +256,61 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
-      expect(result.errors[0].message).to.include('This token is already being used');
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.include('This token is already being used');
+    });
+
+    it('should fail if the host already has a PayPal payments account', async () => {
+      await fakeConnectedAccount({
+        CollectiveId: collective.id,
+        service: 'paypal',
+        clientId: 'app-A',
+        token: 'token-A',
+      });
+
+      const result = await graphqlQueryV2(
+        createConnectedAccountMutation,
+        {
+          connectedAccount: { clientId: 'app-B', token: 'token-B', service: 'paypal' },
+          account: { legacyId: collective.id },
+        },
+        user,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.eq(
+        'This host already has a PayPal account connected. Disconnect it before connecting a new one.',
+      );
+      expect(paypal.setupPaypalWebhookForHost).to.not.have.been.called;
+      expect(await models.ConnectedAccount.count({ where: { CollectiveId: collective.id, service: 'paypal' } })).to.eq(
+        1,
+      );
+    });
+
+    it('should allow a PayPal payments account when the host only has deleted or payee PayPal accounts', async () => {
+      const deletedAccount = await fakeConnectedAccount({
+        CollectiveId: collective.id,
+        service: 'paypal',
+        clientId: 'app-A',
+        token: 'token-A',
+      });
+      await deletedAccount.destroy();
+      // "Log in with PayPal" payee account (see `connectPaypalPayoutMethod`): no clientId
+      await fakeConnectedAccount({ CollectiveId: collective.id, service: 'paypal', clientId: null, token: 'payee' });
+
+      const result = await graphqlQueryV2(
+        createConnectedAccountMutation,
+        {
+          connectedAccount: { clientId: 'app-B', token: 'token-B', service: 'paypal' },
+          account: { legacyId: collective.id },
+        },
+        user,
+      );
+
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(paypal.setupPaypalWebhookForHost).to.have.been.calledOnce;
     });
 
     it('should fail if service is not supported (e.g. transferwise)', async () => {
@@ -269,8 +324,8 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
-      expect(result.errors[0].message).to.include('Only PayPal is supported');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].message).to.include('Only PayPal is supported');
     });
 
     it('should fail if token is not valid', async () => {
@@ -291,8 +346,8 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
-      expect(result.errors[0].message).to.include('The Client ID and Token are not a valid combination');
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.include('The Client ID and Token are not a valid combination');
       expect(setupWebhookStub).to.not.have.been.called;
     });
   });
@@ -306,7 +361,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       }
     `;
 
-    let user, collective, connectedAccount;
+    let user: User, collective: Collective, connectedAccount: ConnectedAccount;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective({
@@ -330,7 +385,9 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data).to.exist;
 
-      const createdConnectedAccount = await models.ConnectedAccount.findByPk(connectedAccount.id, { paranoid: false });
+      const createdConnectedAccount = (await models.ConnectedAccount.findByPk(connectedAccount.id, {
+        paranoid: false,
+      }))!;
       expect(createdConnectedAccount).to.not.be.null;
       expect(createdConnectedAccount.deletedAt).to.not.be.null;
     });
@@ -353,12 +410,12 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include(
+      expect(result.errors![0].message).to.include(
         'This connected account is being mirrored by other organization(s). Please disconnect mirrors before removing this account.',
       );
 
       // Verify the account was NOT deleted
-      const stillExists = await models.ConnectedAccount.findByPk(connectedAccount.id);
+      const stillExists = (await models.ConnectedAccount.findByPk(connectedAccount.id))!;
       expect(stillExists).to.not.be.null;
       expect(stillExists.deletedAt).to.be.null;
     });
@@ -367,7 +424,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
       it('with Plaid', async () => {
         sandbox.stub(PlaidConnect, 'disconnectPlaidAccount').resolves();
         const connectedAccount = await fakeConnectedAccount({ service: 'plaid' });
-        await connectedAccount.collective.addUserWithRole(user, 'ADMIN');
+        await connectedAccount.collective!.addUserWithRole(user, 'ADMIN');
         const result = await graphqlQueryV2(
           deleteConnectedAccountMutation,
           { connectedAccount: { legacyId: connectedAccount.id } },
@@ -394,7 +451,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
 
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
-        const deletedAccount = await models.ConnectedAccount.findByPk(stripeAccount.id, { paranoid: false });
+        const deletedAccount = (await models.ConnectedAccount.findByPk(stripeAccount.id, { paranoid: false }))!;
         expect(deletedAccount.deletedAt).to.not.be.null;
       });
 
@@ -421,13 +478,13 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
-        expect(result.errors[0].message).to.include(
+        expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+        expect(result.errors![0].message).to.include(
           'There are active contributions based on this payment provider. Please contact support to disconnect it.',
         );
 
         // Verify the account was NOT deleted
-        const stillExists = await models.ConnectedAccount.findByPk(stripeAccount.id);
+        const stillExists = (await models.ConnectedAccount.findByPk(stripeAccount.id))!;
         expect(stillExists).to.not.be.null;
         expect(stillExists.deletedAt).to.be.null;
       });
@@ -445,7 +502,7 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
 
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
-        const deletedAccount = await models.ConnectedAccount.findByPk(paypalAccount.id, { paranoid: false });
+        const deletedAccount = (await models.ConnectedAccount.findByPk(paypalAccount.id, { paranoid: false }))!;
         expect(deletedAccount.deletedAt).to.not.be.null;
       });
 
@@ -472,21 +529,62 @@ describe('server/graphql/v2/mutation/ConnectedAccountMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
-        expect(result.errors[0].message).to.include(
+        expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+        expect(result.errors![0].message).to.include(
           'There are active contributions based on this payment provider. Please contact support to disconnect it.',
         );
 
         // Verify the account was NOT deleted
-        const stillExists = await models.ConnectedAccount.findByPk(paypalAccount.id);
+        const stillExists = (await models.ConnectedAccount.findByPk(paypalAccount.id))!;
         expect(stillExists).to.not.be.null;
         expect(stillExists.deletedAt).to.be.null;
+      });
+
+      it('with PayPal - fails when collectives that moved still have subscriptions charged by this host', async () => {
+        const host = await fakeActiveHost();
+        await host.addUserWithRole(user, 'ADMIN');
+        const paypalAccount = await fakeConnectedAccount({ service: 'paypal', CollectiveId: host.id });
+
+        // The collective moved to another host, but its PayPal subscription is still charged on this host's account
+        const otherHost = await fakeActiveHost();
+        const movedCollective = await fakeCollective({ HostCollectiveId: otherHost.id });
+        const pm = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.PAYPAL,
+          type: PAYMENT_METHOD_TYPE.SUBSCRIPTION,
+        });
+        const order = await fakeOrder(
+          {
+            CollectiveId: movedCollective.id,
+            PaymentMethodId: pm.id,
+            status: OrderStatuses.ACTIVE,
+            subscription: { paypalSubscriptionId: 'I-MOVED', isActive: true, isManagedExternally: true },
+          },
+          { withSubscription: true },
+        );
+        await fakeTransaction({
+          OrderId: order.id,
+          CollectiveId: movedCollective.id,
+          HostCollectiveId: host.id,
+          kind: TransactionKind.CONTRIBUTION,
+          type: 'CREDIT',
+          amount: 1000,
+        });
+
+        const result = await graphqlQueryV2(
+          deleteConnectedAccountMutation,
+          { connectedAccount: { legacyId: paypalAccount.id } },
+          user,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+        expect(await models.ConnectedAccount.findByPk(paypalAccount.id)).to.not.be.null;
       });
 
       it('with GoCardless', async () => {
         sandbox.stub(GoCardlessConnect, 'disconnectGoCardlessAccount').resolves();
         const connectedAccount = await fakeConnectedAccount({ service: 'gocardless' });
-        await connectedAccount.collective.addUserWithRole(user, 'ADMIN');
+        await connectedAccount.collective!.addUserWithRole(user, 'ADMIN');
         const result = await graphqlQueryV2(
           deleteConnectedAccountMutation,
           { connectedAccount: { legacyId: connectedAccount.id } },

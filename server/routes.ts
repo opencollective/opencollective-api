@@ -6,7 +6,7 @@ import { expressMiddleware } from '@as-integrations/express5';
 import { ApolloArmor } from '@escape.tech/graphql-armor';
 import config from 'config';
 import type express from 'express';
-import { print as convertASTToString } from 'graphql';
+import { type GraphQLError, print as convertASTToString, type ValidationContext } from 'graphql';
 import graphqlUploadExpress from 'graphql-upload/graphqlUploadExpress.mjs';
 import { get } from 'lodash';
 import multer from 'multer';
@@ -22,7 +22,13 @@ import * as transferwise from './controllers/transferwise';
 import * as users from './controllers/users';
 import { paypalWebhook, plaidWebhook, stripeWebhook, transferwiseWebhook } from './controllers/webhooks';
 import { getGraphqlCacheProperties } from './graphql/cache';
+import { queryCostPlugin } from './graphql/cost/plugin';
 import { formatGraphQLError } from './graphql/format-error';
+import {
+  structuralLimitsPlugin,
+  structuralLimitsTokenMiddleware,
+  structuralLimitsValidationRule,
+} from './graphql/protection/structural-limits-plugin';
 import graphqlSchemaV1 from './graphql/v1/schema';
 import graphqlSchemaV2 from './graphql/v2/schema';
 import { apolloSlowRequestCachePlugin, apolloSlowResolverDebugPlugin, apolloStudioUsagePlugin } from './lib/apollo';
@@ -47,12 +53,12 @@ import sanitizer from './middleware/sanitizer';
 
 const upload = multer();
 
-const noCache = (req, res, next) => {
+const noCache = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   res.set('Cache-Control', 'no-cache');
   next();
 };
 
-export default async (app: express.Application) => {
+export default async (app: express.Application & { oauth?: typeof oauth }) => {
   await runBeforeRoutesHooks(app);
   /**
    * Extract GraphQL API Key
@@ -67,6 +73,8 @@ export default async (app: express.Application) => {
   app.use(withTiming('checkPersonalToken', authentication.checkPersonalToken));
 
   app.use(withTiming('authorizeClient', authentication.authorizeClient));
+
+  app.use(authentication.identifyService); // sets req.service when one of our services makes the request
 
   /**
    * Sign In related features
@@ -104,7 +112,12 @@ export default async (app: express.Application) => {
   const redisClient = await createRedisClient(RedisInstanceType.DEFAULT);
   if (redisClient) {
     const expressLimiterOptions = {
-      lookup: function (req: express.Request, res: express.Response, opts, next: express.NextFunction) {
+      lookup: function (
+        req: express.Request,
+        res: express.Response,
+        opts: { lookup: unknown; total?: number; expire?: number },
+        next: express.NextFunction,
+      ) {
         if (req.personalToken) {
           opts.lookup = 'personalToken.id';
           // 100 requests / minute for registered API Key
@@ -123,11 +136,8 @@ export default async (app: express.Application) => {
         }
         return next();
       },
-      whitelist: function (req: express.Request) {
-        const apiKey = req.query.api_key || req.body?.api_key;
-        // No limit with internal API Key
-        return apiKey === config.keys.opencollective.apiKey;
-      },
+      // No limit for our own services
+      whitelist: authentication.isRateLimitExempt,
       onRateLimited: function (req: express.Request, res: express.Response) {
         let message;
         if (req.personalToken) {
@@ -207,22 +217,23 @@ export default async (app: express.Application) => {
    * @param {ValidationContext} ctx
    * @param {GraphQLError} err
    */
-  const getGraphQLComplexityRejectionLogger = checkName => (ctx, err) => {
-    let queryName = 'Query';
-    const document = ctx?.getDocument();
-    const operation = document?.definitions?.find(d => d.kind === 'OperationDefinition');
-    queryName = get(operation, 'name.value') || queryName;
-    reportMessageToSentry(`Query complexity is too high (${checkName})`, {
-      handler: HandlerType.GQL,
-      severity: 'warning',
-      transactionName: `GraphQL complexity too high (${checkName}): ${queryName}`,
-      extra: {
-        message: err.message,
-        body: document?.loc?.source?.body || '',
-        query: document ? convertASTToString(document) : '',
-      },
-    });
-  };
+  const getGraphQLComplexityRejectionLogger =
+    (checkName: string) => (ctx: ValidationContext | null, err: GraphQLError) => {
+      let queryName = 'Query';
+      const document = ctx?.getDocument();
+      const operation = document?.definitions?.find(d => d.kind === 'OperationDefinition');
+      queryName = get(operation, 'name.value') || queryName;
+      reportMessageToSentry(`Query complexity is too high (${checkName})`, {
+        handler: HandlerType.GQL,
+        severity: 'warning',
+        transactionName: `GraphQL complexity too high (${checkName}): ${queryName}`,
+        extra: {
+          message: err.message,
+          body: document?.loc?.source?.body || '',
+          query: document ? convertASTToString(document) : '',
+        },
+      });
+    };
 
   const apolloArmor = new ApolloArmor({
     // Depth is the number of nested fields in a query
@@ -265,10 +276,12 @@ export default async (app: express.Application) => {
 
   const graphqlPlugins = [
     ...graphqlProtection.plugins,
+    structuralLimitsPlugin, // Log-only until GraphQL Armor is removed, see opencollective/opencollective#9086
     ApolloServerPluginDrainHttpServer({ httpServer }),
     apolloSlowRequestCachePlugin,
     apolloSlowResolverDebugPlugin,
     apolloStudioUsagePlugin,
+    queryCostPlugin, // Log-only by default, see opencollective/opencollective#9081
   ];
 
   // /* GraphQL server generic options */
@@ -277,7 +290,6 @@ export default async (app: express.Application) => {
   }
 
   const apolloServerOptions = {
-    includeStacktraceInErrorResponses: config.env !== 'production',
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#introspection
     introspection: true,
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#persistedqueries
@@ -287,17 +299,23 @@ export default async (app: express.Application) => {
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#formaterror
     formatError: formatGraphQLError,
     ...graphqlProtection,
+    validationRules: [...graphqlProtection.validationRules, structuralLimitsValidationRule],
     plugins: graphqlPlugins,
+    // GraphQL Armor's options above already force both, set them explicitly so that removing Armor does not change
+    // them (opencollective/opencollective#9086). Stack traces are never sent to clients, in any environment.
+    includeStacktraceInErrorResponses: false,
+    allowBatchedHttpRequests: false,
   };
 
   const apolloExpressMiddlewareOptions = {
     // Align with behavior from previously used `express-graphql` package
-    context: async ({ req }) => {
+    context: async ({ req }: { req: express.Request }) => {
       return req;
     },
   };
 
   app.use('/graphql', graphqlUploadExpress());
+  app.use('/graphql', structuralLimitsTokenMiddleware);
 
   /**
    * GraphQL v1
@@ -332,7 +350,7 @@ export default async (app: express.Application) => {
    * Generic OAuth (ConnectedAccounts)
    * To keep in sync with opencollective-frontend/pages/api/connected-accounts/[service]/oauthUrl.js
    */
-  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise', 'paypal']);
+  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise']);
 
   /**
    * Webhooks that should bypass api key check
@@ -459,7 +477,7 @@ export default async (app: express.Application) => {
   /**
    * Override default 404 handler to make sure to obfuscate api_key visible in URL
    */
-  function simple404Middleware(_req, res: express.Response) {
+  function simple404Middleware(_req: express.Request, res: express.Response) {
     res.sendStatus(404);
   }
   app.use(simple404Middleware);
@@ -467,7 +485,7 @@ export default async (app: express.Application) => {
   /**
    * Cleanup middleware timing tracking
    */
-  function timeTrackingMiddleware(req, res, next) {
+  function timeTrackingMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
     if (req.middlewareTimingTracker) {
       req.middlewareTimingTracker.clear();
     }

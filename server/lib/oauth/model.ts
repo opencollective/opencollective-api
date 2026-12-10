@@ -42,6 +42,7 @@ export const dbApplicationToClient = (application: Application): OAuth2Server.Cl
   grants: ['authorization_code', 'refresh_token'],
 });
 
+// `application` and `user` are always loaded by the callers (included or set right before)
 export const dbOAuthAuthorizationCodeToAuthorizationCode = (
   authorization: OAuthAuthorizationCode,
 ): AuthorizationCode => ({
@@ -50,8 +51,8 @@ export const dbOAuthAuthorizationCodeToAuthorizationCode = (
   redirectUri: authorization.redirectUri,
   codeChallenge: authorization.codeChallenge,
   codeChallengeMethod: authorization.codeChallengeMethod,
-  client: dbApplicationToClient(authorization.application),
-  user: authorization.user,
+  client: dbApplicationToClient(authorization.application!),
+  user: authorization.user!,
   scope: authorization.scope,
 });
 
@@ -119,7 +120,8 @@ const model: OauthModel = {
   async saveToken(token: OAuth2Server.Token, client: Client, user: User): Promise<Token> {
     debug('model.saveToken', token, client, user);
     try {
-      const application = await models.Application.findOne({ where: { clientId: client.id } });
+      // The client was validated by `getClient`
+      const application = (await models.Application.findOne({ where: { clientId: client.id } }))!;
       const scope = parseScopes(token.scope);
 
       // Delete existing Tokens as we have a 1 token only policy
@@ -198,7 +200,8 @@ const model: OauthModel = {
 
   async saveAuthorizationCode(code: AuthorizationCode, client: Client, user: User): Promise<AuthorizationCode> {
     debug('model.saveAuthorizationCode', code, client);
-    const application = await models.Application.findOne({ where: { clientId: client.id } });
+    // The client was validated by `getClient`
+    const application = (await models.Application.findOne({ where: { clientId: client.id } }))!;
     const collective = await user.getCollective();
     const scope = parseScopes(code.scope);
 
@@ -252,7 +255,7 @@ const model: OauthModel = {
 
   // -- Client --
 
-  async getClient(clientId: string, clientSecret: string | null): Promise<Client> {
+  async getClient(clientId: string, clientSecret?: string | null): Promise<Client> {
     debug('model.getClient', clientId, clientSecret);
     const application = await models.Application.findOne({ where: { clientId } });
     if (!application) {

@@ -19,12 +19,11 @@ export type ParseUploadedFileResult = {
   expense?: ExpenseOCRParseResult;
 };
 
+type ParsedExpenseItem = NonNullable<ParseUploadedFileResult['expense']>['items'][0];
+
 const GraphQLExpenseItemParsedFileInfo = new GraphQLObjectType({
   name: 'ExpenseItemParsedFileInfo',
-  fields: (): Record<
-    keyof ParseUploadedFileResult['expense']['items'][0],
-    GraphQLFieldConfig<ParseUploadedFileResult['expense']['items'][0], Express.Request>
-  > => ({
+  fields: (): Record<keyof ParsedExpenseItem, GraphQLFieldConfig<ParsedExpenseItem, Express.Request>> => ({
     description: { type: GraphQLString },
     amount: { type: GraphQLAmount },
     incurredAt: { type: GraphQLDate },
@@ -35,8 +34,8 @@ const GraphQLExpenseItemParsedFileInfo = new GraphQLObjectType({
 const GraphQLExpenseParsedFileInfo = new GraphQLObjectType({
   name: 'ExpenseParsedFileInfo',
   fields: (): Record<
-    keyof Omit<ParseUploadedFileResult['expense'], 'raw'>,
-    GraphQLFieldConfig<Omit<ParseUploadedFileResult['expense'], 'raw'>, Express.Request>
+    keyof Omit<NonNullable<ParseUploadedFileResult['expense']>, 'raw'>,
+    GraphQLFieldConfig<Omit<NonNullable<ParseUploadedFileResult['expense']>, 'raw'>, Express.Request>
   > => ({
     confidence: { type: GraphQLStrictPercentage },
     description: { type: GraphQLString },
@@ -44,6 +43,7 @@ const GraphQLExpenseParsedFileInfo = new GraphQLObjectType({
     date: { type: GraphQLDate },
     items: {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLExpenseItemParsedFileInfo))),
+      extensions: { cost: { listSize: 50 } },
     },
   }),
 });

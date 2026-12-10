@@ -11,6 +11,7 @@ import {
   find,
   get,
   has,
+  isEqual,
   isUndefined,
   omit,
   omitBy,
@@ -18,8 +19,10 @@ import {
   random,
   round,
   set,
+  sortBy,
   split,
   toLower,
+  uniq,
 } from 'lodash';
 import moment from 'moment';
 import { v4 as uuid } from 'uuid';
@@ -28,12 +31,14 @@ import activities from '../../constants/activities';
 import { Service } from '../../constants/connected-account';
 import { SupportedCurrency } from '../../constants/currencies';
 import status from '../../constants/expense-status';
+import FEATURE from '../../constants/feature';
 import { Forbidden, TransferwiseError, ValidationFailed } from '../../graphql/errors';
 import { applyBalanceAccountingCategoryFromConnectedAccount } from '../../lib/accounting/categorization/balance-accounts';
 import cache, { sessionCache } from '../../lib/cache';
 import { centsAmountToFloat, getFxRate } from '../../lib/currency';
 import logger from '../../lib/logger';
 import { safeJsonStringify, sanitizeObjectForJSON } from '../../lib/safe-json-stringify';
+import { reportErrorToSentry } from '../../lib/sentry';
 import {
   mapErrorToType,
   MetricEvent,
@@ -72,7 +77,7 @@ import { handleTransferStateChange } from './webhook';
 
 const PROVIDER_NAME = Service.TRANSFERWISE;
 
-const splitCSV = string => compact(split(string, /,\s*/));
+const splitCSV = (string: string) => compact(split(string, /,\s*/));
 
 const blockedCountries = splitCSV(config.transferwise.blockedCountries);
 const blockedCurrencies = splitCSV(config.transferwise.blockedCurrencies);
@@ -138,12 +143,12 @@ async function getTemporaryQuote(
   payoutMethod: PayoutMethod,
   expense: Expense,
 ): Promise<QuoteV3> {
-  expense.collective = expense.collective || (await Collective.findByPk(expense.CollectiveId));
-  expense.host = expense.host || (await expense.collective.getHostCollective());
+  expense.collective = expense.collective || (await Collective.findByPk(expense.CollectiveId))!;
+  expense.host = expense.host || (await expense.collective.getHostCollective())!;
   const rate = await getFxRate(expense.currency, expense.host.currency);
   return await transferwise.getTemporaryQuote(connectedAccount, {
     sourceCurrency: expense.host.currency,
-    targetCurrency: payoutMethod.data.currency,
+    targetCurrency: (<RecipientAccount>payoutMethod.data).currency,
     sourceAmount: centsAmountToFloat(expense.amount * rate),
   });
 }
@@ -188,9 +193,9 @@ async function quoteExpense(
     return <ExpenseDataQuoteV3 | ExpenseDataQuoteV2>existingQuote;
   }
 
-  expense.collective = expense.collective || (await Collective.findByPk(expense.CollectiveId));
-  expense.host = expense.host || (await expense.collective.getHostCollective());
-  const targetCurrency = payoutMethod.data.currency;
+  expense.collective = expense.collective || (await Collective.findByPk(expense.CollectiveId))!;
+  expense.host = expense.host || (await expense.collective.getHostCollective())!;
+  const targetCurrency = (<RecipientAccount>payoutMethod.data).currency;
   const quoteParams = {
     profileId: normalizeWiseId(connectedAccount.data.id),
     // Attention: sourceCurrency must always be the host currency, we count with this when persisting the Processor Payment Fee
@@ -226,7 +231,7 @@ async function quoteExpense(
       quoteParams['targetAmount'] = centsAmountToFloat(targetAmount * expenseToPayoutMethodExchangeRate);
     } else {
       expenseToPayoutMethodExchangeRate = 1;
-      quoteParams['targetAmount'] = centsAmountToFloat(targetAmount);
+      quoteParams['targetAmount'] = centsAmountToFloat(targetAmount)!;
     }
   }
 
@@ -321,7 +326,7 @@ async function createTransfer(
   try {
     if (!options?.skipBalanceCheck) {
       expense.collective = expense.collective || (await expense.getCollective());
-      expense.host = expense.host || (await expense.collective.getHostCollective());
+      expense.host = expense.host || (await expense.collective.getHostCollective())!;
       // Make sure the Wise account has the funds before creating anything on Wise's side, so we fail with a
       // clear message instead of relying on Wise's API to reject the transfer for insufficient balance.
       await assertHasSufficientWiseBalance(expense.host, connectedAccount, {
@@ -363,9 +368,9 @@ async function createTransfer(
     const user = await User.findByPk(expense.lastEditedById);
     let error: TransferwiseErrorObject | { message: string; details: string };
     try {
-      error = { ...sanitizeObjectForJSON(e), message: e.message } as TransferwiseErrorObject;
+      error = { ...sanitizeObjectForJSON(e), message: (e as Error).message } as TransferwiseErrorObject;
     } catch {
-      error = { message: e.message, details: safeJsonStringify(e) };
+      error = { message: (e as Error).message, details: safeJsonStringify(e) };
     }
     await expense.createActivity(activities.COLLECTIVE_EXPENSE_PAYMENT_ERROR, user, {
       error,
@@ -412,8 +417,16 @@ async function payExpense(
       transferId: transfer.id,
     });
 
+    // Wise answers with a success HTTP status and `status: 'REJECTED'` when it refuses to fund the transfer
+    if (fund?.status === 'REJECTED') {
+      throw new TransferwiseError(
+        `The transfer could not be funded (${fund.errorCode || 'unknown error'})`,
+        fund.errorCode ? `transferwise.error.${fund.errorCode}` : null,
+      );
+    }
+
     // Simulate transfer success in other environments so transactions don't get stuck.
-    if (['development', 'staging'].includes(config.env)) {
+    if (['development', 'staging'].includes(config.env as string)) {
       const response = await transferwise.simulateTransferSuccess(connectedAccount, transfer.id);
       await expense.update({ data: { ...expense.data, transfer: response } });
 
@@ -453,7 +466,16 @@ async function payExpense(
       errorType: mapErrorToType(e),
     });
 
-    await transferwise.cancelTransfer(connectedAccount, transfer.id);
+    // Cancel the unfunded transfer, without letting a cancel failure mask the original funding error
+    try {
+      await transferwise.cancelTransfer(connectedAccount, transfer.id);
+    } catch (cancelError) {
+      logger.error(`Wise: Error cancelling transfer ${transfer.id} for expense ${expense.id}`, cancelError);
+      reportErrorToSentry(cancelError as Error, {
+        feature: FEATURE.TRANSFERWISE,
+        extra: { expenseId: expense.id, transferId: transfer.id, originalError: (e as Error)?.message },
+      });
+    }
 
     throw e;
   }
@@ -479,9 +501,9 @@ const getOrCreateActiveBatch = async (
     ],
   });
 
-  const connectedAccount = options?.connectedAccount || (await host.getAccountForPaymentProvider(PROVIDER_NAME));
+  const connectedAccount = options?.connectedAccount || (await host.getAccountForPaymentProvider(PROVIDER_NAME))!;
   if (expense) {
-    const batchGroup = await transferwise.getBatchGroup(connectedAccount, expense.data.batchGroup['id']);
+    const batchGroup = await transferwise.getBatchGroup(connectedAccount, expense.data.batchGroup!['id']);
     if (batchGroup.status === 'NEW') {
       return batchGroup;
     }
@@ -574,7 +596,7 @@ async function unscheduleExpenseForPayment(expense: Expense): Promise<void> {
     throw new Error(`Can not find Host for expense ${expense.id}`);
   }
 
-  const connectedAccount = await host.getAccountForPaymentProvider(PROVIDER_NAME);
+  const connectedAccount = (await host.getAccountForPaymentProvider(PROVIDER_NAME))!;
 
   const batchGroup = await transferwise.getBatchGroup(connectedAccount, expense.data.batchGroup['id']);
   const expensesInBatch = await Expense.findAll({
@@ -609,6 +631,19 @@ const updateBatchGroup = async (batchGroup: BatchGroup): Promise<void> => {
   );
 };
 
+/** What is stored, under the Wise approval code, while a batch payment waits for the admin to approve it */
+type PendingBatchGroupApproval = {
+  batchGroupId: BatchGroup['id'];
+  UserId: number;
+  /** The expenses of the batch, as checked when it was sent to Wise: the approval must be for these exactly */
+  ExpenseIds: number[];
+};
+
+const OTT_APPROVAL_CACHE_DURATION = 30 * 60;
+
+const storePendingBatchGroupApproval = (x2faApproval: string, pendingApproval: PendingBatchGroupApproval) =>
+  sessionCache.set(`transferwise_ott_${x2faApproval}`, pendingApproval, OTT_APPROVAL_CACHE_DURATION);
+
 async function payExpensesBatchGroup({
   host,
   expenses,
@@ -638,23 +673,29 @@ async function payExpensesBatchGroup({
     else if (['MARKED_FOR_CANCELLATION', 'PROCESSING_CANCEL', 'CANCELLED'].includes(batchGroup.status)) {
       throw new Error(`Can not pay batch group, existing batch group was cancelled`);
     }
-    // If it is new, check if the expenses match the batch group and mark it as completed
-    else if (batchGroup.status === 'NEW') {
-      const expenseTransferIds = normalizeWiseIdList(expenses.map(e => e.data.transfer.id));
-      if (difference(normalizeWiseIdList(batchGroup.transferIds), expenseTransferIds).length > 0) {
-        throw new Error(`Expenses requested do not match the transfers added to batch group ${batchGroup.id}`);
+
+    // The expenses must be the ones of the batch group, whatever its status: the whole group is funded, and the
+    // payout 2FA check was made for the total of these expenses
+    const expenseTransferIds = normalizeWiseIdList(expenses.map(e => e.data.transfer.id));
+    if (difference(normalizeWiseIdList(batchGroup.transferIds), expenseTransferIds).length > 0) {
+      throw new Error(`Expenses requested do not match the transfers added to batch group ${batchGroup.id}`);
+    }
+    expenses.forEach(expense => {
+      if (expense.data.batchGroup.id !== batchGroup.id) {
+        throw new Error(
+          `All expenses should belong to the same batch group. Unschedule expense ${expense.id} and try again`,
+        );
       }
+      if (!wiseIdListIncludes(batchGroup.transferIds, expense.data.transfer.id)) {
+        throw new Error(`Batch group ${batchGroup.id} does not include expense ${expense.id}`);
+      }
+    });
+
+    // If it is new, check the quotes and mark it as completed
+    if (batchGroup.status === 'NEW') {
       expenses.forEach(expense => {
-        if (expense.data.batchGroup.id !== batchGroup.id) {
-          throw new Error(
-            `All expenses should belong to the same batch group. Unschedule expense ${expense.id} and try again`,
-          );
-        }
         if (moment().isSameOrAfter(expense.data.quote.expirationTime)) {
-          throw new Error(`Expense ${expense.id} quote expired. Unschedule expense and try again`);
-        }
-        if (!wiseIdListIncludes(batchGroup.transferIds, expense.data.transfer.id)) {
-          throw new Error(`Batch group ${batchGroup.id} does not include expense ${expense.id}`);
+          throw new ValidationFailed(`Expense ${expense.id} quote expired. Unschedule expense and try again`);
         }
       });
 
@@ -665,8 +706,13 @@ async function payExpensesBatchGroup({
     // If it is completed, fund it and forward the OTT
     const fundResponse = await transferwise.fundBatchGroup(token, profileId, batchGroup.id);
     if ('status' in fundResponse && 'headers' in fundResponse) {
-      const cacheKey = `transferwise_ott_${fundResponse.headers['x-2fa-approval']}`;
-      await sessionCache.set(cacheKey, batchGroup.id, 30 * 60);
+      // The approval code can only be used by the admin who went through the 2FA check to send the batch, for the
+      // expenses that were checked against it
+      await storePendingBatchGroupApproval(fundResponse.headers['x-2fa-approval'], {
+        batchGroupId: batchGroup.id,
+        UserId: remoteUser.id,
+        ExpenseIds: expenses.map(e => e.id),
+      });
     }
     return fundResponse;
   } catch (e) {
@@ -677,10 +723,12 @@ async function payExpensesBatchGroup({
 
 async function approveExpenseBatchGroupPayment({
   host,
+  expenses,
   x2faApproval,
   remoteUser,
 }: {
   host: Collective;
+  expenses: Expense[];
   x2faApproval: string;
   remoteUser: User;
 }) {
@@ -694,14 +742,30 @@ async function approveExpenseBatchGroupPayment({
   const token = await transferwise.getToken(connectedAccount);
   try {
     const cacheKey = `transferwise_ott_${x2faApproval}`;
-    const batchGroupId = await sessionCache.get(cacheKey);
-    if (!batchGroupId) {
+    const pendingApproval: PendingBatchGroupApproval | string | undefined = await sessionCache.get(cacheKey);
+    // Codes stored before the approval was bound to a user (a plain batch group id) are not accepted
+    if (!pendingApproval || typeof pendingApproval !== 'object' || !pendingApproval.batchGroupId) {
       throw new Error('Invalid or expired OTT approval code');
+    } else if (pendingApproval.UserId !== remoteUser.id) {
+      throw new Forbidden('This batch payment can only be approved by the admin who started it');
     }
-    const batchGroup = (await transferwise.fundBatchGroup(token, profileId, batchGroupId, x2faApproval)) as BatchGroup;
+    // The expenses marked as paid are the ones of the request: they must be the ones of the funded batch
+    const requestedIds = sortBy(uniq(expenses.map(e => e.id)));
+    if (!isEqual(requestedIds, sortBy(uniq(pendingApproval.ExpenseIds || [])))) {
+      throw new ValidationFailed('The expenses do not match the batch payment being approved. Please try again.');
+    }
+
+    const { batchGroupId } = pendingApproval;
+    const fundResponse = await transferwise.fundBatchGroup(token, profileId, batchGroupId, x2faApproval);
     await sessionCache.delete(cacheKey);
-    await updateBatchGroup(batchGroup);
-    return batchGroup;
+    // Wise asked for another approval: the batch is not paid yet. The new code is bound the same way.
+    if ('status' in fundResponse && 'headers' in fundResponse) {
+      await storePendingBatchGroupApproval(fundResponse.headers['x-2fa-approval'], pendingApproval);
+      return fundResponse;
+    }
+
+    await updateBatchGroup(fundResponse);
+    return fundResponse;
   } catch (e) {
     logger.error('Error approving Wise batch group payment', e);
     throw e;
@@ -712,9 +776,9 @@ async function getAvailableCurrencies(
   host: Collective,
   ignoreBlockedCurrencies = true,
 ): Promise<{ code: string; minInvoiceAmount: number }[]> {
-  const connectedAccount = await host.getAccountForPaymentProvider(PROVIDER_NAME);
+  const connectedAccount = (await host.getAccountForPaymentProvider(PROVIDER_NAME))!;
 
-  let currencyBlockList = [];
+  let currencyBlockList: string[] = [];
   if (ignoreBlockedCurrencies) {
     currencyBlockList = blockedCurrencies;
     if (toLower(connectedAccount.data?.type) === 'business') {
@@ -731,7 +795,7 @@ async function getAvailableCurrencies(
   const cacheKey = `transferwise_available_currencies_${host.id}`;
   const fromCache = await cache.get(cacheKey);
   if (fromCache) {
-    return fromCache.filter(c => !currencyBlockList.includes(c.code));
+    return fromCache.filter((c: { code: string }) => !currencyBlockList.includes(c.code));
   }
 
   const pairs = await transferwise.getCurrencyPairs(connectedAccount);
@@ -744,16 +808,16 @@ async function getAvailableCurrencies(
 function validatePayoutMethod(connectedAccount: ConnectedAccount, payoutMethod: PayoutMethod): void {
   const currency = (<RecipientAccount>payoutMethod.data)?.currency;
   if (toLower(connectedAccount.data?.type) === 'business' && blockedCurrenciesForBusinessProfiles.includes(currency)) {
-    throw new Error(`Sorry, this host's business profile can not create a transaction to ${currency}`);
+    throw new ValidationFailed(`Sorry, this host's business profile can not create a transaction to ${currency}`);
   }
   if (
     connectedAccount.data?.firstLevelCategory === 'CHARITY_NON_PROFIT' &&
     blockedCurrenciesForNonProfits.includes(currency)
   ) {
-    throw new Error(`Sorry, this host's non profit corporation can not create a transaction to ${currency}`);
+    throw new ValidationFailed(`Sorry, this host's non profit corporation can not create a transaction to ${currency}`);
   }
   if (connectedAccount.data?.blockedCurrencies?.includes(currency)) {
-    throw new Error(`Sorry, this host's account can not create a transaction to ${currency}`);
+    throw new ValidationFailed(`Sorry, this host's account can not create a transaction to ${currency}`);
   }
 }
 
@@ -793,7 +857,7 @@ async function getRequiredBankInformation(
     return fromCache;
   }
 
-  const connectedAccount = await host.getAccountForPaymentProvider(PROVIDER_NAME);
+  const connectedAccount = (await host.getAccountForPaymentProvider(PROVIDER_NAME))!;
 
   const currencyInfo = find(await getAvailableCurrencies(host), { code: currency });
   if (!currencyInfo) {
@@ -812,7 +876,7 @@ async function getRequiredBankInformation(
       : await transferwise.getAccountRequirements(connectedAccount, transactionParams);
 
   const isBusinessProfile = toLower(connectedAccount.data?.type) === 'business';
-  const blockedRecipientTypes = []
+  const blockedRecipientTypes = ([] as (string | false | undefined)[])
     .concat(
       isBusinessProfile && recipientTypesBlockedForBusinessProfiles,
       host.settings?.transferwise?.blockedPaymentMethodTypes,
@@ -938,10 +1002,10 @@ async function connectTransferwiseAccount({
     include: [{ model: Collective, as: 'collective' }],
   });
 
-  let connectedAccount: ConnectedAccount;
+  let connectedAccount: ConnectedAccount | null;
   // Link to existing connected account if the profileId is already connected to another collective
   if (connectedAccountToOtherCollectives.length > 0) {
-    const user = await User.findByPk(CreatedByUserId);
+    const user = (await User.findByPk(CreatedByUserId))!;
     await user.populateRoles();
     const connectedAccountToMirror = connectedAccountToOtherCollectives.find(
       ca => ca.CreatedByUserId === CreatedByUserId && user.isAdmin(ca.CollectiveId),
@@ -1065,7 +1129,7 @@ const oauth = {
     CollectiveId: string | number,
     query?: { redirect: string },
   ): Promise<string> {
-    if (!this.rolesByCollectiveId) {
+    if (!user.rolesByCollectiveId) {
       await user.populateRoles();
     }
     assert(user.isAdmin(CollectiveId), 'User must be an admin of the Collective');

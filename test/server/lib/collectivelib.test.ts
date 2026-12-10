@@ -5,7 +5,13 @@ import { assert } from 'sinon';
 import ActivityTypes from '../../../server/constants/activities';
 import ExpenseStatuses from '../../../server/constants/expense-status';
 import OrderStatuses from '../../../server/constants/order-status';
-import { deleteCollective, isCollectiveDeletable, parseImageServiceUrl } from '../../../server/lib/collectivelib';
+import {
+  deleteCollective,
+  filterCollectiveSettings,
+  isCollectiveDeletable,
+  parseImageServiceUrl,
+  validateSettings,
+} from '../../../server/lib/collectivelib';
 import models from '../../../server/models';
 import {
   fakeActiveHost,
@@ -45,6 +51,87 @@ import {
 } from '../../test-helpers/fake-data';
 
 describe('server/lib/collectivelib', () => {
+  // oficonsortium/opencollective-security#457
+  describe('filterCollectiveSettings', () => {
+    it('returns null for empty settings', () => {
+      expect(filterCollectiveSettings(null)).to.be.null;
+    });
+
+    it('keeps known keys and drops everything else', () => {
+      const result = filterCollectiveSettings({
+        tos: 'https://example.com/tos',
+        collectivePage: { showGoals: true },
+        isPlatformRevenueDirectlyCollected: false,
+        newPlatformTipsLedger: true,
+        budget: { version: 'v3' },
+        anything: 'else',
+      });
+      expect(result).to.deep.eq({ tos: 'https://example.com/tos', collectivePage: { showGoals: true } });
+    });
+
+    it('keeps platform-managed keys from the previous settings, whatever is written', () => {
+      const previous = { whitelabelDomain: 'https://example.org', payouts: { enableManualPayPalPayments: true } };
+      expect(filterCollectiveSettings({ whitelabelDomain: 'https://attacker.example', tos: 'x' }, previous)).to.deep.eq(
+        { tos: 'x', ...previous },
+      );
+      // Cannot be removed either
+      expect(filterCollectiveSettings({}, previous)).to.deep.eq(previous);
+      // Not even by clearing the settings
+      expect(filterCollectiveSettings(null, previous)).to.deep.eq(previous);
+      expect(filterCollectiveSettings(null, { tos: 'x' })).to.be.null;
+      // Cannot be added
+      expect(filterCollectiveSettings({ oauthBeta: true }, {})).to.deep.eq({});
+      expect(filterCollectiveSettings({ oauthBeta: true })).to.deep.eq({});
+    });
+
+    it('keeps forceHostAccountInactive from the previous settings, whatever is written', () => {
+      const previous = { forceHostAccountInactive: true };
+      // Saving new settings without the key keeps it
+      expect(filterCollectiveSettings({ tos: 'x' }, previous)).to.deep.eq({ tos: 'x', forceHostAccountInactive: true });
+      // A user-supplied value cannot change it...
+      expect(filterCollectiveSettings({ forceHostAccountInactive: false }, previous)).to.deep.eq(previous);
+      // ...or add it
+      expect(filterCollectiveSettings({ forceHostAccountInactive: true }, {})).to.deep.eq({});
+      expect(filterCollectiveSettings({ forceHostAccountInactive: true })).to.deep.eq({});
+      // Clearing the settings keeps it
+      expect(filterCollectiveSettings(null, previous)).to.deep.eq(previous);
+    });
+
+    it('keeps the legacy copies of the internal flags read-only for one release', () => {
+      const previous = {
+        budget: { version: 'v3' },
+        isPlatformRevenueDirectlyCollected: false,
+        newPlatformTipsLedger: true,
+      };
+      expect(
+        filterCollectiveSettings(
+          {
+            tos: 'x',
+            budget: { version: 'v2' },
+            isPlatformRevenueDirectlyCollected: true,
+            newPlatformTipsLedger: false,
+          },
+          previous,
+        ),
+      ).to.deep.eq({ tos: 'x', ...previous });
+      expect(filterCollectiveSettings({}, previous)).to.deep.eq(previous);
+    });
+
+    it('reduces tax settings to their known sub-keys', () => {
+      expect(
+        filterCollectiveSettings({
+          VAT: { number: 'FRXX999999999', type: 'OWN', extra: 1 },
+          GST: { number: '123', type: 'OWN' },
+          EIN: { number: '12-3456789', type: 'OWN', extra: 1 },
+        }),
+      ).to.deep.eq({
+        VAT: { number: 'FRXX999999999', type: 'OWN' },
+        GST: { number: '123' },
+        EIN: { number: '12-3456789', type: 'OWN' },
+      });
+    });
+  });
+
   describe('isCollectiveDeletable', () => {
     it('returns true for a collective that can be deleted', async () => {
       const collective = await fakeCollective();
@@ -213,7 +300,9 @@ describe('server/lib/collectivelib', () => {
         try {
           await data.reload();
         } catch (error) {
-          assert.fail(`Data should not have been deleted: ${data.constructor.name}. Received: ${error.message}`);
+          assert.fail(
+            `Data should not have been deleted: ${data.constructor.name}. Received: ${(error as Error).message}`,
+          );
         }
       }
     });
@@ -419,12 +508,45 @@ describe('server/lib/collectivelib', () => {
         await deleteCollective(collective, remoteUser);
         expect.fail('Should have thrown an error');
       } catch (error) {
-        expect(error.message).to.equal('Simulated error');
+        expect((error as Error).message).to.equal('Simulated error');
         // Verify transaction was rolled back - member should still exist
         expect(await models.Member.findByPk(member.id)).to.exist;
       } finally {
         models.Member.destroy = originalDestroy;
       }
+    });
+  });
+
+  describe('validateSettings', () => {
+    describe('expenseTypes', () => {
+      it('accepts valid expense types with boolean or null values', () => {
+        expect(validateSettings({ expenseTypes: { INVOICE: true, RECEIPT: false, GRANT: null } })).to.be.false;
+        expect(validateSettings({ expenseTypes: {} })).to.be.false;
+        expect(validateSettings({ expenseTypes: null })).to.be.false;
+      });
+
+      it('rejects unknown expense types', () => {
+        expect(validateSettings({ expenseTypes: { invoices: true } })).to.eq('Invalid expense type: invoices');
+      });
+
+      it('rejects non-boolean values', () => {
+        expect(validateSettings({ expenseTypes: { INVOICE: 'true' } })).to.eq(
+          'Invalid value for expense type INVOICE: must be a boolean',
+        );
+      });
+
+      it('rejects non-object values', () => {
+        expect(validateSettings({ expenseTypes: 'INVOICE' })).to.eq('Invalid type for expense types settings');
+        expect(validateSettings({ expenseTypes: ['INVOICE'] })).to.eq('Invalid type for expense types settings');
+      });
+
+      it('does not validate expense types that did not change', () => {
+        const legacySettings = { expenseTypes: { invoices: true } };
+        expect(validateSettings({ ...legacySettings, lang: 'fr' }, legacySettings)).to.be.false;
+        expect(validateSettings({ expenseTypes: { invoices: true, GRANT: true } }, legacySettings)).to.eq(
+          'Invalid expense type: invoices',
+        );
+      });
     });
   });
 

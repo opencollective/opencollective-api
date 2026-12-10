@@ -5,7 +5,7 @@ import ActivityTypes from '../../../../../server/constants/activities';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import { sanitizeActivityData } from '../../../../../server/graphql/common/activities';
-import models, { sequelize } from '../../../../../server/models';
+import models, { Collective, sequelize, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -111,7 +111,13 @@ const ACTIVITIES_QUERY = gql`
 `;
 
 describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
-  let host, hostAdmin, secondHostAdmin, individual, organization, vendor, collective;
+  let host: Collective,
+    hostAdmin: User,
+    secondHostAdmin: User,
+    individual: User,
+    organization: Collective,
+    vendor: Collective,
+    collective: Collective;
 
   before(resetTestDB);
   before(async () => {
@@ -156,7 +162,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         null,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage hosted accounts.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage hosted accounts.');
     });
 
     it('rejects users that are not admins of the host', async () => {
@@ -169,7 +175,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         await fakeUser(),
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can set fiscal host notes');
+      expect(result.errors![0].message).to.equal('Only host admins can set fiscal host notes');
     });
 
     it('rejects accounts that are not fiscal hosts', async () => {
@@ -186,7 +192,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only fiscal hosts can have fiscal host notes');
+      expect(result.errors![0].message).to.equal('Only fiscal hosts can have fiscal host notes');
     });
 
     it('rejects unsupported account types', async () => {
@@ -197,7 +203,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         note: 'Watch out',
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'Only individuals, organizations, vendors and collectives can be flagged',
       );
     });
@@ -209,7 +215,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         note: '   ',
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Note cannot be empty');
+      expect(result.errors![0].message).to.equal('Note cannot be empty');
     });
 
     it('rejects notes longer than 5000 characters', async () => {
@@ -219,7 +225,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         note: 'a'.repeat(5001),
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Note is too long (maximum 5000 characters)');
+      expect(result.errors![0].message).to.equal('Note is too long (maximum 5000 characters)');
     });
 
     it('rejects notes that sanitize to an empty string', async () => {
@@ -229,7 +235,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         note: '<script>alert(1)</script>',
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Note cannot be empty');
+      expect(result.errors![0].message).to.equal('Note cannot be empty');
     });
 
     it('rejects notes that grow past the limit after sanitization', async () => {
@@ -239,7 +245,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         note: `${'a'.repeat(4950)}<a href="https://example.com">x</a>`,
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Note is too long (maximum 5000 characters)');
+      expect(result.errors![0].message).to.equal('Note is too long (maximum 5000 characters)');
     });
 
     it('sanitizes the note while keeping links', async () => {
@@ -299,12 +305,12 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
       const event = await fakeCollective({ type: CollectiveType.EVENT });
       for (const account of [individual.collective, organization, vendor, collective, fund, project, event]) {
         const result = await setNote({
-          account: { legacyId: account.id },
+          account: { legacyId: account!.id },
           type: 'WARNING',
-          note: `Note for ${account.type}`,
+          note: `Note for ${account!.type}`,
         });
         expect(result.errors).to.not.exist;
-        expect(result.data.setFiscalHostNote.note).to.equal(`Note for ${account.type}`);
+        expect(result.data.setFiscalHostNote.note).to.equal(`Note for ${account!.type}`);
       }
     });
 
@@ -329,7 +335,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         note: 'Watch this contributor',
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You are not allowed to manage fiscal host notes for this incognito profile',
       );
       expect(
@@ -347,11 +353,11 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
       expect(result.data.setFiscalHostNote.type).to.equal('WARNING');
       expect(result.data.setFiscalHostNote.note).to.equal('Watch out');
       expect(result.data.setFiscalHostNote.updatedAt).to.exist;
-      expect(result.data.setFiscalHostNote.updatedBy.slug).to.equal(hostAdmin.collective.slug);
+      expect(result.data.setFiscalHostNote.updatedBy.slug).to.equal(hostAdmin.collective!.slug);
 
-      const stored = await models.FiscalHostNote.findOne({
+      const stored = (await models.FiscalHostNote.findOne({
         where: { HostCollectiveId: host.id, CollectiveId: individual.CollectiveId },
-      });
+      }))!;
       expect(stored).to.exist;
       expect(stored.type).to.equal('WARNING');
       expect(stored.note).to.equal('Watch out');
@@ -374,10 +380,10 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
     it('creates a silent activity with a snapshot of the note', async () => {
       await setNote({ account: { legacyId: individual.CollectiveId }, type: 'WARNING', note: 'Watch out' });
 
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: { type: ActivityTypes.FISCAL_HOST_NOTE_SET },
         order: [['id', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.CollectiveId).to.equal(host.id);
       expect(activity.FromCollectiveId).to.equal(individual.CollectiveId);
@@ -406,7 +412,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
     it('requires host admin permissions', async () => {
       const result = await removeNote({ account: { legacyId: individual.CollectiveId } }, await fakeUser());
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can remove fiscal host notes');
+      expect(result.errors![0].message).to.equal('Only host admins can remove fiscal host notes');
       expect(secondHostAdmin).to.exist;
     });
 
@@ -445,7 +451,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
 
       const result = await removeNote({ account: { legacyId: incognitoProfile.id } });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You are not allowed to manage fiscal host notes for this incognito profile',
       );
       expect(
@@ -459,10 +465,10 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
       await setNote({ account: { legacyId: individual.CollectiveId }, type: 'WARNING', note: 'Watch out' });
       await removeNote({ account: { legacyId: individual.CollectiveId } });
 
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: { type: ActivityTypes.FISCAL_HOST_NOTE_REMOVED },
         order: [['id', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.CollectiveId).to.equal(host.id);
       expect(activity.FromCollectiveId).to.equal(individual.CollectiveId);
@@ -489,7 +495,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
     it('returns null when there is no note', async () => {
       const result = await graphqlQueryV2(
         READ_NOTE_QUERY,
-        { accountSlug: individual.collective.slug, host: { legacyId: host.id } },
+        { accountSlug: individual.collective!.slug, host: { legacyId: host.id } },
         hostAdmin,
       );
       expect(result.errors).to.not.exist;
@@ -500,13 +506,13 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
       await setNote({ account: { legacyId: individual.CollectiveId }, type: 'INFO', note: 'Some context' });
       const result = await graphqlQueryV2(
         READ_NOTE_QUERY,
-        { accountSlug: individual.collective.slug, host: { legacyId: host.id } },
+        { accountSlug: individual.collective!.slug, host: { legacyId: host.id } },
         hostAdmin,
       );
       expect(result.errors).to.not.exist;
       expect(result.data.account.fiscalHostNote.type).to.equal('INFO');
       expect(result.data.account.fiscalHostNote.note).to.equal('Some context');
-      expect(result.data.account.fiscalHostNote.updatedBy.slug).to.equal(hostAdmin.collective.slug);
+      expect(result.data.account.fiscalHostNote.updatedBy.slug).to.equal(hostAdmin.collective!.slug);
     });
 
     it('does not expose the main-profile note without incognito context', async () => {
@@ -545,7 +551,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
 
     it('requires the host scope to read notes', async () => {
       await setNote({ account: { legacyId: individual.CollectiveId }, type: 'WARNING', note: 'Watch out' });
-      const variables = { accountSlug: individual.collective.slug, host: { legacyId: host.id } };
+      const variables = { accountSlug: individual.collective!.slug, host: { legacyId: host.id } };
 
       const accountOnlyToken = await fakePersonalToken({ user: hostAdmin, scope: [OAuthScopes.account] });
       const denied = await graphqlQueryV2(READ_NOTE_QUERY, variables, hostAdmin, null, null, null, accountOnlyToken);
@@ -561,7 +567,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
     it('returns null to users that are not admins of the host', async () => {
       const result = await graphqlQueryV2(
         READ_NOTE_QUERY,
-        { accountSlug: individual.collective.slug, host: { legacyId: host.id } },
+        { accountSlug: individual.collective!.slug, host: { legacyId: host.id } },
         await fakeUser(),
       );
       expect(result.errors).to.not.exist;
@@ -575,7 +581,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
 
       const result = await graphqlQueryV2(
         READ_NOTE_QUERY,
-        { accountSlug: individual.collective.slug, host: { legacyId: otherHost.id } },
+        { accountSlug: individual.collective!.slug, host: { legacyId: otherHost.id } },
         otherHostAdmin,
       );
       expect(result.errors).to.not.exist;
@@ -591,7 +597,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
     it('is listed in the account community stats for host admins', async () => {
       const result = await graphqlQueryV2(
         COMMUNITY_ACTIVITIES_QUERY,
-        { accountSlug: individual.collective.slug, host: { legacyId: host.id } },
+        { accountSlug: individual.collective!.slug, host: { legacyId: host.id } },
         hostAdmin,
       );
       expect(result.errors).to.not.exist;
@@ -607,7 +613,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
       await removeNote({ account: { legacyId: individual.CollectiveId } });
       const result = await graphqlQueryV2(
         COMMUNITY_ACTIVITIES_QUERY,
-        { accountSlug: individual.collective.slug, host: { legacyId: host.id } },
+        { accountSlug: individual.collective!.slug, host: { legacyId: host.id } },
         hostAdmin,
       );
       expect(result.errors).to.not.exist;
@@ -699,7 +705,7 @@ describe('server/graphql/v2/mutation/FiscalHostNoteMutations', () => {
         order: [['id', 'DESC']],
       });
       const nonAdminReq = { remoteUser: await fakeUser() } as unknown as Parameters<typeof sanitizeActivityData>[0];
-      expect(await sanitizeActivityData(nonAdminReq, activity)).to.eql({});
+      expect(await sanitizeActivityData(nonAdminReq, activity!)).to.eql({});
     });
 
     it('is hidden from other hosts', async () => {

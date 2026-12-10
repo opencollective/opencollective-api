@@ -1,10 +1,10 @@
 import { CommercialFeatures, CommercialFeaturesType, default as PlatformFeature } from './feature';
 
 export type HostPlan = {
-  hostedCollectivesLimit?: number;
-  addedFundsLimit?: number;
-  bankTransfersLimit?: number;
-  transferwisePayoutsLimit?: number;
+  hostedCollectivesLimit?: number | null;
+  addedFundsLimit?: number | null;
+  bankTransfersLimit?: number | null;
+  transferwisePayoutsLimit?: number | null;
   manualPayments?: boolean;
   hostDashboard?: boolean;
   hostFees?: boolean;

@@ -20,10 +20,17 @@ import UploadedFile, { SUPPORTED_FILE_TYPES } from '../../server/models/Uploaded
 
 const DRY_RUN = process.env.DRY_RUN ? parseToBoolean(process.env.DRY_RUN) : true;
 
+/** Row of the queries below. `UserId` is not returned by every query */
+type FileRecord = { url: string; UserId?: number | null; deletedAt: Date | null };
+
 const recordFile = async (
   kind: FileKind,
   url: string,
-  { fileName = null, CreatedByUserId = null, deletedAt = null } = {},
+  {
+    fileName = null,
+    CreatedByUserId = null,
+    deletedAt = null,
+  }: { fileName?: string | null; CreatedByUserId?: number | null; deletedAt?: Date | null } = {},
   progressStr = '',
 ): Promise<UploadedFile | void> => {
   // Get file info from S3
@@ -31,7 +38,7 @@ const recordFile = async (
   try {
     fileInfo = await getFileInfoFromS3(url);
   } catch (e) {
-    if (e.code === 'NotFound') {
+    if ((e as { code?: string }).code === 'NotFound') {
       logger.warn(`File ${url} (${kind}) not found on S3, consider deleting it`);
       return;
     } else {
@@ -52,7 +59,7 @@ const recordFile = async (
     data: { recordedFrom: 'scripts/uploaded-files/record-existing-files.ts' },
   };
 
-  const prettySize = `${Math.round(fileInfo.ContentLength / 1024)} KB`;
+  const prettySize = `${Math.round(fileInfo.ContentLength! / 1024)} KB`;
   const message = `${kind} ${progressStr} recorded for ${url} as ${fileInfo.ContentType} (${prettySize})`;
   if (!DRY_RUN) {
     const uploadedFile = await models.UploadedFile.create(attributes, { validate: false }); // Skipping the validations to allow any `fileType`
@@ -76,7 +83,7 @@ const prepareFieldNameForSQL = (fieldName: string): string => {
   return !path.length ? `"${column}"` : `"${column}"#>>'{${path.join(',')}}'`;
 };
 
-const main = async options => {
+const main = async (options: { concurrency: string; onlySimple?: boolean; onlyLongText?: boolean }) => {
   const concurrency = parseInt(options['concurrency']) || 3;
 
   // Migrate simple fields
@@ -92,7 +99,7 @@ const main = async options => {
         logger.info(`Migrating ${model['tableName']}.${fieldStr}...`);
         const hasDeletedAt = Boolean(model['options']['paranoid']);
         const urlField = prepareFieldNameForSQL(fieldStr);
-        const records = await sequelize.query(
+        const records = await sequelize.query<FileRecord>(
           ` SELECT
             MIN(id) AS id,
             ${urlField} as "url",
@@ -139,7 +146,7 @@ const main = async options => {
         logger.info(`Migrating ${model['tableName']}.${fieldStr}...`);
         const hasDeletedAt = Boolean(model['options']['paranoid']);
         const textField = prepareFieldNameForSQL(fieldStr);
-        const records = await sequelize.query(
+        const records = await sequelize.query<FileRecord>(
           ` WITH all_images AS (
           SELECT
             (regexp_matches(${textField}, 'src="(https://opencollective-production\.s3\.us-west-1\.amazonaws\.com/[^"]+)', 'g'))[1] as "url",

@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 
 import { roles } from '../../../../../server/constants';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import { Collective, User } from '../../../../../server/models';
 import { fakeCollective, fakeHost, fakeMemberInvitation, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -44,7 +45,7 @@ const memberInvitationsQuery = gql`
 describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
   before(resetTestDB);
 
-  let collectiveAdminUser, hostAdminUser, randomUser, collective, host;
+  let collectiveAdminUser: User, hostAdminUser: User, randomUser: User, collective: Collective, host: Collective;
 
   before(async () => {
     // Create users
@@ -122,14 +123,14 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
     it('allows users to see invitations sent to their account', async () => {
       const invitedUser = await fakeUser();
       const invitationToUser = await fakeMemberInvitation({
-        MemberCollectiveId: invitedUser.collective.id,
+        MemberCollectiveId: invitedUser.collective!.id,
         CollectiveId: collective.id,
         role: roles.ADMIN,
       });
 
       const result = await graphqlQueryV2(
         memberInvitationsQuery,
-        { memberAccount: { slug: invitedUser.collective.slug } },
+        { memberAccount: { slug: invitedUser.collective!.slug } },
         invitedUser,
       );
 
@@ -138,7 +139,7 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
       expect(result.data.memberInvitations[0].id).to.equal(
         idEncode(invitationToUser.id, IDENTIFIER_TYPES.MEMBER_INVITATION),
       );
-      expect(result.data.memberInvitations[0].memberAccount.slug).to.equal(invitedUser.collective.slug);
+      expect(result.data.memberInvitations[0].memberAccount.slug).to.equal(invitedUser.collective!.slug);
     });
 
     it('denies access to random users', async () => {
@@ -179,14 +180,14 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
     it('filters by member account', async () => {
       const invitedUser = await fakeUser();
       const invitationToUser = await fakeMemberInvitation({
-        MemberCollectiveId: invitedUser.collective.id,
+        MemberCollectiveId: invitedUser.collective!.id,
         CollectiveId: collective.id,
         role: roles.ADMIN,
       });
 
       const result = await graphqlQueryV2(
         memberInvitationsQuery,
-        { memberAccount: { slug: invitedUser.collective.slug } },
+        { memberAccount: { slug: invitedUser.collective!.slug } },
         invitedUser,
       );
 
@@ -195,7 +196,7 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
       expect(result.data.memberInvitations[0].id).to.equal(
         idEncode(invitationToUser.id, IDENTIFIER_TYPES.MEMBER_INVITATION),
       );
-      expect(result.data.memberInvitations[0].memberAccount.slug).to.equal(invitedUser.collective.slug);
+      expect(result.data.memberInvitations[0].memberAccount.slug).to.equal(invitedUser.collective!.slug);
     });
 
     it('filters by role', async () => {
@@ -230,7 +231,7 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
       const result = await graphqlQueryV2(memberInvitationsQuery, {}, collectiveAdminUser);
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You must provide a reference either for collective or member collective',
       );
     });
@@ -243,7 +244,7 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Account Not Found');
+      expect(result.errors![0].message).to.include('Account Not Found');
     });
 
     it('handles non-existent member account gracefully', async () => {
@@ -254,7 +255,7 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Account Not Found');
+      expect(result.errors![0].message).to.include('Account Not Found');
     });
   });
 
@@ -278,7 +279,7 @@ describe('server/graphql/v2/query/MemberInvitationsQuery', () => {
 
       const result = await graphqlQueryV2(
         memberInvitationsQuery,
-        { memberAccount: { slug: userWithNoInvitations.collective.slug } },
+        { memberAccount: { slug: userWithNoInvitations.collective!.slug } },
         userWithNoInvitations,
       );
 

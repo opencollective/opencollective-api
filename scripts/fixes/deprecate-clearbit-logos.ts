@@ -16,7 +16,7 @@ export async function deprecateClearbitLogos({
   pageSize?: number;
   dry?: boolean;
   clearbitImageGetter?: typeof clearbitImageGetterImpl;
-  logger?: (...msg) => void;
+  logger?: (...msg: string[]) => void;
 } = {}) {
   if (dry) {
     logger?.('RUNNING IN DRY MODE!');
@@ -62,7 +62,7 @@ async function clearbitImageGetterImpl(imgUrl: string) {
 async function* collectivesWithClearbitLogoIterator({
   pageSize = PAGE_SIZE,
   logger,
-}: { pageSize?: number; logger?: (...msg) => void } = {}) {
+}: { pageSize?: number; logger?: (...msg: string[]) => void } = {}) {
   const whereArgs = {
     image: {
       [Op.like]: 'https://logo.clearbit.com/%',

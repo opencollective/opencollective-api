@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox, type SinonStub } from 'sinon';
+import { createSandbox, SinonSpy, type SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
 import PlatformConstants from '../../../../server/constants/platform';
@@ -8,7 +8,7 @@ import VirtualCardProviders from '../../../../server/constants/virtual-card-prov
 import * as budget from '../../../../server/lib/budget';
 import emailLib from '../../../../server/lib/email';
 import stripe from '../../../../server/lib/stripe';
-import models, { sequelize } from '../../../../server/models';
+import models, { type Collective, sequelize, User, VirtualCard } from '../../../../server/models';
 import {
   processAuthorization,
   processCardUpdate,
@@ -27,7 +27,7 @@ import * as testUtils from '../../../utils';
 
 describe('server/paymentProviders/stripe/virtual-cards', () => {
   const sandbox = createSandbox();
-  let sendMessage, collectiveAdmin, collective, user, host;
+  let sendMessage: SinonSpy, collectiveAdmin: User, collective: Collective, user: User, host: Collective;
 
   afterEach(sandbox.restore);
   beforeEach(testUtils.resetTestDB);
@@ -37,8 +37,8 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       .callsFake(() => Promise.resolve({ CollectiveId: 7, currency: 'USD', value: 200 }));
     sandbox.stub(stripe.issuing.authorizations, 'approve').callsFake(() =>
       Promise.resolve({
-        approve: true,
-      }),
+        approved: true,
+      } as Stripe.Response<Stripe.Issuing.Authorization>),
     );
 
     sendMessage = sandbox.spy(emailLib, 'sendMessage');
@@ -58,7 +58,9 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       name: 'Open Collective',
     });
     user = await fakeUser();
-    sandbox.stub(utils, 'getOrCreateVendor').callsFake(() => Promise.resolve({ id: user.id, name: 'stripe' }));
+    sandbox
+      .stub(utils, 'getOrCreateVendor')
+      .callsFake(() => Promise.resolve({ id: user.id, name: 'stripe' } as Collective));
   });
 
   afterEach(() => sandbox.restore());
@@ -101,7 +103,7 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
     expect(body).to.contain(`<a href="${config.host.website}/permalink/${expense.publicId}"`);
   });
   describe('zero-decimal currencies (JPY)', () => {
-    let jpyCollective, virtualCard;
+    let jpyCollective, virtualCard: VirtualCard;
 
     const makeAuthorizationEvent = (amount: number) =>
       ({
@@ -268,6 +270,37 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       const querySpy = sandbox.spy(sequelize, 'query');
       await utils.findVirtualCardRefundTransaction(collective.id, 'ipi_a');
       expect(querySpy.firstCall.args[0]).to.include(`"Transaction"."data" ->> 'refundTransactionId' = 'ipi_a'`);
+    });
+  });
+
+  describe('cards without a spending limit', () => {
+    it('stores no limit', async () => {
+      const virtualCard = await fakeVirtualCard({
+        id: 'card_unlimited',
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        provider: VirtualCardProviders.STRIPE,
+        spendingLimitAmount: 10000,
+        spendingLimitInterval: 'MONTHLY',
+      });
+
+      await processCardUpdate({
+        data: {
+          // eslint-disable-next-line camelcase
+          object: { id: 'card_unlimited', currency: 'usd', spending_controls: { spending_limits: [] } },
+        },
+      } as unknown as Stripe.Event);
+
+      await virtualCard.reload();
+      expect(virtualCard.spendingLimitAmount).to.be.null;
+      expect(virtualCard.spendingLimitInterval).to.be.null;
+    });
+  });
+
+  describe('transactions of unknown cards', () => {
+    it('ignores them', async () => {
+      const transaction = { id: 'ipi_unknown', card: 'card_unknown' } as unknown as Stripe.Issuing.Transaction;
+      expect(await processTransaction(transaction)).to.be.undefined;
     });
   });
 });

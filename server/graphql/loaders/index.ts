@@ -10,9 +10,11 @@ import { SupportedCurrency } from '../../constants/currencies';
 import { TransactionTypes } from '../../constants/transactions';
 import {
   getBalances,
+  getPaidExpensesAmountsByType,
   getSumCollectivesAmountReceived,
   getSumCollectivesAmountSpent,
   getYearlyBudgets,
+  PaidExpensesAmountRow,
   sumCollectivesTransactions,
 } from '../../lib/budget';
 import { getFxRate, roundCentsAmount } from '../../lib/currency';
@@ -58,8 +60,13 @@ import collectiveLoaders from './collective';
 import commentsLoader from './comments';
 import contributorsLoaders from './contributors';
 import conversationLoaders from './conversation';
-import { generateConvertToCurrencyLoader, generateFxRateLoader } from './currency-exchange-rate';
+import {
+  generateCachedFxRateLoader,
+  generateConvertToCurrencyLoader,
+  generateFxRateLoader,
+} from './currency-exchange-rate';
 import * as expenseLoaders from './expenses';
+import { generateFeatureProbesLoader } from './feature-probes';
 import { generateFiscalHostNoteByHostAndAccountLoader } from './fiscal-host-note';
 import { buildLoaderForAssociation, sortResults, sortResultsArray, sortResultsSimple } from './helpers';
 import locationLoaders from './location';
@@ -81,6 +88,7 @@ import {
   generateBankSynchronizationTransactionsStatsLoader,
   generateTransactionsImportStatsLoader,
 } from './transactions-import';
+import { generateTransferwiseAvailableCurrenciesLoader } from './transferwise';
 import updatesLoader from './updates';
 import { generateUserByCollectiveIdLoader, generateUserHasTwoFactorAuthEnabled } from './user';
 import { generateCollectiveVirtualCardLoader, generateHostCollectiveVirtualCardLoader } from './virtual-card';
@@ -126,10 +134,12 @@ export const generateLoaders = req => {
     CurrencyExchangeRate: {
       convert: generateConvertToCurrencyLoader(),
       fxRate: generateFxRateLoader(),
+      cachedFxRate: generateCachedFxRateLoader(),
     },
     Comment: {
       ...context.loaders.Comment,
       countByExpenseAndType: commentsLoader.countByExpenseAndType(),
+      pageByExpense: commentsLoader.pageByExpense(),
       countByHostApplication: commentsLoader.countByHostApplication(),
       // Comment Reactions
       reactionsByCommentId: commentsLoader.reactionsByCommentId(),
@@ -147,11 +157,11 @@ export const generateLoaders = req => {
     },
     UploadedFile: {
       ...context.loaders.UploadedFile,
-      byUrl: new DataLoader(async (urls: string[]) => {
+      byUrl: new DataLoader(async (urls: readonly string[]) => {
         const files = await UploadedFile.findAll({ where: { url: urls } });
         return sortResultsSimple(urls, files, file => file.getDataValue('url'));
       }),
-      byChecksum: new DataLoader(async (checksums: string[]) => {
+      byChecksum: new DataLoader(async (checksums: readonly string[]) => {
         const files = await UploadedFile.findAll({
           where: { data: { s3SHA256: { [Op.in]: checksums } } },
         });
@@ -216,9 +226,12 @@ export const generateLoaders = req => {
       ...context.loaders.Collective,
       byPublicId: generateEntityByPublicIdLoader(Collective),
       idByPublicId: generateEntityIdByPublicIdLoader(Collective),
+      bySlug: collectiveLoaders.bySlug(),
       byUserId: collectiveLoaders.byUserId(),
       mainProfileFromIncognito: collectiveLoaders.mainProfileFromIncognito(),
       isApproved: collectiveLoaders.isApproved(),
+      featureProbes: generateFeatureProbesLoader(),
+      transferwiseAvailableCurrencies: generateTransferwiseAvailableCurrenciesLoader(),
       hostByCollectiveId: new DataLoader<number, Collective>(ids =>
         Collective.findAll({
           attributes: ['id'],
@@ -293,7 +306,7 @@ export const generateLoaders = req => {
               `SELECT ccb.*
          FROM "CurrentCollectiveBalance" ccb
          INNER JOIN "Collectives" c ON ccb."CollectiveId" = c."id"
-         AND COALESCE(c."settings"->'budget'->>'version', 'v2') = 'v2'
+         AND COALESCE(NULLIF(c."data"->>'budgetVersion', ''), 'v2') = 'v2'
          WHERE ccb."CollectiveId" IN (:collectiveIds)`,
               {
                 replacements: { collectiveIds },
@@ -542,6 +555,22 @@ export const generateLoaders = req => {
             );
           }
           return cachedLoaders[key] as DataLoader<number, AmountTimeSeriesSummary>;
+        },
+      },
+
+      // Collective - Paid expenses (as payee), per expense type and currency
+      paidExpensesAmountsByType: {
+        buildLoader({ startDate = null, endDate = null }: { startDate?: Date | null; endDate?: Date | null } = {}) {
+          const toKey = (date: Date | null) => (date ? new Date(date).getTime() : null);
+          const key = `paidExpensesAmountsByType-${toKey(startDate)}-${toKey(endDate)}`;
+          if (!cachedLoaders[key]) {
+            cachedLoaders[key] = new DataLoader<number, PaidExpensesAmountRow[]>(async ids => {
+              const rows = await getPaidExpensesAmountsByType(ids, { startDate, endDate });
+              const rowsByCollectiveId = groupBy(rows, 'FromCollectiveId');
+              return ids.map(id => rowsByCollectiveId[id] || []);
+            });
+          }
+          return cachedLoaders[key] as DataLoader<number, PaidExpensesAmountRow[]>;
         },
       },
 
@@ -956,6 +985,30 @@ export const generateLoaders = req => {
         ),
       ),
 
+      // Tier - contributorsCount: distinct accounts with a non-refunded contribution to the tier
+      // (same transaction kinds as AccountStats.contributorsCount)
+      contributorsCount: new DataLoader<number, number>(async (ids: readonly number[]) => {
+        const results = await sequelize.query<{ TierId: number; count: number }>(
+          `SELECT o."TierId", COUNT(DISTINCT t."FromCollectiveId")::int AS count
+          FROM "Transactions" t
+          INNER JOIN "Orders" o ON o.id = t."OrderId"
+          WHERE o."TierId" IN (:ids)
+          AND t.type = :type
+          AND t.kind IN (:kinds)
+          AND t."RefundTransactionId" IS NULL
+          AND t."isRefund" IS NOT TRUE
+          AND t."deletedAt" IS NULL
+          AND o."deletedAt" IS NULL
+          GROUP BY o."TierId"`,
+          {
+            type: QueryTypes.SELECT,
+            replacements: { ids, type: TransactionTypes.CREDIT, kinds: ['CONTRIBUTION', 'ADDED_FUNDS'] },
+          },
+        );
+        const countByTierId = new Map(results.map(result => [result.TierId, result.count]));
+        return ids.map(id => countByTierId.get(id) || 0);
+      }),
+
       // Tier - totalOrders
       totalOrders: new DataLoader<number, number>(async ids => {
         const results = (await Order.findAll({
@@ -1204,6 +1257,7 @@ export const generateLoaders = req => {
       // Order - activities
       activities: orderLoaders.generateOrderActivitiesLoader(),
       totalContributed: orderLoaders.generateOrderTotalContributedLoader(),
+      lastChargedAt: orderLoaders.generateOrderLastChargedAtLoader(),
     },
     Member: {
       ...context.loaders.Member,
@@ -1377,19 +1431,21 @@ export const generateLoaders = req => {
       taxAmountForTransaction: transactionLoaders.generateTaxAmountForTransactionLoader(),
       relatedTransactions: transactionLoaders.generateRelatedTransactionsLoader(),
       relatedContributionTransaction: transactionLoaders.generateRelatedContributionTransactionLoader(),
-      balanceById: new DataLoader<number, { id: number; balance: number }>(async (transactionIds: number[]) => {
-        const transactionBalances = await sequelize.query<{ id: number; balance: number }>(
-          `SELECT      id, balance
+      balanceById: new DataLoader<number, { id: number; balance: number }>(
+        async (transactionIds: readonly number[]) => {
+          const transactionBalances = await sequelize.query<{ id: number; balance: number }>(
+            `SELECT      id, balance
           FROM        "TransactionBalances"
           WHERE       id in (:transactionIds)`,
-          {
-            type: QueryTypes.SELECT,
-            replacements: { transactionIds },
-          },
-        );
+            {
+              type: QueryTypes.SELECT,
+              replacements: { transactionIds },
+            },
+          );
 
-        return sortResultsSimple(transactionIds, transactionBalances);
-      }),
+          return sortResultsSimple(transactionIds, transactionBalances);
+        },
+      ),
     },
     TransactionsImport: {
       ...context.loaders.TransactionsImport,
@@ -1409,7 +1465,7 @@ export const generateLoaders = req => {
 
         return sortResultsSimple(expenseIds, rows, result => result['ExpenseId']);
       }),
-      byOrderId: new DataLoader<string, TransactionsImportRow>(async orderIds => {
+      byOrderId: new DataLoader<number, TransactionsImportRow>(async orderIds => {
         const rows = await TransactionsImportRow.findAll({
           where: { OrderId: { [Op.in]: orderIds } },
         });
@@ -1429,7 +1485,7 @@ export const generateLoaders = req => {
     },
     ExpenseItem: {
       ...context.loaders.ExpenseItem,
-      byUrl: new DataLoader(async (urls: string[]) => {
+      byUrl: new DataLoader(async (urls: readonly string[]) => {
         const items = await ExpenseItem.findAll({ where: { url: urls } });
         return sortResultsSimple(urls, items, file => file.getDataValue('url'));
       }),
@@ -1438,7 +1494,7 @@ export const generateLoaders = req => {
     },
     ExpenseAttachedFile: {
       ...context.loaders.ExpenseAttachedFile,
-      byUrl: new DataLoader(async (urls: string[]) => {
+      byUrl: new DataLoader(async (urls: readonly string[]) => {
         const files = await ExpenseAttachedFile.findAll({ where: { url: urls } });
         return sortResultsSimple(urls, files, file => file.getDataValue('url'));
       }),

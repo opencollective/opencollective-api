@@ -4,18 +4,19 @@ import { get, omit, pick } from 'lodash';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import { checkScope } from '../../common/scope-check';
 import { GraphQLOrderCollection } from '../collection/OrderCollection';
 import { getLegacyPaymentMethodType, GraphQLPaymentMethodLegacyType } from '../enum/PaymentMethodLegacyType';
 import { GraphQLPaymentMethodService } from '../enum/PaymentMethodService';
-import { GraphQLPaymentMethodType } from '../enum/PaymentMethodType';
+import { getSupportedPaymentMethodType, GraphQLPaymentMethodType } from '../enum/PaymentMethodType';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 import { GraphQLAccount } from '../interface/Account';
 import { GraphQLAmount } from '../object/Amount';
 import { GraphQLHost } from '../object/Host';
 import { OrdersCollectionArgs, OrdersCollectionResolver } from '../query/collection/OrdersCollectionQuery';
 
-export const GraphQLPaymentMethod = new GraphQLObjectType({
+export const GraphQLPaymentMethod: GraphQLObjectType = new GraphQLObjectType({
   name: 'PaymentMethod',
   description: 'PaymentMethod model',
   fields: () => {
@@ -58,6 +59,16 @@ export const GraphQLPaymentMethod = new GraphQLObjectType({
           ];
 
           const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+
+          // The name of a balance payment method includes the name of its account
+          if (
+            paymentMethod.service === PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE &&
+            paymentMethod.type === PAYMENT_METHOD_TYPE.COLLECTIVE &&
+            !(await canSeePrivateAccount(req, collective))
+          ) {
+            return null;
+          }
+
           if (
             (paymentMethod.CollectiveId &&
               req.remoteUser?.isAdminOfCollective(collective) &&
@@ -75,6 +86,7 @@ export const GraphQLPaymentMethod = new GraphQLObjectType({
       },
       type: {
         type: GraphQLPaymentMethodType,
+        resolve: paymentMethod => getSupportedPaymentMethodType(paymentMethod.type),
       },
       providerType: {
         description: 'Defines the type of the payment method. Meant to be moved to "type" in the future.',
@@ -97,10 +109,16 @@ export const GraphQLPaymentMethod = new GraphQLObjectType({
       },
       account: {
         type: GraphQLAccount,
-        resolve(paymentMethod, _, req) {
+        async resolve(paymentMethod, _, req) {
           if (paymentMethod.CollectiveId) {
-            return req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+            // The owner is only visible to its admins and its host admins
+            const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+            if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
+              return collective;
+            }
           }
+
+          return null;
         },
       },
       sourcePaymentMethod: {
@@ -126,7 +144,7 @@ export const GraphQLPaymentMethod = new GraphQLObjectType({
           }
 
           // Protect and limit fields
-          let allowedFields = [];
+          let allowedFields: string[] = [];
           if (paymentMethod.type === PAYMENT_METHOD_TYPE.GIFTCARD) {
             allowedFields = ['email'];
           } else if (paymentMethod.type === PAYMENT_METHOD_TYPE.CREDITCARD) {
@@ -151,6 +169,7 @@ export const GraphQLPaymentMethod = new GraphQLObjectType({
       },
       limitedToHosts: {
         type: new GraphQLList(GraphQLHost),
+        extensions: { cost: { listSize: 10 } },
         async resolve(paymentMethod, args, req) {
           let hosts;
           if (paymentMethod.type === 'prepaid') {

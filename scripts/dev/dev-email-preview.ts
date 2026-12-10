@@ -94,18 +94,19 @@ app.get('/', async (req, res) => {
   }
 });
 
-const renderEmail = (templateName: string, allData) => {
+const renderEmail = (templateName: string, allData: ReturnType<typeof getTemplateData>) => {
   try {
     return EmailLib.generateEmailFromTemplate(templateName, allData.email, allData);
   } catch (error) {
-    return error.toString();
+    // Rendered as text so the preview page shows the failure
+    return (error as Error).toString() as unknown as ReturnType<typeof EmailLib.generateEmailFromTemplate>;
   }
 };
 
 /**
  * Generates template data from mockData + query params
  */
-const getTemplateData = query => {
+const getTemplateData = (query: Record<string, unknown>) => {
   return {
     ...mockData,
     ...mapValues(query, value => {
@@ -124,7 +125,7 @@ const getTemplateData = query => {
 
       // Parse JSON
       try {
-        return JSON.parse(value);
+        return JSON.parse(value as string);
       } catch {
         // Ignore
       }
@@ -287,8 +288,8 @@ app.get('/render/:template', async (req, res) => {
         <body>
           <a href="/">&#x2190; Back to templates</a>
           <h1>Error while rendering template</h1>
-          <p>${stripHTML(error.message)}. Details:</p>
-          <pre style="background-color: #f8f9fa; padding: 10px; overflow: auto; max-width: 100%;">${stripHTML(error.stack)}</pre>
+          <p>${stripHTML((error as Error).message)}. Details:</p>
+          <pre style="background-color: #f8f9fa; padding: 10px; overflow: auto; max-width: 100%;">${stripHTML((error as Error).stack)}</pre>
         </body>
       </html>
     `);
