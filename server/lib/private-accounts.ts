@@ -3,11 +3,12 @@
  */
 
 import type { Request } from 'express';
+import { uniq } from 'lodash';
 
 import { MemberRolesForPrivateAccounts } from '../constants/roles';
 import { isRemoteUserRoot } from '../graphql/common/scope-check';
 import { Forbidden } from '../graphql/errors';
-import type { Collective, Transaction } from '../models';
+import { Collective, type Transaction } from '../models';
 
 /**
  * Returns true when the remote user is allowed to see the given account.
@@ -91,7 +92,18 @@ export async function canSeeTransaction(
   const accounts = await req.loaders.Collective.byId.loadMany(accountIds);
   if (accounts.some(account => account instanceof Error)) {
     return false; // The privacy of an account that could not be loaded is unknown
-  } else if (!accounts.some(account => !(account instanceof Error) && account?.isPrivate)) {
+  }
+
+  // The loader returns nothing for a deleted account: its privacy is read from the deleted row
+  const missingAccountIds = uniq(accountIds.filter((_, index) => !accounts[index]));
+  if (missingAccountIds.length > 0 && !isRemoteUserRoot(req)) {
+    const where = { id: missingAccountIds, isPrivate: false };
+    if ((await Collective.count({ where, paranoid: false })) !== missingAccountIds.length) {
+      return false;
+    }
+  }
+
+  if (!accounts.some(account => !(account instanceof Error) && account?.isPrivate)) {
     return true;
   } else if (!req.remoteUser) {
     return false;

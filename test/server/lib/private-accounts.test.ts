@@ -10,6 +10,9 @@ import {
   canSeePrivateAccount,
   canSeeTransaction,
 } from '../../../server/lib/private-accounts';
+import { Collective } from '../../../server/models';
+import { fakeCollective, fakeOrganization, fakeUser } from '../../test-helpers/fake-data';
+import { makeRequest } from '../../utils';
 
 type MinimalCollective = { id: number; isPrivate: boolean };
 
@@ -173,9 +176,61 @@ describe('server/lib/private-accounts', () => {
       expect(await canSeeTransaction(mockTransactionReq({}), publicTransaction as never)).to.be.true;
     });
 
-    it('ignores accounts that cannot be loaded', async () => {
-      const transaction = { CollectiveId: PUBLIC_COLLECTIVE, FromCollectiveId: 404, HostCollectiveId: null };
-      expect(await canSeeTransaction(mockTransactionReq(), transaction as never)).to.be.true;
+    describe('with a deleted account', () => {
+      const DELETED_ACCOUNT = 404;
+      const transaction = {
+        CollectiveId: PUBLIC_COLLECTIVE,
+        FromCollectiveId: DELETED_ACCOUNT,
+        HostCollectiveId: DELETED_ACCOUNT,
+      };
+      let countStub;
+
+      afterEach(() => countStub.restore());
+
+      it('returns true for everyone when the deleted account was not private', async () => {
+        countStub = stub(Collective, 'count').resolves(1);
+        expect(await canSeeTransaction(mockTransactionReq(), transaction as never)).to.be.true;
+        expect(await canSeeTransaction(mockTransactionReq({}), transaction as never)).to.be.true;
+        expect(countStub.firstCall.args[0]).to.deep.eq({
+          where: { id: [DELETED_ACCOUNT], isPrivate: false },
+          paranoid: false,
+        });
+      });
+
+      it('returns false when the deleted account was private or has no row left, except for root users', async () => {
+        countStub = stub(Collective, 'count').resolves(0);
+        expect(await canSeeTransaction(mockTransactionReq(), transaction as never)).to.be.false;
+        expect(await canSeeTransaction(mockTransactionReq({ rolesOn: [PUBLIC_COLLECTIVE] }), transaction as never)).to
+          .be.false;
+        expect(await canSeeTransaction(mockTransactionReq({ isRoot: true }), transaction as never)).to.be.true;
+      });
+
+      it('does not look for deleted accounts when all the accounts are loaded', async () => {
+        countStub = stub(Collective, 'count').resolves(0);
+        expect(await canSeeTransaction(mockTransactionReq(), publicTransaction as never)).to.be.true;
+        expect(countStub.called).to.be.false;
+      });
+    });
+
+    it('reads the privacy of a deleted account from its row', async () => {
+      const collective = await fakeCollective();
+      const user = await fakeUser();
+      const deletedOrganization = await fakeOrganization();
+      const deletedPrivateOrganization = await fakeOrganization({ isPrivate: true });
+      await deletedOrganization.destroy();
+      await deletedPrivateOrganization.destroy();
+
+      for (const remoteUser of [null, user]) {
+        const getTransaction = (organization: Collective) => ({
+          CollectiveId: collective.id,
+          FromCollectiveId: organization.id,
+          HostCollectiveId: collective.HostCollectiveId,
+        });
+        expect(await canSeeTransaction(makeRequest(remoteUser) as never, getTransaction(deletedOrganization))).to.be
+          .true;
+        expect(await canSeeTransaction(makeRequest(remoteUser) as never, getTransaction(deletedPrivateOrganization))).to
+          .be.false;
+      }
     });
 
     it('returns false when an account failed to load', async () => {
