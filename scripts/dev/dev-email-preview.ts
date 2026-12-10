@@ -94,7 +94,7 @@ app.get('/', async (req, res) => {
   }
 });
 
-const renderEmail = (templateName: string, allData) => {
+const renderEmail = (templateName: string, allData: ReturnType<typeof getTemplateData>) => {
   try {
     return EmailLib.generateEmailFromTemplate(templateName, allData.email, allData);
   } catch (error) {
@@ -106,7 +106,7 @@ const renderEmail = (templateName: string, allData) => {
 /**
  * Generates template data from mockData + query params
  */
-const getTemplateData = query => {
+const getTemplateData = (query: Record<string, unknown>) => {
   return {
     ...mockData,
     ...mapValues(query, value => {
@@ -125,7 +125,7 @@ const getTemplateData = query => {
 
       // Parse JSON
       try {
-        return JSON.parse(value);
+        return JSON.parse(value as string);
       } catch {
         // Ignore
       }

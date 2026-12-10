@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox, SinonSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub, stub } from 'sinon';
 
 import orderStatus from '../../../../server/constants/order-status';
 // import request from 'supertest';
@@ -14,7 +14,7 @@ import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { BadRequest } from '../../../../server/graphql/errors';
 import { refundTransaction } from '../../../../server/lib/payments';
 import * as SentryLib from '../../../../server/lib/sentry';
-import models, { Transaction, User } from '../../../../server/models';
+import models, { Collective, Transaction, User } from '../../../../server/models';
 import * as paypalPayment from '../../../../server/paymentProviders/paypal/payment';
 import type { PaypalSale, PaypalTransaction } from '../../../../server/types/paypal';
 // import * as store from '../../../stores';
@@ -22,6 +22,7 @@ import {
   fakeCollective,
   fakeConnectedAccount,
   fakeHost,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   fakeTransaction,
@@ -35,7 +36,7 @@ describe('server/paymentProviders/paypal/payment', () => {
   describe('With PayPal auth', () => {
     before(utils.resetTestDB);
 
-    let configStub, authorizePaymentNock;
+    let configStub: SinonStub, authorizePaymentNock: nock.Scope;
     before(() => {
       // Stub out the configuration with authentication information and environment name.
       configStub = stub(config.paypal, 'payment').get(() => ({
@@ -49,8 +50,8 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#processOrder', () => {
-      let paymentMethod, order, host, collective;
-      let metricsCountStub, sentryConfigStub;
+      let paymentMethod, order: FakeOrder, host, collective: Collective;
+      let metricsCountStub: SinonStub, sentryConfigStub: SinonStub;
 
       beforeEach(() => {
         sentryConfigStub = stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
@@ -184,7 +185,7 @@ describe('server/paymentProviders/paypal/payment', () => {
       });
 
       describe('payee', () => {
-        let sandbox: SinonSandbox, reportMessageStub;
+        let sandbox: SinonSandbox, reportMessageStub: SinonStub;
 
         beforeEach(() => {
           sandbox = createSandbox();
@@ -334,7 +335,7 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#recordPaypalSale', () => {
-      let collective, sandbox: SinonSandbox, reportMessageStub;
+      let collective: Collective, sandbox: SinonSandbox, reportMessageStub: SinonStub;
 
       before(async () => {
         const host = await fakeHost();
@@ -392,7 +393,7 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#refundPaypalCapture', () => {
-      let host, collective, transaction: Transaction, user: User;
+      let host, collective: Collective, transaction: Transaction, user: User;
       const captureId = 'fake-capture-id';
       const refundId = 'fake-refund-id';
 

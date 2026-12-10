@@ -147,8 +147,8 @@ describe('server/models/Update', () => {
   });
 
   describe('Update audience', () => {
-    let collective,
-      parentCollective,
+    let collective: Collective,
+      parentCollective: Collective,
       collectiveAdmins: User[],
       parentCollectiveAdmins: User[],
       parentCollectiveBackers: User[],

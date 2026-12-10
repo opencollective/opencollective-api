@@ -2,10 +2,11 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import { Expense, TransactionsImport, TransactionsImportRow, User } from '../../../../../server/models';
+import { Collective, Expense, TransactionsImport, TransactionsImportRow, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeExpense,
+  FakeOrder,
   fakeOrder,
   fakeTransactionsImport,
   fakeTransactionsImportRow,
@@ -42,11 +43,11 @@ const OFF_PLATFORM_TRANSACTIONS_QUERY = gql`
 describe('server/graphql/v2/object/TransactionsImport search', () => {
   before(resetTestDB);
 
-  let host;
+  let host: Collective;
   let hostAdmin: User;
   let transactionsImport: TransactionsImport;
   let expense: Expense;
-  let order;
+  let order: FakeOrder;
   let rows: TransactionsImportRow[];
 
   beforeEach(async () => {

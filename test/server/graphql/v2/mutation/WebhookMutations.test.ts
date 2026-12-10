@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { activities, channels } from '../../../../../server/constants';
-import models, { User } from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { fakeCollective, fakeNotification, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -39,7 +39,7 @@ const deleteWebhookMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/WebhookMutations', () => {
-  let admin: User, randomUser: User, collective;
+  let admin: User, randomUser: User, collective: Collective;
 
   before(async () => {
     await resetTestDB();
@@ -76,9 +76,9 @@ describe('server/graphql/v2/mutation/WebhookMutations', () => {
       expect(result.data.createWebhook.webhookUrl).to.equal('https://example.com/created');
       expect(result.data.createWebhook.account.slug).to.equal(collective.slug);
 
-      const notification = await models.Notification.findOne({
+      const notification = (await models.Notification.findOne({
         where: { CollectiveId: collective.id, webhookUrl: 'https://example.com/created' },
-      });
+      }))!;
       expect(notification.channel).to.equal(channels.WEBHOOK);
       expect(notification.type).to.equal(activities.COLLECTIVE_EXPENSE_CREATED);
       expect(notification.UserId).to.equal(admin.id);
@@ -92,11 +92,11 @@ describe('server/graphql/v2/mutation/WebhookMutations', () => {
 
       const unauthenticated = await graphqlQueryV2(createWebhookMutation, variables);
       expect(unauthenticated.errors).to.exist;
-      expect(unauthenticated.errors[0].message).to.match(/logged in.*manage webhooks/i);
+      expect(unauthenticated.errors![0].message).to.match(/logged in.*manage webhooks/i);
 
       const result = await graphqlQueryV2(createWebhookMutation, variables, randomUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         "You don't have sufficient permissions to create a webhook on this account.",
       );
     });
@@ -108,7 +108,7 @@ describe('server/graphql/v2/mutation/WebhookMutations', () => {
         admin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Open Collective URLs cannot be used as webhooks');
+      expect(result.errors![0].message).to.include('Open Collective URLs cannot be used as webhooks');
     });
   });
 
@@ -142,7 +142,7 @@ describe('server/graphql/v2/mutation/WebhookMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal("You don't have sufficient permissions to update this webhook");
+      expect(result.errors![0].message).to.equal("You don't have sufficient permissions to update this webhook");
       const previousUrl = webhook.webhookUrl;
       await webhook.reload();
       expect(webhook.webhookUrl).to.equal(previousUrl);
@@ -164,7 +164,7 @@ describe('server/graphql/v2/mutation/WebhookMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Webhook Not Found');
+      expect(result.errors![0].message).to.equal('Webhook Not Found');
     });
   });
 
@@ -184,7 +184,7 @@ describe('server/graphql/v2/mutation/WebhookMutations', () => {
       const result = await graphqlQueryV2(deleteWebhookMutation, { webhook: { id: webhook.publicId } }, randomUser);
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal("You don't have sufficient permissions to delete this webhook");
+      expect(result.errors![0].message).to.equal("You don't have sufficient permissions to delete this webhook");
       expect(await models.Notification.findByPk(webhook.id)).to.exist;
     });
 
@@ -200,7 +200,7 @@ describe('server/graphql/v2/mutation/WebhookMutations', () => {
       const result = await graphqlQueryV2(deleteWebhookMutation, { webhook: { id: notification.publicId } }, admin);
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Webhook Not Found');
+      expect(result.errors![0].message).to.equal('Webhook Not Found');
       expect(await models.Notification.findByPk(notification.id)).to.exist;
     });
   });

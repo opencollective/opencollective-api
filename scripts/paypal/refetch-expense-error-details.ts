@@ -110,7 +110,7 @@ export async function refetchExpenseErrorDetails({
   );
 
   const stats: RefetchExpenseErrorDetailsStats = { scanned: rows.length, updated: 0, skipped: 0, failed: 0 };
-  const connectedAccountsByHost = new Map<number, ConnectedAccount>();
+  const connectedAccountsByHost = new Map<number, ConnectedAccount | null>();
 
   for (const row of rows) {
     try {

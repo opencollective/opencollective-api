@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox, type SinonStub } from 'sinon';
+import { createSandbox, SinonSpy, type SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
 import PlatformConstants from '../../../../server/constants/platform';
@@ -27,7 +27,7 @@ import * as testUtils from '../../../utils';
 
 describe('server/paymentProviders/stripe/virtual-cards', () => {
   const sandbox = createSandbox();
-  let sendMessage, collectiveAdmin: User, collective, user: User, host;
+  let sendMessage: SinonSpy, collectiveAdmin: User, collective: Collective, user: User, host: Collective;
 
   afterEach(sandbox.restore);
   beforeEach(testUtils.resetTestDB);

@@ -15,7 +15,7 @@ import {
 import * as libcurrency from '../../../../../../server/lib/currency';
 import { KYCProviderName } from '../../../../../../server/lib/kyc/providers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
-import models, { Expense, sequelize, User } from '../../../../../../server/models';
+import models, { Collective, Expense, sequelize, User } from '../../../../../../server/models';
 import { CommentMainRole } from '../../../../../../server/models/Comment';
 import { KYCVerificationStatus } from '../../../../../../server/models/KYCVerification';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../../server/models/LegalDocument';
@@ -167,7 +167,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Filter on basic status', () => {
-    let expenses, collective;
+    let expenses, collective: Collective;
 
     before(async () => {
       collective = await fakeCollective();
@@ -198,8 +198,8 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const queryParams = { account: { legacyId: collective.id }, status: ['READY_TO_PAY', 'PENDING'] };
       const result = await graphqlQueryV2(expensesQuery, queryParams);
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.eq('READY_TO_PAY cannot be combined with other statuses');
-      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+      expect(result.errors![0].message).to.eq('READY_TO_PAY cannot be combined with other statuses');
+      expect(result.errors![0].extensions.code).to.eq('BadRequest');
     });
   });
 
@@ -207,8 +207,8 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('returns a typed error (not reported to Sentry) when the account reference is empty', async () => {
       const result = await graphqlQueryV2(expensesQuery, { host: {} });
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.eq('Please provide an id or a slug');
-      expect(result.errors[0].extensions.code).to.eq('BadRequest');
+      expect(result.errors![0].message).to.eq('Please provide an id or a slug');
+      expect(result.errors![0].extensions.code).to.eq('BadRequest');
     });
   });
 
@@ -308,10 +308,10 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
   });
 
   describe('Expense collection visibility for private organizations', () => {
-    let privateHost;
-    let privateCollective;
-    let privateCollective2;
-    let publicCollective;
+    let privateHost: Collective;
+    let privateCollective: Collective;
+    let privateCollective2: Collective;
+    let publicCollective: Collective;
     let submitterUser: User;
     let privateHostAdminUser: User;
     let privateCollectiveAdminUser: User;
@@ -438,7 +438,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         ]) {
           const result = await graphqlQueryV2(expensesQuery, variables, randomUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(privateExpenseForbiddenMessage);
+          expect(result.errors![0].message).to.eq(privateExpenseForbiddenMessage);
         }
       });
 
@@ -450,7 +450,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         ]) {
           const result = await graphqlQueryV2(expensesQuery, variables, null);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(privateExpenseForbiddenMessage);
+          expect(result.errors![0].message).to.eq(privateExpenseForbiddenMessage);
         }
       });
 
@@ -461,7 +461,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
           privateCollectiveAdminUser,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(privateExpenseForbiddenMessage);
+        expect(result.errors![0].message).to.eq(privateExpenseForbiddenMessage);
       });
 
       it('can be queried by collective admin', async () => {
@@ -492,7 +492,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
 
         expect(result.errors).to.exist;
         expect(
-          result.errors.some(error => error.message === 'This account is private. You must be a member to view it.'),
+          result.errors!.some(error => error.message === 'This account is private. You must be a member to view it.'),
         ).to.be.true;
         // payee is non-null; resolver failure nulls the parent expense node
         expect(result.data.expenses.nodes.some(node => node === null)).to.be.true;
@@ -866,14 +866,14 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('Needs to be logged in', async () => {
       const result = await graphqlQueryV2(expensesQuery, { customData: { key: 'value' } });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('You need to be logged in to filter by customData');
+      expect(result.errors![0].message).to.eq('You need to be logged in to filter by customData');
     });
 
     it('Needs to filter by account, fromAccount or host', async () => {
       const user = await fakeUser();
       const result = await graphqlQueryV2(expensesQuery, { customData: { key: 'value' } }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq(
+      expect(result.errors![0].message).to.eq(
         'You need to filter by at least one of fromAccount, account, host or fromHost to filter by customData',
       );
     });
@@ -885,7 +885,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         const args = { [accountKey]: { legacyId: collective.id }, customData: { key: 'value' } };
         const result = await graphqlQueryV2(expensesQuery, args, user);
         expect(result.errors, `Should not be allowed for ${accountKey}`).to.exist;
-        expect(result.errors[0].message).to.eq(
+        expect(result.errors![0].message).to.eq(
           'You need to be an admin of the fromAccount, account, host or fromHost to filter by customData',
         );
       };
@@ -936,7 +936,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         const args = { fromAccount: { legacyId: collective.id }, customData: payload };
         const result = await graphqlQueryV2(expensesQuery, args, user);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('Expense custom data must be an object');
+        expect(result.errors![0].message).to.eq('Expense custom data must be an object');
       };
 
       await testInvalidPayload('invalid');
@@ -951,12 +951,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const args = { fromAccount: { legacyId: collective.id }, customData: payload };
       const result = await graphqlQueryV2(expensesQuery, args, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expense custom data cannot exceed 10kB. Current size: 10.011kB');
+      expect(result.errors![0].message).to.eq('Expense custom data cannot exceed 10kB. Current size: 10.011kB');
     });
   });
 
   describe('Ready to Pay filter', () => {
-    let expensesReadyToPay: [Expense, Expense, Expense, Expense], otherPayoutMethod: PayoutMethod, host;
+    let expensesReadyToPay: [Expense, Expense, Expense, Expense], otherPayoutMethod: PayoutMethod, host: Collective;
 
     before(async () => {
       host = await fakeHostWithRequiredLegalDocument();
@@ -1038,7 +1038,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       ]);
 
       // Add a tax form from last year on expense
-      const expenseWithOutdatedTaxForm = expensesNotReadyToPay.find(({ description }) => description.includes('NRLY'));
+      const expenseWithOutdatedTaxForm = expensesNotReadyToPay.find(({ description }) => description.includes('NRLY'))!;
       await fakeLegalDocument({
         year: expenseWithOutdatedTaxForm.incurredAt.getFullYear() - 4,
         CollectiveId: expenseWithOutdatedTaxForm.FromCollectiveId,
@@ -1223,12 +1223,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const pendingAdmin = await fakeUser();
       await fakeMember({
         CollectiveId: orgPendingAdmin.id,
-        MemberCollectiveId: pendingAdmin.collective.id,
+        MemberCollectiveId: pendingAdmin.collective!.id,
         role: roles.ADMIN,
       });
       await fakeKYCVerification({
         provider: KYCProviderName.MANUAL,
-        CollectiveId: pendingAdmin.collective.id,
+        CollectiveId: pendingAdmin.collective!.id,
         RequestedByCollectiveId: host.id,
         status: KYCVerificationStatus.PENDING,
       });
@@ -1238,12 +1238,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const verifiedAdmin = await fakeUser();
       await fakeMember({
         CollectiveId: orgVerifiedAdmin.id,
-        MemberCollectiveId: verifiedAdmin.collective.id,
+        MemberCollectiveId: verifiedAdmin.collective!.id,
         role: roles.ADMIN,
       });
       await fakeKYCVerification({
         provider: KYCProviderName.MANUAL,
-        CollectiveId: verifiedAdmin.collective.id,
+        CollectiveId: verifiedAdmin.collective!.id,
         RequestedByCollectiveId: host.id,
         status: KYCVerificationStatus.VERIFIED,
       });
@@ -1253,7 +1253,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const noKycAdmin = await fakeUser();
       await fakeMember({
         CollectiveId: orgNoAdminKyc.id,
-        MemberCollectiveId: noKycAdmin.collective.id,
+        MemberCollectiveId: noKycAdmin.collective!.id,
         role: roles.ADMIN,
       });
 
@@ -1309,12 +1309,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const pendingAdmin = await fakeUser();
       await fakeMember({
         CollectiveId: orgPendingAdmin.id,
-        MemberCollectiveId: pendingAdmin.collective.id,
+        MemberCollectiveId: pendingAdmin.collective!.id,
         role: roles.ADMIN,
       });
       await fakeKYCVerification({
         provider: KYCProviderName.MANUAL,
-        CollectiveId: pendingAdmin.collective.id,
+        CollectiveId: pendingAdmin.collective!.id,
         RequestedByCollectiveId: host.id,
         status: KYCVerificationStatus.PENDING,
       });
@@ -1322,12 +1322,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const verifiedAdmin = await fakeUser();
       await fakeMember({
         CollectiveId: orgVerifiedAdmin.id,
-        MemberCollectiveId: verifiedAdmin.collective.id,
+        MemberCollectiveId: verifiedAdmin.collective!.id,
         role: roles.ADMIN,
       });
       await fakeKYCVerification({
         provider: KYCProviderName.MANUAL,
-        CollectiveId: verifiedAdmin.collective.id,
+        CollectiveId: verifiedAdmin.collective!.id,
         RequestedByCollectiveId: host.id,
         status: KYCVerificationStatus.VERIFIED,
       });
@@ -1376,12 +1376,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const pendingAdmin = await fakeUser();
       await fakeMember({
         CollectiveId: orgPendingAdmin.id,
-        MemberCollectiveId: pendingAdmin.collective.id,
+        MemberCollectiveId: pendingAdmin.collective!.id,
         role: roles.ADMIN,
       });
       await fakeKYCVerification({
         provider: KYCProviderName.MANUAL,
-        CollectiveId: pendingAdmin.collective.id,
+        CollectiveId: pendingAdmin.collective!.id,
         RequestedByCollectiveId: host.id,
         status: KYCVerificationStatus.PENDING,
       });
@@ -1389,12 +1389,12 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const verifiedAdmin = await fakeUser();
       await fakeMember({
         CollectiveId: orgVerifiedAdmin.id,
-        MemberCollectiveId: verifiedAdmin.collective.id,
+        MemberCollectiveId: verifiedAdmin.collective!.id,
         role: roles.ADMIN,
       });
       await fakeKYCVerification({
         provider: KYCProviderName.MANUAL,
-        CollectiveId: verifiedAdmin.collective.id,
+        CollectiveId: verifiedAdmin.collective!.id,
         RequestedByCollectiveId: host.id,
         status: KYCVerificationStatus.VERIFIED,
       });
@@ -1439,6 +1439,46 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const pendingIds = pendingResult.data.expenses.nodes.map(n => n.legacyId);
       expect(pendingIds).to.include(expensePending.id);
       expect(pendingIds).to.not.include(expenseVerified.id);
+    });
+
+    it('only returns expenses of the host when filtering by kycStatus', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin.collective });
+      const otherHost = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, approvedAt: new Date() });
+      const otherHostCollective = await fakeCollective({ HostCollectiveId: otherHost.id, approvedAt: new Date() });
+
+      const expensesByStatus: Record<string, Expense> = {};
+      for (const status of [KYCVerificationStatus.PENDING, KYCVerificationStatus.VERIFIED]) {
+        const org = await fakeOrganization();
+        const admin = (await fakeUser()).collective!;
+        await fakeMember({ CollectiveId: org.id, MemberCollectiveId: admin.id, role: roles.ADMIN });
+        await fakeKYCVerification({
+          provider: KYCProviderName.MANUAL,
+          CollectiveId: admin.id,
+          RequestedByCollectiveId: host.id,
+          status,
+        });
+        const hostExpense = await fakeExpense({
+          CollectiveId: collective.id,
+          FromCollectiveId: org.id,
+          status: 'APPROVED',
+        });
+        await fakeExpense({ CollectiveId: otherHostCollective.id, FromCollectiveId: org.id, status: 'APPROVED' });
+        expensesByStatus[status] = hostExpense;
+      }
+
+      for (const kycStatus of ['PENDING', 'VERIFIED']) {
+        const result = await graphqlQueryV2(
+          expensesKycQuery,
+          { host: { legacyId: host.id }, status: 'APPROVED', kycStatus },
+          hostAdmin,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.expenses.totalCount).to.eq(1);
+        expect(result.data.expenses.nodes.map(n => n.legacyId)).to.deep.eq([expensesByStatus[kycStatus].id]);
+      }
     });
 
     it('filters expenses by kycStatus argument for host admins', async () => {
@@ -1585,6 +1625,82 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       expect(ids).to.include(expenseOnHold.id);
       expect(ids).to.not.include(expenseWithVerifiedKyc.id);
     });
+
+    it('returns exactly the host expenses that are on hold or from a payee with pending KYC when filtering by ON_HOLD', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin.collective });
+      const otherHost = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, approvedAt: new Date() });
+      const otherHostCollective = await fakeCollective({ HostCollectiveId: otherHost.id, approvedAt: new Date() });
+      const kyc = (CollectiveId: number, status: KYCVerificationStatus, RequestedByCollectiveId = host.id) =>
+        fakeKYCVerification({ provider: KYCProviderName.MANUAL, CollectiveId, RequestedByCollectiveId, status });
+      const expense = (FromCollectiveId: number, values: Partial<Expense> = {}) =>
+        fakeExpense({ CollectiveId: collective.id, FromCollectiveId, status: 'APPROVED', onHold: false, ...values });
+
+      const pendingPayee = (await fakeUser()).collective!;
+      await kyc(pendingPayee.id, KYCVerificationStatus.PENDING);
+      const pendingAndVerifiedPayee = (await fakeUser()).collective!;
+      await kyc(pendingAndVerifiedPayee.id, KYCVerificationStatus.PENDING);
+      await kyc(pendingAndVerifiedPayee.id, KYCVerificationStatus.VERIFIED);
+      const pendingWithOtherHostPayee = (await fakeUser()).collective!;
+      await kyc(pendingWithOtherHostPayee.id, KYCVerificationStatus.PENDING, otherHost.id);
+      const orgWithPendingAdmin = await fakeOrganization();
+      const pendingAdmin = (await fakeUser()).collective!;
+      await fakeMember({
+        CollectiveId: orgWithPendingAdmin.id,
+        MemberCollectiveId: pendingAdmin.id,
+        role: roles.ADMIN,
+      });
+      await kyc(pendingAdmin.id, KYCVerificationStatus.PENDING);
+      const orgWithPendingAndVerifiedAdmin = await fakeOrganization();
+      const pendingAndVerifiedAdmin = (await fakeUser()).collective!;
+      await fakeMember({
+        CollectiveId: orgWithPendingAndVerifiedAdmin.id,
+        MemberCollectiveId: pendingAndVerifiedAdmin.id,
+        role: roles.ADMIN,
+      });
+      await kyc(pendingAndVerifiedAdmin.id, KYCVerificationStatus.PENDING);
+      await kyc(pendingAndVerifiedAdmin.id, KYCVerificationStatus.VERIFIED);
+      const orgWithPendingNonAdmin = await fakeOrganization();
+      const pendingNonAdmin = (await fakeUser()).collective!;
+      await fakeMember({
+        CollectiveId: orgWithPendingNonAdmin.id,
+        MemberCollectiveId: pendingNonAdmin.id,
+        role: roles.MEMBER,
+      });
+      await kyc(pendingNonAdmin.id, KYCVerificationStatus.PENDING);
+      const plainPayee = (await fakeUser()).collective!;
+
+      const expected = await Promise.all([
+        expense(pendingPayee.id),
+        expense(pendingPayee.id, { status: 'PAID' }),
+        expense(orgWithPendingAdmin.id),
+        expense(plainPayee.id, { onHold: true }),
+        expense(pendingPayee.id, { onHold: true }),
+      ]);
+      await Promise.all([
+        expense(pendingAndVerifiedPayee.id),
+        expense(orgWithPendingAndVerifiedAdmin.id),
+        expense(orgWithPendingNonAdmin.id),
+        expense(pendingWithOtherHostPayee.id),
+        expense(plainPayee.id),
+        expense(plainPayee.id, { onHold: true }).then(e => e.destroy()),
+        expense(pendingPayee.id).then(e => e.destroy()),
+        // Another host's expenses, from a payee pending with this host or on hold
+        expense(pendingPayee.id, { CollectiveId: otherHostCollective.id }),
+        expense(plainPayee.id, { CollectiveId: otherHostCollective.id, onHold: true }),
+      ]);
+
+      const result = await graphqlQueryV2(
+        expensesKycQuery,
+        { host: { legacyId: host.id }, status: 'ON_HOLD' },
+        hostAdmin,
+      );
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.expenses.totalCount).to.eq(expected.length);
+      expect(result.data.expenses.nodes.map(n => n.legacyId)).to.have.members(expected.map(e => e.id));
+    });
   });
 
   describe('Activity filter', () => {
@@ -1592,7 +1708,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       user2: User,
       user3: User,
       expenseCreator,
-      collective,
+      collective: Collective,
       expense1: Expense,
       expense2: Expense,
       expense3: Expense,
@@ -1670,7 +1786,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('Returns all expenses that user1 interacted with', async () => {
       const queryParams = {
         account: { legacyId: collective.id },
-        activity: { individual: { legacyId: user1.collective.id } },
+        activity: { individual: { legacyId: user1.collective!.id } },
       };
       const result = await graphqlQueryV2(expensesQuery, queryParams);
       expect(result.errors).to.not.exist;
@@ -1686,7 +1802,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('Returns all expenses that user2 interacted with', async () => {
       const queryParams = {
         account: { legacyId: collective.id },
-        activity: { individual: { legacyId: user2.collective.id } },
+        activity: { individual: { legacyId: user2.collective!.id } },
       };
       const result = await graphqlQueryV2(expensesQuery, queryParams);
       expect(result.errors).to.not.exist;
@@ -1723,7 +1839,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const queryParams = {
         account: { legacyId: collective.id },
         activity: {
-          individual: { legacyId: user2.collective.id },
+          individual: { legacyId: user2.collective!.id },
           type: ['COLLECTIVE_EXPENSE_APPROVED'],
         },
       };
@@ -1742,7 +1858,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const queryParams = {
         account: { legacyId: collective.id },
         activity: {
-          individual: { legacyId: user3.collective.id },
+          individual: { legacyId: user3.collective!.id },
           type: ['COLLECTIVE_EXPENSE_APPROVED'],
         },
       };
@@ -1805,7 +1921,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         };
         const result = await graphqlQueryV2(expensesQuery, queryParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include('Account Not Found');
+        expect(result.errors![0].message).to.include('Account Not Found');
       });
 
       it('Throws error when individual account is not a user account', async () => {
@@ -1816,7 +1932,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         };
         const result = await graphqlQueryV2(expensesQuery, queryParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('User not found');
+        expect(result.errors![0].message).to.eq('User not found');
       });
 
       it('Throws error when activity type is invalid', async () => {
@@ -1827,7 +1943,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         const result = await graphqlQueryV2(expensesQuery, queryParams);
         expect(result.errors).to.exist;
         // GraphQL validation error happens before resolver
-        expect(result.errors[0].message).to.include('Variable "$activity" has invalid value');
+        expect(result.errors![0].message).to.include('Variable "$activity" has invalid value');
       });
 
       it('Throws error when multiple invalid activity types are provided', async () => {
@@ -1838,7 +1954,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         const result = await graphqlQueryV2(expensesQuery, queryParams);
         expect(result.errors).to.exist;
         // GraphQL validation error happens before resolver
-        expect(result.errors[0].message).to.include('Variable "$activity" has invalid value');
+        expect(result.errors![0].message).to.include('Variable "$activity" has invalid value');
       });
 
       it('Throws error when activity type is not an expense-related activity', async () => {
@@ -1849,15 +1965,15 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         const result = await graphqlQueryV2(expensesQuery, queryParams);
         expect(result.errors).to.exist;
         // This should reach the resolver and throw the custom error
-        expect(result.errors[0].message).to.include('Invalid activity type');
-        expect(result.errors[0].message).to.include('collective.created');
+        expect(result.errors![0].message).to.include('Invalid activity type');
+        expect(result.errors![0].message).to.include('collective.created');
       });
     });
   });
 
   describe('Search Expenses', () => {
     let hostAdminUser: User, ownerUser: User, randomUser: User, expenseOne: Expense, expenseTwo: Expense;
-    let collective, host;
+    let collective: Collective, host: Collective;
 
     before(async () => {
       await resetTestDB();
@@ -1870,13 +1986,13 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       host = await fakeCollective({ admin: hostAdminUser.collective });
       collective = await fakeCollective({ admin: collectiveAdminUser.collective, HostCollectiveId: host.id });
       expenseOne = await fakeExpense({
-        FromCollectiveId: ownerUser.collective.id,
+        FromCollectiveId: ownerUser.collective!.id,
         CollectiveId: collective.id,
         description: 'This is an expense by OpenCollective',
         tags: ['invoice', 'expense', 'opencollective'],
       });
       expenseTwo = await fakeExpense({
-        FromCollectiveId: hostAdminUser.collective.id,
+        FromCollectiveId: hostAdminUser.collective!.id,
         CollectiveId: collective.id,
         description: 'This is another expense by engineering',
         tags: ['engineering', 'software', 'payout'],
@@ -1896,13 +2012,13 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     });
 
     it('searches in payee name', async () => {
-      const result = await graphqlQueryV2(expensesQuery, { searchTerm: ownerUser.collective.name }, randomUser);
+      const result = await graphqlQueryV2(expensesQuery, { searchTerm: ownerUser.collective!.name }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseOne.id);
     });
 
     it('searches in payee slug', async () => {
-      const slug = hostAdminUser.collective.slug;
+      const slug = hostAdminUser.collective!.slug;
       const result = await graphqlQueryV2(expensesQuery, { searchTerm: slug }, randomUser);
       expect(result.data.expenses.totalCount).to.eq(1);
       expect(result.data.expenses.nodes[0].legacyId).to.eq(expenseTwo.id);
@@ -1912,13 +2028,13 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       const bigTransferId = '9223372036854775807';
       const adjacentTransferId = '9223372036854775806';
       const bigExpense = await fakeExpense({
-        FromCollectiveId: ownerUser.collective.id,
+        FromCollectiveId: ownerUser.collective!.id,
         CollectiveId: expenseOne.CollectiveId,
         description: 'Big Wise transfer',
         data: { transfer: { id: bigTransferId } },
       });
       await fakeExpense({
-        FromCollectiveId: ownerUser.collective.id,
+        FromCollectiveId: ownerUser.collective!.id,
         CollectiveId: expenseOne.CollectiveId,
         description: 'Adjacent Wise transfer',
         data: { transfer: { id: adjacentTransferId } },
@@ -1932,7 +2048,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('searches in legacy numeric Wise transfer ids stored as JSON numbers', async () => {
       const transferId = 2147483648;
       const legacyExpense = await fakeExpense({
-        FromCollectiveId: ownerUser.collective.id,
+        FromCollectiveId: ownerUser.collective!.id,
         CollectiveId: expenseOne.CollectiveId,
         description: 'Legacy numeric Wise transfer',
         data: { transfer: { id: transferId } },
@@ -1968,7 +2084,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       it('allows unauthenticated users to search the expenses of an account, a payee or a host', async () => {
         const scopes = [
           { account: { legacyId: collective.id } },
-          { fromAccount: { legacyId: ownerUser.collective.id } },
+          { fromAccount: { legacyId: ownerUser.collective!.id } },
           { host: { legacyId: host.id } },
         ];
         for (const scope of scopes) {
@@ -2070,9 +2186,9 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       }
     `;
 
-    let host,
-      hostChild,
-      hostedCollective,
+    let host: Collective,
+      hostChild: Collective,
+      hostedCollective: Collective,
       hostedCollectiveChild,
       platformTipsAccount,
       expenseOnHost: Expense,
@@ -2310,7 +2426,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         });
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include(
+        expect(result.errors![0].message).to.include(
           'When hostContext is INTERNAL, each account must be the fiscal host or a direct child collective',
         );
       });
@@ -2323,7 +2439,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         });
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include(
+        expect(result.errors![0].message).to.include(
           'When hostContext is HOSTED, accounts cannot be the fiscal host or its direct children',
         );
       });
@@ -2336,7 +2452,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         });
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include(
+        expect(result.errors![0].message).to.include(
           'When hostContext is HOSTED, accounts cannot be the fiscal host or its direct children',
         );
       });
@@ -2380,7 +2496,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       }
     `;
 
-    let host,
+    let host: Collective,
       hostChild,
       hostedPayee,
       hostedPayeeChild,
@@ -2487,7 +2603,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('host and fromHost cannot be used together');
+      expect(result.errors![0].message).to.include('host and fromHost cannot be used together');
     });
   });
 
@@ -2519,7 +2635,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       }
     `;
 
-    let approver: User, payer: User, rejecter: User, inviter: User, collective, host;
+    let approver: User, payer: User, rejecter: User, inviter: User, collective: Collective, host: Collective;
     let expenseApprovedByApprover: Expense,
       expensePaidByPayer: Expense,
       expenseRejectedByRejecter: Expense,
@@ -2580,7 +2696,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('filters expenses by approvedByAccount', async () => {
       const result = await graphqlQueryV2(expensesByActionQuery, {
         account: { legacyId: collective.id },
-        approvedByAccount: { legacyId: approver.collective.id },
+        approvedByAccount: { legacyId: approver.collective!.id },
       });
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
@@ -2591,7 +2707,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('filters expenses by paidByAccount', async () => {
       const result = await graphqlQueryV2(expensesByActionQuery, {
         account: { legacyId: collective.id },
-        paidByAccount: { legacyId: payer.collective.id },
+        paidByAccount: { legacyId: payer.collective!.id },
       });
       expect(result.errors).to.not.exist;
       expect(result.data.expenses.totalCount).to.eq(1);
@@ -2601,7 +2717,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('filters expenses by rejectedByAccount', async () => {
       const result = await graphqlQueryV2(expensesByActionQuery, {
         account: { legacyId: collective.id },
-        rejectedByAccount: { legacyId: rejecter.collective.id },
+        rejectedByAccount: { legacyId: rejecter.collective!.id },
       });
       expect(result.errors).to.not.exist;
       expect(result.data.expenses.totalCount).to.eq(1);
@@ -2611,7 +2727,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('filters expenses by invitedByAccount', async () => {
       const result = await graphqlQueryV2(expensesByActionQuery, {
         account: { legacyId: collective.id },
-        invitedByAccount: { legacyId: inviter.collective.id },
+        invitedByAccount: { legacyId: inviter.collective!.id },
       });
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
@@ -2622,7 +2738,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
     it('returns no results when filtering by account that did not perform the action', async () => {
       const result = await graphqlQueryV2(expensesByActionQuery, {
         account: { legacyId: collective.id },
-        paidByAccount: { legacyId: approver.collective.id },
+        paidByAccount: { legacyId: approver.collective!.id },
       });
       expect(result.errors).to.not.exist;
       expect(result.data.expenses.totalCount).to.eq(0);
@@ -2643,7 +2759,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
 
       const result = await graphqlQueryV2(expensesByActionQuery, {
         account: { legacyId: collective.id },
-        approvedByAccount: { legacyId: approver.collective.id },
+        approvedByAccount: { legacyId: approver.collective!.id },
       });
       expect(result.errors).to.not.exist;
       expect(result.data.expenses.totalCount).to.eq(2);
@@ -2672,7 +2788,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       // Filtering by the original host should NOT return the expense on the other host
       const resultOriginalHost = await graphqlQueryV2(expensesByActionQuery, {
         host: { legacyId: host.id },
-        approvedByAccount: { legacyId: approver.collective.id },
+        approvedByAccount: { legacyId: approver.collective!.id },
       });
       expect(resultOriginalHost.errors).to.not.exist;
       const originalHostIds = resultOriginalHost.data.expenses.nodes.map(n => n.legacyId);
@@ -2682,7 +2798,7 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       // Filtering by the other host should return only the expense on that host
       const resultOtherHost = await graphqlQueryV2(expensesByActionQuery, {
         host: { legacyId: otherHost.id },
-        approvedByAccount: { legacyId: approver.collective.id },
+        approvedByAccount: { legacyId: approver.collective!.id },
       });
       expect(resultOtherHost.errors).to.not.exist;
       expect(resultOtherHost.data.expenses.totalCount).to.eq(1);
@@ -2711,8 +2827,8 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
       // Filtering by both approvedByAccount AND paidByAccount should return only the combined expense
       const result = await graphqlQueryV2(expensesByActionQuery, {
         account: { legacyId: collective.id },
-        approvedByAccount: { legacyId: approver.collective.id },
-        paidByAccount: { legacyId: payer.collective.id },
+        approvedByAccount: { legacyId: approver.collective!.id },
+        paidByAccount: { legacyId: payer.collective!.id },
       });
       expect(result.errors).to.not.exist;
       const legacyIds = result.data.expenses.nodes.map(n => n.legacyId);
@@ -2793,7 +2909,13 @@ describe('server/graphql/v2/collection/ExpenseCollection - searchTerm', () => {
   // Number of expenses a host must have paid for its searches to use the search arms
   const MIN_HOST_EXPENSES = 5000;
 
-  let sandbox: SinonSandbox, hostAdmin: User, randomUser: User, host, collective, payee: User, submitter: User;
+  let sandbox: SinonSandbox,
+    hostAdmin: User,
+    randomUser: User,
+    host: Collective,
+    collective: Collective,
+    payee: User,
+    submitter: User;
   let fromPayee: Expense, fromSubmitter: Expense, mentioningSubmitterEmail: Expense, onOtherHost: Expense;
 
   /**
@@ -2994,8 +3116,8 @@ describe('server/graphql/v2/collection/ExpenseCollection - searchTerm', () => {
   it('uses the regular conditions for public IDs', async () => {
     const options = { withSearchArms: false };
     await expectSearchResults({ ...hostScope(), searchTerm: fromPayee.publicId }, [fromPayee], options);
-    await expectSearchResults({ ...hostScope(), searchTerm: payee.collective.publicId }, [fromPayee], options);
-    await expectSearchResults({ ...hostScope(), searchTerm: submitter.collective.publicId }, [fromSubmitter], options);
+    await expectSearchResults({ ...hostScope(), searchTerm: payee.collective!.publicId }, [fromPayee], options);
+    await expectSearchResults({ ...hostScope(), searchTerm: submitter.collective!.publicId }, [fromSubmitter], options);
     await expectSearchResults({ ...hostScope(), searchTerm: submitter.publicId }, [fromSubmitter], options);
   });
 

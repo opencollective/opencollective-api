@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonFakeTimers, SinonSandbox } from 'sinon';
 
 import INTERVALS from '../../../server/constants/intervals';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
@@ -10,7 +10,7 @@ import { fakeConnectedAccount, fakeOrder, fakePaymentMethod } from '../../test-h
 import { resetTestDB } from '../../utils';
 
 describe('server/lib/subscriptions', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   beforeEach(async () => {
     await resetTestDB();
@@ -24,7 +24,7 @@ describe('server/lib/subscriptions', () => {
   describe('updatePaymentMethodForSubscription', () => {
     describe('when changing payment methods managed internally', () => {
       describe('sets the next charge date', () => {
-        let clock;
+        let clock: null | SinonFakeTimers;
 
         afterEach(() => {
           if (clock) {
@@ -144,7 +144,7 @@ describe('server/lib/subscriptions', () => {
     });
     describe('when going from managed externally to managed internally', () => {
       describe('sets the next charge date', () => {
-        let clock;
+        let clock: null | SinonFakeTimers;
 
         afterEach(() => {
           if (clock) {

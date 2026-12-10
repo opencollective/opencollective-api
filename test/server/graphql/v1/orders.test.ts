@@ -3,6 +3,7 @@ import gqlV1 from 'fake-tag';
 import { before, describe, it } from 'mocha';
 
 import OrderStatuses from '../../../../server/constants/order-status';
+import { Collective } from '../../../../server/models';
 import { fakeCollective, fakeOrder, fakePrivateOrganization, fakeUser } from '../../../test-helpers/fake-data';
 import { createPrivateAccountFixture } from '../../../test-helpers/private-account-fixture';
 import * as utils from '../../../utils';
@@ -42,7 +43,7 @@ describe('server/graphql/v1/orders', () => {
   });
 
   describe('Collective.orders', () => {
-    let publicCollective, contributorUser, privateFromCollective;
+    let publicCollective: Collective, contributorUser, privateFromCollective;
 
     before(async () => {
       publicCollective = await fakeCollective();
@@ -119,7 +120,7 @@ describe('server/graphql/v1/orders', () => {
 
       const result = await utils.graphqlQuery(queryWithData, { slug: publicCollective.slug });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('data');
+      expect(result.errors![0].message).to.include('data');
     });
   });
 

@@ -10,7 +10,7 @@ import gql from 'fake-tag';
 
 import MemberRoles from '../../server/constants/roles';
 import { invalidateContributorsCache } from '../../server/lib/contributors';
-import models, { User } from '../../server/models';
+import models, { Collective, User } from '../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -390,7 +390,7 @@ describe('test/stories/private-organization', () => {
   });
 
   describe('Scenario 6: members and contributors on public collectives', () => {
-    let privateOrg, publicCollective, orgAdmin: User;
+    let privateOrg: Collective, publicCollective: Collective, orgAdmin: User;
 
     before(async function () {
       this.timeout(60_000);

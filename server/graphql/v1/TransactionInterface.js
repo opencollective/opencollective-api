@@ -341,12 +341,28 @@ const TransactionFields = () => {
           transaction.FromCollectiveId,
         ]);
 
-        if (fromCollective.isIncognito && !req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
-          return {};
-        }
+        // Transactions linked to an order (e.g. taxes) also carry the identity of the order's contributor
+        const order = transaction.OrderId
+          ? (await req.loaders.Order.byId.load(transaction.OrderId)) ||
+            (await models.Order.findByPk(transaction.OrderId, { paranoid: false }))
+          : null;
+        const [orderFromCollective, orderCollective] = order
+          ? await req.loaders.Collective.byId.loadMany([order.FromCollectiveId, order.CollectiveId])
+          : [];
 
-        if (collective.isIncognito && !req.remoteUser?.isAdminOfCollectiveOrHost(fromCollective)) {
-          return {};
+        const incognitoProfiles = [fromCollective, collective, orderFromCollective].filter(c => c?.isIncognito);
+        if (incognitoProfiles.length > 0) {
+          // The identity behind an incognito profile is only visible to its owner and to host admins
+          const recipient = order ? orderCollective : fromCollective?.isIncognito ? collective : fromCollective;
+          const hostIds = [transaction.HostCollectiveId, recipient?.HostCollectiveId].filter(Boolean);
+          const remoteUser = req.remoteUser;
+          const canSeeIdentity =
+            remoteUser &&
+            (incognitoProfiles.every(profile => remoteUser.isAdmin(profile.id)) ||
+              hostIds.some(hostId => remoteUser.isAdmin(hostId)));
+          if (!canSeeIdentity) {
+            return {};
+          }
         }
 
         return req.loaders.User.byId.load(transaction.CreatedByUserId);

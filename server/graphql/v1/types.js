@@ -319,7 +319,19 @@ export const MemberType = new GraphQLObjectType({
             }
           }
 
-          return member.memberCollective || (await req.loaders.Collective.byId.load(member.MemberCollectiveId));
+          const memberCollective =
+            member.memberCollective || (await req.loaders.Collective.byId.load(member.MemberCollectiveId));
+
+          // Incognito members are only visible to the admins of either side of the membership
+          if (
+            memberCollective?.isIncognito &&
+            !req.remoteUser?.isAdminOfCollective(memberCollective) &&
+            !(collective && req.remoteUser?.isAdminOfCollective(collective))
+          ) {
+            return null;
+          }
+
+          return memberCollective;
         },
       },
       role: {
@@ -1255,8 +1267,13 @@ export const PaymentMethodType = new GraphQLObjectType({
       },
       collective: {
         type: CollectiveInterfaceType,
-        resolve(paymentMethod, args, req) {
-          return req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+        async resolve(paymentMethod, args, req) {
+          // The owner is only visible to its admins and its host admins
+          const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+          if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
+            return collective;
+          }
+          return null;
         },
       },
       emitter: {

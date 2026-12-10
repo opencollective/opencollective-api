@@ -104,8 +104,8 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
       expect(collectiveData.members.length).to.equal(4);
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
 
     it("doesn't leak incognito info when querying the api logged in as another backer", async () => {
@@ -115,8 +115,8 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
 
     it('do not expose incognito email to the collective admin', async () => {
@@ -126,7 +126,7 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
+      const incognitoMember = collectiveData.members.find(m => m.member?.id === incognitoCollective.id);
       expect(incognitoMember.member.slug).to.not.be.null;
     });
 
@@ -137,13 +137,13 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
   });
 
   describe('connectedAccounts', () => {
-    let publicCollective, collectiveAdmin: User, nonAdminUser: User, connectedAccount: ConnectedAccount;
+    let publicCollective: Collective, collectiveAdmin: User, nonAdminUser: User, connectedAccount: ConnectedAccount;
 
     /** Asserts that the response carries no connected account data at all */
     const expectNoConnectedAccountsLeak = res => {
@@ -242,7 +242,7 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
   const getMemberNames = result => (result.data.Collective.members || []).map(m => m.member?.name);
 
   let rootAdmin: User, privateOrgAdmin: User, otherPrivateOrgAdmin: User, randomUser: User, publicBacker: User;
-  let publicCollective, privateOrg, publicOrg;
+  let publicCollective: Collective, privateOrg: Collective, publicOrg: Collective;
 
   before(async () => {
     await utils.resetTestDB();

@@ -4,6 +4,7 @@ import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import * as SentryLib from '../../../../../server/lib/sentry';
 import stripe from '../../../../../server/lib/stripe';
+import { Collective, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -22,7 +23,7 @@ const createStripePaymentIntentMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/OrderMutations - createStripePaymentIntent', () => {
-  let sandbox: SinonSandbox, reportErrorToSentryStub: SinonStub, user, collective;
+  let sandbox: SinonSandbox, reportErrorToSentryStub: SinonStub, user: User, collective: Collective;
 
   before(async () => {
     await resetTestDB();
@@ -65,10 +66,10 @@ describe('server/graphql/v2/mutation/OrderMutations - createStripePaymentIntent'
     sandbox.stub(stripe.paymentIntents, 'create').rejects(stripeError);
     const result = await callMutation();
     expect(result.errors).to.have.length(1);
-    expect(result.errors[0].message).to.eq(
+    expect(result.errors![0].message).to.eq(
       'Sorry, but we cannot support this payment method for this particular transaction.',
     );
-    expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    expect(result.errors![0].extensions.code).to.eq('BadRequest');
     expect(reportErrorToSentryStub).to.not.have.been.called;
   });
 
@@ -77,7 +78,7 @@ describe('server/graphql/v2/mutation/OrderMutations - createStripePaymentIntent'
     sandbox.stub(stripe.paymentIntents, 'create').rejects(stripeError);
     const result = await callMutation();
     expect(result.errors).to.have.length(1);
-    expect(result.errors[0].extensions.code).to.eq('BadRequest');
+    expect(result.errors![0].extensions.code).to.eq('BadRequest');
     expect(reportErrorToSentryStub).to.have.been.calledOnce;
     expect(reportErrorToSentryStub.firstCall.args[0]).to.eq(stripeError);
   });

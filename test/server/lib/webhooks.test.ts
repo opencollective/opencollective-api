@@ -4,7 +4,7 @@ import axios from 'axios';
 import { expect } from 'chai';
 import config from 'config';
 import { get } from 'lodash';
-import { assert, createSandbox, SinonSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { activities } from '../../../server/constants';
 import channels from '../../../server/constants/channels';
@@ -109,7 +109,7 @@ describe('server/lib/webhooks', () => {
   });
 
   describe('dispatch', () => {
-    let sandbox: SinonSandbox, axiosPostStub, slackPostActivityOnPublicChannelStub;
+    let sandbox: SinonSandbox, axiosPostStub: SinonStub, slackPostActivityOnPublicChannelStub: SinonStub;
 
     before(async () => {
       await resetTestDB();

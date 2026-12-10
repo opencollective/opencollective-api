@@ -4,7 +4,7 @@ import { GraphQLDateTime } from 'graphql-scalars';
 import isEmail from 'validator/lib/isEmail';
 
 import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
-import { searchCollectivesByEmail, searchCollectivesInDB } from '../../../../lib/sql-search';
+import { searchCollectivesByEmail, searchCollectivesInDBWithLazyTotal } from '../../../../lib/sql-search';
 import type { Collective } from '../../../../models';
 import { isRemoteUserRoot } from '../../../common/scope-check';
 import { searchCollectionWeight } from '../../../cost/argument-costs';
@@ -244,9 +244,16 @@ const AccountsCollectionQuery = {
       lastTransactionTo: args.lastTransactionTo,
     };
 
-    const [accounts, totalCount] = await searchCollectivesInDB(req, cleanTerm, offset, limit, extraParameters);
+    // The count only runs when `totalCount` is requested: pickers never read it
+    const { collectives, getTotal } = await searchCollectivesInDBWithLazyTotal(
+      req,
+      cleanTerm,
+      offset,
+      limit,
+      extraParameters,
+    );
 
-    return { nodes: accounts, totalCount, limit, offset };
+    return { nodes: collectives, totalCount: getTotal, limit, offset };
   },
 };
 

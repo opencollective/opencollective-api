@@ -1,0 +1,317 @@
+# opencollective-rest: src/server/controllers/account-transactions.ts (host transactions CSV/JSON export)
+query HostTransactions(
+  $account: [AccountReferenceInput!]
+  $accountingCategory: [String]
+  $clearedFrom: DateTime
+  $clearedTo: DateTime
+  $dateFrom: DateTime
+  $dateTo: DateTime
+  $excludeAccount: [AccountReferenceInput!]
+  $expense: ExpenseReferenceInput
+  $expenseType: [ExpenseType]
+  $fetchHostFee: Boolean
+  $fetchPaymentProcessorFee: Boolean
+  $fetchTax: Boolean
+  $fullDescription: Boolean
+  $group: [String]
+  $hasAccountingCategoryField: Boolean!
+  $hasBalanceAccountingCategoryField: Boolean!
+  $hasTransactionImportRowField: Boolean!
+  $includeChildrenTransactions: Boolean
+  $includeEditedReversedTransactions: Boolean
+  $includeHost: Boolean
+  $isRefund: Boolean
+  $hasDebt: Boolean
+  $kind: [TransactionKind]
+  $limit: Int
+  $maxAmount: Int
+  $merchantId: [String]
+  $minAmount: Int
+  $offset: Int
+  $order: OrderReferenceInput
+  $manualPaymentProvider: [ManualPaymentProviderReferenceInput!]
+  $paymentMethod: [PaymentMethodReferenceInput]
+  $paymentMethodService: [PaymentMethodService]
+  $paymentMethodType: [PaymentMethodType]
+  $payoutMethod: PayoutMethodReferenceInput
+  $searchTerm: String
+  $slug: String
+  $type: TransactionType
+  $virtualCard: [VirtualCardReferenceInput]
+) {
+  transactions(
+    account: $account
+    accountingCategory: $accountingCategory
+    clearedFrom: $clearedFrom
+    clearedTo: $clearedTo
+    dateFrom: $dateFrom
+    dateTo: $dateTo
+    excludeAccount: $excludeAccount
+    expense: $expense
+    expenseType: $expenseType
+    group: $group
+    host: { slug: $slug }
+    includeChildrenTransactions: $includeChildrenTransactions
+    includeDebts: true
+    includeEditedReversedTransactions: $includeEditedReversedTransactions
+    includeHost: $includeHost
+    isRefund: $isRefund
+    hasDebt: $hasDebt
+    kind: $kind
+    limit: $limit
+    manualPaymentProvider: $manualPaymentProvider
+    maxAmount: $maxAmount
+    merchantId: $merchantId
+    minAmount: $minAmount
+    offset: $offset
+    order: $order
+    paymentMethod: $paymentMethod
+    paymentMethodService: $paymentMethodService
+    paymentMethodType: $paymentMethodType
+    payoutMethod: $payoutMethod
+    searchTerm: $searchTerm
+    type: $type
+    virtualCard: $virtualCard
+  ) {
+    ...TransactionsFragment
+  }
+}
+
+fragment TransactionsFragment on TransactionCollection {
+  __typename
+  limit
+  offset
+  totalCount
+  nodes {
+    id
+    legacyId
+    publicId
+    group
+    type
+    kind
+    description(dynamic: true, full: $fullDescription)
+    createdAt
+    clearedAt
+    amount {
+      value
+      currency
+    }
+    amountInHostCurrency {
+      value
+      currency
+    }
+    balanceInHostCurrency {
+      value
+      currency
+    }
+    paymentProcessorFee(fetchPaymentProcessorFee: $fetchPaymentProcessorFee) {
+      value
+      currency
+    }
+    platformFee {
+      value
+      currency
+    }
+    hostFee(fetchHostFee: $fetchHostFee) {
+      value
+      currency
+    }
+    netAmountInHostCurrency(
+      fetchHostFee: $fetchHostFee
+      fetchPaymentProcessorFee: $fetchPaymentProcessorFee
+      fetchTax: $fetchTax
+    ) {
+      value
+      currency
+    }
+    taxAmount(fetchTax: $fetchTax) {
+      value
+      currency
+    }
+    taxInfo {
+      id
+      type
+      rate
+      idNumber
+    }
+    account {
+      id
+      publicId
+      slug
+      name
+      legalName
+      type
+      ... on Individual {
+        email
+      }
+      ... on AccountWithParent {
+        parent {
+          id
+          publicId
+          slug
+          name
+          legalName
+          type
+          ... on Individual {
+            email
+          }
+        }
+      }
+    }
+    oppositeAccount {
+      id
+      publicId
+      slug
+      name
+      legalName
+      type
+      ... on Individual {
+        email
+      }
+      ... on AccountWithParent {
+        parent {
+          id
+          publicId
+          slug
+          name
+          legalName
+          type
+          ... on Individual {
+            email
+          }
+        }
+      }
+    }
+    host {
+      id
+      publicId
+      slug
+      name
+      legalName
+      type
+    }
+    order {
+      id
+      legacyId
+      publicId
+      status
+      createdAt
+      frequency
+      memo
+      processedAt
+      customData
+      fromAccount {
+        id
+        publicId
+        name
+        location {
+          address
+          country
+        }
+      }
+      accountingCategory @include(if: $hasAccountingCategoryField) {
+        id
+        publicId
+        code
+        name
+      }
+      transactionImportRow @include(if: $hasTransactionImportRowField) {
+        id
+        publicId
+        sourceId
+        description
+        date
+        rawValue
+        transactionsImport {
+          id
+          name
+        }
+        amount {
+          value
+          currency
+        }
+      }
+      manualPaymentProvider {
+        id
+        publicId
+        name
+      }
+    }
+    balanceAccountingCategory @include(if: $hasBalanceAccountingCategoryField) {
+      id
+      publicId
+      code
+      name
+    }
+    paymentMethod {
+      service
+      type
+    }
+    expense {
+      id
+      legacyId
+      publicId
+      type
+      tags
+      createdAt
+      reference
+      transferReference
+      payeeLocation {
+        address
+        country
+      }
+      amount: amountV2 {
+        value
+        currency
+      }
+      payoutMethod {
+        publicId
+        type
+      }
+      accountingCategory @include(if: $hasAccountingCategoryField) {
+        id
+        publicId
+        code
+        name
+      }
+      transactionImportRow @include(if: $hasTransactionImportRowField) {
+        id
+        publicId
+        sourceId
+        description
+        date
+        rawValue
+        transactionsImport {
+          id
+          name
+        }
+        amount {
+          value
+          currency
+        }
+      }
+      approvedBy {
+        publicId
+        slug
+      }
+      paidBy {
+        publicId
+        slug
+      }
+      createdByAccount {
+        publicId
+        slug
+      }
+    }
+    isRefund
+    isRefunded
+    refundTransaction {
+      id
+      legacyId
+      publicId
+      refundKind
+    }
+    refundKind
+    merchantId
+  }
+}

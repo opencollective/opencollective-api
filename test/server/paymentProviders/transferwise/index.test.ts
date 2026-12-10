@@ -4,20 +4,24 @@ import { expect } from 'chai';
 import config from 'config';
 import { noop } from 'lodash';
 import moment from 'moment';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox, SinonSpiedInstance, SinonStub } from 'sinon';
 
 import { TransferwiseError } from '../../../../server/graphql/errors';
 import cache, { sessionCache } from '../../../../server/lib/cache';
 import * as transferwiseLib from '../../../../server/lib/transferwise';
-import models from '../../../../server/models';
+import models, { Collective, ConnectedAccount, Expense, PayoutMethod, User } from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import transferwise from '../../../../server/paymentProviders/transferwise';
 import { hashObject } from '../../../../server/paymentProviders/utils';
 import {
   BalanceV4,
   BatchGroup,
+  ExpenseDataQuoteV2,
+  ExpenseDataQuoteV3,
   ProfileV2,
+  QuoteV2PaymentOption,
   QuoteV3,
+  QuoteV3PaymentOption,
   RecipientAccount,
   Transfer,
 } from '../../../../server/types/transferwise';
@@ -64,23 +68,30 @@ describe('server/paymentProviders/transferwise/index', () => {
     ],
   } as unknown as QuoteV3;
 
-  let createQuote,
-    cancelBatchGroup,
-    cancelTransfer,
-    createRecipientAccount,
-    createTransfer,
-    fundTransfer,
-    getAccountRequirements,
-    cacheSpy,
-    validateAccountRequirements,
-    createBatchGroup,
-    completeBatchGroup,
-    getBatchGroup,
-    fundBatchGroup,
-    getExchangeRates,
-    createBatchGroupTransfer,
-    listBalancesAccount;
-  let connectedAccount, userConnectedAccount, collective, host, payoutMethod, expense, hostAdmin, getProfiles;
+  let createQuote: SinonStub,
+    cancelBatchGroup: SinonStub,
+    cancelTransfer: SinonStub,
+    createRecipientAccount: SinonStub,
+    createTransfer: SinonStub,
+    fundTransfer: SinonStub,
+    getAccountRequirements: SinonStub,
+    cacheSpy: SinonSpiedInstance<typeof cache>,
+    validateAccountRequirements: SinonStub,
+    createBatchGroup: SinonStub,
+    completeBatchGroup: SinonStub,
+    getBatchGroup: SinonStub,
+    fundBatchGroup: SinonStub,
+    getExchangeRates: SinonStub,
+    createBatchGroupTransfer: SinonStub,
+    listBalancesAccount: SinonStub;
+  let connectedAccount: ConnectedAccount,
+    userConnectedAccount: ConnectedAccount,
+    collective: Collective,
+    host: Collective,
+    payoutMethod: PayoutMethod,
+    expense: Expense,
+    hostAdmin: User,
+    getProfiles: SinonStub;
 
   before(async () => {
     await utils.resetTestDB();
@@ -107,7 +118,10 @@ describe('server/paymentProviders/transferwise/index', () => {
       },
     } as unknown as RecipientAccount);
     createTransfer = sandbox.stub(transferwiseLib, 'createTransfer').resolves({ id: '123' } as Transfer);
-    fundTransfer = sandbox.stub(transferwiseLib, 'fundTransfer').resolves({ status: 'COMPLETED', errorCode: null });
+    fundTransfer = sandbox.stub(transferwiseLib, 'fundTransfer').resolves({
+      status: 'COMPLETED',
+      errorCode: null,
+    } as unknown as Awaited<ReturnType<typeof transferwiseLib.fundTransfer>>);
     cancelTransfer = sandbox.stub(transferwiseLib, 'cancelTransfer').resolves();
     sandbox.stub(transferwiseLib, 'getCurrencyPairs').resolves({
       sourceCurrencies: [
@@ -127,11 +141,15 @@ describe('server/paymentProviders/transferwise/index', () => {
     });
     getAccountRequirements = sandbox.stub(transferwiseLib, 'getAccountRequirements').resolves([]);
     validateAccountRequirements = sandbox.stub(transferwiseLib, 'validateAccountRequirements').resolves([]);
-    createBatchGroup = sandbox.stub(transferwiseLib, 'createBatchGroup').resolves({ transferIds: [] } as BatchGroup);
+    createBatchGroup = sandbox
+      .stub(transferwiseLib, 'createBatchGroup')
+      .resolves({ transferIds: [] } as unknown as BatchGroup);
     fundBatchGroup = sandbox.stub(transferwiseLib, 'fundBatchGroup').resolves();
     createBatchGroupTransfer = sandbox.stub(transferwiseLib, 'createBatchGroupTransfer');
     completeBatchGroup = sandbox.stub(transferwiseLib, 'completeBatchGroup').resolves();
-    getBatchGroup = sandbox.stub(transferwiseLib, 'getBatchGroup').resolves({ transferIds: [] } as BatchGroup);
+    getBatchGroup = sandbox
+      .stub(transferwiseLib, 'getBatchGroup')
+      .resolves({ transferIds: [] } as unknown as BatchGroup);
     cancelBatchGroup = sandbox.stub(transferwiseLib, 'cancelBatchGroup');
     getExchangeRates = sandbox
       .stub(transferwiseLib, 'getExchangeRates')
@@ -210,7 +228,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   after(sandbox.restore);
 
   describe('quoteExpense', () => {
-    let quote;
+    let quote: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
     before(async () => {
       getExchangeRates.resolves([{ source: host.currency, target: 'EUR', rate: 0.9044 }]);
       quote = await transferwise.quoteExpense(connectedAccount, payoutMethod, expense, '123');
@@ -243,7 +261,10 @@ describe('server/paymentProviders/transferwise/index', () => {
       const setExistingQuoteExpiration = async (expirationTime: moment.Moment) => {
         await expense.reload();
         await expense.update({
-          data: { ...expense.data, quote: { ...expense.data.quote, expirationTime: expirationTime.toISOString() } },
+          data: {
+            ...expense.data,
+            quote: { ...expense.data.quote, expirationTime: expirationTime.toISOString() } as ExpenseDataQuoteV3,
+          },
         });
         createQuote.resetHistory();
       };
@@ -275,7 +296,13 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('payExpense', () => {
-    let data;
+    let data: {
+      quote: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
+      recipient: RecipientAccount;
+      fund: { status: string; errorCode: string };
+      transfer: Transfer;
+      paymentOption: QuoteV2PaymentOption | QuoteV3PaymentOption;
+    };
     before(async () => {
       expense = await fakeExpense({
         payoutMethod: 'transferwise',
@@ -383,7 +410,7 @@ describe('server/paymentProviders/transferwise/index', () => {
     });
 
     describe('payment outcome metrics', () => {
-      let metricsSandbox, metricsCountStub;
+      let metricsSandbox: SinonSandbox, metricsCountStub: SinonStub;
 
       beforeEach(() => {
         metricsSandbox = createSandbox();
@@ -490,7 +517,7 @@ describe('server/paymentProviders/transferwise/index', () => {
     });
 
     describe('when createTransfer fails', () => {
-      let testExpense;
+      let testExpense: Expense;
 
       beforeEach(async () => {
         testExpense = await fakeExpense({
@@ -507,7 +534,6 @@ describe('server/paymentProviders/transferwise/index', () => {
 
         // Make createTransfer fail with a real-world Wise validation error (422 → `transferwise.error.validation`)
         createTransfer.rejects(
-          // eslint-disable-next-line custom-errors/no-unthrown-errors
           new TransferwiseError(
             'Validation error: You are not allowed to send money. Please contact our support team for more details.',
             'transferwise.error.validation',
@@ -571,7 +597,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('scheduleExpenseForPayment', () => {
-    let expense;
+    let expense: Expense;
     const batchGroupId = 'zs987sad89y1hubnc89h12h892s';
 
     before(async () => {
@@ -634,7 +660,7 @@ describe('server/paymentProviders/transferwise/index', () => {
       await transferwise.scheduleExpenseForPayment(newExpense);
 
       await newExpense.reload();
-      expect(newExpense.data.batchGroup.id).to.be.equal(batchGroupId);
+      expect(newExpense.data.batchGroup!.id).to.be.equal(batchGroupId);
       assert.calledWithMatch(createBatchGroupTransfer, { id: connectedAccount.id }, batchGroupId, {
         details: { reference: newExpense.id.toString() },
       });
@@ -685,7 +711,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('unscheduleExpenseForPayment', () => {
-    let expenses, batchGroupId, otherExpenses;
+    let expenses: Expense[], batchGroupId: string, otherExpenses: Expense[];
     beforeEach(async () => {
       sandbox.resetHistory();
       batchGroupId = 'unscheduleBatchId';
@@ -744,7 +770,7 @@ describe('server/paymentProviders/transferwise/index', () => {
   describe('payExpensesBatchGroup', () => {
     const batchGroupId = randStr('batch_group_');
     const ottToken = 'random-hash';
-    let response;
+    let response: BatchGroup | transferwiseLib.OTTResponse;
 
     before(async () => {
       sandbox.resetHistory();
@@ -761,9 +787,9 @@ describe('server/paymentProviders/transferwise/index', () => {
         type: 'INVOICE',
         description: 'January Invoice',
         data: {
-          transfer: { id: 800 },
-          batchGroup: { id: batchGroupId },
-          quote: { expirationTime: moment().add(20, 'minutes') },
+          transfer: { id: 800 } as unknown as Transfer,
+          batchGroup: { id: batchGroupId } as unknown as BatchGroup,
+          quote: { expirationTime: moment().add(20, 'minutes') } as unknown as ExpenseDataQuoteV3,
         },
       });
       expense.PayoutMethod = payoutMethod;
@@ -924,9 +950,9 @@ describe('server/paymentProviders/transferwise/index', () => {
         status: 'APPROVED',
         data: {
           ...expense.data,
-          transfer: { id: 800 },
-          batchGroup: { id: batchGroupId },
-          quote: { expirationTime: moment().add(20, 'minutes') },
+          transfer: { id: 800 } as unknown as Transfer,
+          batchGroup: { id: batchGroupId } as unknown as BatchGroup,
+          quote: { expirationTime: moment().add(20, 'minutes') } as unknown as ExpenseDataQuoteV3,
         },
       });
       getBatchGroup.resolves({ id: batchGroupId, version: 1, transferIds: ['800'], status: 'NEW' });
@@ -1036,10 +1062,10 @@ describe('server/paymentProviders/transferwise/index', () => {
 
       const result = await transferwise.getRequiredBankInformation(host, 'GBP');
       const alipay = result.find(r => r.type === 'chinese_alipay');
-      const dateOfBirth = alipay.fields.find(f => f.group.some(g => g.key === 'dateOfBirth'));
+      const dateOfBirth = alipay!.fields.find(f => f.group.some(g => g.key === 'dateOfBirth'));
 
       expect(dateOfBirth).to.exist;
-      expect(dateOfBirth.group[0]).to.deep.include({
+      expect(dateOfBirth!.group[0]).to.deep.include({
         key: 'dateOfBirth',
         name: 'Date of birth',
         type: 'date',
@@ -1053,7 +1079,7 @@ describe('server/paymentProviders/transferwise/index', () => {
 
       // Other recipient types should be left untouched
       const aba = result.find(r => r.type === 'aba');
-      expect(aba.fields.some(f => f.group.some(g => g.key === 'dateOfBirth'))).to.be.false;
+      expect(aba!.fields.some(f => f.group.some(g => g.key === 'dateOfBirth'))).to.be.false;
     });
 
     it('should not duplicate the dateOfBirth field on repeated calls', async () => {
@@ -1069,16 +1095,16 @@ describe('server/paymentProviders/transferwise/index', () => {
       const first = await transferwise.getRequiredBankInformation(host, 'BRL');
       const second = await transferwise.getRequiredBankInformation(host, 'BRL');
       const count = second
-        .find(r => r.type === 'chinese_alipay')
+        .find(r => r.type === 'chinese_alipay')!
         .fields.filter(f => f.group.some(g => g.key === 'dateOfBirth')).length;
 
-      expect(first.find(r => r.type === 'chinese_alipay').fields.length).to.equal(2);
+      expect(first.find(r => r.type === 'chinese_alipay')!.fields.length).to.equal(2);
       expect(count).to.equal(1);
     });
   });
 
   describe('getAvailableCurrencies', () => {
-    let data;
+    let data: { code: string; minInvoiceAmount: number }[];
     before(async () => {
       await cache.clear();
       data = await transferwise.getAvailableCurrencies(host);
@@ -1115,9 +1141,10 @@ describe('server/paymentProviders/transferwise/index', () => {
   });
 
   describe('validatePayoutMethod', () => {
-    const makePayoutMethod = currency =>
-      models.PayoutMethod.build({ type: PayoutMethodTypes.BANK_ACCOUNT, data: { currency } });
-    const makeConnectedAccount = data => models.ConnectedAccount.build({ service: 'transferwise', data });
+    const makePayoutMethod = (currency: string) =>
+      models.PayoutMethod.build({ type: PayoutMethodTypes.BANK_ACCOUNT, data: { currency } } as PayoutMethod);
+    const makeConnectedAccount = (data: Record<string, unknown>) =>
+      models.ConnectedAccount.build({ service: 'transferwise', data } as ConnectedAccount);
 
     // Wise v2 `/v2/profiles` returns `BUSINESS`, older connected accounts may have stored `business`
     ['BUSINESS', 'business'].forEach(type => {
@@ -1485,7 +1512,7 @@ describe('server/paymentProviders/transferwise/index', () => {
         CollectiveId: targetCollective.id,
         service: 'transferwise',
         CreatedByUserId: hostAdmin.id,
-        token: null,
+        token: null as unknown as string,
         data: { MirrorConnectedAccountId: sourceAccount.id },
         hash: legacyMirrorHash,
       });
