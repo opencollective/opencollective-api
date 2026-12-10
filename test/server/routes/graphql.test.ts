@@ -369,6 +369,14 @@ describe('GraphQL Armor Protection Tests', () => {
       expectOneStructuralLimitsReport('maxDepth', 'reject');
     });
 
+    it('should reject queries that are too deep on GraphQL V1', async () => {
+      const query = `{ Collective(slug: "test") { ${buildDeepQuery('parentCollective', 22)} } }`;
+      const response = await request(app).post('/graphql/v1').send({ query }).expect(400);
+
+      expectValidationError(response, 'Query depth limit of 20 exceeded, found 24.');
+      expectOneStructuralLimitsReport('maxDepth', 'reject');
+    });
+
     it('should report all exceeded limits in a single Sentry report', async () => {
       const query = `{ account(slug: "test") { ${buildDeepQuery('childrenAccounts.nodes', 11)} ${Array(150)
         .fill(0)
@@ -388,6 +396,40 @@ describe('GraphQL Armor Protection Tests', () => {
       expect(getStructuralLimitsReports()).to.have.length(0);
     });
   });
+});
+
+describe('GraphQL server options (opencollective/opencollective#9086)', () => {
+  let app;
+
+  before(async () => {
+    app = await startTestServer();
+  });
+
+  after(async () => {
+    await stopTestServer();
+  });
+
+  const post = (path: string) => supertest(app).post(path).query({ api_key: config.keys.opencollective.apiKey }); // eslint-disable-line camelcase
+
+  for (const [version, query] of [
+    ['v1', '{ Collective(slug: "this-account-does-not-exist-9086") { id } }'],
+    ['v2', '{ account(slug: "this-account-does-not-exist-9086", throwIfMissing: true) { id } }'],
+  ]) {
+    it(`does not include stack traces in error responses on /graphql/${version}`, async () => {
+      const response = await post(`/graphql/${version}`).send({ query });
+      expect(response.body.errors).to.not.be.empty;
+      expect(JSON.stringify(response.body)).to.not.include('stacktrace');
+    });
+
+    it(`rejects batched requests on /graphql/${version}`, async () => {
+      const response = await post(`/graphql/${version}`).send([
+        { query: '{ __typename }' },
+        { query: '{ __typename }' },
+      ]);
+      expect(response.status).to.equal(400);
+      expect(response.text).to.include('Operation batching disabled');
+    });
+  }
 });
 
 describe('GraphQL query cost (opencollective/opencollective#9081)', () => {

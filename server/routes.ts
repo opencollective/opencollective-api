@@ -290,7 +290,6 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
   }
 
   const apolloServerOptions = {
-    includeStacktraceInErrorResponses: config.env !== 'production',
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#introspection
     introspection: true,
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#persistedqueries
@@ -302,6 +301,10 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
     ...graphqlProtection,
     validationRules: [...graphqlProtection.validationRules, structuralLimitsValidationRule],
     plugins: graphqlPlugins,
+    // GraphQL Armor's options above already force both, set them explicitly so that removing Armor does not change
+    // them (opencollective/opencollective#9086). Stack traces are never sent to clients, in any environment.
+    includeStacktraceInErrorResponses: false,
+    allowBatchedHttpRequests: false,
   };
 
   const apolloExpressMiddlewareOptions = {
