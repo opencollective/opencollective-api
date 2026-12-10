@@ -1246,6 +1246,49 @@ describe('webhook', () => {
         );
       });
 
+      describe('when the order was paused while the async charge was in-flight', () => {
+        it('records the charge and the subscription dates but keeps the order PAUSED', async () => {
+          sandbox
+            .stub(common, 'createChargeTransactions')
+            .resolves(
+              fakeTransaction(
+                { OrderId: order.id, amount: 100e2, currency: order.currency, type: 'CREDIT' },
+                { createDoubleEntry: true },
+              ) as unknown as Transaction,
+            );
+          sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
+
+          const nextChargeDate = new Date('2020-01-01');
+          const subscription = await fakeSubscription({
+            CollectiveId: order.collective!.id,
+            interval: 'month',
+            isActive: true, // the pause is applied asynchronously, the subscription is still active
+            lastChargedAt: null,
+            nextChargeDate,
+            nextPeriodStart: nextChargeDate,
+          });
+          // Account frozen while the payment was processing
+          await order.update({
+            interval: 'month',
+            SubscriptionId: subscription.id,
+            status: OrderStatuses.PAUSED,
+            data: { ...order.data, pausedBy: 'HOST', needsAsyncPause: true },
+          });
+
+          await webhook.stripePaymentIntentSucceeded(event);
+
+          await order.reload();
+          await subscription.reload();
+
+          assert.calledOnce(stubOf(common.createChargeTransactions));
+          expect(order.status).to.equal(OrderStatuses.PAUSED);
+          expect(order.data.pausedBy).to.equal('HOST');
+          expect(order.data.needsAsyncPause).to.be.true; // The 10-minute job still deactivates the subscription
+          expect(subscription.lastChargedAt).to.not.be.null;
+          expect(subscription.nextChargeDate.getTime()).to.be.greaterThan(nextChargeDate.getTime());
+        });
+      });
+
       describe('when the order was cancelled while the async charge was in-flight', () => {
         it('records the transaction and creates the membership but keeps the order CANCELLED', async () => {
           sandbox
@@ -1460,6 +1503,30 @@ describe('webhook', () => {
       });
 
       describe('when the order has a subscription', () => {
+        it('keeps a paused order PAUSED and does not retry or cancel it', async () => {
+          sandbox.stub(libPayments, 'sendOrderFailedEmail').resolves();
+          set(event, 'data.object.last_payment_error', { message: 'card_declined' });
+
+          const nextChargeDate = new Date('2020-01-01');
+          const subscription = await fakeSubscription({
+            CollectiveId: order.collective!.id,
+            interval: 'month',
+            isActive: true,
+            chargeRetryCount: MAX_RETRIES - 1,
+            nextChargeDate,
+          });
+          await order.update({ SubscriptionId: subscription.id, status: OrderStatuses.PAUSED });
+
+          await webhook.stripePaymentIntentFailed(event);
+
+          await order.reload();
+          await subscription.reload();
+          expect(order.status).to.equal(OrderStatuses.PAUSED);
+          expect(subscription.isActive).to.be.true;
+          expect(subscription.chargeRetryCount).to.equal(MAX_RETRIES - 1);
+          expect(subscription.nextChargeDate.getTime()).to.equal(nextChargeDate.getTime());
+        });
+
         it('increments chargeRetryCount and reschedules nextChargeDate when below MAX_RETRIES', async () => {
           sandbox.stub(libPayments, 'sendOrderFailedEmail').resolves();
           set(event, 'data.object.last_payment_error', { message: 'card_declined' });
