@@ -2699,10 +2699,14 @@ class Collective extends ModelWithPublicId<
       accounts.push(...(await accounts[i].getChildren())); // Children at every depth, like the cascade below
     }
     for (const account of accounts) {
-      const balance = await account.getBalance({ currency: hostCollective.currency });
+      // Collectives and funds take the currency of the host below, events and projects keep theirs
+      const currency = [CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(account.type)
+        ? hostCollective.currency
+        : account.currency;
+      const balance = await account.getBalance({ currency });
       if (balance > 0) {
         throw new Error(
-          `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, hostCollective.currency)}`,
+          `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, currency)}`,
         );
       }
     }
