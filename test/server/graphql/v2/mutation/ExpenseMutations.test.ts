@@ -9887,6 +9887,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             draftResult.errors && console.error(draftResult.errors);
             expect(draftResult.errors).to.not.exist;
             const draft = await models.Expense.findByPk(draftResult.data.draftExpenseAndInviteUser.legacyId);
+            const { payee: payeeBeforeEdit, draftKey: draftKeyBeforeEdit } = draft.data;
+            expect(payeeBeforeEdit).to.containSubset(invitedPayee);
 
             const result = await graphqlQueryV2(
               editExpenseMutation,
@@ -9898,7 +9900,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             if (message) {
               expect(result.errors).to.exist;
               expect(result.errors[0].message).to.eq(message);
-              expect(draft.data.payee).to.containSubset(invitedPayee);
+              expect(draft.data.payee).to.deep.eq(payeeBeforeEdit);
+              expect(draft.data.draftKey).to.eq(draftKeyBeforeEdit);
             } else {
               result.errors && console.error(result.errors);
               expect(result.errors).to.not.exist;

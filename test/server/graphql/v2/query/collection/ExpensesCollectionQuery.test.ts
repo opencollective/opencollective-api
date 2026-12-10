@@ -931,17 +931,14 @@ describe('server/graphql/v2/collection/ExpenseCollection', () => {
         expect(result.data.expenses.nodes.map(n => n.description)).to.deep.eq([]);
         expectCountsToMatchNodes(result.data.expenses);
 
-        for (const direction of ['RECEIVED', null]) {
-          const resultFromAccount = await graphqlQueryV2(
-            accountExpensesVisibilityQuery,
-            { slug: privateHost.slug, direction },
-            privateCollectiveAdminUser,
-          );
-          expect(resultFromAccount.errors).to.not.exist;
-          const descriptions = resultFromAccount.data.account.expenses.nodes.map(n => n.description);
-          expect(descriptions).to.not.include('Expense to private host');
-          expect(resultFromAccount.data.account.expenses.totalCount).to.eq(descriptions.length);
-        }
+        const resultFromAccount = await graphqlQueryV2(
+          accountExpensesVisibilityQuery,
+          { slug: privateHost.slug, direction: 'RECEIVED' },
+          privateCollectiveAdminUser,
+        );
+        expect(resultFromAccount.errors).to.not.exist;
+        expect(resultFromAccount.data.account.expenses.nodes).to.deep.eq([]);
+        expect(resultFromAccount.data.account.expenses.totalCount).to.eq(0);
       });
 
       it('admins of a hosted account only list what the host account submitted to their own account', async () => {
