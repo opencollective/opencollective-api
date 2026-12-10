@@ -5,6 +5,7 @@ import OrderStatuses from '../../../../server/constants/order-status';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../../server/constants/transactions';
 import { createSubscription } from '../../../../server/lib/payments';
+import { Collective } from '../../../../server/models';
 import { fakeCollective, fakeOrder, fakeProject, fakeTier, fakeTransaction } from '../../../test-helpers/fake-data';
 import { makeRequest, nockFixerRates, resetCaches, resetTestDB } from '../../../utils';
 
@@ -15,7 +16,7 @@ describe('server/graphql/loaders/index', () => {
   });
 
   describe('Transaction.totalAmountDonatedFromTo', () => {
-    let collective, fromCollective, otherCollective;
+    let collective: Collective, fromCollective: Collective, otherCollective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -284,8 +285,8 @@ describe('server/graphql/loaders/index', () => {
   });
 
   describe('Collective.amountSpentTimeSeries', () => {
-    let collective;
-    let otherCollective;
+    let collective: Collective;
+    let otherCollective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -333,7 +334,7 @@ describe('server/graphql/loaders/index', () => {
       expect(result.currency).to.equal('USD');
       expect(result.value).to.equal(-80e2);
 
-      const buckets = Object.values(result.groupBy.date as Record<string, { amount: number; date: Date }>)
+      const buckets = Object.values(result.groupBy!.date as Record<string, { amount: number; date: Date }>)
         .map(bucket => ({ date: bucket.date.toISOString(), amount: bucket.amount }))
         .sort((a, b) => a.date.localeCompare(b.date));
       expect(buckets).to.deep.equal([
@@ -370,7 +371,7 @@ describe('server/graphql/loaders/index', () => {
   });
 
   describe('Collective.stats.activeRecurringContributions', () => {
-    let parent, project;
+    let parent: Collective, project: Collective;
 
     beforeEach(async () => {
       parent = await fakeCollective({ currency: 'USD' });

@@ -2,7 +2,7 @@ import dns from 'dns';
 
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import ActivityTypes, { ActivitiesPerClass, ActivityClasses } from '../../../server/constants/activities';
 import channels from '../../../server/constants/channels';
@@ -10,7 +10,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import roles from '../../../server/constants/roles';
 import emailLib from '../../../server/lib/email';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../server/lib/rate-limit';
-import models from '../../../server/models';
+import models, { Collective as CollectiveModel, User as UserModel } from '../../../server/models';
 import { fakeCollective, fakeNotification, fakeUser, multiple } from '../../test-helpers/fake-data';
 import * as utils from '../../utils';
 
@@ -20,7 +20,11 @@ const { User, Collective, Notification, Tier, Order } = models;
 const notificationType = ({ type }: { type: string }) => type as ActivityTypes | ActivityClasses;
 
 describe('server/models/Notification', () => {
-  let host, collective, hostAdmin, sandbox, emailSendMessageSpy;
+  let host: CollectiveModel,
+    collective: CollectiveModel,
+    hostAdmin: UserModel,
+    sandbox: SinonSandbox,
+    emailSendMessageSpy: SinonSpy;
 
   beforeEach(() => utils.resetTestDB());
 
@@ -138,7 +142,7 @@ describe('server/models/Notification', () => {
   });
 
   describe('getSubscribers', () => {
-    let users;
+    let users: UserModel[];
     beforeEach(() =>
       Promise.all(
         [utils.data('user3'), utils.data('user4')].map(user => models.User.createUserWithCollective(user)),
@@ -373,7 +377,7 @@ describe('server/models/Notification', () => {
   });
 
   describe('notifySubscribers', () => {
-    let user, expense;
+    let user: UserModel, expense;
     beforeEach(async () => {
       user = await models.User.createUserWithCollective({
         name: 'Xavier',

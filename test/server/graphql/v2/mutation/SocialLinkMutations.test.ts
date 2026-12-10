@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
-import { User } from '../../../../../server/models';
+import { Collective, User } from '../../../../../server/models';
 import { fakeCollective, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -15,7 +15,7 @@ const UPDATE_SOCIAL_LINKS_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/SocialLinkMutations', () => {
-  let collective, adminUser: User;
+  let collective: Collective, adminUser: User;
 
   before(resetTestDB);
   before(async () => {
@@ -30,7 +30,7 @@ describe('server/graphql/v2/mutation/SocialLinkMutations', () => {
         socialLinks: [],
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('validates if request user is collective admin', async () => {
@@ -40,7 +40,7 @@ describe('server/graphql/v2/mutation/SocialLinkMutations', () => {
         await fakeUser(),
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(`You don't have permission to edit this collective`);
+      expect(result.errors![0].message).to.equal(`You don't have permission to edit this collective`);
     });
 
     it('creates social links', async () => {

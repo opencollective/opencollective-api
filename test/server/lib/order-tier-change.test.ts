@@ -16,7 +16,7 @@ import {
 } from '../../../server/lib/order-tier-change';
 import * as paymentsLib from '../../../server/lib/payments';
 import { ordersWithPendingCharges, processOrderWithSubscription } from '../../../server/lib/recurring-contributions';
-import models from '../../../server/models';
+import models, { Collective } from '../../../server/models';
 import type Order from '../../../server/models/Order';
 import type Tier from '../../../server/models/Tier';
 import type User from '../../../server/models/User';
@@ -66,7 +66,7 @@ const ORDER_QUERY = gql`
 
 describe('server/lib/order-tier-change', () => {
   const sandbox = createSandbox();
-  let collective, goldTier: Tier, silverTier: Tier;
+  let collective: Collective, goldTier: Tier, silverTier: Tier;
 
   before(async () => {
     await resetTestDB();

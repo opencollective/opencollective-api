@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import ActivityTypes from '../../../../../server/constants/activities';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import { Update, User } from '../../../../../server/models';
+import { Collective, Update, User } from '../../../../../server/models';
 import {
   fakeActivity,
   fakeCollective,
@@ -122,7 +122,7 @@ const tokenClients = [
 ];
 
 describe('server/graphql/v2/query/Update updates scope', () => {
-  let admin: User, stranger: User, collective, draft: Update, privateUpdate: Update, publicUpdate: Update;
+  let admin: User, stranger: User, collective: Collective, draft: Update, privateUpdate: Update, publicUpdate: Update;
   let draftMarker: string, privateMarker: string, publicMarker;
 
   const idFor = update => idEncode(update.id, IDENTIFIER_TYPES.UPDATE);

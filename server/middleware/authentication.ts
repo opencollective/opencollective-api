@@ -567,8 +567,8 @@ export function authorizeClient(req: Request, res: Response, next: NextFunction)
 }
 
 /**
- * Recognizes which of our own services (frontend, images, rest, pdf…) makes the request, and
- * sets `req.service`. It doesn't authenticate a user. Two levels:
+ * Recognizes which of our own services (frontend, images, rest, pdf, workers…) makes the request,
+ * and sets `req.service`. It doesn't authenticate a user. Two levels:
  * - verified: the service sends its secret in the `oc-secret` header (`OC_SECRET` on its side,
  *   `keys.opencollective.serviceSecrets` here). The secret alone names the service.
  * - not verified: without a known secret, the user agent our services set on their calls
@@ -576,7 +576,8 @@ export function authorizeClient(req: Request, res: Response, next: NextFunction)
  *   name a client, never to grant something.
  *
  * The GraphQL context is the request, so a resolver can restrict itself to some services with
- * `req.service?.verified && req.service.name`.
+ * `req.service?.verified && req.service.name`. Always with the name: `workers` are our Cloudflare
+ * workers (opencollective.com/api), which forward the requests of any visitor.
  */
 export async function identifyService(req: Request, res: Response, next: NextFunction) {
   const serviceSecrets: Record<string, string | null> = config.keys.opencollective.serviceSecrets;
@@ -597,12 +598,10 @@ export async function identifyService(req: Request, res: Response, next: NextFun
 }
 
 /**
- * Whether the request is exempt from the GraphQL rate limit:
- * - the ones made by our own services, verified;
- * - the ones forwarded by our Cloudflare workers (opencollective.com/api), which send their own
- *   secret as `oc-secret` (`keys.opencollective.workersSecret`). The workers aren't a service:
- *   they forward the requests of any visitor, already rate limited by Cloudflare.
- * A personal token keeps its own limit, also when one of our services or the workers forward it.
+ * Whether the request is exempt from the GraphQL rate limit: the ones made by our own services,
+ * verified. That includes the ones forwarded by our Cloudflare workers, already rate limited by
+ * Cloudflare.
+ * A personal token keeps its own limit, also when one of our services forwards it.
  */
 export function isRateLimitExempt(req: Request): boolean {
   // The API key shared by all our services and the workers, being replaced by their own secrets
@@ -612,10 +611,7 @@ export function isRateLimitExempt(req: Request): boolean {
   } else if (req.personalToken) {
     return false;
   }
-  return (
-    Boolean(req.service?.verified) ||
-    timingSafeEqualString(req.get('oc-secret'), config.keys.opencollective.workersSecret)
-  );
+  return Boolean(req.service?.verified);
 }
 
 /**

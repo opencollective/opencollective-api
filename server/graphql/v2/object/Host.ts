@@ -1,5 +1,6 @@
 import assert from 'assert';
 
+import type { Request } from 'express';
 import {
   GraphQLBoolean,
   GraphQLFloat,
@@ -17,7 +18,7 @@ import { IncludeOptions, OrderItem, QueryTypes } from 'sequelize';
 import ActivityTypes from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
-import MemberRoles from '../../../constants/roles';
+import MemberRoles, { MemberRolesForPrivateAccounts } from '../../../constants/roles';
 import { FEATURE } from '../../../lib/allowed-features';
 import { listMatchingDimensionValues } from '../../../lib/metrics';
 import { GraphQLMetricsDateRangeInput, hostMetricsField } from '../../../lib/metrics/graphql';
@@ -27,6 +28,7 @@ import {
   HostedCollectivesMembership,
 } from '../../../lib/metrics/sources';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
+import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
 import sequelize from '../../../lib/sequelize';
 import { buildSearchConditions } from '../../../lib/sql-search';
@@ -42,10 +44,11 @@ import {
   checkRemoteUserCanUseOrders,
   checkRemoteUserCanUseTransactions,
   checkRemoteUserCanUseVirtualCards,
+  isRemoteUserRoot,
 } from '../../common/scope-check';
 import { getTimeSeriesListSize } from '../../cost/argument-costs';
 import { CostTier } from '../../cost/extensions';
-import { Unauthorized, ValidationFailed } from '../../errors';
+import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAgreementCollection } from '../collection/AgreementCollection';
 import { GraphQLHostApplicationCollection } from '../collection/HostApplicationCollection';
@@ -119,6 +122,15 @@ const getTimeUnit = (numberOfDays: number) => {
     return 'MONTH'; // Up to 3 years
   } else {
     return 'YEAR';
+  }
+};
+
+/** The financial stats of a private host are only available to its admins and accountants */
+const assertCanSeeHostStats = (req: Request, host: Collective): void => {
+  if (!canSeeAllHostedAccounts(req, host)) {
+    throw new Forbidden(
+      'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
+    );
   }
 };
 
@@ -386,7 +398,8 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
             defaultValue: 'ALL',
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
           let collectiveIds: number[] | undefined;
 
           const allHostedCollectiveIds = (await host.getHostedCollectives({ attributes: ['id'], raw: true })).map(
@@ -428,7 +441,8 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
             description: 'The end date of the time series',
           },
         },
-        async resolve(host) {
+        async resolve(host, _, req) {
+          assertCanSeeHostStats(req, host);
           // getHostMetrics is a stub that ignores the account and date arguments (see the model)
           const metrics = await host.getHostMetrics();
           const toAmount = (value: number) => ({ value, currency: host.currency });
@@ -458,7 +472,8 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
               'The time unit of the time series (such as MONTH, YEAR, WEEK etc). If no value is provided this is calculated using the dateFrom and dateTo values.',
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
           const dateFrom = args.dateFrom ? moment(args.dateFrom) : null;
           const dateTo = args.dateTo ? moment(args.dateTo) : null;
           const timeUnit = args.timeUnit || getTimeUnit(getNumberOfDays(dateFrom, dateTo, host) || 1);
@@ -1223,12 +1238,26 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
             type: GraphQLMetricsDateRangeInput,
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
           const where: NonNullable<Parameters<typeof models.Collective.findAndCountAll>[0]>['where'] = {
             HostCollectiveId: host.id,
             id: { [Op.not]: host.id },
             [Op.and]: [],
           };
+
+          // Only the admins and accountants of the host can list all its private accounts. Other viewers only get the
+          // ones they have access to: seeing the host does not give access to all the accounts it hosts.
+          if (!isRemoteUserRoot(req) && !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id)) {
+            const directAccess = req.remoteUser
+              ? Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts))
+              : [];
+            // @ts-expect-error Type 'unique symbol' cannot be used as an index type. Not sure why TS is not happy here.
+            where[Op.and].push(
+              directAccess.length
+                ? { [Op.or]: [{ isPrivate: false }, { id: directAccess }, { ParentCollectiveId: directAccess }] }
+                : { isPrivate: false },
+            );
+          }
 
           if (args.accountType && args.accountType.length > 0) {
             where.type = {

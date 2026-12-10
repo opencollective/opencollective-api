@@ -1,7 +1,8 @@
 import { expect } from 'chai';
 import config from 'config';
 import { repeat, uniq } from 'lodash';
-import { createSandbox, SinonSandbox } from 'sinon';
+import type { CreationAttributes } from 'sequelize';
+import { createSandbox, SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 
 import { expenseStatus, roles } from '../../../server/constants';
 import { CollectiveType } from '../../../server/constants/collectives';
@@ -11,14 +12,14 @@ import FEATURE from '../../../server/constants/feature';
 import status from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import plans from '../../../server/constants/plans';
-import POLICIES from '../../../server/constants/policies';
+import POLICIES, { Policies } from '../../../server/constants/policies';
 import { NotFound } from '../../../server/graphql/errors';
 import { getFxRate } from '../../../server/lib/currency';
 import emailLib from '../../../server/lib/email';
 import * as ImagesLib from '../../../server/lib/images';
 import type { SpamAnalysisReport } from '../../../server/lib/spam';
 import type { Expense, PaymentMethod, PayoutMethod, Transaction as TransactionModel } from '../../../server/models';
-import models, { Op, sequelize } from '../../../server/models';
+import models, { Collective as CollectiveModel, Op, sequelize, User as UserModel } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import type { Location } from '../../../server/types/Location';
 import { randEmail } from '../../stores';
@@ -53,9 +54,26 @@ const { Transaction, Collective, User, Member } = models;
 type CollectiveLocationFixture = Location & { geoLocationLatLong?: unknown };
 const locationData = (location: CollectiveLocationFixture) => location;
 
+/** `getExpenses` declares required positional parameters that can all be omitted. */
+type CollectiveWithExpenses = {
+  getExpenses: (status?: string | null, startDate?: Date | null, endDate?: Date) => Promise<Expense[]>;
+};
+
+/** Legacy method that no longer exists in the model (used by a skipped test). */
+type CollectiveWithExpensesOverThreshold = {
+  getUsersWhoHaveTotalExpensesOverThreshold: (options: {
+    threshold: number;
+    year: number;
+  }) => Promise<{ email: string }[]>;
+};
+
 describe('server/models/Collective', () => {
-  let collective, opensourceCollective, user1, user2, hostUser;
-  let sandbox: SinonSandbox, sendEmailSpy;
+  let collective: CollectiveModel,
+    opensourceCollective: CollectiveModel,
+    user1: UserModel,
+    user2: UserModel,
+    hostUser: UserModel;
+  let sandbox: SinonSandbox, sendEmailSpy: SinonSpy;
 
   const collectiveData = {
     slug: 'tipbox',
@@ -162,13 +180,13 @@ describe('server/models/Collective', () => {
     user1 = await User.createUserWithCollective(users[0]);
     user2 = await User.createUserWithCollective(users[1]);
     hostUser = await User.createUserWithCollective(utils.data('host1'));
-    collective = await Collective.create(collectiveData);
+    collective = await Collective.create(collectiveData as unknown as CreationAttributes<CollectiveModel>);
     opensourceCollective = await Collective.create({
       name: 'Webpack',
       slug: 'webpack',
       tags: ['open source'],
       isActive: true,
-    });
+    } as CreationAttributes<CollectiveModel>);
     await collective.addUserWithRole(user1, roles.BACKER);
     await models.Expense.create({
       description: 'pizza',
@@ -180,7 +198,7 @@ describe('server/models/Collective', () => {
       incurredAt: transactions[0].createdAt,
       createdAt: transactions[0].createdAt,
       CollectiveId: collective.id,
-    });
+    } as CreationAttributes<Expense>);
     await models.Expense.create({
       description: 'stickers',
       amount: 15000,
@@ -191,7 +209,7 @@ describe('server/models/Collective', () => {
       incurredAt: transactions[1].createdAt,
       createdAt: transactions[1].createdAt,
       CollectiveId: collective.id,
-    });
+    } as CreationAttributes<Expense>);
     await models.Expense.create({
       description: 'community gardening',
       amount: 60100,
@@ -202,7 +220,7 @@ describe('server/models/Collective', () => {
       incurredAt: transactions[1].createdAt,
       createdAt: transactions[1].createdAt,
       CollectiveId: opensourceCollective.id,
-    });
+    } as CreationAttributes<Expense>);
     await Transaction.createManyDoubleEntry([transactions[2]], {
       CollectiveId: opensourceCollective.id,
       HostCollectiveId: hostUser.CollectiveId,
@@ -213,11 +231,25 @@ describe('server/models/Collective', () => {
     });
   });
 
+  it('normalizes the slug', async () => {
+    const slug = randStr('slug-');
+    const collective = await models.Collective.create({
+      name: 'Slug test',
+      slug: `  ${slug.toUpperCase()}.org `,
+    } as CreationAttributes<CollectiveModel>);
+    expect(collective.slug).to.eq(`${slug}org`);
+  });
+
   it('validates name', async () => {
-    await expect(models.Collective.create({ name: 'joe', slug: randStr() })).to.be.eventually.fulfilled;
-    await expect(models.Collective.create({ name: 'frank zappa', slug: randStr() })).to.be.eventually.fulfilled;
-    await expect(models.Collective.create({ name: '王继磊', slug: randStr() })).to.be.eventually.fulfilled;
-    await expect(models.Collective.create({ name: 'جهاد', slug: randStr() })).to.be.eventually.fulfilled;
+    await expect(models.Collective.create({ name: 'joe', slug: randStr() } as CreationAttributes<CollectiveModel>)).to
+      .be.eventually.fulfilled;
+    await expect(
+      models.Collective.create({ name: 'frank zappa', slug: randStr() } as CreationAttributes<CollectiveModel>),
+    ).to.be.eventually.fulfilled;
+    await expect(models.Collective.create({ name: '王继磊', slug: randStr() } as CreationAttributes<CollectiveModel>))
+      .to.be.eventually.fulfilled;
+    await expect(models.Collective.create({ name: 'جهاد', slug: randStr() } as CreationAttributes<CollectiveModel>)).to
+      .be.eventually.fulfilled;
   });
 
   it('validates currency', async () => {
@@ -228,27 +260,38 @@ describe('server/models/Collective', () => {
   });
 
   it('trims name', async () => {
-    const collective = await models.Collective.create({ name: '   Frank   Zappa    ', slug: randStr() });
+    const collective = await models.Collective.create({
+      name: '   Frank   Zappa    ',
+      slug: randStr(),
+    } as CreationAttributes<CollectiveModel>);
     expect(collective.name).to.eq('Frank Zappa');
   });
 
   it('creates a unique slug', async () => {
-    const collective1 = await Collective.create({ name: 'Pia', slug: 'piamancini' });
+    const collective1 = await Collective.create({
+      name: 'Pia',
+      slug: 'piamancini',
+    } as CreationAttributes<CollectiveModel>);
     expect(collective1.slug).to.equal('piamancini');
 
-    const collective2 = await Collective.create({ name: 'XavierDamman' });
+    const collective2 = await Collective.create({ name: 'XavierDamman' } as CreationAttributes<CollectiveModel>);
     expect(collective2.slug).to.equal('xavierdamman');
 
-    await Collective.create({ name: 'piamancini2' });
+    await Collective.create({ name: 'piamancini2' } as CreationAttributes<CollectiveModel>);
 
-    const collective3 = await Collective.create({ name: 'PiaMancini', twitterHandle: '@piamancini' });
+    const collective3 = await Collective.create({
+      name: 'PiaMancini',
+      twitterHandle: '@piamancini',
+    } as CreationAttributes<CollectiveModel>);
     expect(collective3.slug).to.match(/^piamancini-[0-9a-f]{8}$/);
     expect(collective3.twitterHandle).to.equal('piamancini');
 
-    const collective4 = await Collective.create({ name: 'XavierDamman' });
+    const collective4 = await Collective.create({ name: 'XavierDamman' } as CreationAttributes<CollectiveModel>);
     expect(collective4.slug).to.match(/^xavierdamman-[0-9a-f]{8}$/);
 
-    const collective5 = await Collective.create({ name: 'hélène & les g.arçons' });
+    const collective5 = await Collective.create({
+      name: 'hélène & les g.arçons',
+    } as CreationAttributes<CollectiveModel>);
     expect(collective5.slug).to.equal('helene-and-les-g-arcons');
   });
 
@@ -256,12 +299,15 @@ describe('server/models/Collective', () => {
     const collective = await Collective.create({
       name: 'usename',
       twitterHandle: '@usetwitter',
-    });
+    } as CreationAttributes<CollectiveModel>);
     expect(collective.slug).to.equal('usename');
   });
 
   it('creates a unique slug for incognito profile', async () => {
-    const collective = await Collective.create({ name: 'incognito', isIncognito: true });
+    const collective = await Collective.create({
+      name: 'incognito',
+      isIncognito: true,
+    } as CreationAttributes<CollectiveModel>);
     expect(collective.slug).to.contain('incognito-');
     expect(collective.slug.length).to.equal(18);
   });
@@ -283,7 +329,7 @@ describe('server/models/Collective', () => {
   describe('getOrCreateIncognitoProfile', () => {
     it('creates an incognito USER collective and ADMIN member from the main profile', async () => {
       const user = await fakeUser();
-      const main = user.collective;
+      const main = user.collective!;
       const profile = await main.getOrCreateIncognitoProfile();
 
       expect(profile.isIncognito).to.be.true;
@@ -297,7 +343,7 @@ describe('server/models/Collective', () => {
 
     it('returns the same profile on subsequent calls', async () => {
       const user = await fakeUser();
-      const main = user.collective;
+      const main = user.collective!;
       const first = await main.getOrCreateIncognitoProfile();
       const second = await main.getOrCreateIncognitoProfile();
       expect(second.id).to.equal(first.id);
@@ -305,7 +351,7 @@ describe('server/models/Collective', () => {
 
     it('reuses an existing incognito profile already linked with ADMIN', async () => {
       const user = await fakeUser();
-      const main = user.collective;
+      const main = user.collective!;
       const existing = await fakeIncognitoProfile(user);
       const profile = await main.getOrCreateIncognitoProfile();
       expect(profile.id).to.equal(existing.id);
@@ -320,11 +366,11 @@ describe('server/models/Collective', () => {
 
     it('creates a new incognito profile if the ADMIN membership was soft-deleted (main no longer "sees" a profile)', async () => {
       const user = await fakeUser();
-      const main = user.collective;
+      const main = user.collective!;
       const firstProfile = await main.getOrCreateIncognitoProfile();
-      const adminMember = await Member.findOne({
+      const adminMember = (await Member.findOne({
         where: { MemberCollectiveId: main.id, CollectiveId: firstProfile.id, role: roles.ADMIN },
-      });
+      }))!;
       await adminMember.destroy();
 
       expect(await main.getIncognitoProfile()).to.be.null;
@@ -335,7 +381,7 @@ describe('server/models/Collective', () => {
 
     it('runs fully inside a caller-provided transaction', async () => {
       const user = await fakeUser();
-      const main = user.collective;
+      const main = user.collective!;
 
       await sequelize.transaction(async transaction => {
         const profile = await main.getOrCreateIncognitoProfile({ transaction });
@@ -352,7 +398,7 @@ describe('server/models/Collective', () => {
 
     it('parallel calls can create duplicate incognito profiles (no row-level lock in getOrCreate)', async () => {
       const user = await fakeUser();
-      const main = user.collective;
+      const main = user.collective!;
 
       await Promise.all([main.getOrCreateIncognitoProfile(), main.getOrCreateIncognitoProfile()]);
 
@@ -377,7 +423,7 @@ describe('server/models/Collective', () => {
   });
 
   it('does not create collective with a blocked slug', () => {
-    return Collective.create({ name: 'learn more' }).then(collective => {
+    return Collective.create({ name: 'learn more' } as CreationAttributes<CollectiveModel>).then(collective => {
       // `https://host/learn-more` is a protected page.
       // When the slugified name is reserved, a random user-* slug is generated instead.
       expect(collective.slug).to.not.equal('learn-more');
@@ -386,7 +432,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('images', () => {
-    let isValidUploadedImageStub;
+    let isValidUploadedImageStub: SinonStub;
     const validImage = 'https://example.com/valid.jpg';
     const invalidImage = 'https://example.com/invalid.jpg';
 
@@ -441,7 +487,7 @@ describe('server/models/Collective', () => {
         const collective = await fakeCollective({ image: validImage });
         const imageUrl = collective.getImageUrl();
         expect(imageUrl).to.not.equal(validImage);
-        expect(imageUrl).to.satisfy(url => url.startsWith(config.host.images));
+        expect(imageUrl).to.satisfy((url: string) => url.startsWith(config.host.images));
         await collective.update({ image: imageUrl });
         expect(collective.image).to.equal(validImage); // Not updated
       });
@@ -450,7 +496,7 @@ describe('server/models/Collective', () => {
         const collective = await fakeCollective({ image: validImage });
         const imageUrl = collective.getImageUrl({ height: 64 });
         expect(imageUrl).to.not.equal(validImage);
-        expect(imageUrl).to.satisfy(url => url.startsWith(config.host.images));
+        expect(imageUrl).to.satisfy((url: string) => url.startsWith(config.host.images));
         await collective.update({ image: imageUrl });
         expect(collective.image).to.equal(validImage); // Not updated
       });
@@ -512,9 +558,9 @@ describe('server/models/Collective', () => {
 
       it('validates backgroundImage when image field is not loaded on the instance', async () => {
         const collective = await fakeCollective({ backgroundImage: validImage });
-        const partial = await models.Collective.findByPk(collective.id, {
+        const partial = (await models.Collective.findByPk(collective.id, {
           attributes: ['id', 'slug', 'backgroundImage'],
-        });
+        }))!;
         await expect(partial.update({ backgroundImage: invalidImage })).to.be.rejectedWith(
           Error,
           'Validation error: The background image URL is not valid',
@@ -528,25 +574,25 @@ describe('server/models/Collective', () => {
 
       it('tolerates passing an URL from the image service if it is the same as the current one', async () => {
         const collective = await fakeCollective({ backgroundImage: validImage });
-        const backgroundImageUrl = collective.getBackgroundImageUrl();
+        const backgroundImageUrl = collective.getBackgroundImageUrl()!;
         expect(backgroundImageUrl).to.not.equal(validImage);
-        expect(backgroundImageUrl).to.satisfy(url => url.startsWith(config.host.images));
+        expect(backgroundImageUrl).to.satisfy((url: string) => url.startsWith(config.host.images));
         await collective.update({ backgroundImage: backgroundImageUrl });
         expect(collective.backgroundImage).to.equal(validImage); // Not updated
       });
 
       it('tolerates passing an URL from the image service with a size if it is the same as the current one', async () => {
         const collective = await fakeCollective({ backgroundImage: validImage });
-        const backgroundImageUrl = collective.getBackgroundImageUrl({ height: 64 });
+        const backgroundImageUrl = collective.getBackgroundImageUrl({ height: 64 })!;
         expect(backgroundImageUrl).to.not.equal(validImage);
-        expect(backgroundImageUrl).to.satisfy(url => url.startsWith(config.host.images));
+        expect(backgroundImageUrl).to.satisfy((url: string) => url.startsWith(config.host.images));
         await collective.update({ backgroundImage: backgroundImageUrl });
         expect(collective.backgroundImage).to.equal(validImage); // Not updated
       });
 
       it('tolerates passing an URL from the image service if only the extension differs', async () => {
         const collective = await fakeCollective({ backgroundImage: validImage });
-        const backgroundImageUrl = collective.getBackgroundImageUrl();
+        const backgroundImageUrl = collective.getBackgroundImageUrl()!;
         const newBackgroundImageUrl = backgroundImageUrl.replace(/\.jpg$/, '.png');
         expect(newBackgroundImageUrl).to.not.equal(backgroundImageUrl);
         await collective.update({ backgroundImage: newBackgroundImageUrl });
@@ -555,7 +601,7 @@ describe('server/models/Collective', () => {
 
       it('throws if passing an URL from the image service if it is different from the current one', async () => {
         const collective = await fakeCollective({ backgroundImage: validImage });
-        const backgroundImageUrl = collective.getBackgroundImageUrl(); // Looks like https://images-staging.opencollective.com/collective-e948b928/3a3b411/logo.png
+        const backgroundImageUrl = collective.getBackgroundImageUrl()!; // Looks like https://images-staging.opencollective.com/collective-e948b928/3a3b411/logo.png
         const newBackgroundImageUrlSplit = backgroundImageUrl.split('/');
         newBackgroundImageUrlSplit[newBackgroundImageUrlSplit.length - 2] = 'different-hash';
         await expect(collective.update({ backgroundImage: newBackgroundImageUrlSplit.join('/') })).to.be.rejectedWith(
@@ -582,7 +628,7 @@ describe('server/models/Collective', () => {
         slug: 'sustainoss-london',
         startsAt,
         endsAt,
-      });
+      } as CreationAttributes<CollectiveModel>);
       const ics = await event.getICS();
       expect(ics).to.contain('STATUS:CONFIRMED');
       expect(ics).to.contain('/tipbox/events/sustainoss-london');
@@ -606,26 +652,26 @@ describe('server/models/Collective', () => {
       await host.update({ data: { ...host.data, isBlockedForUnpaidPlatformBilling: true } });
 
       const applicant = await fakeCollective({ HostCollectiveId: null });
-      let error;
+      let error: Error | undefined;
       try {
         await applicant.addHost(host, hostAdmin);
       } catch (e) {
-        error = e;
+        error = e as Error;
       }
       expect(error).to.exist;
       // Generic message — must never disclose the billing reason
-      expect(error.message).to.equal('This host is not open to applications');
-      expect(error.message).to.not.match(/billing|unpaid|blocked/i);
+      expect(error!.message).to.equal('This host is not open to applications');
+      expect(error!.message).to.not.match(/billing|unpaid|blocked/i);
     });
   });
 
   describe('hosts', () => {
-    let newHost, newCollective;
+    let newHost: CollectiveModel, newCollective: CollectiveModel;
 
     before(async () => {
       sendEmailSpy.resetHistory();
       expect(collective.HostCollectiveId).to.be.null;
-      await collective.addHost(hostUser.collective, hostUser);
+      await collective.addHost(hostUser.collective!, hostUser);
       expect(collective.HostCollectiveId).to.equal(hostUser.CollectiveId);
       newHost = await models.Collective.create({
         name: 'BrusselsTogether',
@@ -635,25 +681,25 @@ describe('server/models/Collective', () => {
         currency: 'EUR',
         hasMoneyManagement: true,
         CreatedByUserId: user1.id,
-      });
+      } as CreationAttributes<CollectiveModel>);
       await models.Member.create({
         CollectiveId: newHost.id,
         MemberCollectiveId: user1.CollectiveId,
         role: roles.ADMIN,
         CreatedByUserId: user1.id,
-      });
+      } as CreationAttributes<InstanceType<typeof Member>>);
       newCollective = await models.Collective.create({
         name: 'New collective',
         slug: 'new-collective',
         type: CollectiveType.COLLECTIVE,
         isActive: false,
         CreatedByUserId: user1.id,
-      });
+      } as CreationAttributes<CollectiveModel>);
       await Promise.all([
         user1.populateRoles(),
         user2.populateRoles(),
         newCollective.addUserWithRole(user1, roles.ADMIN),
-        newCollective.addHost(hostUser.collective, user1),
+        newCollective.addHost(hostUser.collective!, user1),
       ]);
       await utils.waitForCondition(() => sendEmailSpy.callCount === 2, {
         tag: 'New collective would love to be hosted AND Thanks for applying',
@@ -690,7 +736,7 @@ describe('server/models/Collective', () => {
 
     it('fails to deactivate as host if it is hosting any collective', async () => {
       try {
-        await hostUser.collective.deactivateHosting();
+        await hostUser.collective!.deactivateHosting();
         throw new Error("Didn't throw expected error!");
       } catch (e) {
         expect((e as Error).message).to.contain("You can't deactivate hosting while still hosting");
@@ -711,14 +757,14 @@ describe('server/models/Collective', () => {
         MemberCollectiveId: user1.CollectiveId,
         role: roles.ADMIN,
         CreatedByUserId: user1.id,
-      });
+      } as CreationAttributes<InstanceType<typeof Member>>);
       const pendingCollective = await models.Collective.create({
         name: 'Pending collective',
         slug: 'pending-collective',
         type: CollectiveType.COLLECTIVE,
         isActive: false,
         CreatedByUserId: user2.id,
-      });
+      } as CreationAttributes<CollectiveModel>);
       await pendingCollective.addHost(temporaryHost, user2);
       expect(pendingCollective.isActive).to.equal(false);
       expect(pendingCollective.HostCollectiveId).to.equal(temporaryHost.id);
@@ -813,7 +859,7 @@ describe('server/models/Collective', () => {
     });
 
     it('changes host successfully and sends email notification to host', async () => {
-      const assertCollectiveCurrency = async (collective, currency) => {
+      const assertCollectiveCurrency = async (collective: CollectiveModel, currency: string) => {
         const tiers = await models.Tier.findAll({
           where: { CollectiveId: collective.id },
         });
@@ -829,9 +875,9 @@ describe('server/models/Collective', () => {
       expect(newCollective.HostCollectiveId).to.equal(newHost.id);
       // if the user making the request is an admin of the host, isActive should turn to true
       expect(newCollective.isActive).to.be.true;
-      const membership = await models.Member.findOne({
+      const membership = (await models.Member.findOne({
         where: { role: 'HOST', CollectiveId: newCollective.id },
-      });
+      }))!;
       expect(membership).to.exist;
       expect(membership.MemberCollectiveId).to.equal(newHost.id);
       expect(newCollective.HostCollectiveId).to.equal(newHost.id);
@@ -842,8 +888,8 @@ describe('server/models/Collective', () => {
       sendEmailSpy.resetHistory();
 
       // moving to a host where the user making the request is not an admin of turns isActive to false
-      await newCollective.changeHost(hostUser.collective.id, user2);
-      await assertCollectiveCurrency(newCollective, hostUser.collective.currency);
+      await newCollective.changeHost(hostUser.collective!.id, user2);
+      await assertCollectiveCurrency(newCollective, hostUser.collective!.currency);
       expect(newCollective.HostCollectiveId).to.equal(hostUser.id);
       expect(newCollective.isActive).to.be.false;
 
@@ -852,12 +898,12 @@ describe('server/models/Collective', () => {
       } as Parameters<typeof utils.waitForCondition>[1]);
       expect(sendEmailSpy.callCount).to.equal(2);
 
-      const hostedArgs = sendEmailSpy.args.find(callArgs => callArgs[1].includes('wants to be hosted by'));
+      const hostedArgs = sendEmailSpy.args.find(callArgs => callArgs[1].includes('wants to be hosted by'))!;
       expect(hostedArgs).to.exist;
       expect(hostedArgs[0]).to.equal(hostUser.email);
-      expect(hostedArgs[2]).to.contain(user2.collective.name);
+      expect(hostedArgs[2]).to.contain(user2.collective!.name);
 
-      const applyArgs = sendEmailSpy.args.find(callArgs => callArgs[1].includes('Thanks for applying'));
+      const applyArgs = sendEmailSpy.args.find(callArgs => callArgs[1].includes('Thanks for applying'))!;
       expect(applyArgs).to.exist;
       expect(applyArgs[0]).to.equal(user1.email);
       expect(applyArgs[3].from).to.equal('no-reply@opencollective.com');
@@ -977,7 +1023,7 @@ describe('server/models/Collective', () => {
     });
 
     it('returns active plan', async () => {
-      const collective = await hostUser.collective.reload();
+      const collective = await hostUser.collective!.reload();
       const plan = await collective.getLegacyPlan();
 
       expect(plan).to.deep.equal({
@@ -1018,7 +1064,7 @@ describe('server/models/Collective', () => {
       type: CollectiveType.ORGANIZATION,
       isActive: true,
       CreatedByUserId: user1.id,
-    });
+    } as CreationAttributes<CollectiveModel>);
     await organization.addUserWithRole(user1, 'ADMIN');
     await organization.generateCollectiveCreatedActivity(user1, null, { collective: organization.info });
     await utils.waitForCondition(() => sendEmailSpy.callCount === 1, {
@@ -1036,16 +1082,16 @@ describe('server/models/Collective', () => {
       email: 'xavier@tribal.be',
     });
     // Make sure gravatar image is fetched (done automatically and async in normal conditions)
-    await user.collective.findImageForUser(user, true);
+    await user.collective!.findImageForUser(user, true);
     // Fetch back the collective from the database
-    const collective = await models.Collective.findByPk(user.collective.id);
+    const collective = (await models.Collective.findByPk(user.collective!.id))!;
     expect(collective.image).to.equal('https://www.gravatar.com/avatar/a97d0fcd96579015da610aa284f8d8df?default=404');
   });
 
   it('computes the balance (v1)', () =>
     collective.getBalance({ version: 'v1' }).then(balance => {
       let sum = 0;
-      transactions.map(t => (sum += t.netAmountInCollectiveCurrency));
+      transactions.map(t => (sum += t.netAmountInCollectiveCurrency!));
       expect(balance).to.equal(sum);
     }));
 
@@ -1068,8 +1114,8 @@ describe('server/models/Collective', () => {
     collective.getBalance({ version: 'v1', endDate: until }).then(balance => {
       let sum = 0;
       for (const t of transactions) {
-        if (t.createdAt < until) {
-          sum += t.netAmountInCollectiveCurrency;
+        if (t.createdAt! < until) {
+          sum += t.netAmountInCollectiveCurrency!;
         }
       }
       expect(balance).to.equal(sum);
@@ -1082,7 +1128,7 @@ describe('server/models/Collective', () => {
     collective.getBalance({ endDate: until }).then(balance => {
       let sum = 0;
       for (const t of transactions) {
-        if (t.createdAt < until) {
+        if (t.createdAt! < until) {
           sum +=
             (t.amountInHostCurrency || 0) +
             (t.hostFeeInHostCurrency || 0) +
@@ -1139,10 +1185,10 @@ describe('server/models/Collective', () => {
   it('computes the number of backers until a certain month', done => {
     const until = new Date('2016-07-01');
     collective.getBackersCount({ until }).then(count => {
-      const backers = {};
+      const backers: Record<number, number> = {};
       for (const t of transactions) {
-        if (t.amount > 0 && t.createdAt < until) {
-          backers[t.CreatedByUserId] = t.amount;
+        if (t.amount! > 0 && t.createdAt! < until) {
+          backers[t.CreatedByUserId!] = t.amount!;
         }
       }
       expect(count).to.equal(Object.keys(backers).length);
@@ -1153,12 +1199,12 @@ describe('server/models/Collective', () => {
   it('gets all the expenses', done => {
     let totalExpenses = 0;
     for (const t of transactions) {
-      if (t.netAmountInCollectiveCurrency < 0) {
+      if (t.netAmountInCollectiveCurrency! < 0) {
         totalExpenses++;
       }
     }
 
-    collective
+    (collective as unknown as CollectiveWithExpenses)
       .getExpenses()
       .then(expenses => {
         expect(expenses.length).to.equal(totalExpenses);
@@ -1177,12 +1223,12 @@ describe('server/models/Collective', () => {
     let totalExpenses = 0;
 
     for (const t of transactions) {
-      if (t.netAmountInCollectiveCurrency < 0 && t.createdAt > startDate && t.createdAt < endDate) {
+      if (t.netAmountInCollectiveCurrency! < 0 && t.createdAt! > startDate && t.createdAt! < endDate) {
         totalExpenses++;
       }
     }
 
-    collective
+    (collective as unknown as CollectiveWithExpenses)
       .getExpenses(null, startDate, endDate)
       .then(expenses => {
         expect(expenses.length).to.equal(totalExpenses);
@@ -1240,7 +1286,7 @@ describe('server/models/Collective', () => {
   describe('backers', () => {
     it('gets the latest transactions of a user collective', () => {
       return Collective.findOne({ where: { id: user1.CollectiveId } }).then(userCollective => {
-        return userCollective
+        return userCollective!
           .getLatestTransactions(new Date('2016-06-01'), new Date('2016-08-01'), undefined)
           .then(transactions => {
             expect(transactions.length).to.equal(5);
@@ -1251,7 +1297,7 @@ describe('server/models/Collective', () => {
     it('gets the latest transactions of a user collective to open source', () => {
       // we have like 4 users here
       return Collective.findOne({ where: { id: user1.CollectiveId } }).then(userCollective => {
-        return userCollective
+        return userCollective!
           .getLatestTransactions(new Date('2016-06-01'), new Date('2016-08-01'), ['open source'])
           .then(transactions => {
             expect(transactions.length).to.equal(1);
@@ -1265,8 +1311,9 @@ describe('server/models/Collective', () => {
   });
 
   describe('canBeUsedAsPayoutProfile', () => {
-    const shouldBeUsableAsPayout = account => expect(account.canBeUsedAsPayoutProfile()).to.be.true;
-    const shouldNotBeUsableAsPayout = account => expect(account.canBeUsedAsPayoutProfile()).to.be.false;
+    const shouldBeUsableAsPayout = (account: CollectiveModel) => expect(account.canBeUsedAsPayoutProfile()).to.be.true;
+    const shouldNotBeUsableAsPayout = (account: CollectiveModel) =>
+      expect(account.canBeUsedAsPayoutProfile()).to.be.false;
 
     it('is true for users and organizations (even if host)', async () => {
       shouldBeUsableAsPayout(await fakeCollective({ type: CollectiveType.USER }));
@@ -1291,25 +1338,25 @@ describe('server/models/Collective', () => {
 
         await collective.editMembers(
           [
-            { role: 'ADMIN', member: { id: user1.CollectiveId } },
-            { role: 'ADMIN', member: { id: user2.CollectiveId } },
+            { role: 'ADMIN' as roles, member: { id: user1.CollectiveId } },
+            { role: 'ADMIN' as roles, member: { id: user2.CollectiveId } },
           ],
           { CreatedByUserId: user1.id },
         );
 
         // Invitation needs to be approved before admins can access the email
-        const invitation = await models.MemberInvitation.findOne({
+        const invitation = (await models.MemberInvitation.findOne({
           where: { CollectiveId: collective.id, MemberCollectiveId: user1.CollectiveId, role: 'ADMIN' },
-        });
+        }))!;
         await invitation.accept();
 
         admins = await collective.getAdminUsers();
         expect(admins.length).to.equal(1);
 
         // Approve user 2
-        const invitation2 = await models.MemberInvitation.findOne({
+        const invitation2 = (await models.MemberInvitation.findOne({
           where: { CollectiveId: collective.id, MemberCollectiveId: user2.CollectiveId, role: 'ADMIN' },
-        });
+        }))!;
         await invitation2.accept();
 
         admins = await collective.getAdminUsers();
@@ -1317,7 +1364,7 @@ describe('server/models/Collective', () => {
       });
 
       it('returns the user profile for user', async () => {
-        const admins = await user1.collective.getAdminUsers();
+        const admins = await user1.collective!.getAdminUsers();
         expect(admins.length).to.eq(1);
         expect(admins[0].id).to.eq(user1.id);
         expect(admins[0].collective).to.be.undefined; // Not returned by default
@@ -1326,13 +1373,13 @@ describe('server/models/Collective', () => {
       it('can return the member collectives if requested', async () => {
         // For collective
         const collectiveAdmins = await collective.getAdminUsers({ collectiveAttributes: null });
-        expect(collectiveAdmins[0].collective.id).to.eq(user1.CollectiveId);
+        expect(collectiveAdmins[0].collective!.id).to.eq(user1.CollectiveId);
 
         // For user
-        const admins = await user1.collective.getAdminUsers({ collectiveAttributes: null });
+        const admins = await user1.collective!.getAdminUsers({ collectiveAttributes: null });
         expect(admins.length).to.eq(1);
         expect(admins[0].id).to.eq(user1.id);
-        expect(admins[0].collective.id).to.eq(user1.CollectiveId);
+        expect(admins[0].collective!.id).to.eq(user1.CollectiveId);
       });
     });
 
@@ -1388,7 +1435,7 @@ describe('server/models/Collective', () => {
           where: { CollectiveId: collective.id, role: { [Op.in]: [roles.ADMIN, roles.MEMBER] } },
         });
 
-        let members = await collective.editMembers(
+        let members = (await collective.editMembers(
           [
             {
               role: roles.ADMIN,
@@ -1397,35 +1444,35 @@ describe('server/models/Collective', () => {
               },
             },
             {
-              role: 'MEMBER',
+              role: 'MEMBER' as roles,
               member: {
                 id: user2.CollectiveId,
               },
             },
           ],
           { CreatedByUserId: user1.id },
-        );
+        ))!;
 
         expect(members.length).to.equal(0);
 
-        const invitation = await models.MemberInvitation.findOne({
+        const invitation = (await models.MemberInvitation.findOne({
           where: { CollectiveId: collective.id, MemberCollectiveId: user1.CollectiveId, role: 'ADMIN' },
-        });
+        }))!;
         await invitation.accept();
 
         members = await loadCoreContributors();
         expect(members.length).to.equal(1);
         expect(members[0].role).to.equal('ADMIN');
 
-        const invitation2 = await models.MemberInvitation.findOne({
+        const invitation2 = (await models.MemberInvitation.findOne({
           where: { CollectiveId: collective.id, MemberCollectiveId: user2.CollectiveId, role: 'MEMBER' },
-        });
+        }))!;
         await invitation2.accept();
 
         members = await loadCoreContributors();
         expect(members.length).to.equal(2);
-        expect(members.find(m => m.MemberCollectiveId === user1.CollectiveId).role).to.equal('ADMIN');
-        expect(members.find(m => m.MemberCollectiveId === user2.CollectiveId).role).to.equal('MEMBER');
+        expect(members.find(m => m.MemberCollectiveId === user1.CollectiveId)!.role).to.equal('ADMIN');
+        expect(members.find(m => m.MemberCollectiveId === user2.CollectiveId)!.role).to.equal('MEMBER');
       });
 
       it('does not change members or invitations when the call fails', async () => {
@@ -1444,9 +1491,9 @@ describe('server/models/Collective', () => {
           MemberCollectiveId: invitedUser.CollectiveId,
           role: roles.MEMBER,
         });
-        const adminMember = await models.Member.findOne({
+        const adminMember = (await models.Member.findOne({
           where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-        });
+        }))!;
 
         // The last entry fails because the admin already has the ADMIN role
         await expect(
@@ -1486,9 +1533,9 @@ describe('server/models/Collective', () => {
           const sendStub = emailSandbox.stub(emailLib, 'send').rejects(new Error('SMTP error'));
           const admin = await fakeUser();
           const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
-          const adminMember = await models.Member.findOne({
+          const adminMember = (await models.Member.findOne({
             where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-          });
+          }))!;
           const email = randEmail();
 
           await expect(
@@ -1502,7 +1549,7 @@ describe('server/models/Collective', () => {
           ).to.be.rejectedWith("The member was invited, but we couldn't send the email");
 
           expect(sendStub.callCount).to.eq(1);
-          const newUser = await models.User.findOne({ where: { email } });
+          const newUser = (await models.User.findOne({ where: { email } }))!;
           expect(newUser).to.exist;
           const memberCount = await models.Member.count({
             where: { CollectiveId: testCollective.id, MemberCollectiveId: newUser.CollectiveId, role: roles.MEMBER },
@@ -1514,9 +1561,9 @@ describe('server/models/Collective', () => {
           const sendStub = emailSandbox.stub(emailLib, 'send').resolves();
           const admin = await fakeUser();
           const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
-          const adminMember = await models.Member.findOne({
+          const adminMember = (await models.Member.findOne({
             where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-          });
+          }))!;
           const email = randEmail();
 
           // The last entry fails because the admin already has the ADMIN role
@@ -1539,9 +1586,9 @@ describe('server/models/Collective', () => {
           emailSandbox.stub(emailLib, 'send').resolves();
           const admin = await fakeUser();
           const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
-          const adminMember = await models.Member.findOne({
+          const adminMember = (await models.Member.findOne({
             where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-          });
+          }))!;
           const suffix = randStr();
           const email1 = randEmail();
           const email2 = randEmail();
@@ -1560,11 +1607,11 @@ describe('server/models/Collective', () => {
               models.User.findOne({ where: { email }, include: [{ association: 'collective' }] }),
             ),
           );
-          const slugs = users.map(u => u.collective.slug);
+          const slugs = users.map(u => u!.collective!.slug);
           expect(slugs[0]).to.eq(`review-person-${suffix}`.toLowerCase());
           expect(slugs[1]).to.not.eq(slugs[0]);
           const memberCount = await models.Member.count({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: users.map(u => u.CollectiveId) },
+            where: { CollectiveId: testCollective.id, MemberCollectiveId: users.map(u => u!.CollectiveId) },
           });
           expect(memberCount).to.eq(2);
         });
@@ -1587,12 +1634,12 @@ describe('server/models/Collective', () => {
         },
       ];
       await collective.update({ settings: { goals } });
-      const nextGoal = await collective.getNextGoal();
+      const nextGoal = (await collective.getNextGoal())!;
       expect(nextGoal.type).to.equal('balance');
       expect(nextGoal.amount).to.equal(200000);
       expect(nextGoal.progress).to.equal(0.56);
       expect(nextGoal.percentage).to.equal('56%');
-      expect(nextGoal.missing.amount).to.equal(87500);
+      expect(nextGoal.missing!.amount).to.equal(87500);
     });
 
     it('returns the next goal based on yearlBudget', async () => {
@@ -1609,12 +1656,12 @@ describe('server/models/Collective', () => {
         },
       ];
       await collective.update({ settings: { goals } });
-      const nextGoal = await collective.getNextGoal();
+      const nextGoal = (await collective.getNextGoal())!;
       expect(nextGoal.type).to.equal('yearlyBudget');
       expect(nextGoal.amount).to.equal(500000);
       expect(nextGoal.interval).to.equal('year');
-      expect(nextGoal.missing.amount).to.equal(41667);
-      expect(nextGoal.missing.interval).to.equal('month');
+      expect(nextGoal.missing!.amount).to.equal(41667);
+      expect(nextGoal.missing!.interval).to.equal('month');
     });
   });
 
@@ -1624,7 +1671,7 @@ describe('server/models/Collective', () => {
         name: 'test',
         slug: 'my-collective',
         githubHandle: '@test',
-      });
+      } as CreationAttributes<CollectiveModel>);
       expect(collective.githubHandle).to.equal('test');
     });
   });
@@ -1637,7 +1684,9 @@ describe('server/models/Collective', () => {
       const year = 2016;
       const threshold = 600e2;
 
-      const usersOverThreshold = await opensourceCollective.getUsersWhoHaveTotalExpensesOverThreshold({
+      const usersOverThreshold = await (
+        opensourceCollective as unknown as CollectiveWithExpensesOverThreshold
+      ).getUsersWhoHaveTotalExpensesOverThreshold({
         threshold,
         year,
       });
@@ -1648,7 +1697,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalBankTransfers', () => {
-    let collective, order;
+    let collective: CollectiveModel, order;
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
       order = await fakeOrder({
@@ -1693,7 +1742,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalAddedFunds', () => {
-    let collective, order, paymentMethod: PaymentMethod;
+    let collective: CollectiveModel, order, paymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
       paymentMethod = await fakePaymentMethod({
@@ -1744,7 +1793,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('getTotalTransferwisePayouts', () => {
-    let collective, expense: Expense, payoutMethod: PayoutMethod;
+    let collective: CollectiveModel, expense: Expense, payoutMethod: PayoutMethod;
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
       payoutMethod = await fakePayoutMethod({
@@ -1790,19 +1839,21 @@ describe('server/models/Collective', () => {
   });
 
   describe('policies', () => {
-    let collective;
+    let collective: CollectiveModel;
     beforeEach(async () => {
       collective = await fakeCollective({ hasMoneyManagement: true });
     });
 
     it('should set policies', async () => {
-      await collective.setPolicies({ [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true } });
+      await collective.setPolicies({
+        [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true },
+      } as Partial<Policies>);
 
       expect(collective.data.policies).to.deep.equal({ [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: { enabled: true } });
     });
 
     it('should fail setting policies if policy does not exists', async () => {
-      return expect(collective.setPolicies({ FAKE_POLICY: true })).to.eventually.be.rejected;
+      return expect(collective.setPolicies({ FAKE_POLICY: true } as unknown as Policies)).to.eventually.be.rejected;
     });
   });
 
@@ -1833,7 +1884,7 @@ describe('server/models/Collective', () => {
   });
 
   describe('features', () => {
-    let collective;
+    let collective: CollectiveModel;
     beforeEach(async () => {
       collective = await fakeCollective();
     });
@@ -1849,7 +1900,8 @@ describe('server/models/Collective', () => {
     });
 
     it('should throw if feature is not supported', async () => {
-      return expect(collective.enableFeature('RECEIVE_POTATOES_FOR_THE_GIANT_RACLETTE')).to.eventually.be.rejected;
+      return expect(collective.enableFeature('RECEIVE_POTATOES_FOR_THE_GIANT_RACLETTE' as FEATURE)).to.eventually.be
+        .rejected;
     });
   });
 
@@ -1886,7 +1938,7 @@ describe('server/models/Collective', () => {
       const connectedAccount = await fakeConnectedAccount({ CollectiveId: collective.id, service: Service.STRIPE });
 
       const account = await collective.getAccountForPaymentProvider(Service.STRIPE);
-      expect(account.id).to.equal(connectedAccount.id);
+      expect(account!.id).to.equal(connectedAccount.id);
     });
 
     it('returns the mirrored Wise connected account', async () => {
@@ -1900,7 +1952,7 @@ describe('server/models/Collective', () => {
       await multiple(fakeConnectedAccount, 2, { service: Service.TRANSFERWISE });
 
       const account = await collective.getAccountForPaymentProvider(Service.TRANSFERWISE);
-      expect(account.id).to.equal(connectedAccount.id);
+      expect(account!.id).to.equal(connectedAccount.id);
     });
   });
 
@@ -1955,9 +2007,9 @@ describe('server/models/Collective', () => {
   describe('getYearlyBudgetAmount', () => {
     it('forwards the provided loaders to the budget calculation', async () => {
       const collective = await fakeCollective({ currency: 'USD' });
-      const loadedIds = [];
+      const loadedIds: number[] = [];
       const yearlyBudgetLoader = {
-        load: async id => {
+        load: async (id: number) => {
           loadedIds.push(id);
           return { value: 4200, currency: 'USD' };
         },

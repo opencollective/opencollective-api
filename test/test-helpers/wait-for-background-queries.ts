@@ -9,7 +9,7 @@ import { sleep } from '../utils';
  * Resolves once the connection pool has been idle for 3 checks in a row (or after ~500ms).
  */
 export const waitForBackgroundQueries = async (): Promise<void> => {
-  const pool = sequelize.connectionManager['pool'];
+  const pool = (sequelize.connectionManager as unknown as { pool: { using: number; waiting: number } })['pool'];
   let idleChecks = 0;
   for (let i = 0; i < 100 && idleChecks < 3; i++) {
     await sleep(5);

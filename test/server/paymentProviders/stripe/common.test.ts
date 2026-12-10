@@ -10,7 +10,7 @@ import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import * as sentryLib from '../../../../server/lib/sentry';
 import stripe from '../../../../server/lib/stripe';
-import models, { PaymentMethod, User } from '../../../../server/models';
+import models, { Collective, PaymentMethod, User } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import {
   fakeCollective,
@@ -30,7 +30,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, user: User;
+    let collective: Collective, user: User;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective();
@@ -106,7 +106,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, platformPaymentMethod: PaymentMethod;
+    let collective: Collective, platformPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
 
@@ -205,7 +205,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, paymentMethod: PaymentMethod, user: User;
+    let collective: Collective, paymentMethod: PaymentMethod, user: User;
     beforeEach(async () => {
       collective = await fakeCollective();
       user = await fakeUser();
@@ -266,7 +266,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, paymentMethod, order;
+    let collective: Collective, paymentMethod, order;
     beforeEach(async () => {
       collective = await fakeCollective();
 
@@ -436,7 +436,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, otherAccountPaymentMethod: PaymentMethod;
+    let collective: Collective, otherAccountPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
       await fakeConnectedAccount({

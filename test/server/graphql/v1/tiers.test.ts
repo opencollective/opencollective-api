@@ -6,7 +6,16 @@ import { createSandbox } from 'sinon';
 import { VAT_OPTIONS } from '../../../../server/constants/vat';
 import stripe from '../../../../server/lib/stripe';
 import models, { Collective, sequelize, User } from '../../../../server/models';
-import { fakeCollective, fakePrivateHost, fakeTier, fakeUser, randStr } from '../../../test-helpers/fake-data';
+import {
+  fakeCollective,
+  fakeOrder,
+  fakePrivateHost,
+  fakePrivateOrganization,
+  fakeTier,
+  fakeTransaction,
+  fakeUser,
+  randStr,
+} from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
 describe('server/graphql/v1/tiers', () => {
@@ -232,6 +241,60 @@ describe('server/graphql/v1/tiers', () => {
       res.errors && console.error(res.errors[0]);
       expect(res.errors).to.not.exist;
       expect(res.data.Tier).to.be.null;
+    });
+  });
+
+  describe('orders of a tier', () => {
+    const tierOrdersQuery = gqlV1 /* GraphQL */ `
+      query Tier($id: Int!, $isActive: Boolean, $isProcessed: Boolean, $limit: Int) {
+        Tier(id: $id) {
+          id
+          orders(isActive: $isActive, isProcessed: $isProcessed, limit: $limit) {
+            id
+            fromCollective {
+              id
+              slug
+            }
+          }
+        }
+      }
+    `;
+
+    it('only returns the orders between public accounts', async () => {
+      const privateOrgAdmin = await fakeUser();
+      const randomUser = await fakeUser();
+      const contributor = await fakeUser();
+      const privateOrg = await fakePrivateOrganization({ admin: privateOrgAdmin });
+      const tier = await fakeTier({ CollectiveId: collective1.id, interval: 'month' });
+      const orderData = { CollectiveId: collective1.id, TierId: tier.id, processedAt: new Date() };
+      const publicOrder = await fakeOrder({
+        ...orderData,
+        FromCollectiveId: contributor.CollectiveId,
+        CreatedByUserId: contributor.id,
+      });
+      const privateOrder = await fakeOrder({
+        ...orderData,
+        FromCollectiveId: privateOrg.id,
+        CreatedByUserId: privateOrgAdmin.id,
+      });
+      for (const order of [publicOrder, privateOrder]) {
+        await fakeTransaction({
+          OrderId: order.id,
+          amount: 1000,
+          CollectiveId: order.CollectiveId,
+          FromCollectiveId: order.FromCollectiveId,
+        });
+      }
+
+      for (const remoteUser of [null, randomUser, privateOrgAdmin]) {
+        for (const args of [{}, { isActive: true }, { isProcessed: true, limit: 10 }, { isActive: true, limit: 10 }]) {
+          const res = await utils.graphqlQuery(tierOrdersQuery, { id: tier.id, ...args }, remoteUser);
+          res.errors && console.error(res.errors);
+          expect(res.errors).to.not.exist;
+          expect(res.data.Tier.orders.map(order => order.id)).to.deep.eq([publicOrder.id]);
+          expect(res.data.Tier.orders[0].fromCollective.slug).to.eq(contributor.collective.slug);
+        }
+      }
     });
   });
 

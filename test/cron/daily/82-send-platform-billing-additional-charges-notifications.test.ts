@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSpy } from 'sinon';
 
 import { run } from '../../../cron/daily/82-send-platform-billing-additional-charges-notifications';
 import ActivityTypes from '../../../server/constants/activities';
@@ -13,7 +13,7 @@ import { resetTestDB, waitForCondition } from '../../utils';
 
 describe('cron/daily/send-platform-billing-additional-charges-notifications', () => {
   let sandbox;
-  let sendEmailSpy;
+  let sendEmailSpy: SinonSpy;
 
   before(async () => {
     await resetTestDB();

@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import roles from '../../../../../server/constants/roles';
-import { User } from '../../../../../server/models';
+import { Collective, User } from '../../../../../server/models';
 import { fakeAccountingCategory, fakeActiveHost, fakeMember, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2 } from '../../../../utils';
 
@@ -23,7 +23,7 @@ const accountingCategoriesQuery = gql`
 
 describe('server/graphql/v2/query/AccountingCategoriesQuery', () => {
   describe('hostOnly categories visibility', () => {
-    let host, hostAdmin: User, accountant: User, randomUser: User;
+    let host: Collective, hostAdmin: User, accountant: User, randomUser: User;
 
     before(async () => {
       hostAdmin = await fakeUser();

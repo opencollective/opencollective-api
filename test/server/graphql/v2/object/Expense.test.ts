@@ -5,6 +5,7 @@ import ActivityTypes from '../../../../../server/constants/activities';
 import FEATURE from '../../../../../server/constants/feature';
 import roles from '../../../../../server/constants/roles';
 import { KYCProviderName } from '../../../../../server/lib/kyc/providers';
+import { Expense, TransactionsImportRow } from '../../../../../server/models';
 import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
 import {
   fakeActiveHost,
@@ -60,9 +61,9 @@ describe('server/graphql/v2/object/Expense', () => {
 
       const result = await graphqlQueryV2(expenseQuery, { id: expense.id });
       expect(result.data.expense.approvedBy.length).to.eql(3);
-      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user1.collective.id);
-      expect(result.data.expense.approvedBy[1].legacyId).to.eql(user2.collective.id);
-      expect(result.data.expense.approvedBy[2].legacyId).to.eql(user3.collective.id);
+      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user1.collective!.id);
+      expect(result.data.expense.approvedBy[1].legacyId).to.eql(user2.collective!.id);
+      expect(result.data.expense.approvedBy[2].legacyId).to.eql(user3.collective!.id);
     });
 
     it('should return approvers after last unapproved state', async () => {
@@ -83,7 +84,7 @@ describe('server/graphql/v2/object/Expense', () => {
 
       const result = await graphqlQueryV2(expenseQuery, { id: expense.id });
       expect(result.data.expense.approvedBy.length).to.eql(1);
-      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user2.collective.id);
+      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user2.collective!.id);
     });
 
     it('should return approvers after last re approval requested state', async () => {
@@ -104,7 +105,7 @@ describe('server/graphql/v2/object/Expense', () => {
 
       const result = await graphqlQueryV2(expenseQuery, { id: expense.id });
       expect(result.data.expense.approvedBy.length).to.eql(1);
-      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user2.collective.id);
+      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user2.collective!.id);
     });
 
     it('should return approvers after last rejection state', async () => {
@@ -125,7 +126,7 @@ describe('server/graphql/v2/object/Expense', () => {
 
       const result = await graphqlQueryV2(expenseQuery, { id: expense.id });
       expect(result.data.expense.approvedBy.length).to.eql(1);
-      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user2.collective.id);
+      expect(result.data.expense.approvedBy[0].legacyId).to.eql(user2.collective!.id);
     });
   });
 
@@ -143,12 +144,12 @@ describe('server/graphql/v2/object/Expense', () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
       const payee = await fakeUser();
       const expense = await fakeExpense({
-        FromCollectiveId: payee.collective.id,
+        FromCollectiveId: payee.collective!.id,
         CollectiveId: account.id,
       });
 
       await fakeKYCVerification({
-        CollectiveId: payee.collective.id,
+        CollectiveId: payee.collective!.id,
         RequestedByCollectiveId: host.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -174,12 +175,12 @@ describe('server/graphql/v2/object/Expense', () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
       const payee = await fakeUser();
       const expense = await fakeExpense({
-        FromCollectiveId: payee.collective.id,
+        FromCollectiveId: payee.collective!.id,
         CollectiveId: account.id,
       });
 
       await fakeKYCVerification({
-        CollectiveId: payee.collective.id,
+        CollectiveId: payee.collective!.id,
         RequestedByCollectiveId: host.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.PENDING,
@@ -205,7 +206,7 @@ describe('server/graphql/v2/object/Expense', () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
       const payee = await fakeUser();
       const expense = await fakeExpense({
-        FromCollectiveId: payee.collective.id,
+        FromCollectiveId: payee.collective!.id,
         CollectiveId: account.id,
       });
 
@@ -225,12 +226,12 @@ describe('server/graphql/v2/object/Expense', () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
       const payee = await fakeUser();
       const expense = await fakeExpense({
-        FromCollectiveId: payee.collective.id,
+        FromCollectiveId: payee.collective!.id,
         CollectiveId: account.id,
       });
 
       await fakeKYCVerification({
-        CollectiveId: payee.collective.id,
+        CollectiveId: payee.collective!.id,
         RequestedByCollectiveId: host.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -255,12 +256,12 @@ describe('server/graphql/v2/object/Expense', () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
       const payee = await fakeUser();
       const expense = await fakeExpense({
-        FromCollectiveId: payee.collective.id,
+        FromCollectiveId: payee.collective!.id,
         CollectiveId: account.id,
       });
 
       await fakeKYCVerification({
-        CollectiveId: payee.collective.id,
+        CollectiveId: payee.collective!.id,
         RequestedByCollectiveId: host.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -286,12 +287,12 @@ describe('server/graphql/v2/object/Expense', () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
       const payee = await fakeUser();
       const expense = await fakeExpense({
-        FromCollectiveId: payee.collective.id,
+        FromCollectiveId: payee.collective!.id,
         CollectiveId: account.id,
       });
 
       await fakeKYCVerification({
-        CollectiveId: payee.collective.id,
+        CollectiveId: payee.collective!.id,
         RequestedByCollectiveId: host.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -360,7 +361,12 @@ describe('server/graphql/v2/object/Expense', () => {
         }
       `;
 
-      let importOwnerAdmin, importOwnerAccountant, newHostAdmin, newHostAccountant, expense, row;
+      let importOwnerAdmin,
+        importOwnerAccountant,
+        newHostAdmin,
+        newHostAccountant,
+        expense: Expense,
+        row: TransactionsImportRow;
 
       before(async () => {
         [importOwnerAdmin, importOwnerAccountant, newHostAdmin, newHostAccountant] = await Promise.all([

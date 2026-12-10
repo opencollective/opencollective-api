@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { Request as RequestModel } from 'express';
 
 import {
   allowContextPermission,
@@ -8,7 +9,7 @@ import {
 import { makeRequest } from '../../../utils';
 
 describe('server/graphql/common/context-permissions', () => {
-  let req;
+  let req: RequestModel;
 
   beforeEach(() => {
     req = makeRequest();

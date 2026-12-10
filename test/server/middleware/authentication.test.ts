@@ -2,21 +2,21 @@ import { readFileSync } from 'fs';
 
 import { expect } from 'chai';
 import config from 'config';
-import type { Request } from 'express';
+import type { Express, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 import request from 'supertest';
 
 import { sessionCache } from '../../../server/lib/cache';
 import { identifyService, isRateLimitExempt } from '../../../server/middleware/authentication';
-import models from '../../../server/models';
+import models, { User } from '../../../server/models';
 import { fakeCollective, fakePersonalToken, fakeUser, fakeUserToken } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
 import { resetTestDB } from '../../utils';
 
 describe('server/middleware/authentication', () => {
-  let expressApp;
+  let expressApp: Express;
 
   before(async () => {
     await resetTestDB();
@@ -123,7 +123,7 @@ describe('server/middleware/authentication', () => {
 
       // Decode token to get iat
       const decoded = jwt.decode(token) as jwt.JwtPayload;
-      const tokenIat = decoded.iat; // iat is in seconds
+      const tokenIat = decoded.iat!; // iat is in seconds
 
       // Set passwordUpdatedAt to a time that's definitely after the token's iat
       // Add 2 seconds to ensure it's after iat (which is in seconds precision)
@@ -512,20 +512,19 @@ describe('server/middleware/authentication', () => {
     type Params = Parameters<typeof fakeRequest>[0];
     const identified = async (params?: Params) => {
       const req = fakeRequest(params);
-      await identifyService(req, null, () => {});
+      await identifyService(req, null as unknown as Response, () => {});
       return req;
     };
     const serviceOf = async (params?: Params) => (await identified(params)).service;
     const isExempt = async (params?: Params) => isRateLimitExempt(await identified(params));
 
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();
       sandbox
         .stub(config.keys.opencollective, 'serviceSecrets')
-        .value({ frontend: 'frontend-secret', images: 'images-secret', pdf: null });
-      sandbox.stub(config.keys.opencollective, 'workersSecret').value('workers-secret');
+        .value({ frontend: 'frontend-secret', images: 'images-secret', pdf: null, workers: 'workers-secret' });
     });
 
     afterEach(() => {
@@ -536,8 +535,7 @@ describe('server/middleware/authentication', () => {
       // config/default.json applies wherever a variable is missing, production included
       const defaults = JSON.parse(readFileSync('config/default.json', 'utf8'));
       expect(Object.values(defaults.keys.opencollective.serviceSecrets).filter(Boolean)).to.be.empty;
-      expect(defaults.keys.opencollective.workersSecret).to.be.null;
-      expect(readFileSync('config/production.json', 'utf8')).to.not.match(/serviceSecrets|workersSecret/);
+      expect(readFileSync('config/production.json', 'utf8')).to.not.match(/serviceSecrets/);
     });
 
     it('verifies the service whose secret is sent as oc-secret', async () => {
@@ -583,14 +581,15 @@ describe('server/middleware/authentication', () => {
       expect(await isExempt()).to.be.false;
     });
 
-    it('exempts the requests forwarded by the workers, which are not a service', async () => {
+    it('recognizes the workers as a service, and exempts the requests they forward', async () => {
+      const workers = { name: 'workers', verified: true };
+      expect(await serviceOf({ headers: { 'oc-secret': 'workers-secret' } })).to.deep.equal(workers);
+      // They forward the user agent of the visitor, whatever it is
       const req = await identified({
         headers: { 'oc-secret': 'workers-secret', 'user-agent': 'opencollective-frontend/1.0' },
       });
-      expect(req.service).to.deep.equal({ name: 'frontend', verified: false });
+      expect(req.service).to.deep.equal(workers);
       expect(isRateLimitExempt(req)).to.be.true;
-      expect(await serviceOf({ headers: { 'oc-secret': 'workers-secret' } })).to.be.undefined;
-      expect(await serviceOf({ headers: { 'user-agent': 'workers/1.0' } })).to.be.undefined;
     });
 
     it('still exempts the shared API key, in the query or the body', async () => {
@@ -603,9 +602,9 @@ describe('server/middleware/authentication', () => {
       expect(await isExempt({ query: { api_key: 'wrong' } })).to.be.false;
     });
 
-    it('keeps the limit of a personal token forwarded by one of our services or the workers', async () => {
+    it('keeps the limit of a personal token forwarded by one of our services', async () => {
       const req = await identified({ headers: { 'oc-secret': 'frontend-secret' }, personalToken: { id: 1 } });
-      expect(req.service.verified).to.be.true;
+      expect(req.service!.verified).to.be.true;
       expect(isRateLimitExempt(req)).to.be.false;
       expect(await isExempt({ headers: { 'oc-secret': 'workers-secret' }, personalToken: { id: 1 } })).to.be.false;
     });
@@ -926,10 +925,10 @@ describe('server/middleware/authentication', () => {
       }
     `;
 
-    const getResetPasswordToken = user =>
+    const getResetPasswordToken = (user: User) =>
       user.jwt({ scope: 'reset-password', passwordUpdatedAt: null, email: user.email });
 
-    const expectNotAllowed = response => {
+    const expectNotAllowed = (response: request.Response) => {
       expect(response.status).to.equal(401);
       expect(response.body.error.message).to.equal(NOT_ALLOWED_MESSAGE);
       expect(response.body.data).to.not.exist;
@@ -954,7 +953,7 @@ describe('server/middleware/authentication', () => {
 
       expect(response.status).to.equal(200);
       expect(response.body.errors).to.not.exist;
-      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective.slug);
+      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective!.slug);
       expect(response.body.data.loggedInAccount.email).to.equal(user.email);
     });
 
@@ -1071,7 +1070,7 @@ describe('server/middleware/authentication', () => {
         .set('Authorization', `Bearer ${user.jwt({ scope: 'session' })}`);
 
       expect(response.status).to.equal(200);
-      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective.slug);
+      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective!.slug);
     });
   });
 

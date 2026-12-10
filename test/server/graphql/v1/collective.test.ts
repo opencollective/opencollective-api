@@ -14,6 +14,7 @@ import * as store from '../../../stores';
 import {
   fakeCollective,
   fakeHost,
+  fakeIncognitoProfile,
   fakeMember,
   fakeOrganization,
   fakeTier,
@@ -812,5 +813,61 @@ describe('server/graphql/v1/Collective - private accounts', () => {
       expect(result.errors).to.be.undefined;
       expect(Array.isArray(result.data.allTransactions)).to.be.true;
     });
+  });
+});
+
+describe('server/graphql/v1/Collective - incognito members', () => {
+  const membersQuery = gqlV1 /* GraphQL */ `
+    query CollectiveMembers($slug: String) {
+      Collective(slug: $slug) {
+        id
+        members(role: "BACKER") {
+          id
+          member {
+            id
+            slug
+          }
+        }
+      }
+    }
+  `;
+
+  let collective, collectiveAdmin, contributor, incognito, regularBacker, unrelatedUser;
+
+  before(async () => {
+    await utils.resetTestDB();
+    collectiveAdmin = await fakeUser();
+    unrelatedUser = await fakeUser();
+    contributor = await fakeUser();
+    regularBacker = await fakeUser();
+    incognito = await fakeIncognitoProfile(contributor);
+    collective = await fakeCollective({ admin: collectiveAdmin });
+    await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: incognito.id, role: roles.BACKER });
+    await fakeMember({
+      CollectiveId: collective.id,
+      MemberCollectiveId: regularBacker.CollectiveId,
+      role: roles.BACKER,
+    });
+  });
+
+  const getMemberSlugs = async remoteUser => {
+    const result = await utils.graphqlQuery(membersQuery, { slug: collective.slug }, remoteUser);
+    expect(result.errors).to.not.exist;
+    expect(result.data.Collective.members).to.have.length(2);
+    return result.data.Collective.members.map(m => m.member?.slug || null);
+  };
+
+  it('does not return incognito members to anonymous or unrelated users', async () => {
+    for (const remoteUser of [null, unrelatedUser, regularBacker]) {
+      const slugs = await getMemberSlugs(remoteUser);
+      expect(slugs).to.have.members([regularBacker.collective.slug, null]);
+    }
+  });
+
+  it('returns incognito members to the admins of either side of the membership', async () => {
+    for (const remoteUser of [collectiveAdmin, contributor]) {
+      const slugs = await getMemberSlugs(remoteUser);
+      expect(slugs).to.have.members([regularBacker.collective.slug, incognito.slug]);
+    }
   });
 });

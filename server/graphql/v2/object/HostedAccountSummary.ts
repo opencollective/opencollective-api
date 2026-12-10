@@ -4,6 +4,7 @@ import { min, round } from 'lodash';
 import moment from 'moment';
 
 import { roundCentsAmount } from '../../../lib/currency';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import type { Collective } from '../../../models';
 import { GraphQLAveragePeriod } from '../enum/AveragePeriod';
 
@@ -171,6 +172,8 @@ export const resolveHostedAccountSummary = async (
   // Unhosted accounts (e.g. returned by `hostedAccounts(isUnhosted: true)`) don't have a current host,
   // and the summary is computed in the context of the current fiscal host.
   if (!account.HostCollectiveId) {
+    return null;
+  } else if (account.isPrivate && !(await canSeePrivateAccount(req, account))) {
     return null;
   }
 

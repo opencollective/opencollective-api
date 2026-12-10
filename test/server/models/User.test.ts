@@ -4,14 +4,14 @@ import { expect } from 'chai';
 import config from 'config';
 import type { JwtPayload } from 'jsonwebtoken';
 import { ValidationError } from 'sequelize';
-import { stub, useFakeTimers } from 'sinon';
+import { SinonFakeTimers, stub, useFakeTimers } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { Service } from '../../../server/constants/connected-account';
 import MemberRoles from '../../../server/constants/roles';
 import { ValidationFailed } from '../../../server/graphql/errors';
 import * as auth from '../../../server/lib/auth';
-import models, { sequelize } from '../../../server/models';
+import models, { sequelize, User as UserModel } from '../../../server/models';
 import { randEmail } from '../../stores';
 import {
   fakeCollective,
@@ -172,7 +172,7 @@ describe('server/models/User', () => {
   describe('#jwt', () => {
     // Ensure the date will start at 0 instead of starting at epoch so
     // date related things can be tested
-    let clock;
+    let clock: SinonFakeTimers;
     beforeEach(
       () =>
         (clock = useFakeTimers({
@@ -315,7 +315,7 @@ describe('server/models/User', () => {
     });
 
     describe('carries the redirect as a single encoded `next` parameter', () => {
-      let user;
+      let user: UserModel;
 
       beforeEach(async () => {
         user = await fakeUser();

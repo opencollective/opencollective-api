@@ -155,12 +155,12 @@ const addExcludedDataForAllProbes = async account => {
 
 describe('server/graphql/loaders/feature-probes', () => {
   let sandbox: SinonSandbox,
-    host,
+    host: CollectiveModel,
     hostAdmin: User,
-    accountWithData,
-    accountWithoutData,
-    accountWithExcludedData,
-    accountWithDeletedData;
+    accountWithData: CollectiveModel,
+    accountWithoutData: CollectiveModel,
+    accountWithExcludedData: CollectiveModel,
+    accountWithDeletedData: CollectiveModel;
   let accountIds: number[];
 
   before(async () => {
@@ -399,7 +399,7 @@ describe('server/graphql/loaders/feature-probes', () => {
         }
       `;
 
-      let hostWithSubscription, hostWithSubscriptionAdmin: User;
+      let hostWithSubscription: CollectiveModel, hostWithSubscriptionAdmin: User;
 
       before(async () => {
         // A host on the new pricing: its paying features wait for its plan, which does not include all of them

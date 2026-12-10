@@ -3,6 +3,7 @@ import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectT
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
 import { WhereOptions } from 'sequelize';
 
+import { filterContributors } from '../../../lib/contributors';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import models, { Op, type Order, type Tier } from '../../../models';
 import { enforceScope } from '../../common/scope-check';
@@ -183,11 +184,13 @@ export const GraphQLTier: GraphQLObjectType = new GraphQLObjectType({
           const limit = args.limit || 100;
           const contributorsCache = await req.loaders.Contributors.forCollectiveId.load(tier.CollectiveId);
           const tierContributors = contributorsCache?.tiers?.[tier.id.toString()] || [];
+          // Only return and count the contributors whose profile can be seen by the user
+          const visibleContributors = await filterContributors(req, tierContributors, null);
           return {
             offset,
             limit,
-            totalCount: tierContributors.length,
-            nodes: tierContributors.slice(offset, offset + limit),
+            totalCount: visibleContributors.length,
+            nodes: visibleContributors.slice(offset, offset + limit),
           };
         },
       },

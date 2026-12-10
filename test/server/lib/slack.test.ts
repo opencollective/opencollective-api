@@ -2,7 +2,7 @@ import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { expect } from 'chai';
 import config from 'config';
 import _ from 'lodash';
-import { createSandbox, SinonSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub, stub } from 'sinon';
 
 import activitiesLib from '../../../server/lib/activities';
 import logger from '../../../server/lib/logger';
@@ -53,7 +53,7 @@ describe('server/lib/slack', () => {
   });
 
   describe('calling postActivity', () => {
-    let formatMessageStub, postMessageStub;
+    let formatMessageStub: SinonStub, postMessageStub: SinonStub;
     const activity = 'my activity';
     const formattedMessage = 'my formatted activity';
     const webhookUrl = 'hookurl';

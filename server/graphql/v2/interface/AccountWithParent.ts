@@ -2,6 +2,7 @@ import type express from 'express';
 import { GraphQLInterfaceType } from 'graphql';
 
 import { CollectiveType } from '../../../constants/collectives';
+import { getVisibleLinkedAccount } from '../../../lib/private-accounts';
 import { Collective } from '../../../models';
 
 import { GraphQLAccount } from './Account';
@@ -14,7 +15,8 @@ export const AccountWithParentFields = {
       if (!account.ParentCollectiveId) {
         return null;
       } else {
-        return req.loaders.Collective.byId.load(account.ParentCollectiveId);
+        const parent = await req.loaders.Collective.byId.load(account.ParentCollectiveId);
+        return getVisibleLinkedAccount(req, account, parent);
       }
     },
   },

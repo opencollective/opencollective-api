@@ -5,7 +5,7 @@ import type { JwtPayload } from 'jsonwebtoken';
 import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
 import type { SinonSpy } from 'sinon';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonStub } from 'sinon';
 import request from 'supertest';
 
 import ActivityTypes from '../../../server/constants/activities';
@@ -321,7 +321,7 @@ describe('server/routes/users', () => {
     const signinUrl = `/users/signin?api_key=${application.api_key}`;
     const exchangeLoginTokenUrl = `/users/exchange-login-token?api_key=${application.api_key}`;
     const refreshTokenUrl = `/users/refresh-token?api_key=${application.api_key}`;
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();
@@ -470,7 +470,7 @@ describe('server/routes/users', () => {
 
   describe('sign-in and reset password emails', () => {
     const signinUrl = `/users/signin?api_key=${application.api_key}`;
-    let sandbox, sendMessageStub, ipCounter;
+    let sandbox: SinonSandbox, sendMessageStub: SinonStub, ipCounter: number;
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();

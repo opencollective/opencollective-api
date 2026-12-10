@@ -62,27 +62,25 @@ const UpdatesCollectionQuery = {
       // Only return updates that are public
       isPrivate: false,
     };
-    let include;
+    const include = {
+      model: models.Collective,
+      as: 'collective',
+      required: true,
+      // Updates are not available for private accounts
+      where: { isPrivate: false } as Record<string, unknown>,
+    };
 
-    if (args.host || args.accountTag || args.accountType?.length) {
-      include = {
-        model: models.Collective,
-        as: 'collective',
-        required: true,
-        where: {},
-      };
-      if (args.host) {
-        const hosts = await fetchAccountsWithReferences(args.host, { throwIfMissing: true });
-        await assertCanSeeAllAccounts(req, hosts);
-        const hostCollectiveIds = uniq(hosts.map(host => host.id));
-        include.where = { ...include.where, HostCollectiveId: hostCollectiveIds, approvedAt: { [Op.ne]: null } };
-      }
-      if (args.accountTag) {
-        include.where = { ...include.where, tags: { [Op.overlap]: args.accountTag } };
-      }
-      if (args.accountType?.length) {
-        include.where = { ...include.where, type: args.accountType.map(value => AccountTypeToModelMapping[value]) };
-      }
+    if (args.host) {
+      const hosts = await fetchAccountsWithReferences(args.host, { throwIfMissing: true });
+      await assertCanSeeAllAccounts(req, hosts);
+      const hostCollectiveIds = uniq(hosts.map(host => host.id));
+      include.where = { ...include.where, HostCollectiveId: hostCollectiveIds, approvedAt: { [Op.ne]: null } };
+    }
+    if (args.accountTag) {
+      include.where = { ...include.where, tags: { [Op.overlap]: args.accountTag } };
+    }
+    if (args.accountType?.length) {
+      include.where = { ...include.where, type: args.accountType.map(value => AccountTypeToModelMapping[value]) };
     }
 
     if (args.onlyChangelogUpdates) {

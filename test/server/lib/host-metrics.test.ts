@@ -4,6 +4,7 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../server/constants/transactions';
 import { getTotalMoneyManagedAmount } from '../../../server/lib/budget';
 import { getTotalMoneyManagedTimeSeries } from '../../../server/lib/host-metrics';
+import { Collective } from '../../../server/models';
 import { fakeActiveHost, fakeCollective, fakeTransaction } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
@@ -11,7 +12,7 @@ describe('server/lib/host-metrics', () => {
   before(resetTestDB);
 
   describe('getTotalMoneyManagedTimeSeries', () => {
-    let host;
+    let host: Collective;
 
     before(async () => {
       host = await fakeActiveHost({ currency: 'USD' });

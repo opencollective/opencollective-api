@@ -5,7 +5,9 @@
  * Set `config.graphql.structuralLimits.reject` (`GRAPHQL_STRUCTURAL_LIMITS_REJECT`) to reject them with an
  * HTTP 400 and the `GRAPHQL_VALIDATION_FAILED` code.
  *
- * Every request that exceeds a limit gets a single Sentry report listing all the exceeded limits.
+ * The token limit is checked by an Express middleware, before Apollo, and reported there. The other limits are
+ * checked by Apollo, and every request that exceeds them gets a single Sentry report listing them all. A request
+ * that exceeds both gets two reports.
  */
 
 import type { ApolloServerPlugin } from '@apollo/server';
@@ -53,12 +55,17 @@ const reportViolations = (
 };
 
 /**
- * Express middleware, to mount before Apollo: in rejection mode, rejects queries exceeding the token limit before
- * they are parsed. Apollo turns errors thrown by plugins before parsing into a 500, hence the middleware.
+ * Express middleware, to mount before Apollo: reports queries exceeding the token limit and, in rejection mode,
+ * rejects them before they are parsed. Apollo turns errors thrown by plugins before parsing into a 500, hence the
+ * middleware.
+ *
+ * It reports in log-only mode too: an Apollo plugin would not get to report when GraphQL Armor rejects the query
+ * first (`GRAPHQL_REJECT_ON_MAX_COMPLEXITY`), as Armor throws in `parsingDidStart` and Apollo then skips
+ * `willSendResponse`. See opencollective/opencollective#9086.
  */
 export const structuralLimitsTokenMiddleware = (req: Request, res: Response, next: NextFunction) => {
   const query = req.method === 'GET' ? req.query?.query : req.body?.query;
-  if (typeof query !== 'string' || !shouldRejectOnStructuralLimits()) {
+  if (typeof query !== 'string') {
     return next();
   }
 
@@ -73,6 +80,11 @@ export const structuralLimitsTokenMiddleware = (req: Request, res: Response, nex
     query,
     operationName: typeof operationName === 'string' ? operationName : null,
   });
+
+  if (!shouldRejectOnStructuralLimits()) {
+    return next();
+  }
+
   res.status(400).json({
     errors: [{ message: violation.message, extensions: { code: 'GRAPHQL_VALIDATION_FAILED', limit: violation.limit } }],
   });
@@ -82,22 +94,14 @@ export const structuralLimitsTokenMiddleware = (req: Request, res: Response, nex
 export const structuralLimitsValidationRule: ValidationRule =
   createStructuralLimitsValidationRule(shouldRejectOnStructuralLimits);
 
-/** Reports the exceeded limits of each request to Sentry, once. */
+/** Reports the depth, alias and directive limits exceeded by each request to Sentry, once. Tokens: see the middleware. */
 export const structuralLimitsPlugin: ApolloServerPlugin<Express.Request> = {
   async requestDidStart() {
-    let tokenViolation: StructuralLimitViolation | null = null;
     return {
-      // Runs for every request, including the ones whose document is served from Apollo's cache
-      async didResolveSource({ source }) {
-        tokenViolation = getTokenLimitViolation(countTokens(source));
-      },
       async willSendResponse(requestContext) {
         // Also available for documents served from Apollo's cache, which skips validation
         const metrics = getComputedStructuralMetrics(requestContext.document);
-        const violations = [
-          ...(tokenViolation ? [tokenViolation] : []),
-          ...(metrics ? getStructuralLimitViolations(metrics) : []),
-        ];
+        const violations = metrics ? getStructuralLimitViolations(metrics) : [];
         if (violations.length) {
           reportViolations(violations, {
             req: requestContext.contextValue,
