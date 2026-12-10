@@ -16136,6 +16136,10 @@ type Individual implements Account {
   isRoot: Boolean!
   requiresProfileCompletion: Boolean
   isFollowingConversation(id: String!): Boolean!
+
+  """
+  Whether the user has two-factor authentication enabled. Only for the user and for root, null otherwise
+  """
   hasTwoFactorAuth: Boolean
   newsletterOptIn: Boolean
 

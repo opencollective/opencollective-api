@@ -3,8 +3,16 @@ import config from 'config';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
 
+import PlatformConstants from '../../../../../../server/constants/platform';
 import { Collective, User } from '../../../../../../server/models';
-import { fakeActiveHost, fakePersonalToken, fakeUser, fakeUserToken } from '../../../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeOrganization,
+  fakePersonalToken,
+  fakeUser,
+  fakeUserToken,
+  fakeVendor,
+} from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
 const filteredQuery = gql`
@@ -148,6 +156,54 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
       } finally {
         config.limits.search.email.perHourPerUser = original;
       }
+    });
+  });
+
+  describe('vendors', () => {
+    const ALL_TYPES = [
+      'BOT',
+      'COLLECTIVE',
+      'EVENT',
+      'FUND',
+      'INDIVIDUAL',
+      'ORGANIZATION',
+      'PLATFORM',
+      'PROJECT',
+      'VENDOR',
+    ];
+    const vendorName = `Vendoruniq${uniq}`;
+    let rootUser, vendors;
+
+    before(async () => {
+      rootUser = await fakeUser({ data: { isRoot: true } });
+      const platform = await fakeOrganization({ id: PlatformConstants.PlatformCollectiveId, name: 'Platform' });
+      await platform.addUserWithRole(rootUser, 'ADMIN');
+      const hosts = [await fakeActiveHost(), await fakeActiveHost()];
+      vendors = await Promise.all(
+        hosts.map((host, index) => fakeVendor({ ParentCollectiveId: host.id, name: `${vendorName} ${index}` })),
+      );
+    });
+
+    it('are left out when no type is given', async () => {
+      const result = await graphqlQueryV2(query, { searchTerm: vendorName }, rootUser);
+      expect(result.errors).to.not.exist;
+      expect(ids(result)).to.be.empty;
+    });
+
+    // What the collective picker of the root actions sends to search accounts of any type, vendors included
+    it('of every host are returned when every type is listed', async () => {
+      const result = await graphqlQueryV2(query, { searchTerm: vendorName, type: ALL_TYPES }, rootUser);
+      expect(result.errors).to.not.exist;
+      expect(ids(result)).to.have.members(vendors.map(vendor => vendor.id));
+    });
+  });
+
+  describe('totalCount', () => {
+    it('is returned when requested', async () => {
+      const result = await graphqlQueryV2(query, { searchTerm: target.collective.slug }, null);
+      expect(result.errors).to.not.exist;
+      expect(result.data.accounts.totalCount).to.equal(1);
+      expect(ids(result)).to.eql([target.collective.id]);
     });
   });
 });

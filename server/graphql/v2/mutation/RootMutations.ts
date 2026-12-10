@@ -133,6 +133,7 @@ export default {
             UserId: user.id,
           },
         });
+        req.loaders.User.hasTwoFactorAuthEnabled.clear(user.id);
       }
       return account;
     },
