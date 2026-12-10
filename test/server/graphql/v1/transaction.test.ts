@@ -13,6 +13,7 @@ import OrderStatuses from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../../server/constants/transactions';
+import { getTaxVendor } from '../../../../server/lib/transactions';
 import models from '../../../../server/models';
 import * as store from '../../../stores';
 import {
@@ -330,6 +331,7 @@ describe('server/graphql/v1/transaction - contributor identity', () => {
 
     before(async () => {
       await utils.seedDefaultVendors();
+      getTaxVendor.cache.clear();
       sandbox.stub(config, 'ledger').value({ ...config.ledger, separateTaxes: true });
       taxedCollective = await fakeCollective({
         HostCollectiveId: host.id,
@@ -377,7 +379,11 @@ describe('server/graphql/v1/transaction - contributor identity', () => {
       expect(taxRows).to.have.length(2);
     });
 
-    after(() => sandbox.restore());
+    after(() => {
+      sandbox.restore();
+      // The vendor lookup is memoized, don't leak the ids of this test's vendors to other tests
+      getTaxVendor.cache.clear();
+    });
 
     const getTaxRows = async remoteUser => {
       const vendorRows = await getRows('eu-vat-tax-vendor', remoteUser, ['TAX']);
