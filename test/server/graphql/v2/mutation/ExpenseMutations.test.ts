@@ -3494,6 +3494,56 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.errors![0].message).to.match(/admin of the payee/);
       });
 
+      it('asks to sign in as an admin of the payee when submitting a DRAFT for an existing account while logged out', async () => {
+        const payeeOrganization = await fakeOrganization({ name: 'Existing Payee Org' });
+        const payerCollective = await fakeCollective();
+        const expense = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type: ExpenseTypes.INVOICE,
+          CollectiveId: payerCollective.id,
+          data: {
+            draftKey: 'fake-key',
+            payee: { id: payeeOrganization.id, slug: payeeOrganization.slug, name: payeeOrganization.name },
+          },
+        });
+
+        const updatedExpenseData = {
+          id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+          description: 'Completed while logged out',
+          payee: { slug: payeeOrganization.slug },
+        };
+
+        const result = await graphqlQueryV2(editExpenseMutation, {
+          expense: updatedExpenseData,
+          draftKey: 'fake-key',
+        });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          'Please sign in as an admin of Existing Payee Org to submit this expense',
+        );
+        expect(result.errors[0].extensions.code).to.eq('Unauthorized');
+        await expense.reload();
+        expect(expense.status).to.equal(expenseStatus.DRAFT);
+      });
+
+      it('asks to sign in as the payee when submitting a DRAFT for an existing individual while logged out', async () => {
+        const payeeUser = await fakeUser({}, { name: 'Jane Payee' });
+        const payerCollective = await fakeCollective();
+        const expense = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type: ExpenseTypes.INVOICE,
+          CollectiveId: payerCollective.id,
+          data: { draftKey: 'fake-key', payee: payeeUser.collective.minimal },
+        });
+
+        const result = await graphqlQueryV2(editExpenseMutation, {
+          expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), payee: { slug: payeeUser.collective.slug } },
+          draftKey: 'fake-key',
+        });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('Please sign in as Jane Payee to submit this expense');
+      });
+
       it('allows a new user/organization to submit the DRAFT if the draft key is provided', async () => {
         const submitter = await fakeUser();
         const expenseAttachedFile = await fakeUploadedFile({
