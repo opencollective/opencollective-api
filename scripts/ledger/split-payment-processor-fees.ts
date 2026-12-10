@@ -1,9 +1,9 @@
 import '../../server/env';
 
-import { groupBy, omit, pick } from 'lodash';
+import { groupBy, pick } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
-import models, { Op, sequelize } from '../../server/models';
+import models, { sequelize } from '../../server/models';
 
 const startDate = process.env.START_DATE ? new Date(process.env.START_DATE) : new Date('2024-01-01');
 
@@ -132,63 +132,6 @@ const migrate = async () => {
   }
 };
 
-const rollback = async ([rollbackTimestamp]: string[]) => {
-  if (!rollbackTimestamp) {
-    throw new Error('A migration timestamp must be specified to trigger a rollback. Pass "ALL" to rollback everything');
-  }
-
-  const paymentProcessorFeeMigrationCondition = rollbackTimestamp === 'ALL' ? 'IS NOT NULL' : '= :rollbackTimestamp';
-
-  // 1. Remove related HOST_FEE and PAYMENT_PROCESSOR_FEE transactions
-  console.log('Deleting transactions...');
-  await sequelize.query(
-    `
-    BEGIN;
-      -- ALTER TABLE "Transactions" DISABLE TRIGGER ALL;
-
-      DELETE
-      FROM "Transactions" t
-      WHERE "data" ->> 'paymentProcessorFeeMigration' ${paymentProcessorFeeMigrationCondition}
-      AND kind IN ('PAYMENT_PROCESSOR_FEE')
-      AND "createdAt" >= :startDate;
-
-      -- ALTER TABLE "Transactions" ENABLE TRIGGER ALL;
-    COMMIT;
-  `,
-    {
-      replacements: {
-        startDate,
-        rollbackTimestamp,
-      },
-    },
-  );
-
-  // 2. Update the original transactions
-  console.log('Fetching transactions to update...');
-  const transactions = await models.Transaction.findAll({
-    where: {
-      createdAt: { [Op.gte]: startDate },
-      data: {
-        paymentProcessorFeeMigration: rollbackTimestamp === 'ALL' ? { [Op.not]: null } : rollbackTimestamp,
-      },
-    },
-  });
-
-  let count = 0;
-  for (const transaction of transactions) {
-    if (++count % 100 === 0) {
-      console.log(`Migrated ${count}/${transactions.length} transactions`);
-    }
-
-    await transaction.update({
-      ...(<Record<string, unknown>>transaction.data!.preMigrationData),
-      data: omit(transaction.data, ['preMigrationData', 'paymentProcessorFeeMigration']),
-    });
-  }
-
-  console.log(`Migrated ${transactions.length}/${transactions.length} transactions`);
-};
-
 const check = async () => {
   const [transactionsToMigrate] = await sequelize.query(getTransactionsToMigrateQuery, { replacements: { startDate } });
 
@@ -199,14 +142,12 @@ const check = async () => {
   }
 };
 
-type Command = 'migrate' | 'rollback' | 'check';
+type Command = 'migrate' | 'check';
 
-export const main = async (command: Command, additionalParameters: string[] | undefined = undefined) => {
+export const main = async (command: Command) => {
   switch (command) {
     case 'migrate':
       return migrate();
-    case 'rollback':
-      return rollback(additionalParameters);
     case 'check':
       return check();
     default:
@@ -216,11 +157,11 @@ export const main = async (command: Command, additionalParameters: string[] | un
 
 if (!module.parent) {
   if (process.argv.length < 3) {
-    console.error('Usage: ./scripts/ledger/split-payment-processor-fees.ts migrate|rollback|check (rollbackTimestamp)');
+    console.error('Usage: ./scripts/ledger/split-payment-processor-fees.ts migrate|check');
     process.exit(1);
   }
 
-  main(process.argv[2] as Command, process.argv.slice(2))
+  main(process.argv[2] as Command)
     .then(() => process.exit())
     .catch(e => {
       console.error(e);
