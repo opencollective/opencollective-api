@@ -7,7 +7,7 @@ import OrderStatuses from '../../server/constants/order-status';
 import models, { sequelize } from '../../server/models';
 import { paypalRequestV2 } from '../../server/paymentProviders/paypal/api';
 import { recordPaypalCapture } from '../../server/paymentProviders/paypal/payment';
-import { PaypalCapture } from '../../server/types/paypal';
+import { PaypalCapture, PaypalOrder } from '../../server/types/paypal';
 
 const migrate = async () => {
   const orders = await sequelize.query(
@@ -41,10 +41,12 @@ const migrate = async () => {
     const hostCollective = await order.collective.getHostCollective();
 
     // Fetch payment info
-    const paypalOrderId = order.dataValues['__paypalOrderId__'];
+    const paypalOrderId = (order.dataValues as typeof order.dataValues & { __paypalOrderId__: string | null })[
+      '__paypalOrderId__'
+    ];
     const paypalOrderUrl = `checkout/orders/${paypalOrderId}`;
     const paypalOrderDetails = await paypalRequestV2(paypalOrderUrl, hostCollective, 'GET');
-    const captureId = paypalOrderDetails.purchase_units[0].payments.captures[0].id;
+    const captureId = (paypalOrderDetails.purchase_units as PaypalOrder['purchase_units'])[0].payments.captures[0].id;
     const captureUrl = `payments/captures/${captureId}`;
     const captureDetails = (await paypalRequestV2(captureUrl, hostCollective, 'GET')) as PaypalCapture;
 

@@ -8,6 +8,7 @@ import { pick } from 'lodash';
 import ActivityTypes from '../../../constants/activities';
 import FEATURE from '../../../constants/feature';
 import { checkFeatureAccess } from '../../../lib/allowed-features';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { Activity, UploadedFile } from '../../../models';
 import AgreementModel from '../../../models/Agreement';
@@ -57,6 +58,7 @@ export default {
       const account = await fetchAccountWithReference(args.account, {
         throwIfMissing: true,
       });
+      await assertCanSeeAccount(req, account);
 
       if (!req.remoteUser.isAdminOfCollective(host)) {
         throw new Unauthorized('Only host admins can create agreements');

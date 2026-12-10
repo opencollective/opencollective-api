@@ -813,7 +813,7 @@ describe('server/lib/merge-accounts', () => {
   });
 
   describe('Cross-type merges (PROJECT -> COLLECTIVE)', () => {
-    let host, parentCollective, project, targetCollective;
+    let host: Collective, parentCollective: Collective, project: Collective, targetCollective: Collective;
 
     before(async () => {
       await resetTestDB();

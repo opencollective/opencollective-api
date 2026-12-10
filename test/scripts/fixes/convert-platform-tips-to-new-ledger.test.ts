@@ -23,10 +23,10 @@ import { resetTestDB, seedDefaultVendors } from '../../utils';
 const TIP_EUR = 300e2;
 
 describe('scripts/fixes/convert-platform-tips-to-new-ledger', () => {
-  let eurHost, platformTipsAccount: Collective | null, tipCredit, transactionGroup: string;
+  let eurHost: Collective, platformTipsAccount: Collective | null, tipCredit, transactionGroup: string;
   // Pre-conversion snapshot of the legacy credit (captured before the conversion runs).
   let before;
-  let conversionStats;
+  let conversionStats: { converted: number; applicationFee: number; owed: number; skipped: number };
 
   // Wide window bracketing "now" (markAsPaid stamps the tip at the current time), comfortably
   // after the 2024-10-01 platform-account cutoff the script enforces.
@@ -161,11 +161,11 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
   const FROM = '2026-01-01';
   const TO = '2027-01-01';
 
-  let host,
+  let host: Collective,
     platformTipsAccount: Collective | null,
     tipCredit: Transaction | null,
     transactionGroup: string,
-    conversionStats;
+    conversionStats: { converted: number; applicationFee: number; owed: number; skipped: number };
 
   beforeEach(async () => {
     await resetTestDB();
@@ -268,7 +268,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
 });
 
 describe('scripts/fixes/convert-platform-tips-to-new-ledger (cross-host attribution)', () => {
-  let receivingHost, contributorHost;
+  let receivingHost: Collective, contributorHost: Collective;
 
   const FROM = '2026-01-01';
   const TO = '2027-01-01';

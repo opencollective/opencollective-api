@@ -42,7 +42,7 @@
 | REST_OC_SECRET                                | .keys.opencollective.serviceSecrets.rest               | The `OC_SECRET` of the REST service                                                |
 | PDF_OC_SECRET                                 | .keys.opencollective.serviceSecrets.pdf                | The `OC_SECRET` of the PDF service                                                 |
 | CONTRIBUTORS_SVG_OC_SECRET                    | .keys.opencollective.serviceSecrets.contributors-svg   | The `OC_SECRET` of contributors-svg                                                |
-| WORKERS_OC_SECRET                             | .keys.opencollective.workersSecret                     | The `OC_SECRET` of the Cloudflare workers (opencollective.com/api)                 |
+| WORKERS_OC_SECRET                             | .keys.opencollective.serviceSecrets.workers            | The `OC_SECRET` of the Cloudflare workers (opencollective.com/api)                 |
 | SESSION_SECRET                                | .keys.opencollective.sessionSecret                     | Session secret                                                                     |
 | JWT_SECRET                                    | .keys.opencollective.jwtSecret                         | JWT secret                                                                         |
 | EMAIL_UNSUBSCRIBE_SECRET                      | .keys.opencollective.emailUnsubscribeSecret            | Email unsubscribe secret                                                           |

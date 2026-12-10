@@ -163,7 +163,7 @@ describe('server/models/Order', () => {
   });
 
   describe('getOrCreateMembers', () => {
-    let platform;
+    let platform: Collective;
 
     before(async () => {
       platform =

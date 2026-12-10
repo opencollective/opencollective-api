@@ -1,15 +1,19 @@
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { useFakeTimers } from 'sinon';
+import { SinonFakeTimers, useFakeTimers } from 'sinon';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
-import models from '../../../server/models';
+import models, { Collective, PaymentMethod, User } from '../../../server/models';
 import { randEmail } from '../../stores';
 import * as utils from '../../utils';
 
 describe('server/models/PaymentMethod', () => {
-  let timer, user, collective, organization, paymentMethod;
+  let timer: SinonFakeTimers,
+    user: User,
+    collective: Collective,
+    organization: Collective,
+    paymentMethod: PaymentMethod;
 
   before(async () => {
     nock('https://data.fixer.io')

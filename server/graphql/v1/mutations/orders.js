@@ -23,6 +23,7 @@ import { getOrCreateGuestProfile } from '../../../lib/guest-accounts';
 import { mustUpdateLocation } from '../../../lib/location';
 import { applyPendingTierChangeAfterCharge } from '../../../lib/order-tier-change';
 import { executeOrder, isBalanceOnlyCollectiveType, isPlatformTipEligible, processOrder } from '../../../lib/payments';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates } from '../../../lib/recurring-contributions';
 import {
   checkGuestContribution,
@@ -250,6 +251,23 @@ const isHostPaymentMethodInput = async paymentMethodInput => {
   return service === PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE && type === PAYMENT_METHOD_TYPE.HOST;
 };
 
+/**
+ * Only people who can see an account can contribute to it. The one exception is the admin of a project or
+ * event sending its balance to the parent account (balance transfer).
+ */
+export const assertCanSeeOrderRecipient = async (req, collective, { fromCollective, isBalanceTransfer }) => {
+  const isBalanceTransferToParent =
+    Boolean(isBalanceTransfer) &&
+    Boolean(fromCollective) &&
+    [CollectiveType.PROJECT, CollectiveType.EVENT].includes(fromCollective.type) &&
+    fromCollective.ParentCollectiveId === collective.id &&
+    Boolean(req.remoteUser?.isAdminOfCollective(fromCollective));
+
+  if (!isBalanceTransferToParent) {
+    await assertCanSeeAccount(req, collective);
+  }
+};
+
 export async function createOrder(order, req) {
   debug('Beginning creation of order', order);
   const { loaders, ip: reqIp, mask: reqMask } = req;
@@ -269,6 +287,11 @@ export async function createOrder(order, req) {
   if (!collective) {
     throw new Error(`No collective found: ${order.collective.id || order.collective.website}`);
   }
+
+  await assertCanSeeOrderRecipient(req, collective, {
+    fromCollective: order.fromCollective?.id ? await loaders.Collective.byId.load(order.fromCollective.id) : null,
+    isBalanceTransfer: order.isBalanceTransfer,
+  });
 
   if (order.fromCollective && order.fromCollective.id === collective.id) {
     throw new Error('Orders cannot be created for a collective by that same collective.');
@@ -404,6 +427,7 @@ export async function createOrder(order, req) {
       } else if (remoteUser?.isAdminOfCollective(host)) {
         await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
       } else {
+        await assertCanSeeAccount(req, fromCollective);
         throw new Error(
           `You don't have sufficient permissions to create an order on behalf of the ${
             fromCollective.name

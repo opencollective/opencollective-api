@@ -15,7 +15,7 @@ import { refundTransaction } from '../../server/lib/payments';
 import models, { Op, sequelize } from '../../server/models';
 
 const DRY_RUN = process.env.DRY_RUN !== 'false';
-const LIMIT = parseInt(process.env.LIMIT) || 500;
+const LIMIT = parseInt(process.env.LIMIT as string) || 500;
 
 const main = async () => {
   const orders = await sequelize.query(

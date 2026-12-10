@@ -9,9 +9,15 @@ import { Service } from '../../../../server/constants/connected-account';
 import OrderStatuses from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import stripe from '../../../../server/lib/stripe';
-import models from '../../../../server/models';
+import models, { Order } from '../../../../server/models';
 import paymentIntent from '../../../../server/paymentProviders/stripe/payment-intent';
-import { fakeConnectedAccount, fakeOrder, fakePaymentMethod, randStr } from '../../../test-helpers/fake-data';
+import {
+  fakeConnectedAccount,
+  FakeOrder,
+  fakeOrder,
+  fakePaymentMethod,
+  randStr,
+} from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 /** `sandbox.stub(obj, key)` replaces the method: cast it back to the sinon stub for chaining. */
 const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
@@ -21,7 +27,7 @@ describe('stripe/payment-intent', () => {
 
   describe('processOrder', () => {
     describe('new order', () => {
-      let order;
+      let order: FakeOrder | null | Order;
 
       const sandbox = createSandbox();
       beforeEach(() => {
@@ -135,7 +141,7 @@ describe('stripe/payment-intent', () => {
     });
 
     describe('recurring orders', () => {
-      let order;
+      let order: FakeOrder;
       let stripePaymentMethodId: string;
 
       const sandbox = createSandbox();

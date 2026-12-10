@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import { QueryTypes } from 'sequelize';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../../server/constants/currencies';
@@ -247,7 +247,7 @@ describe('server/paymentProviders/opencollective/collective', () => {
 
     describe('With a Host in a different currency (split HOST_FEE transactions)', () => {
       const HOST_FEE_PERCENT = 10;
-      let sandbox;
+      let sandbox: SinonSandbox;
 
       before(async () => {
         sandbox = sinon.createSandbox();
@@ -362,7 +362,7 @@ describe('server/paymentProviders/opencollective/collective', () => {
     });
 
     describe('With a payment method in a different currency than the order', () => {
-      let sandbox;
+      let sandbox: SinonSandbox;
 
       before(async () => {
         sandbox = sinon.createSandbox();

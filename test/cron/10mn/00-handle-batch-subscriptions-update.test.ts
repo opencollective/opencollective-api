@@ -70,7 +70,7 @@ const fakeStripeSubscriptionOrder = async (collective: Collective, orderData: Or
 };
 
 describe('cron/10mn/00-handle-batch-subscriptions-update', () => {
-  let sandbox: SinonSandbox, host;
+  let sandbox: SinonSandbox, host: Collective;
 
   beforeEach(async () => {
     await resetTestDB();

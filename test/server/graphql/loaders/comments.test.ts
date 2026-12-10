@@ -1,15 +1,15 @@
 import { expect } from 'chai';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 
 import commentsLoader from '../../../../server/graphql/loaders/comments';
-import { sequelize } from '../../../../server/models';
+import { Expense, sequelize } from '../../../../server/models';
 import { CommentType } from '../../../../server/models/Comment';
 import { fakeComment, fakeExpense } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
 describe('server/graphql/loaders/comments', () => {
   describe('pageByExpense', () => {
-    let expense1, expense2, expenseWithoutComments, sandbox;
+    let expense1: Expense, expense2: Expense, expenseWithoutComments: Expense, sandbox: SinonSandbox;
     const commentsByExpense = {};
 
     before(async () => {

@@ -8,7 +8,7 @@ import MemberRoles from '../../../server/constants/roles';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { getYearsToProcess, notifyContributorsMissingInfo } from '../../../server/lib/contributor-info-notify';
 import emailLib from '../../../server/lib/email';
-import { Activity, sequelize } from '../../../server/models';
+import { Activity, Collective, sequelize } from '../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -22,7 +22,7 @@ import { resetTestDB } from '../../utils';
 const YEAR = 2025;
 
 describe('server/lib/contributor-info-notify', () => {
-  let sandbox: sinon.SinonSandbox, sendMessage: sinon.SinonStub, host, collective;
+  let sandbox: sinon.SinonSandbox, sendMessage: sinon.SinonStub, host: Collective, collective: Collective;
 
   /** A contribution of `amount` (cents) from `profile`, then a refresh of the community views */
   const contribute = async (profile: { id: number }, amount: number) => {

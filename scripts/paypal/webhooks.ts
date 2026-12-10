@@ -26,8 +26,8 @@ const getAllHostsWithPaypalAccounts = () => {
   });
 };
 
-const getHostsFromArg = async (hostSlugsStr: string, ignoreSlugsStr: string): Promise<Collective[]> => {
-  const strToSlugsList = str => str?.split(',')?.map(slug => slug.trim()) || [];
+const getHostsFromArg = async (hostSlugsStr: string, ignoreSlugsStr: string | undefined): Promise<Collective[]> => {
+  const strToSlugsList = (str: string | undefined) => str?.split(',')?.map(slug => slug.trim()) || [];
   const hostsSlugs = strToSlugsList(hostSlugsStr);
   const ignoredSlugs = strToSlugsList(ignoreSlugsStr);
   const allHosts = await getAllHostsWithPaypalAccounts();
@@ -36,7 +36,7 @@ const getHostsFromArg = async (hostSlugsStr: string, ignoreSlugsStr: string): Pr
   });
 };
 
-const checkWebhooks = async (args: string[], options): Promise<void> => {
+const checkWebhooks = async (args: string[], options: { ignore?: string }): Promise<void> => {
   const filteredHosts = await getHostsFromArg(args[0], options.ignore);
   if (!filteredHosts.length) {
     console.log('No hosts found');
@@ -50,7 +50,7 @@ const checkWebhooks = async (args: string[], options): Promise<void> => {
   }
 };
 
-const updateWebhooks = async (args: string[], options): Promise<void> => {
+const updateWebhooks = async (args: string[], options: { ignore?: string }): Promise<void> => {
   const filteredHosts = await getHostsFromArg(args[0], options.ignore);
   if (!filteredHosts.length) {
     console.log('No hosts found');

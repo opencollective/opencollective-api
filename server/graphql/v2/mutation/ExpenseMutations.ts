@@ -22,9 +22,10 @@ import { Service } from '../../../constants/connected-account';
 import expenseStatus from '../../../constants/expense-status';
 import logger from '../../../lib/logger';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit from '../../../lib/rate-limit';
 import { reportErrorToSentry } from '../../../lib/sentry';
-import stripe, { convertToStripeAmount } from '../../../lib/stripe';
+import stripe, { CANCELLABLE_PAYMENT_INTENT_STATUSES, convertToStripeAmount } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication/lib';
 import models, { sequelize } from '../../../models';
 import type Collective from '../../../models/Collective';
@@ -34,6 +35,7 @@ import { checkIsValidBalanceAccountingCategory } from '../../common/balance-acco
 import { createComment } from '../../common/comment';
 import {
   approveExpense,
+  assertCanUseAsDraftPayee,
   canDeleteExpense,
   canEditExpenseAccountingCategory,
   canEditPaidBy,
@@ -68,6 +70,7 @@ import {
   unscheduleExpensePayment,
 } from '../../common/expenses';
 import { checkRemoteUserCanUseExpenses, enforceScope } from '../../common/scope-check';
+import { assertSlugIsAvailable } from '../../common/user';
 import { Forbidden, NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../../errors';
 import { Loaders } from '../../loaders';
 import { GraphQLExpenseLockableFields } from '../enum/ExpenseLockableFields';
@@ -151,6 +154,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       const fromCollective = await fetchAccountWithReference(args.expense.payee, { throwIfMissing: true });
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      await assertCanSeeAccount(req, collective);
       const host = await collective.getHostCollective({ loaders: req.loaders });
       const accountsFor2FA = [fromCollective, collective, host].filter(Boolean) as Collective[];
       await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA as Collective[]);
@@ -727,6 +731,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       if (!collective) {
         throw new ValidationFailed('Collective not found');
       }
+      await assertCanSeeAccount(req, collective);
 
       collective = (await models.Collective.findByPk(collective.id, {
         include: [
@@ -764,20 +769,34 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const attachedFiles = await prepareAttachedFiles(req, expenseData.attachedFiles);
       const invoiceFile = await prepareInvoiceFile(req, expenseData.invoiceFile);
 
+      const assertCanUseAsPayee = (payeeAccount: Collective): Promise<void> =>
+        assertCanUseAsDraftPayee(req, payeeAccount, collective, expenseData.type);
+
       let payee;
       if (expenseData.payee?.legacyId || expenseData.payee?.id) {
-        payee = (
-          await fetchAccountWithReference(
-            { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
-            { throwIfMissing: true },
-          )
-        )?.minimal;
+        const payeeAccount = await fetchAccountWithReference(
+          { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
+          { throwIfMissing: true },
+        );
+        await assertCanUseAsPayee(payeeAccount);
+        payee = payeeAccount.minimal;
       } else {
+        // An existing account can also be referenced by its slug
+        const payeeAccount =
+          expenseData.payee?.slug && (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()));
+        if (payeeAccount) {
+          await assertCanUseAsPayee(payeeAccount);
+        }
         payee = expenseData.payee;
       }
 
       if (payee?.email) {
         payee.email = payee.email.toLowerCase();
+      }
+
+      // Fail early rather than when the invitee submits the expense
+      if (payee?.organization?.slug) {
+        await assertSlugIsAvailable(payee.organization.slug);
       }
 
       const amount = models.Expense.computeTotalAmountForExpense(items, expenseData.tax);
@@ -916,13 +935,6 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
           expense.data = lockedExpense!.data;
         });
 
-      const cancellableStatuses = [
-        'requires_payment_method',
-        'requires_confirmation',
-        'requires_action',
-        'requires_capture',
-      ];
-
       // Archived intents can still be confirmed (e.g. after a decline, or a failure once processing): list them
       // before touching the stored one, so they can be cancelled before a new intent is created.
       const archivedStripePaymentIntentIds = uniq(
@@ -955,7 +967,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         // The stored intent is outdated (e.g. the expense amount changed): cancel it so that only one
         // intent can be confirmed for this expense.
         // Archive the intent as cancelled, so it isn't fetched again on the next call.
-        const archivedStripePaymentIntent = cancellableStatuses.includes(stripePaymentIntent.status)
+        const archivedStripePaymentIntent = CANCELLABLE_PAYMENT_INTENT_STATUSES.includes(stripePaymentIntent.status)
           ? await stripe.paymentIntents.cancel(stripePaymentIntent.id, undefined, stripeRequestOptions)
           : stripePaymentIntent;
 
@@ -975,7 +987,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
           );
           refreshedStripePaymentIntents.set(
             archivedStripePaymentIntentId,
-            cancellableStatuses.includes(archivedStripePaymentIntent.status)
+            CANCELLABLE_PAYMENT_INTENT_STATUSES.includes(archivedStripePaymentIntent.status)
               ? await stripe.paymentIntents.cancel(archivedStripePaymentIntentId, undefined, stripeRequestOptions)
               : archivedStripePaymentIntent,
           );

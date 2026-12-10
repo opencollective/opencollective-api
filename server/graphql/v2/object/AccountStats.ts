@@ -8,6 +8,7 @@ import { TransactionKind } from '../../../constants/transaction-kind';
 import { getCollectiveIds } from '../../../lib/budget';
 import { getFxRate } from '../../../lib/currency';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
 import queries from '../../../lib/queries';
 import sequelize, { QueryTypes } from '../../../lib/sequelize';
 import { computeDatesAsISOStrings } from '../../../lib/utils';
@@ -16,7 +17,7 @@ import { checkRemoteUserCanRoot } from '../../common/scope-check';
 import { getAccountAmountWeight, getAccountBalanceWeight, getTimeSeriesListSize } from '../../cost/argument-costs';
 import { isArgumentSet } from '../../cost/arguments';
 import { CostTier } from '../../cost/extensions';
-import { ValidationFailed } from '../../errors';
+import { Forbidden, ValidationFailed } from '../../errors';
 import { GraphQLContributionFrequency } from '../enum/ContributionFrequency';
 import { GraphQLCurrency } from '../enum/Currency';
 import { GraphQLExpenseType } from '../enum/ExpenseType';
@@ -584,8 +585,14 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         extensions: { cost: { weight: CostTier.Report } },
         type: new GraphQLNonNull(GraphQLAmount),
         deprecationReason: '2023-03-01: This field will be removed soon, please use totalMoneyManaged',
-        async resolve(collective) {
+        async resolve(collective, _, req) {
           if (collective.hasMoneyManagement) {
+            if (!canSeeAllHostedAccounts(req, collective)) {
+              throw new Forbidden(
+                'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
+              );
+            }
+
             return {
               value: await queries.getTotalAnnualBudgetForHost(collective.id),
               currency: collective.currency,

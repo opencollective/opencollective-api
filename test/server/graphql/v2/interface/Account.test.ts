@@ -4,7 +4,7 @@ import nock from 'nock';
 
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
-import { User } from '../../../../../server/models';
+import { Collective, User } from '../../../../../server/models';
 import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
 import {
   fakeActiveHost,
@@ -56,7 +56,7 @@ describe('server/graphql/v2/interface/Account', () => {
 
       const result = await graphqlQueryV2(query, { slug: org.slug });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage KYC.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage KYC.');
     });
 
     it('returns error if user is not organization admin', async () => {
@@ -65,7 +65,7 @@ describe('server/graphql/v2/interface/Account', () => {
 
       const result = await graphqlQueryV2(query, { slug: org.slug }, other);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You are authenticated but forbidden to perform this action');
+      expect(result.errors![0].message).to.equal('You are authenticated but forbidden to perform this action');
     });
 
     it('returns kyc verification request made by org', async () => {
@@ -126,23 +126,23 @@ describe('server/graphql/v2/interface/Account', () => {
 
       result = await graphqlQueryV2(
         query,
-        { slug: org.slug, accounts: [{ slug: unrelatedUser.collective.slug }] },
+        { slug: org.slug, accounts: [{ slug: unrelatedUser.collective!.slug }] },
         admin,
       );
       expect(result.errors).to.not.exist;
       expect(result.data.account.kycVerificationRequests.totalCount).to.eql(0);
 
-      result = await graphqlQueryV2(query, { slug: org.slug, accounts: [{ slug: user1.collective.slug }] }, admin);
+      result = await graphqlQueryV2(query, { slug: org.slug, accounts: [{ slug: user1.collective!.slug }] }, admin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.kycVerificationRequests.totalCount).to.eql(3);
 
-      result = await graphqlQueryV2(query, { slug: org.slug, accounts: [{ slug: user2.collective.slug }] }, admin);
+      result = await graphqlQueryV2(query, { slug: org.slug, accounts: [{ slug: user2.collective!.slug }] }, admin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.kycVerificationRequests.totalCount).to.eql(1);
 
       result = await graphqlQueryV2(
         query,
-        { slug: org.slug, accounts: [{ slug: user1.collective.slug }, { slug: user2.collective.slug }] },
+        { slug: org.slug, accounts: [{ slug: user1.collective!.slug }, { slug: user2.collective!.slug }] },
         admin,
       );
       expect(result.errors).to.not.exist;
@@ -188,7 +188,7 @@ describe('server/graphql/v2/interface/Account', () => {
 
     it('returns null for non-incognito accounts', async () => {
       const user = await fakeUser();
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug }, user);
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.account.isIncognito).to.be.false;
       expect(result.data.account.mainProfile).to.be.null;
@@ -218,7 +218,7 @@ describe('server/graphql/v2/interface/Account', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.account.isIncognito).to.be.true;
       expect(result.data.account.mainProfile).to.exist;
-      expect(result.data.account.mainProfile.slug).to.equal(user.collective.slug);
+      expect(result.data.account.mainProfile.slug).to.equal(user.collective!.slug);
     });
 
     it('returns null for an admin of a fiscal host the user never contributed to', async () => {
@@ -256,7 +256,7 @@ describe('server/graphql/v2/interface/Account', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.account.isIncognito).to.be.true;
       expect(result.data.account.mainProfile).to.exist;
-      expect(result.data.account.mainProfile.slug).to.equal(user.collective.slug);
+      expect(result.data.account.mainProfile.slug).to.equal(user.collective!.slug);
     });
   });
 
@@ -271,39 +271,39 @@ describe('server/graphql/v2/interface/Account', () => {
 
     it('returns null when not authenticated', async () => {
       const user = await fakeUser();
-      await user.collective.update({ data: { taxableCountry: 'US' } });
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug });
+      await user.collective!.update({ data: { taxableCountry: 'US' } });
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug });
       expect(result.errors).to.not.exist;
       expect(result.data.account.taxableCountry).to.be.null;
     });
 
     it('returns null when the taxableCountry is not set', async () => {
       const user = await fakeUser();
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug }, user);
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.account.taxableCountry).to.be.null;
     });
 
     it('returns the taxableCountry for the account owner', async () => {
       const user = await fakeUser();
-      await user.collective.update({ data: { taxableCountry: 'US' } });
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug }, user);
+      await user.collective!.update({ data: { taxableCountry: 'US' } });
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.account.taxableCountry).to.equal('US');
     });
 
     it('returns null for an unrelated user', async () => {
       const user = await fakeUser();
-      await user.collective.update({ data: { taxableCountry: 'US' } });
+      await user.collective!.update({ data: { taxableCountry: 'US' } });
       const otherUser = await fakeUser();
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug }, otherUser);
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug }, otherUser);
       expect(result.errors).to.not.exist;
       expect(result.data.account.taxableCountry).to.be.null;
     });
 
     it('returns the taxableCountry of the main profile for an incognito account', async () => {
       const user = await fakeUser();
-      await user.collective.update({ data: { taxableCountry: 'FR' } });
+      await user.collective!.update({ data: { taxableCountry: 'FR' } });
       const incognito = await fakeIncognitoProfile(user);
       const result = await graphqlQueryV2(query, { slug: incognito.slug }, user);
       expect(result.errors).to.not.exist;
@@ -341,8 +341,8 @@ describe('server/graphql/v2/interface/Account', () => {
 
     it('returns the isUSEntity for the account owner', async () => {
       const user = await fakeUser();
-      await user.collective.update({ data: { isUSEntity: true } });
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug }, user);
+      await user.collective!.update({ data: { isUSEntity: true } });
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.account.isUSEntity).to.be.true;
     });
@@ -872,7 +872,7 @@ describe('server/graphql/v2/interface/Account', () => {
       }
     `;
 
-    let collective, adminUser: User, user: User, unrelatedPayee;
+    let collective: Collective, adminUser: User, user: User, unrelatedPayee: Collective;
 
     before(async () => {
       await resetTestDB();
@@ -915,7 +915,7 @@ describe('server/graphql/v2/interface/Account', () => {
       const result = await graphqlQueryV2(query, { slug: collective.slug });
       expect(result.errors).to.not.exist;
       const payeeSlugs = result.data.account.all.payees.nodes.map(n => n.slug);
-      expect(payeeSlugs).to.have.members([user.collective.slug, collective.slug]);
+      expect(payeeSlugs).to.have.members([user.collective!.slug, collective.slug]);
       expect(payeeSlugs).to.not.include(unrelatedPayee.slug);
     });
 
@@ -1113,11 +1113,11 @@ describe('server/graphql/v2/interface/Account', () => {
           }
         }
       `;
-      const active = await graphqlQueryV2(activeQuery, { slug: user.collective.slug, isActive: true }, user);
+      const active = await graphqlQueryV2(activeQuery, { slug: user.collective!.slug, isActive: true }, user);
       expect(active.errors).to.not.exist;
       expect(active.data.account.memberOf.nodes.map(n => n.account.slug)).to.deep.equal([otherCollective.slug]);
 
-      const inactive = await graphqlQueryV2(activeQuery, { slug: user.collective.slug, isActive: false }, user);
+      const inactive = await graphqlQueryV2(activeQuery, { slug: user.collective!.slug, isActive: false }, user);
       expect(inactive.data.account.memberOf.nodes.map(n => n.account.slug)).to.deep.equal([collective.slug]);
     });
 
@@ -1138,7 +1138,7 @@ describe('server/graphql/v2/interface/Account', () => {
         role: MemberRoles.BACKER,
       });
 
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug, tier: { legacyId: tier.id } }, user);
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug, tier: { legacyId: tier.id } }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.account.memberOf.totalCount).to.equal(1);
       expect(result.data.account.memberOf.nodes[0].account.slug).to.equal(collective.slug);
@@ -1162,7 +1162,7 @@ describe('server/graphql/v2/interface/Account', () => {
         role: MemberRoles.BACKER,
       });
 
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug, tier: null }, user);
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug, tier: null }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.account.memberOf.totalCount).to.equal(1);
       expect(result.data.account.memberOf.nodes[0].account.slug).to.equal(otherCollective.slug);
@@ -1184,7 +1184,7 @@ describe('server/graphql/v2/interface/Account', () => {
       const result = await graphqlQueryV2(
         query,
         {
-          slug: user.collective.slug,
+          slug: user.collective!.slug,
           account: { legacyId: collective.id },
           tier: { legacyId: otherTier.id },
         },
@@ -1192,7 +1192,7 @@ describe('server/graphql/v2/interface/Account', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Tier is not associated with this collective');
+      expect(result.errors![0].message).to.equal('Tier is not associated with this collective');
     });
   });
 

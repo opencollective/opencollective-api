@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import nock from 'nock';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonStub } from 'sinon';
 
 import * as SentryLib from '../../../server/lib/sentry';
 import * as transferwise from '../../../server/lib/transferwise';
@@ -92,7 +92,7 @@ describe('server/lib/transferwise', () => {
   });
 
   describe('requestDataAndThrowParsedError', () => {
-    let stub;
+    let stub: SinonStub;
 
     beforeEach(() => {
       stub = sandbox.stub().resolves({ data: true });
@@ -149,7 +149,7 @@ describe('server/lib/transferwise', () => {
     });
 
     describe('error reporting', () => {
-      let reportErrorToSentryStub;
+      let reportErrorToSentryStub: SinonStub;
       const validationError = {
         response: {
           status: 422,
@@ -314,7 +314,7 @@ describe('server/lib/transferwise', () => {
   });
 
   describe('fundBatchGroup', () => {
-    let reportErrorToSentryStub;
+    let reportErrorToSentryStub: SinonStub;
 
     beforeEach(() => {
       nock.cleanAll();

@@ -101,7 +101,10 @@ export const defaultDependencies = {
     { model: 'Activity', on: 'OrderId' },
   ],
   Transaction: [
-    { model: 'Transaction', where: record => ({ TransactionGroup: record.TransactionGroup }) },
+    {
+      model: 'Transaction',
+      where: (record: { TransactionGroup: string }) => ({ TransactionGroup: record.TransactionGroup }),
+    },
     {
       model: 'Collective',
       from: 'CollectiveId',

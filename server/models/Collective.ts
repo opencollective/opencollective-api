@@ -102,6 +102,7 @@ import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op, Sequelize, Transaction as SequelizeTransaction } from '../lib/sequelize';
 import Temporal from '../lib/sequelize-temporal';
 import { collectiveSpamCheck, notifyTeamAboutSuspiciousCollective, SpamAnalysisReport } from '../lib/spam';
+import { normalizeSlug } from '../lib/string-utils';
 import { sanitizeTags, validateTags } from '../lib/tags';
 import { isValidURL, prependHttp } from '../lib/url-utils';
 import { canUseFeature } from '../lib/user-permissions';
@@ -4219,8 +4220,8 @@ Collective.init(
       unique: true,
       allowNull: false,
       set(slug: string) {
-        if (slug && slug.toLowerCase) {
-          this.setDataValue('slug', slug.toLowerCase().replace(/ /g, '-').replace(/\./g, ''));
+        if (slug && typeof slug === 'string') {
+          this.setDataValue('slug', normalizeSlug(slug));
         }
       },
       validate: {
