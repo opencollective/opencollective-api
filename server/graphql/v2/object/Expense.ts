@@ -9,9 +9,10 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
-import { findLast, pick, round, takeRightWhile, toString, uniq } from 'lodash';
+import { findLast, omit, pick, round, takeRightWhile, toString, uniq } from 'lodash';
 import { WhereOptions } from 'sequelize';
 
+import { roles } from '../../../constants';
 import ActivityTypes from '../../../constants/activities';
 import { Service } from '../../../constants/connected-account';
 import expenseStatus from '../../../constants/expense-status';
@@ -24,15 +25,16 @@ import { expenseKycStatus } from '../../../lib/kyc/expenses/kyc-expenses-check';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
-import models, { Activity, UploadedFile } from '../../../models';
+import { Activity, UploadedFile } from '../../../models';
 import { CommentType } from '../../../models/Comment';
-import ExpenseModel from '../../../models/Expense';
+import ExpenseModel, { ExpenseTaxDefinition } from '../../../models/Expense';
 import LegalDocument, { LEGAL_DOCUMENT_TYPE, LegalDocumentAttributes } from '../../../models/LegalDocument';
 import transferwise from '../../../paymentProviders/transferwise';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as ExpenseLib from '../../common/expenses';
-import { checkScope } from '../../common/scope-check';
-import { Unauthorized } from '../../errors';
+import { checkScope, isRemoteUserRoot } from '../../common/scope-check';
+import { CostTier } from '../../cost/extensions';
+import { BadRequest, Unauthorized } from '../../errors';
 import { CommentCollection } from '../collection/CommentCollection';
 import { GraphQLLegalDocumentCollection } from '../collection/LegalDocumentCollection';
 import { GraphQLCurrency } from '../enum';
@@ -70,7 +72,7 @@ import { GraphQLSecurityCheck } from './SecurityCheck';
 import { GraphQLTaxInfo } from './TaxInfo';
 import { GraphQLTransactionsImportRow } from './TransactionsImportRow';
 import { GraphQLTransferWiseRequiredField } from './TransferWise';
-import { GraphQLVirtualCard } from './VirtualCard';
+import { canSeeVirtualCardPrivateInfo, GraphQLVirtualCard } from './VirtualCard';
 
 const EXPENSE_DRAFT_PUBLIC_FIELDS = [
   'taxes',
@@ -102,13 +104,16 @@ const EXPENSE_DRAFT_ITEMS_PUBLIC_FIELDS = [
 ];
 const EXPENSE_DRAFT_ITEMS_PRIVATE_FIELDS = ['url'];
 
-const loadHostForExpense = async (expense, req) => {
+const loadHostForExpense = async (expense: ExpenseModel, req: Express.Request) => {
   return expense.HostCollectiveId
     ? req.loaders.Collective.byId.load(expense.HostCollectiveId)
     : req.loaders.Collective.hostByCollectiveId.load(expense.CollectiveId);
 };
 
-export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Request>({
+export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = new GraphQLObjectType<
+  ExpenseModel,
+  Express.Request
+>({
   name: 'Expense',
   description: 'This represents an Expense',
   fields: () => {
@@ -196,12 +201,13 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       },
       taxes: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLTaxInfo))),
+        extensions: { cost: { listSize: 5 } },
         description: 'Taxes applied to this expense',
         resolve(expense, _, req) {
           if (!expense.data?.taxes) {
             return [];
           } else {
-            return (expense.data.taxes as any[]).map(({ type, rate, idNumber }) => ({
+            return (expense.data.taxes as ExpenseTaxDefinition[]).map(({ type, rate, idNumber }) => ({
               id: type,
               percentage: round(rate * 100, 2),
               type,
@@ -240,6 +246,20 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
           }
         },
       },
+      balanceAccountingCategory: {
+        type: GraphQLAccountingCategory,
+        description: 'The balance/clearing accounting category the expense was paid from',
+        async resolve(expense, _, req) {
+          if (!expense.BalanceAccountingCategoryId) {
+            return null;
+          }
+          const collective = expense.collective || (await req.loaders.Collective.byId.load(expense.CollectiveId));
+          if (req.remoteUser?.hasRole([roles.ACCOUNTANT, roles.ADMIN], collective?.HostCollectiveId)) {
+            return req.loaders.AccountingCategory.byId.load(expense.BalanceAccountingCategoryId);
+          }
+          return null;
+        },
+      },
       valuesByRole: {
         type: GraphQLExpenseValuesByRole,
         description:
@@ -268,6 +288,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       },
       approvedBy: {
         type: new GraphQLNonNull(new GraphQLList(GraphQLAccount)),
+        extensions: { cost: { listSize: 10 } },
         description: 'The accounts who approved this expense',
         async resolve(expense, _, req) {
           const activities: Activity[] = await req.loaders.Expense.activities.load(expense.id);
@@ -325,6 +346,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       comments: {
         type: CommentCollection,
         description: 'Returns the list of comments for this expense, or `null` if user is not allowed to see them',
+        extensions: { cost: { weight: CostTier.Default } }, // Batched by the pageByExpense loader
         args: {
           ...CollectionArgs,
           orderBy: {
@@ -332,7 +354,13 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
             defaultValue: { field: 'createdAt', direction: 'ASC' },
           },
         },
-        async resolve(expense, { limit, offset, orderBy }, req) {
+        async resolve(expense, { limit, offset, orderBy: orderByArg }, req) {
+          const orderBy = orderByArg ?? { field: 'createdAt', direction: 'ASC' }; // An explicit `null` skips the default
+          if (orderBy.field !== 'createdAt') {
+            throw new BadRequest('Comments can only be ordered by CREATED_AT');
+          } else if (offset < 0 || limit < 0) {
+            throw new BadRequest('Offset and limit must be positive');
+          }
           if (!(await ExpenseLib.canComment(req, expense))) {
             return null;
           }
@@ -347,12 +375,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
             limit,
             totalCount: async () => req.loaders.Comment.countByExpenseAndType.load({ ExpenseId: expense.id, type }),
             nodes: async () =>
-              models.Comment.findAll({
-                where: { ExpenseId: expense.id, type },
-                order: [[orderBy.field, orderBy.direction]],
-                offset,
-                limit,
-              }),
+              req.loaders.Comment.pageByExpense.load({ orderBy, ExpenseId: expense.id, type, limit, offset }),
           };
         },
       },
@@ -372,9 +395,14 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
             allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, expense.FromCollectiveId);
           }
 
-          // Expenses are guarded above, but we still add this layer of protection just in case
+          // Expenses are guarded above, but we still add this layer of protection just in case. The people who manage
+          // the expense for the account that pays it need to know who the payee is: they get the payee account even
+          // when it is private, and the data under this account keeps its own visibility checks.
           const payee = await req.loaders.Collective.byId.load(expense.FromCollectiveId);
-          await assertCanSeeAccount(req, payee);
+          if (payee?.isPrivate && !(await ExpenseLib.isManagedByRemoteUser(req, expense))) {
+            await assertCanSeeAccount(req, payee);
+          }
+
           return payee;
         },
       },
@@ -433,13 +461,21 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
         type: GraphQLVirtualCard,
         description: 'The virtual card used to pay for this charge',
         async resolve(expense, _, req) {
-          if (expense.VirtualCardId) {
-            return req.loaders.VirtualCard.byId.load(expense.VirtualCardId);
+          if (!expense.VirtualCardId) {
+            return null;
           }
+
+          const virtualCard = await req.loaders.VirtualCard.byId.load(expense.VirtualCardId);
+          if (!virtualCard || !(await canSeeVirtualCardPrivateInfo(req, virtualCard))) {
+            return null;
+          }
+
+          return virtualCard;
         },
       },
       attachedFiles: {
         type: new GraphQLList(new GraphQLNonNull(GraphQLExpenseAttachedFile)),
+        extensions: { cost: { listSize: 20 } },
         description: '(Optional) files attached to the expense',
         async resolve(expense, _, req) {
           if (await ExpenseLib.canSeeExpenseAttachments(req, expense)) {
@@ -464,6 +500,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       },
       items: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLExpenseItem))),
+        extensions: { cost: { listSize: 50 } },
         async resolve(expense, _, req) {
           if (await ExpenseLib.canSeeExpenseAttachments(req, expense)) {
             allowContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_ATTACHMENTS_URL, expense.id);
@@ -504,6 +541,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       },
       activities: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLActivity))),
+        extensions: { cost: { listSize: 100 } },
         description: 'The list of activities (ie. approved, edited, etc) for this expense ordered by date ascending',
         async resolve(expense, _, req) {
           let activities = await req.loaders.Expense.activities.load(expense.id);
@@ -525,6 +563,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
                   ActivityTypes.COLLECTIVE_EXPENSE_KYC_REQUESTED,
                   ActivityTypes.COLLECTIVE_EXPENSE_KYC_VERIFIED,
                   ActivityTypes.COLLECTIVE_EXPENSE_KYC_REVOKED,
+                  ActivityTypes.COLLECTIVE_EXPENSE_PAYMENT_ERROR,
                 ].includes(activity.type),
             );
           }
@@ -621,7 +660,20 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
               itemsFields = [...itemsFields, ...EXPENSE_DRAFT_ITEMS_PRIVATE_FIELDS];
             }
 
-            const draftData = pick(expense.data, draftFields);
+            const draftData: Record<string, unknown> & { invoiceFile?: { url?: string } } = pick(
+              expense.data,
+              draftFields,
+            );
+
+            // Keep tax IDs consistent with the structured `Expense.taxes` resolver.
+            if (Array.isArray(draftData.taxes) && !(await ExpenseLib.canSeeExpenseInvoiceInfo(req, expense))) {
+              draftData.taxes = (draftData.taxes as ExpenseTaxDefinition[]).map(tax => {
+                if (tax && typeof tax === 'object' && 'idNumber' in tax) {
+                  return omit(tax, 'idNumber');
+                }
+                return tax;
+              });
+            }
             const items = ((expense.data.items as { url?: string }[]) || []).map(item => pick(item, itemsFields));
             for (const item of items) {
               if (item.url) {
@@ -713,6 +765,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       },
       validateTransferRequirements: {
         type: new GraphQLList(GraphQLTransferWiseRequiredField),
+        extensions: { cost: { listSize: 10 } },
         args: {
           details: {
             type: GraphQLJSON,
@@ -734,7 +787,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
 
             const connectedAccount = await host.getAccountForPaymentProvider(Service.TRANSFERWISE);
             return await transferwise.validateTransferRequirements(
-              connectedAccount,
+              connectedAccount!, // Throws when missing
               payoutMethod,
               expense,
               args.details,
@@ -750,6 +803,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       },
       securityChecks: {
         type: new GraphQLList(GraphQLSecurityCheck),
+        extensions: { cost: { listSize: 20 } },
         description: '[Admin only] Security checks for this expense. Only available to expenses under trusted hosts.',
         async resolve(expense, _, req) {
           if (expense.type === ExpenseTypes.CHARGE) {
@@ -829,7 +883,7 @@ export const GraphQLExpense = new GraphQLObjectType<ExpenseModel, Express.Reques
       platformBillingData: {
         type: GraphQLJSON,
         async resolve(expense, _, req) {
-          if (req.remoteUser.isRoot()) {
+          if (isRemoteUserRoot(req)) {
             return expense.data.bill;
           }
         },

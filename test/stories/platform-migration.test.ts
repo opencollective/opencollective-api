@@ -1,6 +1,7 @@
 import { expect } from 'chai';
+import { GraphQLError } from 'graphql';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 import Stripe from 'stripe';
 
 import { PAYMENT_METHOD_SERVICE } from '../../server/constants/paymentMethods';
@@ -15,7 +16,7 @@ import { fakeActiveHost, fakeCollective, fakeOrganization, fakeUser, randStr } f
 import { graphqlQueryV2, resetTestDB } from '../utils';
 
 describe('platform constants', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
   beforeEach(() => {
     sandbox = createSandbox();
   });
@@ -30,7 +31,7 @@ describe('platform constants', () => {
 });
 
 describe('platform transactions', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
   beforeEach(async () => {
     sandbox = createSandbox();
     stubStripePayments(sandbox);
@@ -212,11 +213,17 @@ function stubStripePayments(sandbox) {
   } as any);
 
   sandbox.stub(stripe.balanceTransactions, 'retrieve').resolves({
-    amount: 1100,
+    amount: 7500,
     currency: 'usd',
     fee: 0,
     // eslint-disable-next-line camelcase
-    fee_details: [],
+    fee_details: [
+      {
+        type: 'application_fee',
+        amount: 2500,
+        currency: 'usd',
+      },
+    ],
   } as any);
 }
 
@@ -269,7 +276,7 @@ async function makeContribution(
   hostParams: Parameters<typeof fakeActiveHost>[0],
   orderData: object,
 ): Promise<{
-  errors?: any[];
+  errors?: readonly GraphQLError[];
   data?: {
     createOrder: {
       order: {

@@ -2,36 +2,53 @@ import assert from 'assert';
 
 import config from 'config';
 import type express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfigMap,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLString,
+} from 'graphql';
 import { GraphQLDateTime, GraphQLNonEmptyString } from 'graphql-scalars';
-import { sql } from 'kysely';
+import { OrderByItemBuilder, RawBuilder, sql, SqlBool } from 'kysely';
 import { find, get, uniq } from 'lodash';
 import moment from 'moment';
 import { QueryTypes } from 'sequelize';
 
 import { roles } from '../../../constants';
 import { CollectiveType } from '../../../constants/collectives';
+import type { Service } from '../../../constants/connected-account';
 import expenseType from '../../../constants/expense-type';
 import OrderStatuses from '../../../constants/order-status';
 import POLICIES, { UseVendorPolicyValue } from '../../../constants/policies';
 import MemberRoles from '../../../constants/roles';
 import { TransactionKind } from '../../../constants/transaction-kind';
 import { TransactionTypes } from '../../../constants/transactions';
+import { getSuggestedBalanceAccountingCategoryIds } from '../../../lib/accounting/categorization/balance-accounts';
 import { FEATURE, hasFeature } from '../../../lib/allowed-features';
 import { getKysely, kyselyToSequelizeModels } from '../../../lib/kysely';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { getPolicy } from '../../../lib/policies';
 import sequelize from '../../../lib/sequelize';
 import { buildKyselySearchConditions, buildSearchConditions } from '../../../lib/sql-search';
+import { getTransactionsImportRowLinkedIdSearchConditions } from '../../../lib/transactions-imports';
 import { parseToBoolean } from '../../../lib/utils';
 import { expandAccountIdsWithParents } from '../../../lib/vendor-visibility';
+import { ACTIVE_RECURRING_ORDER_STATUSES, assertCanConvertOrganizationToVendor } from '../../../lib/vendors';
 import models, { Collective, ConnectedAccount, Op, TransactionsImportRow } from '../../../models';
 import { AccountingCategoryAppliesTo } from '../../../models/AccountingCategory';
 import { AccountingCategoryRule } from '../../../models/AccountingCategoryRule';
 import { PayoutMethodTypes } from '../../../models/PayoutMethod';
 import { getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
-import { checkRemoteUserCanUseHost, checkRemoteUserCanUseTransactions, checkScope } from '../../common/scope-check';
-import { Forbidden, Unauthorized } from '../../errors';
+import {
+  checkRemoteUserCanUseHost,
+  checkRemoteUserCanUseTransactions,
+  checkScope,
+  isRemoteUserRoot,
+} from '../../common/scope-check';
+import { CostTier } from '../../cost/extensions';
+import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAccountingCategoryCollection } from '../collection/AccountingCategoryCollection';
 import { GraphQLTransactionsImportRowCollection } from '../collection/GraphQLTransactionsImportRow';
@@ -58,7 +75,9 @@ import {
   CHRONOLOGICAL_ORDER_INPUT_DEFAULT_VALUE,
   GraphQLChronologicalOrderInput,
 } from '../input/ChronologicalOrderInput';
+import { fetchExpenseWithReference, GraphQLExpenseReferenceInput } from '../input/ExpenseReferenceInput';
 import { GraphQLOrderByInput } from '../input/OrderByInput';
+import { fetchOrderWithReference, GraphQLOrderReferenceInput } from '../input/OrderReferenceInput';
 import { GraphQLTransactionsImportRowOrderInput } from '../input/TransactionsImportRowOrderInput';
 import { AccountFields, GraphQLAccount } from '../interface/Account';
 import { AccountWithContributionsFields, GraphQLAccountWithContributions } from '../interface/AccountWithContributions';
@@ -68,7 +87,7 @@ import {
 } from '../interface/AccountWithPlatformSubscription';
 import { CollectionArgs, getCollectionArgs } from '../interface/Collection';
 
-import { GraphQLContributionAccountingCategoryRule } from './AccountingCategory';
+import { GraphQLAccountingCategory, GraphQLContributionAccountingCategoryRule } from './AccountingCategory';
 import { GraphQLContributionStats } from './ContributionStats';
 import { GraphQLExpenseStats } from './ExpenseStats';
 import { GraphQLHost } from './Host';
@@ -76,7 +95,7 @@ import { GraphQLManualPaymentProvider } from './ManualPaymentProvider';
 import { GraphQLTransactionsImportStats } from './OffPlatformTransactionsStats';
 import { GraphQLStripeConnectedAccount } from './StripeConnectedAccount';
 
-const getFilterDateRange = (startDate, endDate) => {
+const getFilterDateRange = (startDate: Date | null | undefined, endDate: Date | null | undefined) => {
   let dateRange;
   if (startDate && endDate) {
     dateRange = { [Op.gte]: startDate, [Op.lt]: endDate };
@@ -88,7 +107,7 @@ const getFilterDateRange = (startDate, endDate) => {
   return dateRange;
 };
 
-const getNumberOfDays = (startDate, endDate, host) => {
+const getNumberOfDays = (startDate: Date | null | undefined, endDate: Date | null | undefined, host: Collective) => {
   const momentStartDate = startDate && moment(startDate);
   const momentCreated = moment(host.createdAt);
   const momentFrom = momentStartDate?.isAfter(momentCreated) ? momentStartDate : momentCreated; // We bound the date range to the host creation date
@@ -96,7 +115,7 @@ const getNumberOfDays = (startDate, endDate, host) => {
   return Math.abs(momentFrom.diff(momentTo, 'days'));
 };
 
-export const getOrganizationFields = () => ({
+export const getOrganizationFields = (): GraphQLFieldConfigMap<Collective, express.Request> => ({
   ...AccountFields,
   ...AccountWithContributionsFields,
   ...AccountWithPlatformSubscriptionFields,
@@ -152,8 +171,8 @@ export const getOrganizationFields = () => ({
   },
   canBeVendorOf: {
     type: new GraphQLNonNull(GraphQLBoolean),
-    description:
-      'Returns whether this organization can be a vendor of the specified host. This checks if the organization only transacted with this host and all its admins are also admins of the host.',
+    description: 'Returns whether the current user can convert this organization to a vendor of the specified host.',
+    extensions: { cost: { weight: CostTier.Aggregate } },
     args: {
       host: {
         type: new GraphQLNonNull(GraphQLAccountReferenceInput),
@@ -167,53 +186,18 @@ export const getOrganizationFields = () => ({
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
 
-      // Query to check if this organization meets the criteria to be a vendor
-      const query = `
-        WITH hostadmins AS (
-          SELECT m."MemberCollectiveId", u."id" as "UserId"
-          FROM "Members" m
-          INNER JOIN "Users" u ON m."MemberCollectiveId" = u."CollectiveId"
-          WHERE m."CollectiveId" = :hostid AND m."deletedAt" IS NULL AND m.role = 'ADMIN'
-        ), org AS (
-          SELECT c.id, ARRAY_AGG(DISTINCT m."MemberCollectiveId") as "admins", ARRAY_AGG(DISTINCT t."HostCollectiveId") as hosts, c."CreatedByUserId"
-          FROM "Collectives" c
-          LEFT JOIN "Members" m ON c.id = m."CollectiveId" AND m."deletedAt" IS NULL AND m.role = 'ADMIN'
-          LEFT JOIN "Transactions" t ON c.id = t."FromCollectiveId" AND t."deletedAt" IS NULL
-          WHERE c."deletedAt" IS NULL
-            AND c.id = :orgid
-            AND c.type = 'ORGANIZATION'
-            AND c."HostCollectiveId" IS NULL
-          GROUP BY c.id
-        )
-        SELECT EXISTS(
-          SELECT 1
-          FROM "org" o
-          WHERE
-            (
-              o."admins" <@ ARRAY(SELECT "MemberCollectiveId" FROM hostadmins)
-                OR (
-                  o."CreatedByUserId" IN (
-                    SELECT "UserId"
-                    FROM hostadmins
-                  )
-                  AND o."admins" = ARRAY[null]::INTEGER[]
-                )
-            )
-            AND o."hosts" IN (ARRAY[:hostid], ARRAY[null]::INTEGER[])
-        ) as "canBeVendor";
-      `;
-
-      const result = await sequelize.query<{
-        canBeVendor: boolean;
-      }>(query, {
-        replacements: {
-          hostid: host.id,
-          orgid: organization.id,
-        },
-        type: QueryTypes.SELECT,
-      });
-
-      return result[0]?.canBeVendor || false;
+      try {
+        await assertCanConvertOrganizationToVendor(organization, host, {
+          remoteUser: req.remoteUser,
+          isRoot: isRemoteUserRoot(req),
+        });
+        return true;
+      } catch (e) {
+        if (e instanceof ValidationFailed || e instanceof Unauthorized) {
+          return false;
+        }
+        throw e;
+      }
     },
   },
   vendors: {
@@ -297,14 +281,19 @@ export const getOrganizationFields = () => ({
             // collectives the user is directly a admin of
             .selectFrom('Members as m')
             .innerJoin('Collectives as ac', 'ac.id', 'm.CollectiveId')
-            .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser.CollectiveId))
+            .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser!.CollectiveId))
             // short circuit if user is not logged in
             .$if(!req.remoteUser, qb => qb.where(sql<boolean>`false`))
             .where('m.role', '=', MemberRoles.ADMIN)
             .where('m.deletedAt', 'is', null)
             .where('ac.deletedAt', 'is', null)
             // filter by host or collectives hosted by this host
-            .where(({ or, eb }) => or([eb('ac.HostCollectiveId', '=', host.id), eb('ac.id', '=', host.id)]))
+            .where(({ or, and, eb }) =>
+              or([
+                and([eb('ac.HostCollectiveId', '=', host.id), eb('ac.approvedAt', 'is not', null)]),
+                eb('ac.id', '=', host.id),
+              ]),
+            )
             .select('m.CollectiveId as id')
             .union(
               // children accounts that the user can view vendors for given that vendors attached to parents
@@ -315,13 +304,18 @@ export const getOrganizationFields = () => ({
                 .innerJoin('Collectives as parent', 'parent.id', 'c.ParentCollectiveId')
                 .where('c.ParentCollectiveId', 'is not', null)
                 .where('c.deletedAt', 'is', null)
-                .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser.CollectiveId))
+                .$if(!!req.remoteUser, qb => qb.where('m.MemberCollectiveId', '=', req.remoteUser!.CollectiveId))
                 // short circuit if user is not logged in
                 .$if(!req.remoteUser, qb => qb.where(sql<boolean>`false`))
                 .where('m.role', '=', MemberRoles.ADMIN)
                 .where('m.deletedAt', 'is', null)
                 .where('parent.deletedAt', 'is', null)
-                .where(({ or, eb }) => or([eb('parent.HostCollectiveId', '=', host.id), eb('parent.id', '=', host.id)]))
+                .where(({ or, and, eb }) =>
+                  or([
+                    and([eb('parent.HostCollectiveId', '=', host.id), eb('parent.approvedAt', 'is not', null)]),
+                    eb('parent.id', '=', host.id),
+                  ]),
+                )
                 .select('c.id'),
             ),
         );
@@ -376,7 +370,7 @@ export const getOrganizationFields = () => ({
         const accountIds = await expandAccountIdsWithParents(canBeUsedWithAccounts.map(acc => acc.id));
 
         query = query.where(({ or }) => {
-          const ors = [];
+          const ors: RawBuilder<SqlBool>[] = [];
           ors.push(sql`data#>'{canBeUsedWithAccountIds}' IS NULL`);
           ors.push(sql`data#>'{canBeUsedWithAccountIds}' = '[]'::jsonb`);
           ors.push(sql`data#>'{canBeUsedWithAccountIds}' = 'null'::jsonb`);
@@ -483,8 +477,9 @@ export const getOrganizationFields = () => ({
       // Since orderBy needs to be called after selection, we apply it here.
       // Requested Ordering
       if (args.orderBy) {
-        const direction = ob => (args.orderBy.direction === 'DESC' ? ob.desc().nullsLast() : ob.asc().nullsFirst());
-        const fields = {
+        const direction = (ob: OrderByItemBuilder) =>
+          args.orderBy.direction === 'DESC' ? ob.desc().nullsLast() : ob.asc().nullsFirst();
+        const fields: Record<string, string> = {
           TOTAL_CONTRIBUTED: 'totalContributed',
           TOTAL_EXPENDED: 'totalExpended',
           CREATED_AT: 'createdAt',
@@ -517,63 +512,86 @@ export const getOrganizationFields = () => ({
   },
   potentialVendors: {
     type: new GraphQLNonNull(GraphQLAccountCollection),
-    description:
-      'Returns a list of organizations that only transacted with this host and all its admins are also admins of this host.',
+    description: 'Returns the organizations that the current user can convert to vendors of this host.',
+    extensions: { cost: { weight: CostTier.Report } },
     args: {
       ...getCollectionArgs({ limit: 100, offset: 0 }),
     },
     async resolve(host, args, req) {
-      const isAdmin = req.remoteUser.isAdminOfCollective(host);
+      const isAdmin = req.remoteUser?.isAdminOfCollective(host);
       if (!isAdmin) {
         throw new Unauthorized('You need to be logged in as an admin of the host to see its potential vendors');
       }
 
+      // Must stay in line with `assertCanConvertOrganizationToVendor`
       const pageQuery = `
-            WITH hostadmins AS (
-              SELECT m."MemberCollectiveId", u."id" as "UserId"
-              FROM "Members" m
-              INNER JOIN "Users" u ON m."MemberCollectiveId" = u."CollectiveId"
-              WHERE m."CollectiveId" = :hostid AND m."deletedAt" IS NULL AND m.role = 'ADMIN'
-              ), orgs AS (
-              SELECT c.id, c.slug,ARRAY_AGG(DISTINCT m."MemberCollectiveId") as "admins", ARRAY_AGG(DISTINCT t."HostCollectiveId") as hosts, c."CreatedByUserId"
-              FROM "Collectives" c
-              LEFT JOIN "Members" m ON c.id = m."CollectiveId" AND m."deletedAt" IS NULL AND m.role = 'ADMIN'
-              LEFT JOIN "Transactions" t ON c.id = t."FromCollectiveId" AND t."deletedAt" IS NULL
-              WHERE c."deletedAt" IS NULL
-                AND c.type = 'ORGANIZATION'
-                AND c."HostCollectiveId" IS NULL
-              GROUP BY c.id
+        SELECT c.*
+        FROM "Collectives" c
+        WHERE c."deletedAt" IS NULL
+          AND c."type" = 'ORGANIZATION'
+          AND c."HostCollectiveId" IS NULL
+          AND c."hasMoneyManagement" IS NOT TRUE
+          AND c."hasHosting" IS NOT TRUE
+          -- Has admins, and all of them are direct admins of the host
+          AND EXISTS (
+            SELECT 1 FROM "Members" m
+            WHERE m."CollectiveId" = c.id AND m."role" = 'ADMIN' AND m."deletedAt" IS NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "Members" m
+            WHERE m."CollectiveId" = c.id AND m."role" = 'ADMIN' AND m."deletedAt" IS NULL
+              AND m."MemberCollectiveId" NOT IN (
+                SELECT "MemberCollectiveId" FROM "Members"
+                WHERE "CollectiveId" = :hostId AND "role" = 'ADMIN' AND "deletedAt" IS NULL
               )
-
-            SELECT c.*
-            FROM "orgs" o
-            INNER JOIN "Collectives" c ON c.id = o.id
-            WHERE
-              (
-                o."admins" <@ ARRAY(SELECT "MemberCollectiveId" FROM hostadmins)
-                  OR (
-                    o."CreatedByUserId" IN (
-                    SELECT "UserId"
-                    FROM hostadmins
-                    )
-                    AND o."admins" = ARRAY[null]::INTEGER[]
-                  )
-                )
-              AND o."hosts" IN (ARRAY[:hostid], ARRAY[null]::INTEGER[])
-            ORDER BY c."createdAt" DESC
-            LIMIT :limit
-            OFFSET :offset;
+          )
+          -- The user administers the organization, or is root
+          AND (
+            :isRoot
+            OR EXISTS (
+              SELECT 1 FROM "Members" m
+              WHERE m."CollectiveId" = c.id AND m."role" = 'ADMIN' AND m."deletedAt" IS NULL
+                AND m."MemberCollectiveId" = :remoteUserCollectiveId
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "Transactions" t
+            WHERE t."FromCollectiveId" = c.id AND t."deletedAt" IS NULL
+              AND t."HostCollectiveId" IS DISTINCT FROM :hostId
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "PaymentMethods" pm
+            WHERE pm."CollectiveId" = c.id AND pm."saved" IS TRUE AND pm."deletedAt" IS NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "ConnectedAccounts" ca
+            WHERE ca."CollectiveId" = c.id AND ca."deletedAt" IS NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM "Orders" o
+            WHERE o."FromCollectiveId" = c.id AND o."deletedAt" IS NULL
+              AND o."interval" IS NOT NULL AND o."status" IN (:recurringOrderStatuses)
+          )
+        ORDER BY c."createdAt" DESC
+        LIMIT :limit
+        OFFSET :offset;
       `;
 
-      const orgs = await sequelize.query(pageQuery, {
-        replacements: {
-          hostid: host.id,
-          limit: args.limit,
-          offset: args.offset,
-        },
-        type: QueryTypes.SELECT,
-        model: models.Collective,
-      });
+      const isHostEligible = host.type === CollectiveType.ORGANIZATION && host.hasMoneyManagement;
+      const orgs = !isHostEligible
+        ? []
+        : await sequelize.query(pageQuery, {
+            replacements: {
+              hostId: host.id,
+              isRoot: isRemoteUserRoot(req),
+              remoteUserCollectiveId: req.remoteUser.CollectiveId,
+              recurringOrderStatuses: ACTIVE_RECURRING_ORDER_STATUSES,
+              limit: args.limit,
+              offset: args.offset,
+            },
+            type: QueryTypes.SELECT,
+            model: models.Collective,
+          });
 
       return {
         nodes: orgs,
@@ -608,7 +626,9 @@ export const getOrganizationFields = () => ({
         throw new Unauthorized('You need to be logged in as an admin of the host to see its transactions imports');
       }
 
-      const where: Parameters<typeof models.TransactionsImport.findAll>[0]['where'] = { CollectiveId: host.id };
+      const where: NonNullable<Parameters<typeof models.TransactionsImport.findAll>[0]>['where'] = {
+        CollectiveId: host.id,
+      };
 
       if (args.status) {
         if (args.status === 'ACTIVE') {
@@ -653,7 +673,7 @@ export const getOrganizationFields = () => ({
         );
       }
 
-      const where: Parameters<typeof models.TransactionsImport.findAll>[0]['where'] = {
+      const where: NonNullable<Parameters<typeof models.TransactionsImport.findAll>[0]>['where'] = {
         CollectiveId: host.id,
         ...(args.type && { type: args.type }),
       };
@@ -661,8 +681,8 @@ export const getOrganizationFields = () => ({
       return models.TransactionsImport.aggregate('source', 'DISTINCT', {
         plain: false,
         where,
-      }).then((results: { DISTINCT: string }[]) => {
-        return results.map(({ DISTINCT }) => DISTINCT);
+      }).then((results: unknown) => {
+        return (results as { DISTINCT: string }[]).map(({ DISTINCT }) => DISTINCT);
       });
     },
   },
@@ -729,7 +749,7 @@ export const getOrganizationFields = () => ({
       // This include is about:
       // 1. Security: making sure we only return transactions import rows for the host.
       // 2. Performance: the index on `TransactionsImports.CollectiveId` is used to filter the rows.
-      const include: Parameters<typeof TransactionsImportRow.findAll>[0]['include'] = [
+      const include: NonNullable<Parameters<typeof TransactionsImportRow.findAll>[0]>['include'] = [
         {
           association: 'import',
           required: true,
@@ -741,7 +761,7 @@ export const getOrganizationFields = () => ({
         },
       ];
 
-      const where: Parameters<typeof TransactionsImportRow.findAll>[0]['where'] = [];
+      const where: NonNullable<Parameters<typeof TransactionsImportRow.findAll>[0]>['where'] = [];
 
       // Filter by status
       if (args.status) {
@@ -750,11 +770,15 @@ export const getOrganizationFields = () => ({
 
       // Search term
       if (args.searchTerm) {
+        const linkedIdConditions = await getTransactionsImportRowLinkedIdSearchConditions(args.searchTerm, req.loaders);
         where.push({
-          [Op.or]: buildSearchConditions(args.searchTerm, {
-            textFields: ['description', 'sourceId'],
-            publicIdFields: [{ field: 'publicId', prefix: EntityShortIdPrefix.TransactionsImportRow }],
-          }),
+          [Op.or]: [
+            ...buildSearchConditions(args.searchTerm, {
+              textFields: ['description', 'sourceId'],
+              publicIdFields: [{ field: 'publicId', prefix: EntityShortIdPrefix.TransactionsImportRow }],
+            }),
+            ...linkedIdConditions,
+          ],
         });
       }
 
@@ -783,6 +807,8 @@ export const getOrganizationFields = () => ({
     },
   },
   offPlatformTransactionsStats: {
+    // Host-wide, batched by a loader
+    extensions: { cost: { weight: CostTier.Aggregate } },
     type: new GraphQLNonNull(GraphQLTransactionsImportStats),
     description: 'Returns stats for off platform transactions',
     async resolve(host, args, req) {
@@ -858,6 +884,7 @@ export const getOrganizationFields = () => ({
       Boolean(get(account, 'data.allowAddFundsFromAllAccounts') || get(account, 'data.isFirstPartyHost')),
   },
   contributionStats: {
+    extensions: { cost: { weight: CostTier.Report } },
     type: new GraphQLNonNull(GraphQLContributionStats),
     args: {
       account: {
@@ -883,7 +910,7 @@ export const getOrganizationFields = () => ({
           'You need to be logged in as an admin or an accountant of the host to see the contribution stats.',
         );
       }
-      const where: Parameters<typeof models.Transaction.findAll>[0]['where'] = {
+      const where: NonNullable<Parameters<typeof models.Transaction.findAll>[0]>['where'] = {
         HostCollectiveId: host.id,
         kind: [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS],
         type: TransactionTypes.CREDIT,
@@ -954,6 +981,7 @@ export const getOrganizationFields = () => ({
     },
   },
   expenseStats: {
+    extensions: { cost: { weight: CostTier.Report } },
     type: new GraphQLNonNull(GraphQLExpenseStats),
     args: {
       account: {
@@ -980,7 +1008,7 @@ export const getOrganizationFields = () => ({
           'You need to be logged in as an admin or an accountant of the host to see the expense stats.',
         );
       }
-      const where: Parameters<typeof models.Transaction.findAll>[0]['where'] = {
+      const where: NonNullable<Parameters<typeof models.Transaction.findAll>[0]>['where'] = {
         HostCollectiveId: host.id,
         kind: 'EXPENSE',
         type: TransactionTypes.DEBIT,
@@ -1094,6 +1122,7 @@ export const getOrganizationFields = () => ({
   },
   manualPaymentProviders: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLManualPaymentProvider))),
+    extensions: { cost: { listSize: 20 } },
     description: 'Manual payment providers configured for this host',
     args: {
       type: {
@@ -1115,7 +1144,7 @@ export const getOrganizationFields = () => ({
       // Handle archived
       if (!args.includeArchived) {
         where.archivedAt = null;
-      } else if (!req.remoteUser?.isAdmin(collective.id) && !req.remoteUser?.isRoot()) {
+      } else if (!req.remoteUser?.isAdmin(collective.id) && !isRemoteUserRoot(req)) {
         throw new Forbidden('You are not authorized to see archived manual payment providers for this account');
       }
 
@@ -1140,7 +1169,13 @@ export const getOrganizationFields = () => ({
   supportedPayoutMethods: {
     type: new GraphQLList(GraphQLPayoutMethodType),
     description: 'The list of payout methods this Host accepts for its expenses',
-    async resolve(host, _, req) {
+    async resolve(
+      host: Collective & {
+        settings: { payouts?: { enableManualPayPalPayments?: boolean }; disableCustomPayoutMethod?: boolean };
+      },
+      _,
+      req,
+    ) {
       const connectedAccounts: ConnectedAccount[] = await req.loaders.Collective.connectedAccounts.load(host.id);
       const supportedPayoutMethods = [
         PayoutMethodTypes.ACCOUNT_BALANCE,
@@ -1174,7 +1209,7 @@ export const getOrganizationFields = () => ({
       }
 
       try {
-        return await host.getAccountForPaymentProvider('stripe');
+        return await host.getAccountForPaymentProvider('stripe' as Service);
       } catch {
         return null;
       }
@@ -1182,6 +1217,8 @@ export const getOrganizationFields = () => ({
   },
   accountingCategories: {
     type: new GraphQLNonNull(GraphQLAccountingCategoryCollection),
+    // Not paginated yet
+    extensions: { cost: { listSize: 200 } },
     description: 'List of accounting categories for this host',
     args: {
       kind: {
@@ -1195,13 +1232,15 @@ export const getOrganizationFields = () => ({
     },
     // Not paginated yet as we don't expect to have too many categories for now
     async resolve(host, args, req) {
-      const where: Parameters<typeof models.AccountingCategory.findAll>[0]['where'] = { CollectiveId: host.id };
-      const order: Parameters<typeof models.AccountingCategory.findAll>[0]['order'] = [['code', 'ASC']]; // Code is unique per host, so sorting on it here should be consistent
+      const where: NonNullable<Parameters<typeof models.AccountingCategory.findAll>[0]>['where'] = {
+        CollectiveId: host.id,
+      };
+      const order: NonNullable<Parameters<typeof models.AccountingCategory.findAll>[0]>['order'] = [['code', 'ASC']]; // Code is unique per host, so sorting on it here should be consistent
       if (args.kind) {
         where.kind = uniq(args.kind);
       }
 
-      if (!req.remoteUser?.isAdmin(host.id)) {
+      if (!req.remoteUser?.hasRole([roles.ADMIN, roles.ACCOUNTANT], host.id)) {
         where.hostOnly = false;
       }
 
@@ -1224,8 +1263,59 @@ export const getOrganizationFields = () => ({
       };
     },
   },
+  suggestedBalanceAccountingCategories: {
+    type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLAccountingCategory))),
+    extensions: { cost: { listSize: 20 } },
+    description:
+      'Suggested balance/clearing accounting categories for a context: the rail the money moved through, then the bank accounts assigned to the account. Only computed for host admins and accountants.',
+    args: {
+      account: {
+        type: GraphQLAccountReferenceInput,
+        description: 'Suggest from the bank accounts assigned to this account',
+      },
+      order: {
+        type: GraphQLOrderReferenceInput,
+        description: 'Suggest from the payment rail of this order',
+      },
+      expense: {
+        type: GraphQLExpenseReferenceInput,
+        description: 'Suggest from the payout rail of this expense',
+      },
+    },
+    async resolve(host, args, req) {
+      if (!req.remoteUser?.hasRole([roles.ADMIN, roles.ACCOUNTANT], host.id)) {
+        return [];
+      }
+
+      const collective = args.account ? await fetchAccountWithReference(args.account, { loaders: req.loaders }) : null;
+      let order = args.order ? await fetchOrderWithReference(args.order) : null;
+      let expense = args.expense ? await fetchExpenseWithReference(args.expense, { loaders: req.loaders }) : null;
+
+      // Ignore intents that are not under this host
+      if (order) {
+        const orderCollective = await req.loaders.Collective.byId.load(order.CollectiveId);
+        if (orderCollective?.HostCollectiveId !== host.id) {
+          order = null;
+        }
+      }
+      if (expense) {
+        const expenseCollective = await req.loaders.Collective.byId.load(expense.CollectiveId);
+        if ((expense.HostCollectiveId || expenseCollective?.HostCollectiveId) !== host.id) {
+          expense = null;
+        }
+      }
+      if (collective && collective.HostCollectiveId !== host.id && collective.id !== host.id) {
+        return [];
+      }
+
+      const ids = await getSuggestedBalanceAccountingCategoryIds({ host, collective, order, expense });
+      const categories = await Promise.all(ids.map(id => req.loaders.AccountingCategory.byId.load(id)));
+      return categories.filter(Boolean);
+    },
+  },
   contributionAccountingCategoryRules: {
     type: new GraphQLList(new GraphQLNonNull(GraphQLContributionAccountingCategoryRule)),
+    extensions: { cost: { listSize: 50 } },
     resolve(host, _, req) {
       if (!req?.remoteUser?.isAdmin(host.id)) {
         return [];

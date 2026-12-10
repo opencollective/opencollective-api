@@ -1,13 +1,13 @@
 import config from 'config';
 import express from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfig, GraphQLNonNull } from 'graphql';
 import { isEqual, isUndefined, pick, pickBy } from 'lodash';
 
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { TWO_FACTOR_SESSIONS_PARAMS } from '../../../lib/two-factor-authentication/lib';
 import models from '../../../models';
 import PersonalTokenModel from '../../../models/PersonalToken';
-import { checkRemoteUserCanUseApplications, rejectOAuthAndPersonalTokenAuth } from '../../common/scope-check';
+import { checkRemoteUserCanUseApplications, requireSessionToken } from '../../common/scope-check';
 import { Forbidden, NotFound, RateLimitExceeded } from '../../errors';
 import { GraphQLPersonalTokenCreateInput } from '../input/PersonalTokenCreateInput';
 import {
@@ -17,7 +17,7 @@ import {
 import { GraphQLPersonalTokenUpdateInput } from '../input/PersonalTokenUpdateInput';
 import { GraphQLPersonalToken } from '../object/PersonalToken';
 
-const createPersonalToken = {
+const createPersonalToken: GraphQLFieldConfig<void, express.Request> = {
   type: new GraphQLNonNull(GraphQLPersonalToken),
   args: {
     personalToken: {
@@ -25,10 +25,10 @@ const createPersonalToken = {
     },
   },
   async resolve(_: void, args, req: express.Request): Promise<PersonalTokenModel> {
-    rejectOAuthAndPersonalTokenAuth(req);
+    requireSessionToken(req);
     checkRemoteUserCanUseApplications(req);
 
-    const collective = req.remoteUser.collective;
+    const collective = req.remoteUser.collective!;
 
     // Enforce 2FA
     await twoFactorAuthLib.enforceForAccount(req, collective, TWO_FACTOR_SESSIONS_PARAMS.MANAGE_PERSONAL_TOKENS);
@@ -51,7 +51,7 @@ const createPersonalToken = {
   },
 };
 
-const updatePersonalToken = {
+const updatePersonalToken: GraphQLFieldConfig<void, express.Request> = {
   type: new GraphQLNonNull(GraphQLPersonalToken),
   args: {
     personalToken: {
@@ -60,7 +60,7 @@ const updatePersonalToken = {
   },
   async resolve(_: void, args, req: express.Request): Promise<PersonalTokenModel> {
     checkRemoteUserCanUseApplications(req);
-    rejectOAuthAndPersonalTokenAuth(req);
+    requireSessionToken(req);
 
     const personalToken = await fetchPersonalTokenWithReference(args.personalToken, {
       include: [{ association: 'collective', required: true }],
@@ -74,10 +74,11 @@ const updatePersonalToken = {
 
     const editableFields = ['name', 'scope', 'expiresAt', 'preAuthorize2FA'];
     const fieldsProtectedWith2FA = ['scope', 'expiresAt', 'preAuthorize2FA'];
-    const isChange = (value, key) => editableFields.includes(key) && !isEqual(value, personalToken[key]);
+    const isChange = (value: unknown, key: string) =>
+      editableFields.includes(key) && !isEqual(value, personalToken[key as keyof typeof personalToken]);
     const changes = pickBy(args.personalToken, isChange);
     const hasCriticalChanges = fieldsProtectedWith2FA.some(field => !isUndefined(changes[field]));
-    await twoFactorAuthLib.enforceForAccount(req, personalToken.collective, {
+    await twoFactorAuthLib.enforceForAccount(req, personalToken.collective!, {
       ...TWO_FACTOR_SESSIONS_PARAMS.MANAGE_PERSONAL_TOKENS,
       alwaysAskForToken: hasCriticalChanges,
     });
@@ -86,7 +87,7 @@ const updatePersonalToken = {
   },
 };
 
-const deletePersonalToken = {
+const deletePersonalToken: GraphQLFieldConfig<void, express.Request> = {
   type: GraphQLPersonalToken,
   args: {
     personalToken: {
@@ -95,7 +96,7 @@ const deletePersonalToken = {
   },
   async resolve(_: void, args, req: express.Request): Promise<Record<string, unknown>> {
     checkRemoteUserCanUseApplications(req);
-    rejectOAuthAndPersonalTokenAuth(req);
+    requireSessionToken(req);
 
     const personalToken = await fetchPersonalTokenWithReference(args.personalToken, {
       include: [{ association: 'collective', required: true }],
@@ -109,7 +110,7 @@ const deletePersonalToken = {
 
     await twoFactorAuthLib.enforceForAccount(
       req,
-      personalToken.collective,
+      personalToken.collective!,
       TWO_FACTOR_SESSIONS_PARAMS.MANAGE_PERSONAL_TOKENS,
     );
 

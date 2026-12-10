@@ -2,7 +2,7 @@ import assert from 'assert';
 
 import config from 'config';
 import debugLib from 'debug';
-import { compact, get, head, isNil, isNull, isUndefined, omit, pick } from 'lodash';
+import { compact, get, head, isNil, isNull, isUndefined, omit, omitBy, pick } from 'lodash';
 import moment from 'moment';
 import {
   BelongsToGetAssociationMixin,
@@ -21,11 +21,11 @@ import PlatformConstants from '../constants/platform';
 import { RefundKind } from '../constants/refund-kind';
 import { TransactionKind } from '../constants/transaction-kind';
 import { TransactionTypes } from '../constants/transactions';
+import type { Loaders } from '../graphql/loaders';
 import { shouldGenerateTransactionActivities } from '../lib/activities';
 import { getFxRate, roundCentsAmount } from '../lib/currency';
 import logger from '../lib/logger';
 import { toNegative } from '../lib/math';
-import { syncPaymentIntentFromLedgerTransaction } from '../lib/payment-intents/sync';
 import { calcFee, getHostFeeSharePercent } from '../lib/payments';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { stripHTML } from '../lib/sanitize-html';
@@ -33,7 +33,7 @@ import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
 import { getOrCreateHostPlatformTipsAccount, getPaymentProcessorFeeVendor, getTaxVendor } from '../lib/transactions';
 import { exportToCSV, parseToBoolean } from '../lib/utils';
-import type { PaypalCapture, PaypalSale, PaypalTransaction } from '../types/paypal';
+import type { PaypalCapture, PaypalRefund, PaypalSale, PaypalTransaction } from '../types/paypal';
 import type { Transfer } from '../types/transferwise';
 
 import Activity from './Activity';
@@ -43,7 +43,6 @@ import type Expense from './Expense';
 import type { ExpenseTaxDefinition } from './Expense';
 import { ModelWithPublicId } from './ModelWithPublicId';
 import Order, { OrderTax } from './Order';
-import type PaymentIntent from './PaymentIntent';
 import PaymentMethod from './PaymentMethod';
 import PayoutMethod, { PayoutMethodTypes } from './PayoutMethod';
 import TransactionSettlement, { TransactionSettlementStatus } from './TransactionSettlement';
@@ -51,14 +50,17 @@ import User from './User';
 
 const { CREDIT, DEBIT } = TransactionTypes;
 
-const { CONTRIBUTION, EXPENSE, ADDED_FUNDS } = TransactionKind;
+const { CONTRIBUTION, EXPENSE, ADDED_FUNDS, BALANCE_TRANSFER } = TransactionKind;
 
 export const MERCHANT_ID_PATHS = {
   [CONTRIBUTION]: [
     'data.charge.id', // stripeId
+    'data.paypalRefundId', // Stores refund and reversal ids
+    'data.paypalCaptureId', // Stores capture and sale ID
     'data.capture.id', // onetimePaypalPaymentId
+    'data.refund.id', // PayPal and Stripe refund ids
     'data.paypalSale.id', // recurringPaypalPaymentId
-    'data.paypalResponse.id', // paypalResponseId
+    'data.paypalResponse.id', // legacy paypalRefundOrReversalId (kept for historical transactions)
   ],
   [EXPENSE]: [
     'data.transfer.id', // wiseId
@@ -103,6 +105,7 @@ export type TransactionData = {
   oppositeTransactionHostCurrencyFxRate?: number;
   paymentProcessorFeeMigration?: string;
   paypalCaptureId?: string;
+  paypalRefundId?: string;
   paypalResponse?: Record<string, unknown>;
   paypalSale?: Partial<PaypalSale>;
   paypalTransaction?: Partial<PaypalTransaction>;
@@ -111,10 +114,11 @@ export type TransactionData = {
   platformTipInHostCurrency?: number;
   preMigrationData?: Record<string, unknown>;
   migration?: unknown;
-  refund?: Stripe.Refund;
+  /** Stripe stores its own `Stripe.Refund` object here; PayPal stores a `Partial<PaypalRefund>` object here */
+  refund?: Stripe.Refund | Partial<PaypalRefund>;
   refundedFromDoubleTransactionsScript?: boolean;
   refundReason?: string;
-  refundTransactionId?: Transaction['id'];
+  refundTransactionId?: Transaction['id'] | string; // Stripe webhooks store our transaction id, virtual cards the provider's (`ipi_...`)
   review?: Stripe.Event; // Why not Stripe.Review? Who knows
   tax?: Tax;
   taxAmountRemovedFromMigration?: number;
@@ -192,7 +196,6 @@ class Transaction extends ModelWithPublicId<
   declare PayoutMethodId: number;
   declare PaymentMethodId: number;
   declare RefundTransactionId: number;
-  declare PaymentIntentId: number;
 
   // Associations
   declare createdByUser?: User;
@@ -203,7 +206,6 @@ class Transaction extends ModelWithPublicId<
   declare PaymentMethod?: PaymentMethod;
   declare PayoutMethod?: PayoutMethod;
   declare Order?: Order;
-  declare PaymentIntent?: PaymentIntent;
 
   // Getter Methods
   declare info?: Partial<Transaction>;
@@ -215,8 +217,9 @@ class Transaction extends ModelWithPublicId<
   declare settlementStatus: TransactionSettlementStatus;
 
   // Class methods
-  declare getHostCollective: (options?: { loaders?: any }) => Promise<Collective>;
+  declare getHostCollective: (options?: { loaders?: Loaders }) => Promise<Collective>;
   declare getCollective: BelongsToGetAssociationMixin<Collective>;
+  declare getFromCollective: BelongsToGetAssociationMixin<Collective>;
   declare getOrder: BelongsToGetAssociationMixin<Order>;
   declare getExpense: BelongsToGetAssociationMixin<Expense>;
   declare hasPlatformTip: () => boolean;
@@ -232,7 +235,7 @@ class Transaction extends ModelWithPublicId<
   ) => Promise<Transaction>;
 
   declare getRelatedTransactions: (
-    options?: {
+    options: {
       type?: string;
       kind?: string;
       isDebt?: boolean;
@@ -248,7 +251,7 @@ class Transaction extends ModelWithPublicId<
   ) => Promise<Transaction | null>;
 
   declare getPaymentProcessorFeeTransaction: (
-    options?: null,
+    options?: Pick<Transaction, 'type'> | null,
     params?: { sqlTransaction?: SequelizeTransaction },
   ) => Promise<Transaction | null>;
 
@@ -282,10 +285,10 @@ class Transaction extends ModelWithPublicId<
     params?: { sqlTransaction?: SequelizeTransaction },
   ) => Promise<Transaction | null>;
 
-  declare getRefundTransaction: () => Promise<Transaction | null>;
+  declare getRefundTransaction: () => Promise<Transaction | null> | null;
 
-  declare getGiftCardEmitterCollective: () => Promise<Collective | null>;
-  declare getSource: () => Promise<Collective | null>;
+  declare getGiftCardEmitterCollective: () => Promise<Collective | null> | undefined;
+  declare getSource: () => Promise<Expense | Order> | undefined;
   declare getUser: () => Promise<User | null>;
   declare setCurrency: (currency: SupportedCurrency) => Promise<Transaction>;
   declare paymentMethodProviderCollectiveId: () => number;
@@ -293,13 +296,13 @@ class Transaction extends ModelWithPublicId<
   /**
    * Class Methods
    */
-  static createMany(transactions: TransactionCreationAttributes[], defaultValues) {
+  static createMany(transactions: TransactionCreationAttributes[], defaultValues: Record<string, unknown>) {
     return Promise.all(
       transactions.map(transaction => {
         for (const attr in defaultValues) {
-          transaction[attr] = defaultValues[attr];
+          (transaction as Record<string, unknown>)[attr] = defaultValues[attr];
         }
-        return Transaction.create(transaction) as Promise<Transaction>;
+        return Transaction.create(transaction as InferCreationAttributes<Transaction>) as Promise<Transaction>;
       }),
     ).catch(error => {
       logger.error(error);
@@ -307,11 +310,11 @@ class Transaction extends ModelWithPublicId<
     });
   }
 
-  static createManyDoubleEntry(transactions: TransactionCreationAttributes[], defaultValues) {
+  static createManyDoubleEntry(transactions: TransactionCreationAttributes[], defaultValues: Record<string, unknown>) {
     return Promise.all(
       transactions.map(transaction => {
         for (const attr in defaultValues) {
-          transaction[attr] = defaultValues[attr];
+          (transaction as Record<string, unknown>)[attr] = defaultValues[attr];
         }
         return Transaction.createDoubleEntry(transaction) as Promise<Transaction>;
       }),
@@ -321,8 +324,8 @@ class Transaction extends ModelWithPublicId<
     });
   }
 
-  static exportCSV(transactions, collectivesById) {
-    const getColumnName = attr => {
+  static exportCSV(transactions: Transaction[], collectivesById: Record<number, Collective>) {
+    const getColumnName = (attr: string) => {
       if (attr === 'CollectiveId') {
         return 'collective';
       }
@@ -333,13 +336,13 @@ class Transaction extends ModelWithPublicId<
       }
     };
 
-    const processValue = (attr, value) => {
+    const processValue = (attr: string, value: unknown) => {
       if (attr === 'CollectiveId') {
-        return get(collectivesById[value], 'slug');
+        return get(collectivesById[value as number], 'slug');
       } else if (attr === 'createdAt') {
-        return moment(value).format('YYYY-MM-DD');
+        return moment(value as Date).format('YYYY-MM-DD');
       } else if (attr === 'Expense.privateMessage') {
-        return value && stripHTML(value);
+        return value && stripHTML(value as string);
       } else if (
         [
           'amount',
@@ -352,7 +355,7 @@ class Transaction extends ModelWithPublicId<
           'taxAmount',
         ].indexOf(attr) !== -1
       ) {
-        return value / 100; // converts cents
+        return (value as number) / 100; // converts cents
       }
       return value;
     };
@@ -379,7 +382,8 @@ class Transaction extends ModelWithPublicId<
     ];
 
     // We only add tax amount for relevant hosts (subject to VAT or GST)
-    const mightHaveTaxes = transaction => transaction.taxAmount || ['NZD', 'EUR'].includes(transaction.hostCurrency);
+    const mightHaveTaxes = (transaction: Transaction) =>
+      transaction.taxAmount || ['NZD', 'EUR'].includes(transaction.hostCurrency);
     if (transactions.some(mightHaveTaxes)) {
       attributes.splice(5, 0, 'taxAmount');
     }
@@ -423,16 +427,11 @@ class Transaction extends ModelWithPublicId<
     transaction: TransactionCreationAttributes,
     { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction } = {},
   ): Promise<Transaction> {
-    const runInTransaction = async sequelizeTransaction => {
-      const finalizeLedgerWrite = async (writtenTransaction: Transaction): Promise<Transaction> => {
-        await syncPaymentIntentFromLedgerTransaction(writtenTransaction, sequelizeTransaction);
-        return writtenTransaction;
-      };
-
+    const runInTransaction = async (sequelizeTransaction: SequelizeTransaction) => {
       // Force transaction type based on amount sign
-      if (transaction.amount > 0) {
+      if (transaction.amount! > 0) {
         transaction.type = CREDIT;
-      } else if (transaction.amount < 0) {
+      } else if (transaction.amount! < 0) {
         transaction.type = DEBIT;
       } else if (!transaction.type) {
         throw new Error('Transaction type must be set when amount is 0');
@@ -453,8 +452,12 @@ class Transaction extends ModelWithPublicId<
         transaction.PaymentMethod?.service !== PAYMENT_METHOD_SERVICE.STRIPE
       ) {
         throw new Error('Transaction kind=EXPENSE should be initiated as a DEBIT transaction.');
-      } else if (transaction.kind === CONTRIBUTION && transaction.type === DEBIT && !transaction.isRefund) {
-        throw new Error('Transaction kind=CONTRIBUTION should be initiated as a CREDIT transaction.');
+      } else if (
+        (transaction.kind === CONTRIBUTION || transaction.kind === BALANCE_TRANSFER) &&
+        transaction.type === DEBIT &&
+        !transaction.isRefund
+      ) {
+        throw new Error(`Transaction kind=${transaction.kind} should be initiated as a CREDIT transaction.`);
       }
       // TODO: should we check for refunds also?
 
@@ -494,6 +497,10 @@ class Transaction extends ModelWithPublicId<
         }
       }
 
+      // Keep the tax amount: `createTaxTransactions` resets it to 0 after moving the tax to its own transaction,
+      // but the host fee on expenses paid between hosts (below) must still be computed on the tax-exclusive amount.
+      const originalTaxAmount = transaction.taxAmount || 0;
+
       // Create Tax transaction
       if (transaction.taxAmount && parseToBoolean(config.ledger.separateTaxes) === true) {
         const result = await Transaction.createTaxTransactions(transaction, null, { sequelizeTransaction });
@@ -519,20 +526,23 @@ class Transaction extends ModelWithPublicId<
 
       // If FromCollectiveId = CollectiveId, we only create one transaction (DEBIT or CREDIT)
       if (transaction.FromCollectiveId === transaction.CollectiveId) {
-        return finalizeLedgerWrite(
-          (await Transaction.create(transaction, { transaction: sequelizeTransaction })) as Transaction,
-        );
+        return Transaction.create(transaction as InferCreationAttributes<Transaction>, {
+          transaction: sequelizeTransaction,
+        }) as Promise<Transaction>;
       }
 
       if (!isUndefined(transaction.amountInHostCurrency)) {
         // ensure this is always INT
-        transaction.amountInHostCurrency = roundCentsAmount(transaction.amountInHostCurrency, transaction.hostCurrency);
+        transaction.amountInHostCurrency = roundCentsAmount(
+          transaction.amountInHostCurrency,
+          transaction.hostCurrency!,
+        );
       }
 
       const fromCollective = await Collective.findByPk(transaction.FromCollectiveId, {
         transaction: sequelizeTransaction,
       });
-      const fromCollectiveHost = await fromCollective.getHostCollective({ transaction: sequelizeTransaction });
+      const fromCollectiveHost = await fromCollective!.getHostCollective({ transaction: sequelizeTransaction });
 
       let oppositeTransaction = {
         ...transaction,
@@ -541,15 +551,15 @@ class Transaction extends ModelWithPublicId<
         CollectiveId: transaction.FromCollectiveId,
       };
 
-      if (!fromCollective.isActive || !fromCollectiveHost) {
+      if (!fromCollective!.isActive || !fromCollectiveHost) {
         oppositeTransaction = {
           ...oppositeTransaction,
           HostCollectiveId: null,
-          amount: -transaction.netAmountInCollectiveCurrency,
-          netAmountInCollectiveCurrency: -transaction.amount,
+          amount: -transaction.netAmountInCollectiveCurrency!,
+          netAmountInCollectiveCurrency: -transaction.amount!,
           amountInHostCurrency: roundCentsAmount(
-            -transaction.netAmountInCollectiveCurrency * transaction.hostCurrencyFxRate,
-            transaction.hostCurrency,
+            -transaction.netAmountInCollectiveCurrency! * transaction.hostCurrencyFxRate!,
+            transaction.hostCurrency!,
           ),
 
           hostFeeInHostCurrency: transaction.hostFeeInHostCurrency,
@@ -559,9 +569,9 @@ class Transaction extends ModelWithPublicId<
       } else {
         // Is the target "collective" (account) "Active" (has an host, manage its own budget)
         const hostCurrency = fromCollectiveHost.currency;
-        const hostCurrencyFxRate = await Transaction.getFxRate(transaction.currency, hostCurrency, transaction);
+        const hostCurrencyFxRate = await Transaction.getFxRate(transaction.currency!, hostCurrency, transaction);
         const oppositeTransactionHostCurrencyFxRate = await Transaction.getFxRate(
-          transaction.hostCurrency,
+          transaction.hostCurrency!,
           hostCurrency,
           transaction,
         );
@@ -583,23 +593,23 @@ class Transaction extends ModelWithPublicId<
           HostCollectiveId,
           hostCurrency,
           hostCurrencyFxRate,
-          amount: -roundCentsAmount(transaction.netAmountInCollectiveCurrency, transaction.currency),
-          netAmountInCollectiveCurrency: -roundCentsAmount(transaction.amount, transaction.currency),
+          amount: -roundCentsAmount(transaction.netAmountInCollectiveCurrency!, transaction.currency!),
+          netAmountInCollectiveCurrency: -roundCentsAmount(transaction.amount!, transaction.currency!),
           amountInHostCurrency: -roundCentsAmount(
-            transaction.netAmountInCollectiveCurrency * hostCurrencyFxRate,
-            transaction.hostCurrency,
+            transaction.netAmountInCollectiveCurrency! * hostCurrencyFxRate,
+            hostCurrency,
           ),
           hostFeeInHostCurrency: roundCentsAmount(
             transaction.hostFeeInHostCurrency * oppositeTransactionHostCurrencyFxRate,
-            transaction.hostCurrency,
+            hostCurrency,
           ),
           platformFeeInHostCurrency: roundCentsAmount(
             transaction.platformFeeInHostCurrency * oppositeTransactionHostCurrencyFxRate,
-            transaction.hostCurrency,
+            hostCurrency,
           ),
           paymentProcessorFeeInHostCurrency: roundCentsAmount(
             transaction.paymentProcessorFeeInHostCurrency * oppositeTransactionHostCurrencyFxRate,
-            transaction.hostCurrency,
+            hostCurrency,
           ),
           data: { ...omit(transaction.data, ['hostToPlatformFxRate']), oppositeTransactionHostCurrencyFxRate },
         };
@@ -617,16 +627,15 @@ class Transaction extends ModelWithPublicId<
           oppositeTransaction.kind === 'EXPENSE' &&
           !oppositeTransaction.isRefund
         ) {
-          const collective = await Collective.findByPk(transaction.CollectiveId, { transaction: sequelizeTransaction });
+          const collective = (await Collective.findByPk(transaction.CollectiveId, {
+            transaction: sequelizeTransaction,
+          }))!;
           const collectiveHost = await collective.getHostCollective({ transaction: sequelizeTransaction });
-          if (collectiveHost.id !== fromCollectiveHost.id) {
-            const hostFeePercent = fromCollective.hasMoneyManagement ? 0 : fromCollective.hostFeePercent;
-            const taxAmountInHostCurrency = roundCentsAmount(
-              (transaction.taxAmount || 0) * hostCurrencyFxRate,
-              transaction.hostCurrency,
-            );
+          if (collectiveHost!.id !== fromCollectiveHost.id) {
+            const hostFeePercent = fromCollective!.hasMoneyManagement ? 0 : fromCollective!.hostFeePercent;
+            const taxAmountInHostCurrency = roundCentsAmount(originalTaxAmount * hostCurrencyFxRate, hostCurrency);
             oppositeTransaction.hostFeeInHostCurrency = calcFee(
-              oppositeTransaction.amountInHostCurrency +
+              oppositeTransaction.amountInHostCurrency! +
                 oppositeTransaction.paymentProcessorFeeInHostCurrency +
                 taxAmountInHostCurrency,
               hostFeePercent,
@@ -644,12 +653,20 @@ class Transaction extends ModelWithPublicId<
       // We first record the negative transaction
       // and only then we can create the transaction to add money somewhere else
       if (transaction.type === DEBIT) {
-        const t = await Transaction.create(transaction, { transaction: sequelizeTransaction });
-        await Transaction.create(oppositeTransaction, { transaction: sequelizeTransaction });
-        return finalizeLedgerWrite(t);
+        const t = await Transaction.create(transaction as InferCreationAttributes<Transaction>, {
+          transaction: sequelizeTransaction,
+        });
+        await Transaction.create(oppositeTransaction as InferCreationAttributes<Transaction>, {
+          transaction: sequelizeTransaction,
+        });
+        return t;
       } else {
-        await Transaction.create(oppositeTransaction, { transaction: sequelizeTransaction });
-        return finalizeLedgerWrite(await Transaction.create(transaction, { transaction: sequelizeTransaction }));
+        await Transaction.create(oppositeTransaction as InferCreationAttributes<Transaction>, {
+          transaction: sequelizeTransaction,
+        });
+        return Transaction.create(transaction as InferCreationAttributes<Transaction>, {
+          transaction: sequelizeTransaction,
+        });
       }
     };
 
@@ -694,7 +711,7 @@ class Transaction extends ModelWithPublicId<
       kind: TransactionKind.PLATFORM_TIP_DEBT,
       isDebt: true,
       description: 'Platform Tip collected for the Open Collective platform',
-      FromCollectiveId: host.id,
+      FromCollectiveId: host!.id,
       // Opposite amounts
       amount: -platformTipTransaction.amount,
       netAmountInCollectiveCurrency: -platformTipTransaction.netAmountInCollectiveCurrency,
@@ -728,7 +745,7 @@ class Transaction extends ModelWithPublicId<
    */
   static async createPlatformTipTransactions(
     transaction: TransactionCreationAttributes,
-    { sequelizeTransaction },
+    { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction },
   ): Promise<void | {
     transaction: TransactionCreationAttributes;
     platformTipTransaction: Transaction;
@@ -740,12 +757,16 @@ class Transaction extends ModelWithPublicId<
       return;
     }
 
+    if (platformTip < 0) {
+      throw new Error('Platform tip amount cannot be negative');
+    }
+
     const host = await Transaction.fetchHost(transaction, { sqlTransaction: sequelizeTransaction });
     const hostHasNewPlatformTipsLedger = Boolean(host?.hasNewPlatformTipsLedger?.());
 
     // amount of the CREDIT should be in the same currency as the original transaction
     const currency = transaction.currency;
-    const amount = roundCentsAmount(platformTip, currency);
+    const amount = roundCentsAmount(platformTip, currency!);
 
     // The CREDIT's hostCurrency is the currency of the ledger it lives on:
     // - legacy: the platform's own books (OFiTech) -> platform currency (USD).
@@ -753,25 +774,44 @@ class Transaction extends ModelWithPublicId<
     //   -> the host's own currency, so the held-tip entry and the settlement debit that later clears
     //   it are in the same currency and net cleanly on the host's slice, with no platform-currency
     //   round trip.
-    const hostCurrency = hostHasNewPlatformTipsLedger ? host.currency : PlatformConstants.PlatformCurrency;
-    const hostCurrencyFxRate = await Transaction.getFxRate(currency, hostCurrency, transaction);
+    const hostCurrency = hostHasNewPlatformTipsLedger ? host!.currency : PlatformConstants.PlatformCurrency;
+    const hostCurrencyFxRate = await Transaction.getFxRate(currency!, hostCurrency, transaction);
     const amountInHostCurrency = roundCentsAmount(amount * hostCurrencyFxRate, hostCurrency);
 
     // we compute the Fx Rate between the original hostCurrency and the platform currency
     // it might be used later
     const hostToPlatformFxRate = await Transaction.getFxRate(
-      transaction.hostCurrency,
+      transaction.hostCurrency!,
       PlatformConstants.PlatformCurrency,
       transaction,
     );
+
+    // If we have platformTipInHostCurrency available, we trust it, otherwise we compute it
+    const platformTipInHostCurrency = roundCentsAmount(
+      transaction.data?.platformTipInHostCurrency || amount * transaction.hostCurrencyFxRate!,
+      transaction.hostCurrency!,
+    );
+    const remainingAmountInHostCurrency = roundCentsAmount(
+      transaction.amountInHostCurrency! - platformTipInHostCurrency,
+      transaction.hostCurrency!,
+    );
+    const remainingAmount = roundCentsAmount(transaction.amount! - amount, transaction.currency!);
+
+    // Defense-in-depth: a platform tip must never drive the parent transaction negative.
+    // Validate before creating the double entry to prevent creating orphaned records if this check fails.
+    if (remainingAmount < 0 || remainingAmountInHostCurrency < 0) {
+      throw new Error('Platform tip amount cannot exceed the transaction amount');
+    }
 
     let tipCollectiveId: number;
     let tipHostCollectiveId: number;
     if (hostHasNewPlatformTipsLedger) {
       // Per-host platform-tips account (a hosted child of the host), created on first use.
-      const platformTipsAccount = await getOrCreateHostPlatformTipsAccount(host, { transaction: sequelizeTransaction });
+      const platformTipsAccount = await getOrCreateHostPlatformTipsAccount(host!, {
+        transaction: sequelizeTransaction,
+      });
       tipCollectiveId = platformTipsAccount.id;
-      tipHostCollectiveId = host.id;
+      tipHostCollectiveId = host!.id;
     } else {
       tipCollectiveId = PlatformConstants.PlatformCollectiveId;
       tipHostCollectiveId = PlatformConstants.PlatformCollectiveId;
@@ -848,18 +888,9 @@ class Transaction extends ModelWithPublicId<
       );
     }
 
-    // If we have platformTipInHostCurrency available, we trust it, otherwise we compute it
-    const platformTipInHostCurrency = roundCentsAmount(
-      transaction.data?.platformTipInHostCurrency || amount * transaction.hostCurrencyFxRate,
-      transaction.hostCurrency,
-    );
-
     // Recalculate amount
-    transaction.amountInHostCurrency = roundCentsAmount(
-      transaction.amountInHostCurrency - platformTipInHostCurrency,
-      transaction.hostCurrency,
-    );
-    transaction.amount = roundCentsAmount(transaction.amount - amount, transaction.currency);
+    transaction.amountInHostCurrency = remainingAmountInHostCurrency;
+    transaction.amount = remainingAmount;
 
     // Reset the platformFee because we're accounting for this value in a separate set of transactions
     // This way of passing tips is deprecated but still used in some older tests
@@ -949,7 +980,7 @@ class Transaction extends ModelWithPublicId<
 
   static async createHostFeeTransactions(
     transaction: TransactionCreationAttributes,
-    data?: TransactionData,
+    data?: TransactionData | null,
     { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction } = {},
   ): Promise<{ transaction: TransactionCreationAttributes; hostFeeTransaction: Transaction } | void> {
     if (!transaction.hostFeeInHostCurrency) {
@@ -965,7 +996,7 @@ class Transaction extends ModelWithPublicId<
 
     // For the Collective/Fund, we calculate the matching amount using the hostCurrencyFxRate
     const currency = transaction.currency;
-    const amount = roundCentsAmount(amountInHostCurrency / transaction.hostCurrencyFxRate, currency);
+    const amount = roundCentsAmount(amountInHostCurrency / transaction.hostCurrencyFxRate!, currency!);
 
     const hostFeeTransactionData = {
       type: CREDIT,
@@ -973,8 +1004,8 @@ class Transaction extends ModelWithPublicId<
       description: 'Host Fee',
       TransactionGroup: transaction.TransactionGroup,
       FromCollectiveId: transaction.CollectiveId,
-      CollectiveId: host.id,
-      HostCollectiveId: host.id,
+      CollectiveId: host!.id,
+      HostCollectiveId: host!.id,
       // Compute amounts
       amount,
       netAmountInCollectiveCurrency: amount,
@@ -1016,12 +1047,12 @@ class Transaction extends ModelWithPublicId<
       return;
     }
 
-    const paymentMethod =
-      transaction.PaymentMethodId &&
-      (await PaymentMethod.findByPk(transaction.PaymentMethodId, { transaction: sequelizeTransaction }));
-    const payoutMethod =
-      transaction.PayoutMethodId &&
-      (await PayoutMethod.findByPk(transaction.PayoutMethodId, { transaction: sequelizeTransaction }));
+    const paymentMethod = transaction.PaymentMethodId
+      ? await PaymentMethod.findByPk(transaction.PaymentMethodId, { transaction: sequelizeTransaction })
+      : null;
+    const payoutMethod = transaction.PayoutMethodId
+      ? await PayoutMethod.findByPk(transaction.PayoutMethodId, { transaction: sequelizeTransaction })
+      : null;
     let service = paymentMethod?.service || payoutMethod?.type || PayoutMethodTypes.OTHER;
     if (service === PayoutMethodTypes.BANK_ACCOUNT && !data?.transfer) {
       service = PayoutMethodTypes.OTHER;
@@ -1038,7 +1069,7 @@ class Transaction extends ModelWithPublicId<
 
     // For the Collective/Fund, we calculate the matching amount using the hostCurrencyFxRate
     const currency = transaction.currency;
-    const amount = roundCentsAmount(amountInHostCurrency / transaction.hostCurrencyFxRate, currency);
+    const amount = roundCentsAmount(amountInHostCurrency / transaction.hostCurrencyFxRate!, currency!);
 
     const paymentProcessorFeeTransactionData = {
       type: CREDIT,
@@ -1107,26 +1138,13 @@ class Transaction extends ModelWithPublicId<
     const currency = transaction.currency;
 
     const hostCurrency = transaction.hostCurrency;
-    const hostCurrencyFxRate = transaction.hostCurrencyFxRate;
+    const hostCurrencyFxRate = transaction.hostCurrencyFxRate!;
     const amountInHostCurrency = -transaction.taxAmount * hostCurrencyFxRate;
 
-    let FromCollectiveId, CollectiveId;
-    if (!transaction.isRefund) {
-      CollectiveId = vendor.id;
-      if (transaction.kind === EXPENSE) {
-        FromCollectiveId = transaction.FromCollectiveId;
-      } else {
-        FromCollectiveId = transaction.CollectiveId;
-      }
-    } else {
-      // it's not likely to be used like this, as taxes are separated
-      FromCollectiveId = vendor.id;
-      if (transaction.kind === EXPENSE) {
-        CollectiveId = transaction.FromCollectiveId;
-      } else {
-        CollectiveId = transaction.CollectiveId;
-      }
-    }
+    // The direction is carried by the sign of the amount: positive (vendor is credited) for regular transactions,
+    // negative (vendor is debited, tax goes back to the account) for refunds since their taxAmount is already flipped.
+    const CollectiveId = vendor.id;
+    const FromCollectiveId = transaction.kind === EXPENSE ? transaction.FromCollectiveId : transaction.CollectiveId;
 
     const taxTransactionData = {
       type: CREDIT,
@@ -1162,8 +1180,8 @@ class Transaction extends ModelWithPublicId<
     // For expenses, tax needs to be added on top
     // amount: -10000, taxAmount: -2000 -> amount: -12000, taxAmount: 0
     if (transaction.kind === EXPENSE) {
-      transaction.amount = transaction.amount + transaction.taxAmount;
-      transaction.amountInHostCurrency = transaction.amount * transaction.hostCurrencyFxRate;
+      transaction.amount = transaction.amount! + transaction.taxAmount;
+      transaction.amountInHostCurrency = transaction.amount * transaction.hostCurrencyFxRate!;
     }
 
     transaction.taxAmount = 0;
@@ -1183,14 +1201,14 @@ class Transaction extends ModelWithPublicId<
     { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction } = {},
   ): Promise<{
     hostFeeShareTransaction: Transaction;
-    hostFeeShareDebtTransaction: Transaction;
+    hostFeeShareDebtTransaction: Transaction | undefined;
   } | void> {
     const host = await Transaction.fetchHost(transaction, { sqlTransaction: sequelizeTransaction });
 
     let hostFeeSharePercent = transaction.data?.hostFeeSharePercent;
     if (isNil(hostFeeSharePercent) && transaction.OrderId) {
       const order = await Order.findByPk(transaction.OrderId, { transaction: sequelizeTransaction });
-      hostFeeSharePercent = await getHostFeeSharePercent(order);
+      hostFeeSharePercent = await getHostFeeSharePercent(order!);
     }
 
     if (!hostFeeSharePercent) {
@@ -1227,7 +1245,7 @@ class Transaction extends ModelWithPublicId<
       kind: TransactionKind.HOST_FEE_SHARE,
       description: 'Host Fee Share',
       TransactionGroup: hostFeeTransaction.TransactionGroup,
-      FromCollectiveId: host.id,
+      FromCollectiveId: host!.id,
       CollectiveId: PlatformConstants.PlatformCollectiveId,
       HostCollectiveId: PlatformConstants.PlatformCollectiveId,
       // Compute amounts
@@ -1250,8 +1268,8 @@ class Transaction extends ModelWithPublicId<
       sequelizeTransaction,
     });
 
-    let hostFeeShareDebtTransaction;
-    if (!transaction.data.isPlatformRevenueDirectlyCollected) {
+    let hostFeeShareDebtTransaction: Transaction | undefined;
+    if (!transaction.data?.isPlatformRevenueDirectlyCollected) {
       hostFeeShareDebtTransaction = await Transaction.createHostFeeShareDebtTransactions(
         { hostFeeShareTransaction },
         { sequelizeTransaction },
@@ -1321,17 +1339,20 @@ class Transaction extends ModelWithPublicId<
    * Creates a transaction pair from given payload. Defaults to `CONTRIBUTION` kind unless
    * specified otherwise.
    */
-  static async createFromContributionPayload(transaction: TransactionCreationAttributes): Promise<Transaction> {
+  static async createFromContributionPayload(
+    transaction: TransactionCreationAttributes,
+    { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
+  ): Promise<Transaction> {
     try {
       Transaction.validateContributionPayload(transaction);
     } catch (error) {
-      throw new Error(`createFromContributionPayload: ${error.message}`);
+      throw new Error(`createFromContributionPayload: ${(error as Error).message}`);
     }
 
     // Retrieve Host
-    const collective = await Collective.findByPk(transaction.CollectiveId);
-    const host = await collective.getHostCollective();
-    transaction.HostCollectiveId = collective.hasMoneyManagement ? collective.id : host.id;
+    const collective = (await Collective.findByPk(transaction.CollectiveId, { transaction: sqlTransaction }))!;
+    const host = await collective.getHostCollective({ transaction: sqlTransaction });
+    transaction.HostCollectiveId = collective.hasMoneyManagement ? collective.id : host!.id;
     if (!transaction.HostCollectiveId) {
       throw new Error(
         `Cannot create transaction: Collective with id '${transaction.CollectiveId}' doesn't have a Host`,
@@ -1356,7 +1377,7 @@ class Transaction extends ModelWithPublicId<
 
     transaction.netAmountInCollectiveCurrency = Transaction.calculateNetAmountInCollectiveCurrency(transaction);
 
-    return Transaction.createDoubleEntry(transaction);
+    return Transaction.createDoubleEntry(transaction, { sequelizeTransaction: sqlTransaction });
   }
 
   static async fetchHost(
@@ -1372,7 +1393,7 @@ class Transaction extends ModelWithPublicId<
       reportMessageToSentry(`transaction.HostCollectiveId should always bet set`, {
         extra: { transaction: transaction.info },
       });
-      const collective = await Collective.findByPk(transaction.CollectiveId, { transaction: sqlTransaction });
+      const collective = (await Collective.findByPk(transaction.CollectiveId, { transaction: sqlTransaction }))!;
       host = await collective.getHostCollective({ transaction: sqlTransaction });
     }
     return host;
@@ -1431,7 +1452,7 @@ class Transaction extends ModelWithPublicId<
   }
 
   static canHaveFees({ kind }: Transaction | TransactionCreationAttributes): boolean {
-    return [CONTRIBUTION, EXPENSE, ADDED_FUNDS].includes(kind);
+    return [CONTRIBUTION, EXPENSE, ADDED_FUNDS].includes(kind!);
   }
 
   static calculateNetAmountInCollectiveCurrency({
@@ -1446,8 +1467,8 @@ class Transaction extends ModelWithPublicId<
     const transactionFees = platformFeeInHostCurrency + hostFeeInHostCurrency + paymentProcessorFeeInHostCurrency;
     const transactionTaxes = taxAmount || 0;
     return roundCentsAmount(
-      (amountInHostCurrency + transactionFees) / (hostCurrencyFxRate || 1) + transactionTaxes,
-      currency,
+      (amountInHostCurrency! + transactionFees) / (hostCurrencyFxRate || 1) + transactionTaxes,
+      currency!,
     );
   }
 
@@ -1463,8 +1484,8 @@ class Transaction extends ModelWithPublicId<
     const transactionFees = platformFeeInHostCurrency + hostFeeInHostCurrency + paymentProcessorFeeInHostCurrency;
     const transactionTaxes = taxAmount || 0;
     return roundCentsAmount(
-      amountInHostCurrency + transactionFees + transactionTaxes * (hostCurrencyFxRate || 1),
-      hostCurrency,
+      amountInHostCurrency! + transactionFees + transactionTaxes * (hostCurrencyFxRate || 1),
+      hostCurrency!,
     );
   }
 
@@ -1477,12 +1498,17 @@ class Transaction extends ModelWithPublicId<
       return 1;
     }
 
+    // Without a transaction, there is no stored rate to reuse
+    if (!transaction) {
+      return getFxRate(fromCurrency, toCurrency, 'latest');
+    }
+
     // Simple Case
     if (fromCurrency === transaction.currency && toCurrency === transaction.hostCurrency) {
-      return transaction.hostCurrencyFxRate;
+      return transaction.hostCurrencyFxRate!;
     }
     if (fromCurrency === transaction.hostCurrency && toCurrency === transaction.currency) {
-      return 1 / transaction.hostCurrencyFxRate;
+      return 1 / transaction.hostCurrencyFxRate!;
     }
 
     // For platform tips, we store the FX rate of the host<>currency
@@ -1549,12 +1575,10 @@ class Transaction extends ModelWithPublicId<
       transaction.taxAmount = roundCentsAmount(transaction.taxAmount * fxRate, currency);
     }
 
+    // Get the rate before changing `currency`, otherwise `getFxRate` would return the old `hostCurrencyFxRate`
+    const hostCurrencyFxRate = await Transaction.getFxRate(currency, transaction.hostCurrency, transaction);
     transaction.currency = currency;
-    transaction.hostCurrencyFxRate = await Transaction.getFxRate(
-      transaction.currency,
-      transaction.hostCurrency,
-      transaction,
-    );
+    transaction.hostCurrencyFxRate = hostCurrencyFxRate;
 
     // REMINDER: amount * hostCurrencyFxRate = amountInHostCurrency
     // so: amount = amountInHostCurrency / hostCurrencyFxRate
@@ -1575,7 +1599,15 @@ class Transaction extends ModelWithPublicId<
    */
   static async validate(
     transaction: Transaction,
-    { validateOppositeTransaction = true, oppositeTransaction = null, sqlTransaction = undefined } = {},
+    {
+      validateOppositeTransaction = true,
+      oppositeTransaction = null,
+      sqlTransaction = undefined,
+    }: {
+      validateOppositeTransaction?: boolean;
+      oppositeTransaction?: Transaction | null;
+      sqlTransaction?: SequelizeTransaction;
+    } = {},
   ) {
     // Skip as there is a known bug there
     // https://github.com/opencollective/opencollective/issues/3935
@@ -1595,7 +1627,7 @@ class Transaction extends ModelWithPublicId<
       'hostFeeInHostCurrency',
       'platformFeeInHostCurrency',
       'paymentProcessorFeeInHostCurrency',
-    ]) {
+    ] as const) {
       assert(!isNil(transaction[key]), `${key} should be set`);
     }
 
@@ -1673,7 +1705,7 @@ class Transaction extends ModelWithPublicId<
       oppositeTransaction.platformFeeInHostCurrency || 0,
       roundCentsAmount(
         (transaction.platformFeeInHostCurrency || 0) * oppositeTransactionHostCurrencyFxRate,
-        transaction.hostCurrency,
+        oppositeTransaction.hostCurrency,
       ),
       'platformFeeInHostCurrency in oppositeTransaction should match',
     );
@@ -1682,7 +1714,7 @@ class Transaction extends ModelWithPublicId<
       oppositeTransaction.hostFeeInHostCurrency || 0,
       roundCentsAmount(
         (transaction.hostFeeInHostCurrency || 0) * oppositeTransactionHostCurrencyFxRate,
-        transaction.hostCurrency,
+        oppositeTransaction.hostCurrency,
       ),
       'hostFeeInHostCurrency in oppositeTransaction should match',
     );
@@ -1691,7 +1723,7 @@ class Transaction extends ModelWithPublicId<
       oppositeTransaction.paymentProcessorFeeInHostCurrency || 0,
       roundCentsAmount(
         (transaction.paymentProcessorFeeInHostCurrency || 0) * oppositeTransactionHostCurrencyFxRate,
-        transaction.hostCurrency,
+        oppositeTransaction.hostCurrency,
       ),
       'paymentProcessorFeeInHostCurrency in oppositeTransaction should match',
     );
@@ -1711,11 +1743,11 @@ class Transaction extends ModelWithPublicId<
     */
   }
 
-  static assertAmountsStrictlyEqual(actual, expected, message) {
+  static assertAmountsStrictlyEqual(actual: number, expected: number, message: string) {
     assert.equal(actual, expected, `${message}: ${actual} doesn't strictly equal to ${expected}`);
   }
 
-  static assertAmountsLooselyEqual(actual, expected, message) {
+  static assertAmountsLooselyEqual(actual: number, expected: number, message: string) {
     assert(Math.abs(actual - expected) <= 100, `${message}: ${actual} doesn't loosely equal to ${expected}`);
   }
 }
@@ -1764,7 +1796,7 @@ Transaction.init(
       onUpdate: 'CASCADE',
       allowNull: true, // we allow CreatedByUserId to be null but only on refund transactions
       validate: {
-        isValid(value) {
+        isValid(value: unknown) {
           if (isNull(value) && this.isRefund === false) {
             throw new Error('Only refund transactions can have null user.');
           }
@@ -1833,17 +1865,6 @@ Transaction.init(
       type: DataTypes.INTEGER,
       references: {
         model: 'Expenses',
-        key: 'id',
-      },
-      onDelete: 'SET NULL',
-      onUpdate: 'CASCADE',
-      allowNull: true,
-    },
-
-    PaymentIntentId: {
-      type: DataTypes.INTEGER,
-      references: {
-        model: 'PaymentIntents',
         key: 'id',
       },
       onDelete: 'SET NULL',
@@ -2017,14 +2038,17 @@ Transaction.init(
       },
 
       merchantId() {
-        return head(compact(MERCHANT_ID_PATHS[this.kind]?.map(path => get(this, path))));
+        const ids = (MERCHANT_ID_PATHS as Partial<Record<TransactionKind, readonly string[]>>)[this.kind]?.map(path =>
+          get(this, path),
+        );
+        return head(compact(ids));
       },
     },
 
     hooks: {
       afterCreate: (transaction: Transaction, options): void => {
         if (!shouldGenerateTransactionActivities(transaction.CollectiveId)) {
-          return null;
+          return;
         } else if (options.transaction) {
           options.transaction.afterCommit(() => void Transaction.createActivity(transaction));
         } else {
@@ -2048,14 +2072,14 @@ Transaction.prototype.getGiftCardEmitterCollective = function () {
   }
 };
 
-Transaction.prototype.getHostCollective = async function ({ loaders = undefined } = {}) {
+Transaction.prototype.getHostCollective = async function ({ loaders = undefined }: { loaders?: Loaders } = {}) {
   let HostCollectiveId = this.HostCollectiveId;
   // if the transaction is from the perspective of the fromCollective
   if (!HostCollectiveId) {
     const fromCollective = loaders
       ? await loaders.Collective.byId.load(this.FromCollectiveId)
       : await Collective.findByPk(this.FromCollectiveId);
-    HostCollectiveId = await fromCollective.getHostCollectiveId();
+    HostCollectiveId = await fromCollective!.getHostCollectiveId();
   }
   return loaders ? loaders.Collective.byId.load(HostCollectiveId) : Collective.findByPk(HostCollectiveId);
 };
@@ -2081,7 +2105,7 @@ Transaction.prototype.paymentMethodProviderCollectiveId = function () {
   return this.type === 'DEBIT' ? this.CollectiveId : this.FromCollectiveId;
 };
 
-Transaction.prototype.getRefundTransaction = function (): Promise<Transaction | null> {
+Transaction.prototype.getRefundTransaction = function (): Promise<Transaction | null> | null {
   if (!this.RefundTransactionId) {
     return null;
   }
@@ -2097,7 +2121,7 @@ Transaction.prototype.hasPlatformTip = function (): boolean {
 };
 
 Transaction.prototype.getRelatedTransaction = function (
-  options: Pick<Transaction, 'type' | 'kind' | 'isDebt'>,
+  options: { type?: string | string[]; kind?: string | string[]; isDebt?: boolean },
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ): Promise<Transaction | null> {
   return Transaction.findOne({
@@ -2111,44 +2135,51 @@ Transaction.prototype.getRelatedTransaction = function (
   });
 };
 
+/**
+ * Returns all transactions belonging to the same TransactionGroup.
+ * Defaults to filtering out debt transactions.
+ */
 Transaction.prototype.getRelatedTransactions = function (
-  options: Pick<Transaction, 'type' | 'kind' | 'isDebt'>,
+  options: { type?: string; kind?: string; isDebt?: boolean },
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
-): Promise<Transaction[] | null> {
+): Promise<Transaction[]> {
   return Transaction.findAll({
     transaction: sqlTransaction,
-    where: {
-      TransactionGroup: this.TransactionGroup,
-      type: options.type || this.type,
-      kind: options.kind || this.kind,
-      isDebt: options.isDebt || { [Op.not]: true },
-    },
+    where: omitBy(
+      {
+        TransactionGroup: this.TransactionGroup,
+        type: options.type,
+        kind: options.kind,
+        isDebt: options.isDebt || { [Op.not]: true },
+      },
+      isUndefined,
+    ),
   });
 };
 
 Transaction.prototype.getPaymentProcessorFeeTransaction = function (
-  options?: Pick<Transaction, 'type'>,
+  options?: Pick<Transaction, 'type'> | null,
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ) {
   return this.getRelatedTransaction({ ...options, kind: TransactionKind.PAYMENT_PROCESSOR_FEE }, { sqlTransaction });
 };
 
 Transaction.prototype.getTaxTransaction = function (
-  options?: Pick<Transaction, 'type'>,
+  options?: Pick<Transaction, 'type'> | null,
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ) {
   return this.getRelatedTransaction({ ...options, kind: TransactionKind.TAX }, { sqlTransaction });
 };
 
 Transaction.prototype.getPlatformTipTransaction = function (
-  options?: Pick<Transaction, 'type'>,
+  options?: Pick<Transaction, 'type'> | null,
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ) {
   return this.getRelatedTransaction({ ...options, kind: TransactionKind.PLATFORM_TIP }, { sqlTransaction });
 };
 
 Transaction.prototype.getPlatformTipDebtTransaction = function (
-  options?: Pick<Transaction, 'type'>,
+  options?: Pick<Transaction, 'type'> | null,
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ) {
   return this.getRelatedTransaction(
@@ -2158,21 +2189,21 @@ Transaction.prototype.getPlatformTipDebtTransaction = function (
 };
 
 Transaction.prototype.getHostFeeTransaction = function (
-  options?: Pick<Transaction, 'type'>,
+  options?: Pick<Transaction, 'type'> | null,
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ) {
   return this.getRelatedTransaction({ ...options, kind: TransactionKind.HOST_FEE }, { sqlTransaction });
 };
 
 Transaction.prototype.getHostFeeShareTransaction = function (
-  options?: Pick<Transaction, 'type'>,
+  options?: Pick<Transaction, 'type'> | null,
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ) {
   return this.getRelatedTransaction({ ...options, kind: TransactionKind.HOST_FEE_SHARE }, { sqlTransaction });
 };
 
 Transaction.prototype.getHostFeeShareDebtTransaction = function (
-  options?: Pick<Transaction, 'type'>,
+  options?: Pick<Transaction, 'type'> | null,
   { sqlTransaction }: { sqlTransaction?: SequelizeTransaction } = {},
 ) {
   return this.getRelatedTransaction(

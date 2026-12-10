@@ -10,6 +10,8 @@ import { NotFound } from '../../errors';
 import { GraphQLManualPaymentProviderType } from '../enum/ManualPaymentProviderType';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 
+import { GraphQLAccountingCategoryReferenceInput } from './AccountingCategoryInput';
+
 /**
  * Input type for referencing an existing ManualPaymentProvider
  */
@@ -54,6 +56,10 @@ export const GraphQLManualPaymentProviderCreateInput = new GraphQLInputObjectTyp
       description:
         'Plain-text template for the payment reference (e.g. {contributionId}). Variables: amount, collective, OrderId, contributionId, account. Do not use {reference} here.',
     },
+    balanceAccountingCategory: {
+      type: GraphQLAccountingCategoryReferenceInput,
+      description: 'The balance/clearing accounting category to attribute payments through this provider to',
+    },
   }),
 });
 
@@ -83,6 +89,11 @@ export const GraphQLManualPaymentProviderUpdateInput = new GraphQLInputObjectTyp
       type: GraphQLString,
       description:
         'Plain-text template for the payment reference (e.g. {contributionId}). Variables: amount, collective, OrderId, contributionId, account. Do not use {reference} here.',
+    },
+    balanceAccountingCategory: {
+      type: GraphQLAccountingCategoryReferenceInput,
+      description:
+        'The balance/clearing accounting category to attribute payments through this provider to. Pass null to unset.',
     },
   }),
 });

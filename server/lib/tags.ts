@@ -1,11 +1,13 @@
 import { uniq } from 'lodash';
 
+import { ValidationFailed } from '../graphql/errors';
+
 /**
  * Tags that should be transformed to another tag (only for common tags that refer to the same thing but with a different formatting)
  * The key is the tag to transform and the value is the tag to transform to
  */
 //
-const tagTransforms = {
+const tagTransforms: Record<string, string> = {
   opensource: 'open source',
   'open-source': 'open source',
 };
@@ -17,17 +19,17 @@ export const validateTags = (tags: string[] | null, { maxNbTags = 30, maxTagLeng
   if (tags) {
     // Limit to max 30 tags
     if (tags.length > maxNbTags) {
-      throw new Error(
-        `Sorry, you can't add more than ${maxNbTags} tags. Please remove ${maxNbTags - tags.length} tag(s).`,
+      throw new ValidationFailed(
+        `Sorry, you can't add more than ${maxNbTags} tags. Please remove ${tags.length - maxNbTags} tag(s).`,
       );
     }
 
     // Validate each individual tags
     tags.forEach(tag => {
       if (tag.length === 0) {
-        throw new Error("Can't add empty tags");
+        throw new ValidationFailed("Can't add empty tags");
       } else if (tag.length > maxTagLength) {
-        throw new Error(`Tag ${tag} is too long, must be shorter than 32 characters`);
+        throw new ValidationFailed(`Tag ${tag} is too long, must be shorter than 32 characters`);
       }
     });
   }

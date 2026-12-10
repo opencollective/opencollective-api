@@ -1,15 +1,15 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import emailLib from '../../../server/lib/email';
-import models from '../../../server/models';
+import models, { Expense, RecurringExpense } from '../../../server/models';
 import { fakeExpense, fakeRecurringExpense } from '../../test-helpers/fake-data';
 import * as utils from '../../utils';
 
 describe('server/models/RecurringExpense', () => {
-  let sandbox, emailSendMessageSpy;
-  let expense, recurringExpense;
+  let sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy;
+  let expense: Expense, recurringExpense: RecurringExpense;
 
   beforeEach(async () => {
     await utils.resetTestDB();
@@ -43,7 +43,9 @@ describe('server/models/RecurringExpense', () => {
     expect(newExpense.status).to.eq('DRAFT');
     expect(newExpense).to.have.nested.property('data.draftKey');
     expect(newExpense).to.have.nested.property('data.items');
-    expect(newExpense.data.items.map(i => i.amount)).to.deep.eqInAnyOrder(expense.items.map(i => i.amount));
+    expect((newExpense.data as { items: { amount: number }[] }).items.map(i => i.amount)).to.deep.eqInAnyOrder(
+      expense.items!.map(i => i.amount),
+    );
   });
 
   it('should mail the user notifying about a new draft', async () => {
@@ -59,7 +61,7 @@ describe('server/models/RecurringExpense', () => {
   it('returns the last recurring Expense', async () => {
     const newExpense = await recurringExpense.createNextExpense();
     const lastExpense = await recurringExpense.getLastExpense();
-    expect(lastExpense.id).to.eq(newExpense.id);
+    expect(lastExpense!.id).to.eq(newExpense.id);
   });
 
   it('returns all due RecurringExpenses', async () => {

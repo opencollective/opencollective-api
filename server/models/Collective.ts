@@ -1,6 +1,7 @@
 import assert from 'assert';
 
 import config from 'config';
+import cryptoRandomString from 'crypto-random-string';
 import debugLib from 'debug';
 import * as ics from 'ics';
 import slugify from 'limax';
@@ -32,6 +33,7 @@ import pMap from 'p-map';
 import {
   Attributes,
   CreationOptional,
+  FindAttributeOptions,
   FindOptions,
   HasManyCountAssociationsMixin,
   HasManyCreateAssociationMixin,
@@ -40,14 +42,14 @@ import {
   InferAttributes,
   InferCreationAttributes,
   NonAttribute,
+  ProjectionAlias,
   WhereOptions,
 } from 'sequelize';
-import Temporal from 'sequelize-temporal';
 import { v4 as uuid } from 'uuid';
 import validator from 'validator';
 
 import activities from '../constants/activities';
-import { CollectiveType, CollectiveTypesList } from '../constants/collectives';
+import { CollectiveType, CollectiveTypesList, PLACEHOLDER_USER_NAME } from '../constants/collectives';
 import { Service } from '../constants/connected-account';
 import { SupportedCurrency } from '../constants/currencies';
 import expenseStatus from '../constants/expense-status';
@@ -59,6 +61,8 @@ import plans, { HostPlan, PlatformSubscriptionTiers } from '../constants/plans';
 import PlatformConstants from '../constants/platform';
 import POLICIES, { DEFAULT_POLICIES, Policies, UseVendorPolicyValue } from '../constants/policies';
 import roles, { MemberRoleLabels } from '../constants/roles';
+import type { VirtualCardLimitIntervals } from '../constants/virtual-cards';
+import { NotFound } from '../graphql/errors';
 import {
   getBalanceAmount,
   getBalanceTimeSeries,
@@ -67,6 +71,7 @@ import {
   getTotalAmountReceivedAmount,
   getTotalAmountReceivedTimeSeries,
   getTotalAmountSpentAmount,
+  getTotalAmountSpentTimeSeries,
   getTotalMoneyManagedAmount,
   getYearlyBudgetAmount,
 } from '../lib/budget';
@@ -89,14 +94,15 @@ import { isValidUploadedImage } from '../lib/images';
 import { mustUpdateLocation } from '../lib/location';
 import logger from '../lib/logger';
 import { normalizeZoneCode } from '../lib/normalize-zone';
-import { openSearchFullAccountReIndex } from '../lib/open-search/sync-postgres';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { getPolicy, POLICIES_EDITABLE_BY_HOST_ONLY } from '../lib/policies';
 import queries from '../lib/queries';
 import { buildSanitizerOptions, optsSanitizeHtmlForSimplified, sanitizeHTML, stripHTML } from '../lib/sanitize-html';
 import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op, Sequelize, Transaction as SequelizeTransaction } from '../lib/sequelize';
+import Temporal from '../lib/sequelize-temporal';
 import { collectiveSpamCheck, notifyTeamAboutSuspiciousCollective, SpamAnalysisReport } from '../lib/spam';
+import { normalizeSlug } from '../lib/string-utils';
 import { sanitizeTags, validateTags } from '../lib/tags';
 import { isValidURL, prependHttp } from '../lib/url-utils';
 import { canUseFeature } from '../lib/user-permissions';
@@ -126,12 +132,42 @@ import Transaction from './Transaction';
 import Update from './Update';
 import { MAX_UPLOADED_FILE_URL_LENGTH } from './UploadedFile';
 import User from './User';
+import type UserToken from './UserToken';
 import VirtualCard from './VirtualCard';
 import { PlatformSubscription } from '.';
 
 const debug = debugLib('models:Collective');
 
 const { ORGANIZATION } = CollectiveType;
+
+/**
+ * The subset of GraphQL loaders used by this model. Typed structurally because importing `Loaders`
+ * from `graphql/loaders` would create a circular type reference.
+ */
+type CollectiveLoaders = {
+  Collective: {
+    byId: { load: (id: number) => Promise<Collective | null> };
+    host: { load: (collective: Collective) => Promise<Collective | null> };
+  };
+  PlatformSubscription: {
+    hasPlatformTips: { load: (hostId: number) => Promise<boolean | null | undefined> };
+  };
+};
+
+/** Row of a raw `SUM(amount)` query grouped by currency */
+type RawCurrencyTotal = { currency: SupportedCurrency; total: number };
+
+/** Result of the `COUNT(DISTINCT FromCollectiveId)` query in `getBackersCount` */
+type BackersCountRow = { dataValues?: { count?: number | string }; count?: number | string };
+
+/** A member entry passed to `editMembers` */
+type EditMemberInput = {
+  id?: number;
+  role: roles;
+  description?: string;
+  since?: Date;
+  member?: { id?: number; email?: string; name?: string; company?: string; website?: string };
+};
 
 type Goal = {
   type: string;
@@ -146,23 +182,25 @@ type TaxSettings = {
   };
 };
 
+type BudgetVersion = 'v0' | 'v1' | 'v2' | 'v3';
+
 type Settings = {
   goals?: Array<Goal>;
   collectivePage?: {
     sections?: Array<{ section?: string; isEnabled?: boolean }>;
     showGoals?: boolean;
   };
-  budget?: { version?: 'v0' | 'v1' | 'v2' | 'v3' };
   disablePublicExpenseSubmission?: boolean;
   disablePaypalDonations?: boolean;
   disablePaypalPayouts?: boolean;
-  isPlatformRevenueDirectlyCollected?: boolean;
   // @deprecated Use `data.features` instead
   features?: {
     contactForm?: boolean;
+    conversations?: boolean;
     paypalDonations?: boolean;
     paypalPayouts?: boolean;
     stripePaymentIntent?: boolean;
+    publicProfile?: boolean;
   };
   transferwise?: {
     ignorePaymentProcessorFees?: boolean;
@@ -177,6 +215,8 @@ type Settings = {
       period: number;
     };
     requestcard?: boolean;
+    /** Spending limit intervals (`VirtualCardLimitIntervals`) that collectives can pick when requesting a card. All allowed by default. */
+    allowedSpendingLimitIntervals?: Partial<Record<VirtualCardLimitIntervals, boolean>>;
   };
   payoutsTwoFactorAuth?: {
     enabled?: boolean;
@@ -189,9 +229,16 @@ type Settings = {
   apply?: boolean;
   applyMessage?: string;
   tos?: string;
+  hostApplication?: {
+    /** Whether the eligibility rules block applicants from submitting (defaults to true) */
+    blockOnErrors?: boolean;
+  };
   expenseTypes?: Partial<Record<ExpenseType, boolean>>;
   disabledTierTypes?: string[];
-  /** Set when the account was automatically migrated to the new platform subscription pricing. */
+  /**
+   * Set when the account was automatically migrated to the new platform subscription pricing. Only used to
+   * show a banner in the dashboard: billing reads `data.automaticBillingMigration`, which admins cannot write.
+   */
   automaticBillingMigration?: Date | string;
   /** When true, publicly show "Administrative contribution" instead of "Host fee". */
   useAlternativeHostFeeNaming?: boolean;
@@ -228,10 +275,25 @@ type Data = Partial<{
   canBeUsedWithAccountIds?: number[];
   useVendorPolicy?: UseVendorPolicyValue;
   requiresProfileCompletion: boolean;
+  isBlockedForUnpaidPlatformBilling?: boolean;
+  isUSEntity?: boolean;
+  taxableCountry?: string;
+  /**
+   * Internal flags below live in `data` (not `settings`) so that account admins cannot change them.
+   * See oficonsortium/opencollective-security#172 and #457.
+   */
+  /** Ledger version used to compute the balance. Defaults to `v2` when not set. */
+  budgetVersion: BudgetVersion;
+  /** Whether Stripe collects platform revenue as an application fee at charge time. Defaults to `true`. */
+  isPlatformRevenueDirectlyCollected: boolean;
+  /** See `hasNewPlatformTipsLedger` */
+  [NEW_PLATFORM_TIPS_LEDGER_FLAG]: boolean;
+  /** Date the host was automatically migrated to the new platform subscription pricing, used by host settlement. */
+  automaticBillingMigration: Date | string;
 }> &
   Record<string, unknown>;
 
-const defaultTiers = currency => {
+const defaultTiers = (currency: string) => {
   return [
     {
       type: 'TIER',
@@ -275,11 +337,26 @@ const customMessageSanitizeOptions = buildSanitizerOptions({
   links: true,
 });
 
-const sanitizeSettingsValue = value => {
+const sanitizeSettingsValue = (value: { customEmailMessage?: string } | null | undefined) => {
   if (value?.customEmailMessage) {
     value.customEmailMessage = sanitizeHTML(value.customEmailMessage, customMessageSanitizeOptions);
   }
   return value;
+};
+
+/** The static plan constants overridden by `data.plan`, plus a few deprecated fields */
+type LegacyPlan = HostPlan & {
+  id: number;
+  name: string;
+  publicId: string;
+  createdAt: Date;
+  hostedCollectives: number;
+  addedFunds: number;
+  bankTransfers: number;
+  transferwisePayouts: number;
+  pricePerCollective?: number;
+  stripeHostFeeSharePercent?: number;
+  paypalHostFeeSharePercent?: number;
 };
 
 class Collective extends ModelWithPublicId<
@@ -314,6 +391,7 @@ class Collective extends ModelWithPublicId<
   declare public CreatedByUserId: number;
   declare public LastEditedByUserId: number;
   declare public ParentCollectiveId: number;
+  declare public parentCollective?: Collective;
   declare public HostCollectiveId: number;
 
   declare public hostFeePercent: number;
@@ -384,25 +462,11 @@ class Collective extends ModelWithPublicId<
   declare public parent?: NonAttribute<Collective>;
   declare public children?: NonAttribute<Collective[]>;
 
-  static async createOrganization(collectiveData, adminUser, creator) {
-    const CreatedByUserId = creator?.id || adminUser.id;
-    const collective = await Collective.create({
-      CreatedByUserId,
-      ...collectiveData,
-      type: CollectiveType.ORGANIZATION,
-      isActive: true,
-    });
-    await Member.create({
-      CreatedByUserId,
-      CollectiveId: collective.id,
-      MemberCollectiveId: adminUser.CollectiveId,
-      role: roles.ADMIN,
-    });
-    await collective.generateCollectiveCreatedActivity(creator || adminUser, null, { collective: collective.info });
-    return collective;
-  }
-
-  static createMany = (collectives, defaultValues, sequelizeParams) => {
+  static createMany = (
+    collectives: InferCreationAttributes<Collective>[],
+    defaultValues?: Partial<InferCreationAttributes<Collective>>,
+    sequelizeParams?: { transaction?: SequelizeTransaction },
+  ) => {
     return pMap(collectives, u => Collective.create(defaults({}, u, defaultValues), sequelizeParams), {
       concurrency: 1,
     }).catch(error => {
@@ -411,16 +475,7 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  static getTopBackers = async (since, until, tags, limit) => {
-    const backers = await queries.getTopBackers(since || 0, until || new Date(), tags, limit || 5);
-    debug(
-      'getTopBackers',
-      backers.map(b => b.dataValues),
-    );
-    return backers;
-  };
-
-  static getHostCollectiveId = async CollectiveId => {
+  static getHostCollectiveId = async (CollectiveId: number) => {
     const res = await Member.findOne({
       attributes: ['MemberCollectiveId'],
       where: { CollectiveId, role: roles.HOST },
@@ -432,7 +487,10 @@ class Collective extends ModelWithPublicId<
    * Generates a unique slug based on the provided base, appending a random suffix if needed.
    * E.g. "Hello World" -> "hello-world". If taken: "hello-world-agb5d6".
    */
-  static generateSlug = async (nameOrSlug: string): Promise<string> => {
+  static generateSlug = async (
+    nameOrSlug: string,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ): Promise<string> => {
     const getRandomHash = () => uuid().split('-')[0];
     const generateRandomSlug = () => `user-${getRandomHash()}`;
     if (!nameOrSlug) {
@@ -450,6 +508,7 @@ class Collective extends ModelWithPublicId<
       attributes: ['id'],
       where: { slug: baseSlug },
       paranoid: false,
+      transaction,
     });
 
     if (!slugExists) {
@@ -459,7 +518,11 @@ class Collective extends ModelWithPublicId<
     }
   };
 
-  static findBySlug = (slug, options = {}, throwIfMissing = true) => {
+  static findBySlug = (
+    slug: string,
+    options: Omit<FindOptions<Attributes<Collective>>, 'where'> | null = {},
+    throwIfMissing = true,
+  ) => {
     if (!slug || slug.length < 1) {
       return Promise.resolve(null);
     }
@@ -468,10 +531,20 @@ class Collective extends ModelWithPublicId<
       ...options,
     }).then(collective => {
       if (!collective && throwIfMissing) {
-        throw new Error(`No collective found with slug ${slug}`);
+        throw new NotFound(`No collective found with slug ${slug}`);
       }
       return collective;
     });
+  };
+
+  static generatePrivateSlug = async ({ transaction }: { transaction: SequelizeTransaction }) => {
+    let exists = true;
+    let slug!: string;
+    while (exists) {
+      slug = cryptoRandomString({ length: 16, type: 'alphanumeric' });
+      exists = (await Collective.findOne({ where: { slug }, paranoid: false, transaction })) !== null;
+    }
+    return slug;
   };
 
   get previewImage() {
@@ -496,14 +569,14 @@ class Collective extends ModelWithPublicId<
       startsAt: this.startsAt,
       endsAt: this.endsAt,
       timezone: this.timezone,
-      status: (this as any).status,
+      status: (this as unknown as { status?: unknown }).status,
       createdAt: this.createdAt,
       updatedAt: this.updatedAt,
       isActive: this.isActive,
       hasMoneyManagement: this.hasMoneyManagement,
       hasHosting: this.hasHosting,
       slug: this.slug,
-      tiers: (this as any).tiers,
+      tiers: this.tiers,
       type: this.type,
       settings: this.settings,
       website: this.website,
@@ -600,7 +673,7 @@ class Collective extends ModelWithPublicId<
    * Returns the next goal with the progress and how much is missing (as one-time or monthly donation)
    * Used for the monthly reports to backers
    */
-  getNextGoal = async function (until) {
+  getNextGoal = async function (this: Collective, until?: Date) {
     const goals = <Array<Goal>>get(this, 'settings.goals');
     if (!goals) {
       return null;
@@ -614,7 +687,14 @@ class Collective extends ModelWithPublicId<
       }
     });
 
-    let nextGoal;
+    let nextGoal:
+      | (Goal & {
+          progress?: number;
+          percentage?: string;
+          missing?: { amount: number; interval?: string };
+          interval?: string;
+        })
+      | undefined;
     await pMap(
       goals,
       async goal => {
@@ -656,8 +736,14 @@ class Collective extends ModelWithPublicId<
     return nextGoal;
   };
 
-  updateSocialLinks = async function (socialLinksInput, dbTransaction = null) {
-    const areSocialLinkEqual = (aSl, bSl) => aSl.type === bSl.type && aSl.url === bSl.url;
+  updateSocialLinks = async function (
+    this: Collective,
+    socialLinksInput: Array<{ type: SocialLinkType; url: string }>,
+    dbTransaction: SequelizeTransaction | null = null,
+  ) {
+    type SocialLinkInput = { type: SocialLinkType; url: string };
+    const areSocialLinkEqual = (aSl: SocialLinkInput, bSl: SocialLinkInput) =>
+      aSl.type === bSl.type && aSl.url === bSl.url;
     const socialLinks = uniqWith(socialLinksInput, areSocialLinkEqual);
     if (socialLinks.length > 10) {
       throw new Error('account cannot set more than 10 social links');
@@ -668,7 +754,7 @@ class Collective extends ModelWithPublicId<
       return [];
     }
 
-    const runInTransaction = async transaction => {
+    const runInTransaction = async (transaction: SequelizeTransaction) => {
       const existingLinks = await SocialLink.findAll({
         where: {
           CollectiveId: this.id,
@@ -677,7 +763,8 @@ class Collective extends ModelWithPublicId<
         lock: true,
       });
 
-      const isSameLink = (link1: SocialLink, link2: SocialLink) => link1.url === link2.url && link1.type === link2.type;
+      const isSameLink = (link1: SocialLinkInput, link2: SocialLinkInput) =>
+        link1.url === link2.url && link1.type === link2.type;
       const removedLinks = differenceWith(existingLinks, socialLinks, isSameLink);
 
       if (removedLinks.length !== 0) {
@@ -756,7 +843,18 @@ class Collective extends ModelWithPublicId<
     return dbTransaction ? runInTransaction(dbTransaction) : sequelize.transaction(runInTransaction);
   };
 
-  getParentCollective = async function ({ attributes = null, loaders = null, transaction = undefined } = {}) {
+  getParentCollective = async function (
+    this: Collective,
+    {
+      attributes = null,
+      loaders = null,
+      transaction = undefined,
+    }: {
+      attributes?: FindAttributeOptions | null;
+      loaders?: Pick<CollectiveLoaders, 'Collective'> | null;
+      transaction?: SequelizeTransaction;
+    } = {},
+  ) {
     if (!this.ParentCollectiveId) {
       return null;
     } else if (attributes) {
@@ -772,13 +870,13 @@ class Collective extends ModelWithPublicId<
     }
   };
 
-  getICS = function () {
+  getICS = function (this: Collective) {
     if (this.type !== 'EVENT') {
       throw new Error('Can only generate ICS for collectives of type EVENT');
     }
     return new Promise(resolve => {
       return this.getParentCollective().then(async parentCollective => {
-        const url = `${config.host.website}/${parentCollective.slug}/events/${this.slug}`;
+        const url = `${config.host.website}/${parentCollective!.slug}/events/${this.slug}`;
         const startDate = new Date(this.startsAt);
         const endDate = new Date(this.endsAt);
         const start: ics.DateArray = [
@@ -799,7 +897,7 @@ class Collective extends ModelWithPublicId<
         // Build description as HTML
         const descriptionParts = [this.description, this.longDescription].filter(Boolean);
         if (this.data?.privateInstructions) {
-          descriptionParts.push(`Private instructions:\n${stripHTML(this.data.privateInstructions)}`);
+          descriptionParts.push(`Private instructions:\n${stripHTML(this.data.privateInstructions as string)}`);
         }
 
         const location = await this.getLocation();
@@ -835,7 +933,7 @@ class Collective extends ModelWithPublicId<
           url,
           status: 'CONFIRMED',
           organizer: {
-            name: parentCollective.name,
+            name: parentCollective!.name,
             email: `no-reply@opencollective.com`,
           },
           alarms,
@@ -855,13 +953,13 @@ class Collective extends ModelWithPublicId<
   };
 
   // If no image has been provided, try to find an image using gravatar and save it
-  findImageForUser = function (user, force = false) {
+  findImageForUser = function (this: Collective, user: User | null | undefined, force = false) {
     if (this.getDataValue('image')) {
       return;
     }
 
     if (this.type === 'USER') {
-      if (user && user.email && this.name && this.name !== 'incognito') {
+      if (user && user.email && this.name && !['incognito', PLACEHOLDER_USER_NAME].includes(this.name)) {
         const emailHash = md5(user.email.toLowerCase().trim());
         const avatar = `https://www.gravatar.com/avatar/${emailHash}?default=404`;
         return this.checkAndUpdateImage(avatar, force);
@@ -875,7 +973,7 @@ class Collective extends ModelWithPublicId<
    * Returns the incognito member for this collective (or null if none exists).
    * Be careful: the link between an account and the incognito profile is a private information.
    */
-  getIncognitoMember = async function ({ transaction }: { transaction?: SequelizeTransaction } = {}) {
+  getIncognitoMember = async function (this: Collective, { transaction }: { transaction?: SequelizeTransaction } = {}) {
     return Member.findOne({
       transaction,
       where: {
@@ -893,7 +991,10 @@ class Collective extends ModelWithPublicId<
    * Returns the incognito profile for this collective (or null if none exists).
    * Be careful: the link between an account and the incognito profile is a private information.
    */
-  getIncognitoProfile = async function ({ transaction }: { transaction?: SequelizeTransaction } = {}) {
+  getIncognitoProfile = async function (
+    this: Collective,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ) {
     if (this.type !== CollectiveType.USER) {
       return null;
     } else if (this.isIncognito) {
@@ -907,19 +1008,22 @@ class Collective extends ModelWithPublicId<
   /**
    * Returns the incognito profile for this collective, creating it if necessary
    */
-  getOrCreateIncognitoProfile = async function ({ transaction }: { transaction?: SequelizeTransaction } = {}) {
+  getOrCreateIncognitoProfile = async function (
+    this: Collective,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ) {
     if (this.type !== CollectiveType.USER) {
       throw new Error(`Incognito profiles can only be created for users (not ${this.type})`);
     }
 
     // Always run in a transaction (we manually start one below if not provided)
-    const getOrCreateIncognitoProfileInTransaction = async transaction => {
+    const getOrCreateIncognitoProfileInTransaction = async (transaction: SequelizeTransaction) => {
       const existingProfile = await this.getIncognitoProfile({ transaction });
       if (existingProfile) {
         return existingProfile;
       }
 
-      const user = await this.getUser({ transaction }); // Ideally we should store the user that created the profile (can be a root admin), but User.getIncognitoProfile relies on this
+      const user = (await this.getUser({ transaction }))!;
       const account = await Collective.create(
         {
           name: 'Incognito',
@@ -954,8 +1058,8 @@ class Collective extends ModelWithPublicId<
   };
 
   // Save image it if it returns 200
-  checkAndUpdateImage = async function (image, force = false) {
-    if (force || !['e2e', 'ci', 'test'].includes(process.env.OC_ENV)) {
+  checkAndUpdateImage = async function (this: Collective, image: string, force = false) {
+    if (force || !(['e2e', 'ci', 'test'] as Array<string | undefined>).includes(process.env.OC_ENV)) {
       try {
         const response = await fetch(image);
         if (response.status !== 200) {
@@ -967,30 +1071,35 @@ class Collective extends ModelWithPublicId<
         }
         return this.update({ image });
       } catch (err) {
-        logger.info(`collective.checkAndUpdateImage: Unable to fetch ${image} (${err.message})`);
+        logger.info(`collective.checkAndUpdateImage: Unable to fetch ${image} (${(err as Error).message})`);
       }
     }
   };
 
   // run when attaching a Stripe Account to this user/organization collective
   // this Payment Method will be used for "Add Funds"
-  activateMoneyManagement = async function ({
-    remoteUser = null,
-    force = false,
-    silent = false,
-    transaction,
-  }: {
-    force?: boolean;
-    silent?: boolean;
-    remoteUser?: User;
-    transaction?: SequelizeTransaction;
-  } = {}): Promise<Collective> {
+  activateMoneyManagement = async function (
+    this: Collective,
+    {
+      remoteUser = null,
+      force = false,
+      silent = false,
+      transaction,
+    }: {
+      force?: boolean;
+      silent?: boolean;
+      remoteUser?: User | null;
+      transaction?: SequelizeTransaction;
+    } = {},
+  ): Promise<Collective> {
     if (this.type !== ORGANIZATION) {
       throw new Error('This account type cannot activate "Money Management".');
+    } else if (this.HostCollectiveId && this.HostCollectiveId !== this.id) {
+      throw new Error('Money Management cannot be activated for an account that is hosted by another account.');
     }
 
     const hasNewPricing = parseToBoolean(config.features?.newPricing);
-    const updateInTransaction = async transaction => {
+    const updateInTransaction = async (transaction: SequelizeTransaction) => {
       if (!this.hasMoneyManagement || force) {
         const updatedValues = {
           hasMoneyManagement: true,
@@ -1044,7 +1153,7 @@ class Collective extends ModelWithPublicId<
     return this;
   };
 
-  getOrCreateInternalPaymentMethod = async function () {
+  getOrCreateInternalPaymentMethod = async function (this: Collective) {
     const paymentMethod = await PaymentMethod.findOne({
       where: {
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
@@ -1068,7 +1177,10 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getOrCreateHostPaymentMethod = async function ({ transaction }: { transaction?: SequelizeTransaction } = {}) {
+  getOrCreateHostPaymentMethod = async function (
+    this: Collective,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ) {
     const hostPaymentMethod = await PaymentMethod.findOne({
       where: {
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
@@ -1100,16 +1212,19 @@ class Collective extends ModelWithPublicId<
    * If the collective is a host, it needs to remove existing hosted collectives before
    * deactivating it as a host.
    */
-  deactivateMoneyManagement = async function ({
-    remoteUser = null,
-    transaction,
-    silent = false,
-  }: { remoteUser?: User; transaction?: SequelizeTransaction; silent?: boolean } = {}) {
+  deactivateMoneyManagement = async function (
+    this: Collective,
+    {
+      remoteUser = null,
+      transaction,
+      silent = false,
+    }: { remoteUser?: User | null; transaction?: SequelizeTransaction; silent?: boolean } = {},
+  ) {
     if (this.hasHosting) {
       throw new Error(`Can't deactive money management with hosting activated.`);
     }
 
-    const updateInTransaction = async transaction => {
+    const updateInTransaction = async (transaction: SequelizeTransaction) => {
       await this.deactivateBudget({ transaction });
 
       const settings = this.settings ? cloneDeep(this.settings) : {};
@@ -1141,7 +1256,8 @@ class Collective extends ModelWithPublicId<
       // Cancel the platform subscription if it exists
       const currentSubscription = await PlatformSubscription.getCurrentSubscription(this.id, { transaction });
       if (currentSubscription) {
-        // Inclusive: false in case they start a new subscription on the same day. This also means we won't bill for the last day.
+        // The subscription is terminated at the start of the day (we don't bill for the deactivation day),
+        // so that a new one can be created if money management is reactivated the same day.
         await currentSubscription.terminate({ inclusive: false, transaction });
       }
     };
@@ -1155,10 +1271,10 @@ class Collective extends ModelWithPublicId<
     return this;
   };
 
-  activateHosting = async function ({
-    remoteUser = null,
-    transaction,
-  }: { remoteUser?: User; transaction?: SequelizeTransaction } = {}) {
+  activateHosting = async function (
+    this: Collective,
+    { remoteUser = null, transaction }: { remoteUser?: User | null; transaction?: SequelizeTransaction } = {},
+  ) {
     if (this.type !== ORGANIZATION) {
       throw new Error('This account type cannot activate "Fiscal Hosting".');
     }
@@ -1167,7 +1283,7 @@ class Collective extends ModelWithPublicId<
       throw new Error(`Can't active hosting without money management.`);
     }
 
-    const updateInTransaction = async transaction => {
+    const updateInTransaction = async (transaction: SequelizeTransaction) => {
       await this.update({ hasHosting: true }, { transaction });
 
       await Activity.create(
@@ -1191,11 +1307,14 @@ class Collective extends ModelWithPublicId<
     return this;
   };
 
-  deactivateHosting = async function ({
-    remoteUser = null,
-    transaction = undefined,
-  }: { remoteUser?: User; transaction?: SequelizeTransaction } = {}) {
-    const updateInTransaction = async transaction => {
+  deactivateHosting = async function (
+    this: Collective,
+    {
+      remoteUser = null,
+      transaction = undefined,
+    }: { remoteUser?: User | null; transaction?: SequelizeTransaction } = {},
+  ) {
+    const updateInTransaction = async (transaction: SequelizeTransaction) => {
       const hostedCollectives = await this.getHostedCollectivesCount({ transaction });
       if (hostedCollectives >= 1) {
         throw new Error(
@@ -1239,31 +1358,40 @@ class Collective extends ModelWithPublicId<
     return this;
   };
 
-  enableFeature = async function (feature, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+  enableFeature = async function (
+    this: Collective,
+    feature: FEATURE,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ) {
     assert(FEATURE[feature], `Feature ${feature} is not supported`);
 
     const children = await this.getChildren({ transaction });
-    const processCollective = account =>
+    const processCollective = (account: Collective) =>
       account.update({ data: omit(cloneDeep(account.data || {}), `features.${feature}`) }, { transaction });
 
     return Promise.all([this, ...children].map(processCollective));
   };
 
-  disableFeature = async function (feature, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+  disableFeature = async function (
+    this: Collective,
+    feature: FEATURE,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ) {
     assert(FEATURE[feature], `Feature ${feature} is not supported`);
 
     const children = await this.getChildren({ transaction });
-    const processCollective = account =>
+    const processCollective = (account: Collective) =>
       account.update({ data: set(cloneDeep(account.data || {}), `features.${feature}`, false) }, { transaction });
 
     return Promise.all([this, ...children].map(processCollective));
   };
 
   freeze = async function (
+    this: Collective,
     messageForCollectiveAdmins: string,
     pauseExistingRecurringContributions: boolean,
-    messageForContributors: string = undefined,
-    user: User = null,
+    messageForContributors: string | undefined = undefined,
+    user: User | null = null,
   ) {
     if (this.isFrozen()) {
       throw new Error('This account is already frozen');
@@ -1290,11 +1418,11 @@ class Collective extends ModelWithPublicId<
         {
           type: activities.COLLECTIVE_FROZEN,
           CollectiveId: this.id,
-          HostCollectiveId: host.id,
+          HostCollectiveId: host!.id,
           UserId: user?.id,
           data: {
             collective: this.info,
-            host: host.info,
+            host: host!.info,
             message: messageForCollectiveAdmins,
             pauseExistingRecurringContributions,
             messageForContributors,
@@ -1305,7 +1433,12 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  unfreeze = async function (messageForCollectiveAdmins: string, messageForContributors: string, user: User = null) {
+  unfreeze = async function (
+    this: Collective,
+    messageForCollectiveAdmins: string,
+    messageForContributors: string,
+    user: User | null = null,
+  ) {
     if (!this.isFrozen()) {
       throw new Error('This account is already unfrozen');
     }
@@ -1328,11 +1461,11 @@ class Collective extends ModelWithPublicId<
         {
           type: activities.COLLECTIVE_UNFROZEN,
           CollectiveId: this.id,
-          HostCollectiveId: host.id,
+          HostCollectiveId: host!.id,
           UserId: user?.id,
           data: {
             collective: this.info,
-            host: host.info,
+            host: host!.info,
             message: messageForCollectiveAdmins,
             messageForContributors,
           },
@@ -1342,11 +1475,11 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  isFrozen = function () {
+  isFrozen = function (this: Collective) {
     return this.data?.features?.[FEATURE.ALL] === false;
   };
 
-  hasBudget = function () {
+  hasBudget = function (this: Collective) {
     if (
       [CollectiveType.COLLECTIVE, CollectiveType.EVENT, CollectiveType.PROJECT, CollectiveType.FUND].includes(this.type)
     ) {
@@ -1358,7 +1491,7 @@ class Collective extends ModelWithPublicId<
     }
   };
 
-  hasPublicLocation = function (): boolean {
+  hasPublicLocation = function (this: Collective): boolean {
     return [CollectiveType.COLLECTIVE, CollectiveType.EVENT, CollectiveType.ORGANIZATION].includes(this.type);
   };
 
@@ -1367,14 +1500,14 @@ class Collective extends ModelWithPublicId<
    * the host's own platform-tips account, APPLICATION_FEE pair on the Stripe app-fee path, and
    * settlement billed directly against the platform-tips account).
    */
-  hasNewPlatformTipsLedger = function (): boolean {
-    return Boolean(this.settings?.[NEW_PLATFORM_TIPS_LEDGER_FLAG]);
+  hasNewPlatformTipsLedger = function (this: Collective): boolean {
+    return Boolean(this.data?.[NEW_PLATFORM_TIPS_LEDGER_FLAG]);
   };
 
   /**
    * Activate Budget (so the "Host Organization" can receive financial contributions and manage expenses)
    */
-  activateBudget = async function ({ transaction }: { transaction?: SequelizeTransaction } = {}) {
+  activateBudget = async function (this: Collective, { transaction }: { transaction?: SequelizeTransaction } = {}) {
     if (
       !this.hasMoneyManagement ||
       ![CollectiveType.ORGANIZATION].includes(this.type) ||
@@ -1383,12 +1516,12 @@ class Collective extends ModelWithPublicId<
       return;
     }
 
-    const updateInTransaction = async transaction => {
+    const updateInTransaction = async (transaction: SequelizeTransaction) => {
       await this.update(
         {
           isActive: true,
           HostCollectiveId: this.id,
-          settings: { ...this.settings, hostCollective: { id: this.id } },
+          settings: { ...this.settings, hostCollective: { id: this.id } } as Collective['settings'],
           approvedAt: new Date(),
         },
         {
@@ -1432,8 +1565,8 @@ class Collective extends ModelWithPublicId<
   /**
    * Deactivate Budget
    */
-  deactivateBudget = async function ({ transaction }: { transaction?: SequelizeTransaction } = {}) {
-    const updateInTransaction = async transaction => {
+  deactivateBudget = async function (this: Collective, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+    const updateInTransaction = async (transaction: SequelizeTransaction) => {
       await this.update(
         {
           isActive: false,
@@ -1475,35 +1608,22 @@ class Collective extends ModelWithPublicId<
   /**
    * Returns true if Collective is a host account open to applications.
    */
-  canApply = function () {
-    return Boolean(this.hasHosting && !this.isPrivate && this.settings?.apply);
+  canApply = function (this: Collective) {
+    return Boolean(
+      this.hasHosting && !this.isPrivate && this.settings?.apply && !this.data?.isBlockedForUnpaidPlatformBilling,
+    );
   };
 
   /**
    * Returns true if the collective can be used as a payout profile for an expense
    */
-  canBeUsedAsPayoutProfile = function () {
+  canBeUsedAsPayoutProfile = function (this: Collective) {
     return !this.isIncognito;
-  };
-
-  /**
-   * Checks if the has been approved by a host.
-   * This function will throw if you try to call it with an event, as you should check the
-   * `isApproved` of the `parentCollective` instead.
-   */
-  isApproved = function () {
-    if (this.type === CollectiveType.EVENT) {
-      throw new Error("isApproved must be called on event's parent collective");
-    } else if (this.id === this.HostCollectiveId) {
-      return true;
-    } else {
-      return Boolean(this.HostCollectiveId && this.isActive && this.approvedAt);
-    }
   };
 
   // This is quite ugly, and only needed for events.
   // I'd argue that we should store the event slug as `${parentCollectiveSlug}/events/${eventSlug}`
-  getUrlPath = async function () {
+  getUrlPath = async function (this: Collective) {
     if (this.type === CollectiveType.EVENT || this.type === CollectiveType.PROJECT) {
       const parent = await this.getParentCollective({ attributes: ['id', 'slug'] });
       const pathType = {
@@ -1522,7 +1642,10 @@ class Collective extends ModelWithPublicId<
   };
 
   // Returns the User model of the User that created this collective
-  getUser = async function (queryParams: Omit<FindOptions<Attributes<User>>, 'where'> = undefined) {
+  getUser = async function (
+    this: Collective,
+    queryParams: Omit<FindOptions<Attributes<User>>, 'where'> | undefined = undefined,
+  ) {
     if (this.type === CollectiveType.USER) {
       return User.findOne({ where: { CollectiveId: this.id }, ...queryParams });
     } else {
@@ -1530,7 +1653,7 @@ class Collective extends ModelWithPublicId<
     }
   };
 
-  getAdmins = async function () {
+  getAdmins = async function (this: Collective) {
     const members = await Member.findAll({
       where: {
         CollectiveId: this.id,
@@ -1541,7 +1664,7 @@ class Collective extends ModelWithPublicId<
     return members.map(member => member.memberCollective);
   };
 
-  getMemberships = async function ({ role }: { role?: string } = {}) {
+  getMemberships = async function (this: Collective, { role }: { role?: string } = {}) {
     const members = await Member.findAll({
       where: {
         MemberCollectiveId: this.id,
@@ -1556,25 +1679,28 @@ class Collective extends ModelWithPublicId<
    * Get the admin users { id, email } of this collective
    *
    */
-  getAdminUsers = async function ({
-    collectiveAttributes,
-    paranoid = true,
-    transaction = undefined,
-  }: {
-    collectiveAttributes?: any;
-    paranoid?: boolean;
-    transaction?: SequelizeTransaction;
-  } = {}): Promise<User[]> {
+  getAdminUsers = async function (
+    this: Collective,
+    {
+      collectiveAttributes,
+      paranoid = true,
+      transaction = undefined,
+    }: {
+      collectiveAttributes?: FindAttributeOptions;
+      paranoid?: boolean;
+      transaction?: SequelizeTransaction;
+    } = {},
+  ): Promise<User[]> {
     if (this.type === 'USER' && !this.isIncognito) {
       // Incognito profiles rely on the `Members` entry to know which user it belongs to
       return [
-        await this.getUser({
+        (await this.getUser({
           paranoid,
           transaction,
           include: !isUndefined(collectiveAttributes)
             ? [{ association: 'collective', required: true, attributes: collectiveAttributes }]
             : [],
-        }),
+        }))!,
       ];
     } else {
       return this.getMembersUsers({
@@ -1592,13 +1718,22 @@ class Collective extends ModelWithPublicId<
    * If a collective profile (COLLECTIVE, ORGANIZATION, etc) matches the given roles,
    * nothing is returned for them.
    */
-  getMembersUsers = async function ({
-    CollectiveId = this.id,
-    role = [],
-    collectiveAttributes = [], // Don't include the member collective by default. Pass `null` to fetch all attributes.
-    paranoid = true,
-    transaction = undefined,
-  } = {}): Promise<User[]> {
+  getMembersUsers = async function (
+    this: Collective,
+    {
+      CollectiveId = this.id,
+      role = [],
+      collectiveAttributes = [], // Don't include the member collective by default. Pass `null` to fetch all attributes.
+      paranoid = true,
+      transaction = undefined,
+    }: {
+      CollectiveId?: number | number[];
+      role?: string | string[];
+      collectiveAttributes?: FindAttributeOptions;
+      paranoid?: boolean;
+      transaction?: SequelizeTransaction;
+    } = {},
+  ): Promise<User[]> {
     return User.findAll({
       group: ['User.id', 'collective.id'],
       order: [['id', 'ASC']], // Not needed, but it's always nice to have a consistent order (e.g. for tests)
@@ -1624,7 +1759,10 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getChildren = function (query: FindOptions<InferAttributes<Collective>> = {}): Promise<Collective[]> {
+  getChildren: (query?: FindOptions<InferAttributes<Collective>>) => Promise<Collective[]> = function (
+    this: Collective,
+    query: FindOptions<InferAttributes<Collective>> = {},
+  ): Promise<Collective[]> {
     return Collective.findAll({
       order: [
         ['createdAt', 'DESC'],
@@ -1635,7 +1773,10 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getEvents = function (query: FindOptions<InferAttributes<Collective>> = {}) {
+  getEvents: (query?: FindOptions<InferAttributes<Collective>>) => Promise<Collective[]> = function (
+    this: Collective,
+    query: FindOptions<InferAttributes<Collective>> = {},
+  ): Promise<Collective[]> {
     return this.getChildren({
       order: [
         ['startsAt', 'DESC'],
@@ -1647,7 +1788,10 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getProjects = function (query: FindOptions<InferAttributes<Collective>> = {}) {
+  getProjects: (query?: FindOptions<InferAttributes<Collective>>) => Promise<Collective[]> = function (
+    this: Collective,
+    query: FindOptions<InferAttributes<Collective>> = {},
+  ): Promise<Collective[]> {
     return this.getChildren({
       ...query,
       order: [
@@ -1665,8 +1809,8 @@ class Collective extends ModelWithPublicId<
    *  - stats.backers.previousMonth: number of backers by startDate
    *  - stats.backers.new: the number of backers whose first donation was after startDate
    */
-  getBackersStats = function (startDate, endDate) {
-    const getBackersUntil = until =>
+  getBackersStats = function (this: Collective, startDate: Date, endDate: Date) {
+    const getBackersUntil = (until: Date) =>
       Member.count({
         where: {
           CollectiveId: this.id,
@@ -1691,7 +1835,7 @@ class Collective extends ModelWithPublicId<
    * @param {*} startDate beginning of the time period
    * @param {*} endDate end of the time period
    */
-  getNewOrders = async function (startDate = 0, endDate = new Date(), where = {}) {
+  getNewOrders = async function (this: Collective, startDate = 0, endDate = new Date(), where = {}) {
     const orders = await Order.findAll({
       where: {
         CollectiveId: this.id,
@@ -1713,7 +1857,7 @@ class Collective extends ModelWithPublicId<
     // Prepare objects to consumption in templates
     return orders.map(order => ({
       ...order.info,
-      fromCollective: order.fromCollective.info,
+      fromCollective: order.fromCollective!.info,
       Tier: order.Tier ? order.Tier.info : null,
     }));
   };
@@ -1723,8 +1867,8 @@ class Collective extends ModelWithPublicId<
    * @param {*} startDate beginning of the time period
    * @param {*} endDate end of the time period
    */
-  getCancelledOrders = async function (startDate = 0, endDate = new Date()) {
-    let orders = <Array<any>>await Order.findAll({
+  getCancelledOrders = async function (this: Collective, startDate = 0, endDate = new Date()) {
+    let orders = <Array<Order & { totalTransactions?: number }>>await Order.findAll({
       where: {
         CollectiveId: this.id,
       },
@@ -1764,7 +1908,7 @@ class Collective extends ModelWithPublicId<
     // Prepare objects to consumption in templates
     return orders.map(order => ({
       ...order.info,
-      fromCollective: order.fromCollective.info,
+      fromCollective: order.fromCollective!.info,
       Tier: order.Tier ? order.Tier.info : null,
       totalTransactions: order.totalTransactions,
     }));
@@ -1776,25 +1920,34 @@ class Collective extends ModelWithPublicId<
    * type: COLLECTIVE/USER/ORGANIZATION or an array of types
    * until: date till when to count the number of backers
    */
-  getBackersCount = function (options: any = {}) {
-    const query = <any>{
-      attributes: [[Sequelize.fn('COUNT', Sequelize.fn('DISTINCT', Sequelize.col('FromCollectiveId'))), 'count']],
-      where: {
-        CollectiveId: this.id,
-        FromCollectiveId: { [Op.ne]: this.HostCollectiveId },
-        type: 'CREDIT',
-      },
+  getBackersCount = function (
+    this: Collective,
+    options: {
+      since?: Date | string | number;
+      until?: Date | string | number;
+      type?: string | string[];
+      group?: string;
+    } = {},
+  ) {
+    const where: WhereOptions = {
+      CollectiveId: this.id,
+      FromCollectiveId: { [Op.ne]: this.HostCollectiveId },
+      type: 'CREDIT',
     };
+    const attributes: (string | ProjectionAlias)[] = [
+      [Sequelize.fn('COUNT', Sequelize.fn('DISTINCT', Sequelize.col('FromCollectiveId'))), 'count'],
+    ];
 
     if (options.since) {
-      query.where.createdAt = query.where.createdAt || {};
-      query.where.createdAt[Op.gte] = options.since;
+      where.createdAt = where.createdAt || {};
+      where.createdAt[Op.gte] = options.since;
     }
     if (options.until) {
-      query.where.createdAt = query.where.createdAt || {};
-      query.where.createdAt[Op.lt] = options.until;
+      where.createdAt = where.createdAt || {};
+      where.createdAt[Op.lt] = options.until;
     }
 
+    const query: FindOptions = { attributes, where };
     if (options.type) {
       const types = typeof options.type === 'string' ? [options.type] : options.type;
       query.include = [
@@ -1809,9 +1962,9 @@ class Collective extends ModelWithPublicId<
       query.raw = true; // need this otherwise it automatically also fetches Transaction.id which messes up everything
     }
 
-    let method;
+    let method: 'findAll' | 'findOne';
     if (options.group) {
-      query.attributes.push('fromCollective.type');
+      attributes.push('fromCollective.type');
       query.include = [
         {
           model: Collective,
@@ -1827,41 +1980,49 @@ class Collective extends ModelWithPublicId<
       method = 'findOne';
     }
 
-    return Transaction[method](query).then(res => {
-      if (options.group) {
-        const stats = { id: this.id, all: undefined };
-        let all = 0;
-        // when it's a raw query, the result is not in dataValues
-        res.forEach(r => {
-          stats[r.type] = r.count;
-          all += r.count;
-        });
-        stats.all = all;
-        debug('getBackersCount', stats);
-        return stats;
-      } else {
-        const result = res.dataValues || res;
-        debug('getBackersCount', result);
-        if (!result.count) {
-          return 0;
+    return (Transaction[method](query) as Promise<unknown>).then(
+      (res): number | Promise<number> | Record<string, number | undefined> => {
+        if (options.group) {
+          const stats: { id: number; all: number | undefined; [type: string]: number | undefined } = {
+            id: this.id,
+            all: undefined,
+          };
+          let all = 0;
+          // when it's a raw query, the result is not in dataValues
+          (res as { type: string; count: number }[]).forEach(r => {
+            stats[r.type] = r.count;
+            all += r.count;
+          });
+          stats.all = all;
+          debug('getBackersCount', stats);
+          return stats;
+        } else {
+          const result = (res as BackersCountRow).dataValues || (res as BackersCountRow);
+          debug('getBackersCount', result);
+          if (!result.count) {
+            return 0;
+          }
+          return Promise.resolve(Number(result.count));
         }
-        return Promise.resolve(Number(result.count));
-      }
-    });
+      },
+    );
   };
 
-  getIncomingOrders = function ({
-    where = undefined,
-    order = [
-      ['createdAt', 'DESC'],
-      ['id', 'DESC'],
-    ],
-    include = [],
-  }: {
-    where?: Omit<Parameters<typeof Order.findAll>[0]['where'], 'CollectiveId'>;
-    order?: Parameters<typeof Order.findAll>[0]['order'];
-    include?: Parameters<typeof Order.findAll>[0]['include'];
-  } = {}) {
+  getIncomingOrders = function (
+    this: Collective,
+    {
+      where = undefined,
+      order = [
+        ['createdAt', 'DESC'],
+        ['id', 'DESC'],
+      ],
+      include = [],
+    }: {
+      where?: Omit<NonNullable<Parameters<typeof Order.findAll>[0]>['where'], 'CollectiveId'>;
+      order?: NonNullable<Parameters<typeof Order.findAll>[0]>['order'];
+      include?: NonNullable<Parameters<typeof Order.findAll>[0]>['include'];
+    } = {},
+  ) {
     return Order.findAll({
       where: { ...where, CollectiveId: this.id },
       order,
@@ -1869,18 +2030,21 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getOutgoingOrders = function ({
-    where = undefined,
-    include = undefined,
-    order = [
-      ['createdAt', 'DESC'],
-      ['id', 'DESC'],
-    ],
-  }: {
-    where?: Omit<Parameters<typeof Order.findAll>[0]['where'], 'FromCollectiveId'>;
-    include?: Parameters<typeof Order.findAll>[0]['include'];
-    order?: Parameters<typeof Order.findAll>[0]['order'];
-  } = {}) {
+  getOutgoingOrders = function (
+    this: Collective,
+    {
+      where = undefined,
+      include = undefined,
+      order = [
+        ['createdAt', 'DESC'],
+        ['id', 'DESC'],
+      ],
+    }: {
+      where?: Omit<NonNullable<Parameters<typeof Order.findAll>[0]>['where'], 'FromCollectiveId'>;
+      include?: NonNullable<Parameters<typeof Order.findAll>[0]>['include'];
+      order?: NonNullable<Parameters<typeof Order.findAll>[0]>['order'];
+    } = {},
+  ) {
     return Order.findAll({
       where: { ...where, FromCollectiveId: this.id },
       order,
@@ -1888,84 +2052,20 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getRoleForMemberCollective = function (MemberCollectiveId) {
+  getRoleForMemberCollective = function (this: Collective, MemberCollectiveId: number) {
     if (!MemberCollectiveId) {
       return null;
     }
     return Member.findOne({
       where: { MemberCollectiveId, CollectiveId: this.id },
-    }).then(member => member.role);
-  };
-
-  /**
-   * returns the tiers with their users
-   * e.g. collective.tiers = [
-   *  { name: 'core contributor', users: [ {UserObject} ], range: [], ... },
-   *  { name: 'backer', users: [ {UserObject}, {UserObject} ], range: [], ... }
-   * ]
-   */
-  getTiersWithUsers = async function (
-    options = {
-      active: false,
-      attributes: ['id', 'username', 'image', 'firstDonation', 'lastDonation', 'totalDonations', 'website'],
-    },
-  ) {
-    const tiersById = {};
-
-    // Get the list of tiers for the collective (including deleted ones)
-    const tiers = await Tier.findAll({ where: { CollectiveId: this.id }, paranoid: false });
-    for (const tier of tiers) {
-      tiersById[tier.id] = tier;
-    }
-
-    const backerCollectives = <Array<any>>(
-      await queries.getMembersWithTotalDonations({ CollectiveId: this.id, role: 'BACKER' }, options)
-    );
-
-    // Map the users to their respective tier
-    await Promise.all(
-      backerCollectives.map(backerCollective => {
-        const include = options.active ? [{ model: Subscription, attributes: ['isActive'] }] : [];
-        return Order.findOne({
-          attributes: ['TierId'],
-          where: {
-            FromCollectiveId: backerCollective.id,
-            CollectiveId: this.id,
-            TierId: { [Op.ne]: null },
-          },
-          include,
-        }).then(order => {
-          if (!order) {
-            debug('Collective.getTiersWithUsers: no order for a tier for ', {
-              FromCollectiveId: backerCollective.id,
-              CollectiveId: this.id,
-            });
-            return null;
-          }
-          const TierId = order.TierId;
-          tiersById[TierId] = tiersById[TierId] || order.Tier;
-          if (!tiersById[TierId]) {
-            logger.error(">>> Couldn't find a tier with id", order.TierId, 'collective: ', this.slug);
-            tiersById[TierId] = { dataValues: { users: [] } };
-          }
-          tiersById[TierId].dataValues.users = tiersById[TierId].dataValues.users || [];
-          if (options.active) {
-            backerCollective.isActive = order.Subscription.isActive;
-          }
-          debug('adding to tier', TierId, 'backer: ', backerCollective.dataValues.slug);
-          tiersById[TierId].dataValues.users.push(backerCollective.dataValues);
-        });
-      }),
-    );
-
-    return Object.values(tiersById);
+    }).then(member => member!.role);
   };
 
   /**
    * Get the Tier object of a user
    * @param {*} user
    */
-  getBackerTier = function (backerCollective) {
+  getBackerTier = function (this: Collective, backerCollective: Collective & { role?: string }) {
     if (backerCollective.role && backerCollective.role !== 'BACKER') {
       return backerCollective;
     }
@@ -1986,13 +2086,23 @@ class Collective extends ModelWithPublicId<
    * @param {*} defaultAttributes
    */
   addUserWithRole = async function (
-    user,
-    role,
-    defaultAttributes: { TierId?: number; CreatedByUserId?: number; description?: string; since?: Date } = {},
-    context: {
-      skipActivity?: any;
+    this: Collective,
+    user: Pick<User, 'id' | 'CollectiveId'>,
+    role: roles | `${roles}`,
+    defaultAttributes: {
+      TierId?: number;
+      CreatedByUserId?: number;
+      MemberCollectiveId?: number;
+      description?: string;
+      since?: Date;
     } = {},
-    transaction = undefined,
+    context: {
+      skipActivity?: boolean;
+      /** Do not send the "new member" email. The caller is responsible for calling `sendNewMemberEmail` */
+      skipNewMemberEmail?: boolean;
+      order?: Order;
+    } = {},
+    transaction: SequelizeTransaction | undefined = undefined,
   ) {
     if (role === roles.HOST) {
       return logger.info('Please use Collective.addHost(hostCollective, remoteUser);');
@@ -2001,7 +2111,7 @@ class Collective extends ModelWithPublicId<
     const sequelizeParams = transaction ? { transaction } : undefined;
 
     const memberAttributes = {
-      role,
+      role: role as roles,
       CreatedByUserId: user.id,
       MemberCollectiveId: user.CollectiveId,
       CollectiveId: this.id,
@@ -2036,7 +2146,7 @@ class Collective extends ModelWithPublicId<
       case roles.MEMBER:
       case roles.ACCOUNTANT:
       case roles.ADMIN: {
-        if (![CollectiveType.FUND, CollectiveType.PROJECT, CollectiveType.EVENT].includes(this.type)) {
+        if (!context?.skipNewMemberEmail) {
           await this.sendNewMemberEmail(user, role, member, sequelizeParams);
         }
 
@@ -2059,9 +2169,15 @@ class Collective extends ModelWithPublicId<
     return member;
   };
 
-  createMemberCreatedActivity = async function (member, user, context, sequelizeParams) {
+  createMemberCreatedActivity = async function (
+    this: Collective,
+    member: Member,
+    user: Pick<User, 'id'>,
+    context: { order?: Order },
+    sequelizeParams?: { transaction?: SequelizeTransaction },
+  ) {
     // We refetch to preserve historic behavior and make sure it's up to date
-    let order;
+    let order: Order | null | undefined;
     if (context.order) {
       order = await Order.findOne({
         ...sequelizeParams,
@@ -2071,9 +2187,9 @@ class Collective extends ModelWithPublicId<
     }
 
     const urlPath = await this.getUrlPath();
-    const memberCollective = await Collective.findByPk(member.MemberCollectiveId, sequelizeParams);
+    const memberCollective = (await Collective.findByPk(member.MemberCollectiveId, sequelizeParams))!;
 
-    let memberCollectiveUser;
+    let memberCollectiveUser: User | null | undefined;
     if (memberCollective.type === CollectiveType.USER && !memberCollective.isIncognito) {
       memberCollectiveUser = await User.findOne({ where: { CollectiveId: memberCollective.id } });
     }
@@ -2107,16 +2223,26 @@ class Collective extends ModelWithPublicId<
     );
   };
 
-  sendNewMemberEmail = async function (user, role, member, sequelizeParams) {
-    const remoteUser = await User.findByPk(member.CreatedByUserId, {
-      ...sequelizeParams,
-      include: [{ model: Collective, as: 'collective' }],
-    });
+  sendNewMemberEmail = async function (
+    this: Collective,
+    user: Pick<User, 'id'>,
+    role: roles | `${roles}`,
+    member: Member,
+    sequelizeParams: { transaction?: SequelizeTransaction } | undefined = undefined,
+  ) {
+    if ([CollectiveType.FUND, CollectiveType.PROJECT, CollectiveType.EVENT].includes(this.type)) {
+      return;
+    }
 
-    const memberUser = await User.findByPk(user.id, {
+    const remoteUser = (await User.findByPk(member.CreatedByUserId, {
       ...sequelizeParams,
       include: [{ model: Collective, as: 'collective' }],
-    });
+    }))!;
+
+    const memberUser = (await User.findByPk(user.id, {
+      ...sequelizeParams,
+      include: [{ model: Collective, as: 'collective' }],
+    }))!;
 
     // We don't notify if the new member is the logged in user
     if (get(remoteUser, 'collective.id') === get(memberUser, 'collective.id')) {
@@ -2144,13 +2270,13 @@ class Collective extends ModelWithPublicId<
             type: lowercaseType,
           },
           recipient: {
-            collective: memberUser.collective.activity,
+            collective: memberUser.collective!.activity,
           },
         },
         { bcc: remoteUser.email },
       );
     } catch (e) {
-      reportErrorToSentry(e, { user: remoteUser });
+      reportErrorToSentry(e as Error, { user: remoteUser });
       throw new Error(`The member was invited, but we couldn't send the email`);
     }
   };
@@ -2159,7 +2285,14 @@ class Collective extends ModelWithPublicId<
    * Used when creating a transactin to add a user to the collective as a backer if needed.
    * A new membership is registered for each `defaultAttributes.TierId`.
    */
-  findOrAddUserWithRole = function (user, role, defaultAttributes, context, transaction?: SequelizeTransaction) {
+  findOrAddUserWithRole = function (
+    this: Collective,
+    user: Pick<User, 'id' | 'CollectiveId'>,
+    role: roles | `${roles}`,
+    defaultAttributes?: Parameters<Collective['addUserWithRole']>[2],
+    context?: Parameters<Collective['addUserWithRole']>[3],
+    transaction?: SequelizeTransaction,
+  ) {
     return Member.findOne({
       where: {
         role,
@@ -2182,8 +2315,9 @@ class Collective extends ModelWithPublicId<
    * It's expected that child Collectives like EVENTS are returned
    */
   getHostedCollectives = async function (
+    this: Collective,
     queryParams: Parameters<typeof Collective.findAll>[0] & {
-      where?: Omit<Parameters<typeof Collective.findAll>[0]['where'], 'HostCollectiveId' | 'isActive'>;
+      where?: Omit<NonNullable<Parameters<typeof Collective.findAll>[0]>['where'], 'HostCollectiveId' | 'isActive'>;
     } = {},
   ) {
     const conditions = { isActive: true, HostCollectiveId: this.id, approvedAt: { [Op.not]: null } };
@@ -2193,7 +2327,7 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getHostedCollectiveAdmins = async function () {
+  getHostedCollectiveAdmins = async function (this: Collective) {
     const adminMembersIds = await Member.findAll({
       where: { MemberCollectiveId: this.id, role: roles.HOST },
     }).then(async collectives => {
@@ -2209,7 +2343,7 @@ class Collective extends ModelWithPublicId<
     return User.findAll({ where: { CollectiveId: { [Op.in]: adminMembersIds } } });
   };
 
-  setLocation = async function (locationInput: LocationType, transaction?: SequelizeTransaction) {
+  setLocation = async function (this: Collective, locationInput: LocationType, transaction?: SequelizeTransaction) {
     const sequelizeParams = transaction ? { transaction } : undefined;
 
     const location = await this.getLocation(sequelizeParams);
@@ -2275,15 +2409,27 @@ class Collective extends ModelWithPublicId<
 
   /**
    * Similar to `updateHostFeeAsUser`, but doesn't check for permissions.
+   * Passing `undefined` is a no-op. Any other value must be a number between 0 and 100: hosted collectives
+   * are updated in bulk without hooks, so an invalid value here would be cascaded to all of them.
    */
   updateHostFeeAsSystem = async function (
+    this: Collective,
     hostFeePercent: number,
     {
       transaction = undefined,
       dropCustomHostedCollectivesFees = false,
     }: { transaction?: SequelizeTransaction; dropCustomHostedCollectivesFees?: boolean } = {},
   ): Promise<Collective> {
-    if (typeof hostFeePercent === 'undefined' || hostFeePercent === this.hostFeePercent) {
+    if (typeof hostFeePercent === 'undefined') {
+      return this;
+    } else if (
+      typeof hostFeePercent !== 'number' ||
+      !Number.isFinite(hostFeePercent) ||
+      hostFeePercent < 0 ||
+      hostFeePercent > 100
+    ) {
+      throw new Error(`Invalid host fee percent: ${hostFeePercent}. It must be a number between 0 and 100.`);
+    } else if (hostFeePercent === this.hostFeePercent) {
       return this;
     } else if (
       [CollectiveType.COLLECTIVE, CollectiveType.EVENT, CollectiveType.FUND, CollectiveType.PROJECT].includes(this.type)
@@ -2310,7 +2456,11 @@ class Collective extends ModelWithPublicId<
     return this;
   };
 
-  updateHostFeeAsUser = async function (hostFeePercent, remoteUser) {
+  updateHostFeeAsUser = async function (
+    this: Collective,
+    hostFeePercent: number | undefined,
+    remoteUser: User | null | undefined,
+  ) {
     if (typeof hostFeePercent === 'undefined' || !remoteUser || hostFeePercent === this.hostFeePercent) {
       return;
     }
@@ -2335,7 +2485,11 @@ class Collective extends ModelWithPublicId<
     return this;
   };
 
-  updatePlatformFee = async function (platformFeePercent, remoteUser) {
+  updatePlatformFee = async function (
+    this: Collective,
+    platformFeePercent: number | undefined,
+    remoteUser: User | null | undefined,
+  ) {
     if (typeof platformFeePercent === 'undefined' || !remoteUser || platformFeePercent === this.platformFeePercent) {
       return;
     }
@@ -2380,7 +2534,11 @@ class Collective extends ModelWithPublicId<
    *
    * This is a safe version that can only be used by Users and Organizations that are not hosts
    */
-  updateCurrency = async function (currency, remoteUser) {
+  updateCurrency = async function (
+    this: Collective,
+    currency: SupportedCurrency | undefined,
+    remoteUser: User | null | undefined,
+  ) {
     if (typeof currency === 'undefined' || !remoteUser || !remoteUser.isAdmin(this.id)) {
       return this;
     }
@@ -2404,12 +2562,16 @@ class Collective extends ModelWithPublicId<
    *
    * This is meant to be used internally, no access control.
    */
-  setCurrency = async function (currency, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+  setCurrency = async function (
+    this: Collective,
+    currency: SupportedCurrency,
+    { transaction }: { transaction?: SequelizeTransaction } = {},
+  ) {
     if (currency === this.currency) {
       return this;
     }
 
-    const updateInTransaction = async transaction => {
+    const updateInTransaction = async (transaction: SequelizeTransaction) => {
       const isHost = await this.isHost({ transaction });
       if (isHost) {
         // We only expect currency change at the beginning of the history of the Host
@@ -2473,6 +2635,27 @@ class Collective extends ModelWithPublicId<
         await pMap(projects, project => project.setCurrency(currency, { transaction }), { concurrency: 3 });
       }
 
+      // Update internal payment methods (budget & added funds) as they're expected to be in the account currency.
+      // Payment methods that were already used are left untouched to preserve the history.
+      const paymentMethods = await PaymentMethod.findAll({
+        where: {
+          CollectiveId: this.id,
+          service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+          type: [PAYMENT_METHOD_TYPE.COLLECTIVE, PAYMENT_METHOD_TYPE.HOST],
+          currency: { [Op.ne]: currency },
+        },
+        transaction,
+      });
+      for (const paymentMethod of paymentMethods) {
+        const pmTransactionCount = await Transaction.count({
+          where: { PaymentMethodId: paymentMethod.id },
+          transaction,
+        });
+        if (pmTransactionCount === 0) {
+          await paymentMethod.update({ currency }, { transaction });
+        }
+      }
+
       return this.update({ currency }, { transaction });
     };
 
@@ -2491,7 +2674,20 @@ class Collective extends ModelWithPublicId<
    * @param {*} creatorUser { id } (optional, falls back to hostCollective.CreatedByUserId)
    * @param {object} [options] (optional, to peform specific actions)
    */
-  addHost = async function (hostCollective: Collective, creatorUser: User, options = undefined) {
+  addHost = async function (
+    this: Collective,
+    hostCollective: Collective,
+    creatorUser: User,
+    options:
+      | {
+          message?: string;
+          applicationData?: object;
+          shouldAutomaticallyApprove?: boolean;
+          skipCollectiveApplyActivity?: boolean;
+          platformFeePercent?: number;
+        }
+      | undefined = undefined,
+  ) {
     if (this.HostCollectiveId) {
       throw new Error(`This collective already has a host (HostCollectiveId: ${this.HostCollectiveId})`);
     } else if (this.hasMoneyManagement) {
@@ -2500,6 +2696,10 @@ class Collective extends ModelWithPublicId<
 
     if (options?.message && options?.message.length > 3000) {
       throw new Error('The message is too long');
+    }
+
+    if (hostCollective.data?.isBlockedForUnpaidPlatformBilling) {
+      throw new Error('This host is not open to applications');
     }
 
     const member = {
@@ -2539,7 +2739,7 @@ class Collective extends ModelWithPublicId<
       HostCollectiveId: hostCollective.id,
       hostFeePercent: hostCollective.hostFeePercent,
       platformFeePercent: hostCollective.platformFeePercent,
-      currency: undefined,
+      currency: undefined as SupportedCurrency | undefined,
       isPrivate: this.isPrivate,
       ...(shouldAutomaticallyApprove ? { isActive: true, approvedAt: new Date() } : null),
     };
@@ -2553,7 +2753,7 @@ class Collective extends ModelWithPublicId<
       updatedValues.currency = hostCollective.currency;
     }
 
-    const promises = [Member.create(member), this.update(updatedValues)];
+    const promises: Array<Promise<unknown>> = [Member.create(member), this.update(updatedValues)];
 
     // If collective does not have enough admins, block it from receiving contributions when automatically approving
     if (shouldAutomaticallyApprove) {
@@ -2564,7 +2764,7 @@ class Collective extends ModelWithPublicId<
         },
       });
       const policy = await getPolicy(hostCollective, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
-      if (policy?.freeze && policy.numberOfAdmins > adminCount) {
+      if (policy?.freeze && policy.numberOfAdmins !== undefined && policy.numberOfAdmins > adminCount) {
         promises.push(this.disableFeature(FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS));
       }
     }
@@ -2595,10 +2795,9 @@ class Collective extends ModelWithPublicId<
     }
 
     if ([CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(this.type)) {
-      let tiers = await this.getTiers();
+      const tiers = await this.getTiers();
       if (!tiers || tiers.length === 0) {
-        tiers = defaultTiers(hostCollective.currency);
-        promises.push(Tier.createMany(tiers, { CollectiveId: this.id }));
+        promises.push(Tier.createMany(defaultTiers(hostCollective.currency), { CollectiveId: this.id }));
       } else {
         // if the collective already had some tiers, we delete the ones that don't have the same currency
         // and we recreate new ones
@@ -2795,7 +2994,7 @@ class Collective extends ModelWithPublicId<
           } catch (e) {
             if (!virtualCard.isActive()) {
               // If the virtual card is already inactive, we can ignore the error
-              reportErrorToSentry(e, { extra: { virtualCard: virtualCard.info }, user: remoteUser });
+              reportErrorToSentry(e as Error, { extra: { virtualCard: virtualCard.info }, user: remoteUser });
               return;
             } else {
               throw e;
@@ -2841,6 +3040,20 @@ class Collective extends ModelWithPublicId<
       await this.unfreeze(message, message, remoteUser);
     }
 
+    // When leaving a host that has not approved the collective yet, close the pending application
+    if (newHostCollectiveId === null && this.HostCollectiveId && !this.approvedAt) {
+      await HostApplication.update(
+        { status: HostApplicationStatus.EXPIRED },
+        {
+          where: {
+            CollectiveId: this.id,
+            HostCollectiveId: this.HostCollectiveId,
+            status: HostApplicationStatus.PENDING,
+          },
+        },
+      );
+    }
+
     // Reset current host
     await this.update({
       HostCollectiveId: null,
@@ -2865,22 +3078,19 @@ class Collective extends ModelWithPublicId<
       } else if (!newHostCollective.hasMoneyManagement) {
         // TODO(hasHosting): simply throw error if account doesn't have hosting activated
         // throw new Error(`{${newHostCollective.name}} is not activated as Host`);
-        if (remoteUser.isAdminOfCollective(newHostCollective)) {
+        if (remoteUser!.isAdminOfCollective(newHostCollective)) {
           await newHostCollective.activateMoneyManagement({ remoteUser });
         } else {
           throw new Error(`You need to be an admin of ${newHostCollective.name} to turn it into a host`);
         }
       }
 
-      await this.addHost(newHostCollective, remoteUser, {
+      await this.addHost(newHostCollective, remoteUser!, {
         message,
         applicationData,
         shouldAutomaticallyApprove,
       });
     }
-
-    // Update search
-    openSearchFullAccountReIndex(this.id);
 
     return this;
   };
@@ -2888,7 +3098,8 @@ class Collective extends ModelWithPublicId<
   // edit the list of members and admins of this collective (create/update/remove)
   // creates a User and a UserCollective if needed
   editMembers = async function (
-    members,
+    this: Collective,
+    members: EditMemberInput[] | null | undefined,
     defaultAttributes: { remoteUserCollectiveId?: number; CreatedByUserId?: number } = {},
   ) {
     if (!members || members.length === 0) {
@@ -2899,7 +3110,7 @@ class Collective extends ModelWithPublicId<
       throw new Error('There must be at least one admin for the account');
     }
 
-    const allowedRoles = this.isPrivate
+    const allowedRoles: readonly roles[] = this.isPrivate
       ? PRIVATE_ACCOUNTS_SUPPORTED_ROLES
       : [roles.ADMIN, roles.MEMBER, roles.ACCOUNTANT];
 
@@ -2911,7 +3122,7 @@ class Collective extends ModelWithPublicId<
     });
 
     // Load existing data
-    const [oldMembers, oldInvitations] = <[Array<any>, Array<any>]>await Promise.all([
+    const [oldMembers, oldInvitations] = <[Array<Member>, Array<MemberInvitation>]>await Promise.all([
       this.getMembers({ where: { role: { [Op.in]: allowedRoles } } }),
       MemberInvitation.findAll({
         where: { CollectiveId: this.id, role: { [Op.in]: allowedRoles } },
@@ -2920,18 +3131,18 @@ class Collective extends ModelWithPublicId<
 
     // remove the members that are not present anymore
     const { remoteUserCollectiveId } = defaultAttributes;
-    const diff = differenceBy(oldMembers, members, m => m.id);
-    if (diff.length > 0) {
-      const nbAdminsBefore = oldMembers.filter(m => m.role === roles.ADMIN && m.id).length;
-      const nbAdmins = members.filter(m => m.role === roles.ADMIN && m.id).length;
-      if (nbAdminsBefore && !nbAdmins) {
-        throw new Error('There must be at least one admin for the account');
-      }
 
-      debug('editMembers', 'delete', diff);
-      const diffMemberIds = diff.map(m => m.id);
-      await Member.update({ deletedAt: new Date() }, { where: { id: { [Op.in]: diffMemberIds } } });
+    // At least one admin must remain once the edit is applied. Pending invitations don't count,
+    // only existing members and the remote user adding themselves (which creates a membership directly).
+    const nbAdminsBefore = oldMembers.filter(m => m.role === roles.ADMIN).length;
+    const nbAdmins = members.filter(
+      m => m.role === roles.ADMIN && (m.id || (remoteUserCollectiveId && m.member?.id === remoteUserCollectiveId)),
+    ).length;
+    if (nbAdminsBefore && !nbAdmins) {
+      throw new Error('There must be at least one admin for the account');
     }
+
+    const diff: Member[] = differenceBy(oldMembers, members, (m: { id?: number }) => m.id);
 
     // Remove the invitations that are not present anymore
     const invitationsDiff = oldInvitations.filter(invitation => {
@@ -2940,75 +3151,100 @@ class Collective extends ModelWithPublicId<
       );
     });
 
-    if (invitationsDiff.length > 0) {
-      await MemberInvitation.update(
-        { deletedAt: new Date() },
-        {
-          where: {
-            id: { [Op.in]: invitationsDiff.map(i => i.id) },
-            CollectiveId: this.id,
-          },
-        },
-      );
-    }
-
-    // Add new members
-    for (const member of members) {
-      const memberAttributes = {
-        ...defaultAttributes,
-        description: member.description,
-        since: member.since,
-        role: member.role,
-      };
-
-      if (member.id) {
-        // Edit an existing membership (edit the role/description)
-        const editableAttributes = pick(member, ['role', 'description', 'since']);
-        debug('editMembers', 'update member', member.id, editableAttributes);
-        await Member.update(editableAttributes, {
-          where: {
-            id: member.id,
-            CollectiveId: this.id,
-            role: { [Op.in]: allowedRoles },
-          },
-        });
-      } else if (remoteUserCollectiveId && member.member?.id === remoteUserCollectiveId) {
-        // When users try to add themselves (ie. when creating a collective) we don't need to send an invitation
-        await Member.create({
-          ...memberAttributes,
-          MemberCollectiveId: member.member.id,
-          CollectiveId: this.id,
-        });
-      } else if (member.member?.id) {
-        // Create new membership invitation
-        await MemberInvitation.invite(this, { ...memberAttributes, MemberCollectiveId: member.member.id });
-      } else if (member.member?.email) {
-        // Add user by email
-        const user = await User.findOne({
-          include: {
-            model: Collective,
-            as: 'collective',
-            where: { type: CollectiveType.USER, isIncognito: false },
-          },
-          where: { email: member.member.email },
-        });
-
-        if (user) {
-          // If user exists for this email, send an invitation
-          await MemberInvitation.invite(this, { ...memberAttributes, MemberCollectiveId: user.collective.id });
-        } else {
-          // Otherwise create and add the user directly
-          const userFields = ['email', 'name', 'company', 'website'];
-          const user = await User.createUserWithCollective(pick(member.member, userFields));
-          await this.addUserWithRole(user, member.role, {
-            ...memberAttributes,
-            MemberCollectiveId: user.collective.id,
-          });
-        }
-      } else {
-        throw new Error('Invited member collective has not been set');
+    // Run all the writes in one transaction, so that an error (e.g. a failed invitation) does not leave
+    // members or invitations removed. "New member" emails are only sent once the transaction is committed.
+    const newMemberEmails: Array<{ user: User; role: string; member: Member }> = [];
+    await sequelize.transaction(async transaction => {
+      if (diff.length > 0) {
+        debug('editMembers', 'delete', diff);
+        const diffMemberIds = diff.map(m => m.id);
+        await Member.update({ deletedAt: new Date() }, { where: { id: { [Op.in]: diffMemberIds } }, transaction });
       }
-    }
+
+      if (invitationsDiff.length > 0) {
+        await MemberInvitation.update(
+          { deletedAt: new Date() },
+          {
+            where: {
+              id: { [Op.in]: invitationsDiff.map(i => i.id) },
+              CollectiveId: this.id,
+            },
+            transaction,
+          },
+        );
+      }
+
+      // Add new members
+      for (const member of members) {
+        const memberAttributes = {
+          ...defaultAttributes,
+          description: member.description,
+          since: member.since,
+          role: member.role,
+        };
+
+        if (member.id) {
+          // Edit an existing membership (edit the role/description)
+          const editableAttributes = pick(member, ['role', 'description', 'since']);
+          debug('editMembers', 'update member', member.id, editableAttributes);
+          await Member.update(editableAttributes, {
+            where: {
+              id: member.id,
+              CollectiveId: this.id,
+              role: { [Op.in]: allowedRoles },
+            },
+            transaction,
+          });
+        } else if (remoteUserCollectiveId && member.member?.id === remoteUserCollectiveId) {
+          // When users try to add themselves (ie. when creating a collective) we don't need to send an invitation
+          await Member.create(
+            { ...memberAttributes, MemberCollectiveId: member.member.id, CollectiveId: this.id },
+            { transaction },
+          );
+        } else if (member.member?.id) {
+          // Create new membership invitation
+          await MemberInvitation.invite(
+            this,
+            { ...memberAttributes, MemberCollectiveId: member.member.id },
+            { transaction },
+          );
+        } else if (member.member?.email) {
+          // Add user by email
+          const user = await User.findOne({
+            include: {
+              model: Collective,
+              as: 'collective',
+              where: { type: CollectiveType.USER, isIncognito: false },
+            },
+            where: { email: member.member.email },
+            transaction,
+          });
+
+          if (user) {
+            // If user exists for this email, send an invitation
+            await MemberInvitation.invite(
+              this,
+              { ...memberAttributes, MemberCollectiveId: user.collective!.id },
+              { transaction },
+            );
+          } else {
+            // Otherwise create and add the user directly
+            const userFields = ['email', 'name', 'company', 'website'];
+            const user = await User.createUserWithCollective(pick(member.member, userFields), transaction);
+            const newMember = await this.addUserWithRole(
+              user,
+              member.role,
+              { ...memberAttributes, MemberCollectiveId: user.collective!.id },
+              { skipNewMemberEmail: true },
+              transaction,
+            );
+            newMemberEmails.push({ user, role: member.role, member: newMember as Member });
+          }
+        } else {
+          throw new Error('Invited member collective has not been set');
+        }
+      }
+    });
 
     /**
      * Because we don't update the model directly (we use Model.update(..., {where}))
@@ -3019,14 +3255,34 @@ class Collective extends ModelWithPublicId<
     invalidateContributorsCache(this.id);
     purgeCacheForCollective(this.slug);
 
+    // Send all the emails, then report the first failure (if any). Memberships are already committed.
+    let emailError;
+    for (const { user, role, member } of newMemberEmails) {
+      try {
+        await this.sendNewMemberEmail(user, role as roles, member);
+      } catch (e) {
+        emailError = emailError || e;
+      }
+    }
+    if (emailError) {
+      throw emailError;
+    }
+
     return this.getMembers({
       where: { role: { [Op.in]: allowedRoles } },
     });
   };
 
   // Where `this` collective is a type == ORGANIZATION collective.
-  getExpensesForHost = function (status, startDate, endDate = new Date(), createdByUserId, excludedTypes) {
-    const where: any = {
+  getExpensesForHost = function (
+    this: Collective,
+    status: string | string[] | null | undefined,
+    startDate: Date | moment.Moment,
+    endDate: Date | moment.Moment = new Date(),
+    createdByUserId: number | undefined,
+    excludedTypes: string[] | undefined,
+  ) {
+    const where: WhereOptions = {
       createdAt: { [Op.lt]: endDate },
     };
     if (status) {
@@ -3055,8 +3311,15 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getExpenses = function (status, startDate, endDate = new Date(), createdByUserId, excludedTypes) {
-    const where: any = {
+  getExpenses = function (
+    this: Collective,
+    status: string | null | undefined,
+    startDate: Date | moment.Moment | null | undefined,
+    endDate: Date | moment.Moment = new Date(),
+    createdByUserId: number | undefined,
+    excludedTypes: string[] | undefined,
+  ) {
+    const where: WhereOptions = {
       createdAt: { [Op.lt]: endDate },
       CollectiveId: this.id,
     };
@@ -3079,8 +3342,13 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getUpdates = function (status, startDate = 0, endDate = new Date()) {
-    const where: any = {
+  getUpdates = function (
+    this: Collective,
+    status: string | null | undefined,
+    startDate: Date | moment.Moment | number = 0,
+    endDate: Date | moment.Moment = new Date(),
+  ) {
+    const where: WhereOptions = {
       createdAt: { [Op.lt]: endDate },
       CollectiveId: this.id,
     };
@@ -3098,15 +3366,14 @@ class Collective extends ModelWithPublicId<
   };
 
   // Returns the last payment method that has been confirmed attached to this collective
-  getPaymentMethod = async function (where, mustBeConfirmed = true) {
-    const query: any = {
-      where: {
-        ...where,
-        CollectiveId: this.id,
-      },
-    };
+  getPaymentMethod = async function (this: Collective, where: WhereOptions, mustBeConfirmed = true) {
+    // NB: built with Object.assign (rather than spread) so `whereOptions` keeps a plain
+    // object-literal type that supports dotted mutations below
+    const whereOptions: WhereOptions = { CollectiveId: this.id };
+    Object.assign(whereOptions, where, { CollectiveId: this.id });
+    const query: FindOptions = { where: whereOptions };
     if (mustBeConfirmed) {
-      query.where.confirmedAt = { [Op.ne]: null };
+      whereOptions.confirmedAt = { [Op.ne]: null };
       query.order = [['confirmedAt', 'DESC']];
     } else {
       query.order = [['createdAt', 'DESC']];
@@ -3120,76 +3387,89 @@ class Collective extends ModelWithPublicId<
     return paymentMethod;
   };
 
-  getBalanceWithBlockedFundsAmount = function (options) {
+  getBalanceWithBlockedFundsAmount = function (this: Collective, options?: Parameters<typeof getBalanceAmount>[1]) {
     return getBalanceAmount(this, { ...options, withBlockedFunds: true });
   };
 
-  getBalanceWithBlockedFunds = function (options: any = {}) {
+  getBalanceWithBlockedFunds = function (this: Collective, options: Record<string, unknown> = {}) {
     return getBalanceAmount(this, { ...options, withBlockedFunds: true }).then(result => result.value);
   };
 
-  getBalanceAmount = function (options: any = {}) {
+  getBalanceAmount = function (this: Collective, options: Record<string, unknown> = {}) {
     return getBalanceAmount(this, options);
   };
 
-  getBalance = function (options: any = {}) {
+  getBalance = function (this: Collective, options: Record<string, unknown> = {}) {
     return getBalanceAmount(this, options).then(result => result.value);
   };
 
-  getYearlyBudgetAmount = function () {
-    return getYearlyBudgetAmount(this);
+  getYearlyBudgetAmount = function (this: Collective, options: Record<string, unknown> = {}) {
+    return getYearlyBudgetAmount(this, options);
   };
 
-  getYearlyBudget = function () {
+  getYearlyBudget = function (this: Collective) {
     return getYearlyBudgetAmount(this).then(result => result.value);
   };
 
-  getTotalAmountReceivedAmount = function (options) {
+  getTotalAmountReceivedAmount = function (
+    this: Collective,
+    options?: Parameters<typeof getTotalAmountReceivedAmount>[1],
+  ) {
     return getTotalAmountReceivedAmount(this, options);
   };
 
-  getTotalAmountReceived = function (options) {
+  getTotalAmountReceived = function (this: Collective, options?: Parameters<typeof getTotalAmountReceivedAmount>[1]) {
     return getTotalAmountReceivedAmount(this, options).then(result => result.value);
   };
 
-  getTotalAmountSpentAmount = function (options) {
+  getTotalAmountSpentAmount = function (this: Collective, options?: Parameters<typeof getTotalAmountSpentAmount>[1]) {
     return getTotalAmountSpentAmount(this, options);
   };
 
-  getTotalAmountSpent = function (options) {
+  getTotalAmountSpent = function (this: Collective, options?: Parameters<typeof getTotalAmountSpentAmount>[1]) {
     return getTotalAmountSpentAmount(this, options).then(result => Math.abs(result.value));
   };
 
-  getTotalPaidExpensesAmount = function (options) {
+  getTotalPaidExpensesAmount = function (this: Collective, options?: Parameters<typeof getTotalAmountPaidExpenses>[1]) {
     return getTotalAmountPaidExpenses(this, options);
   };
 
-  getTotalPaidExpenses = function (options) {
+  getTotalPaidExpenses = function (this: Collective, options?: Parameters<typeof getTotalAmountPaidExpenses>[1]) {
     return getTotalAmountPaidExpenses(this, options).then(result => result.value);
   };
 
-  getTotalAmountReceivedTimeSeries = function (options) {
+  getTotalAmountReceivedTimeSeries = function (
+    this: Collective,
+    options?: Parameters<typeof getTotalAmountReceivedTimeSeries>[1],
+  ) {
     return getTotalAmountReceivedTimeSeries(this, options);
   };
 
-  getBalanceTimeSeries = function (options) {
+  getTotalAmountSpentTimeSeries = function (
+    this: Collective,
+    options?: Parameters<typeof getTotalAmountSpentTimeSeries>[1],
+  ) {
+    return getTotalAmountSpentTimeSeries(this, options);
+  };
+
+  getBalanceTimeSeries = function (this: Collective, options) {
     return getBalanceTimeSeries(this, options);
   };
 
-  getContributionsAndContributorsCount = function (options) {
+  getContributionsAndContributorsCount = function (this: Collective, options) {
     return getContributionsAndContributorsCount(this, options);
   };
 
-  getTotalMoneyManaged = function (options) {
+  getTotalMoneyManaged = function (this: Collective, options?: Parameters<typeof getTotalMoneyManagedAmount>[1]) {
     return getTotalMoneyManagedAmount(this, options).then(result => result.value);
   };
 
-  getTotalMoneyManagedAmount = function (options) {
+  getTotalMoneyManagedAmount = function (this: Collective, options?: Parameters<typeof getTotalMoneyManagedAmount>[1]) {
     return getTotalMoneyManagedAmount(this, options);
   };
 
   // Get the average monthly spending based on last 90 days
-  getMonthlySpending = function () {
+  getMonthlySpending = function (this: Collective) {
     return queries
       .getCollectivesOrderedByMonthlySpending({
         where: { id: this.id },
@@ -3207,7 +3487,7 @@ class Collective extends ModelWithPublicId<
    * @param {bool} includeUsedGiftCardsEmittedByOthers will remove transactions using gift
    *  cards from other collectives when set to false.
    */
-  transactionsWhereQuery = function (includeUsedGiftCardsEmittedByOthers = true) {
+  transactionsWhereQuery = function (this: Collective, includeUsedGiftCardsEmittedByOthers = true) {
     const debitTransactionOrQuery = includeUsedGiftCardsEmittedByOthers
       ? // Include all transactions made by this collective or using one of its
         // gift cards
@@ -3236,22 +3516,41 @@ class Collective extends ModelWithPublicId<
   /**
    * Get all transactions for this collective.
    */
-  getTransactions = function ({
-    HostCollectiveId,
-    startDate,
-    endDate,
-    type,
-    offset,
-    limit,
-    attributes,
-    kinds,
-    order = [['createdAt', 'DESC']],
-    includeUsedGiftCardsEmittedByOthers = true,
-    includeExpenseTransactions = true,
-    excludePrivateAccounts = false,
-  }: any = {}) {
-    // Base query
-    const query: any = { where: this.transactionsWhereQuery(includeUsedGiftCardsEmittedByOthers) };
+  getTransactions = function (
+    this: Collective,
+    {
+      HostCollectiveId,
+      startDate,
+      endDate,
+      type,
+      offset,
+      limit,
+      attributes,
+      kinds,
+      order = [['createdAt', 'DESC']],
+      includeUsedGiftCardsEmittedByOthers = true,
+      includeExpenseTransactions = true,
+      excludePrivateAccounts = false,
+    }: {
+      HostCollectiveId?: number;
+      startDate?: Date | string;
+      endDate?: Date | string;
+      type?: string;
+      offset?: number;
+      limit?: number;
+      attributes?: FindAttributeOptions;
+      kinds?: string | string[];
+      order?: Array<[string, string]>;
+      includeUsedGiftCardsEmittedByOthers?: boolean;
+      includeExpenseTransactions?: boolean;
+      excludePrivateAccounts?: boolean;
+    } = {},
+  ) {
+    // NB: built with Object.assign (rather than spread) so `where` keeps a plain
+    // object-literal type that supports dotted mutations below
+    const where: WhereOptions = {};
+    Object.assign(where, this.transactionsWhereQuery(includeUsedGiftCardsEmittedByOthers));
+    const query: FindOptions & { where: WhereOptions & { [Op.and]?: WhereOptions[] } } = { where };
 
     // Select attributes
     if (attributes) {
@@ -3260,31 +3559,31 @@ class Collective extends ModelWithPublicId<
 
     // Hide expenses transactions on demand
     if (includeExpenseTransactions === false) {
-      query.where.ExpenseId = null;
+      where.ExpenseId = null;
     }
 
     // Filter on host
     if (HostCollectiveId) {
-      query.where.HostCollectiveId = HostCollectiveId;
+      where.HostCollectiveId = HostCollectiveId;
     }
 
     // Filter on kind
     if (kinds) {
-      query.where.kind = kinds;
+      where.kind = kinds;
     }
 
     // Filter on date
     if (startDate && endDate) {
-      query.where.createdAt = { [Op.gte]: startDate, [Op.lt]: endDate };
+      where.createdAt = { [Op.gte]: startDate, [Op.lt]: endDate };
     } else if (startDate) {
-      query.where.createdAt = { [Op.gte]: startDate };
+      where.createdAt = { [Op.gte]: startDate };
     } else if (endDate) {
-      query.where.createdAt = { [Op.lt]: endDate };
+      where.createdAt = { [Op.lt]: endDate };
     }
 
     // Filter on type
     if (type) {
-      query.where.type = type;
+      where.type = type;
     }
 
     // Pagination
@@ -3301,12 +3600,13 @@ class Collective extends ModelWithPublicId<
     }
 
     if (excludePrivateAccounts) {
-      query.include = query.include || [];
-      query.include.push({ association: 'collective', attributes: [] });
-      query.include.push({ association: 'fromCollective', attributes: [] });
-      query.include.push({ association: 'host', attributes: [] });
+      query.include = [
+        { association: 'collective', attributes: [] },
+        { association: 'fromCollective', attributes: [] },
+        { association: 'host', attributes: [] },
+      ];
       query.where[Op.and] = query.where[Op.and] || [];
-      query.where[Op.and].push({
+      query.where[Op.and]!.push({
         [Op.and]: [
           { [Op.or]: [{ '$collective.isPrivate$': false }, { '$collective.isPrivate$': null }] },
           { [Op.or]: [{ '$fromCollective.isPrivate$': false }, { '$fromCollective.isPrivate$': null }] },
@@ -3318,9 +3618,18 @@ class Collective extends ModelWithPublicId<
     return Transaction.findAll(query);
   };
 
-  getTotalTransactions = async function (startDate, endDate, type, attribute = 'netAmountInCollectiveCurrency') {
+  getTotalTransactions = async function (
+    this: Collective,
+    startDate: Date | null | undefined,
+    endDate: Date | null | undefined,
+    type?: string,
+    attribute = 'netAmountInCollectiveCurrency',
+  ) {
     endDate = endDate || new Date();
-    const where = {
+    const where: ReturnType<Collective['transactionsWhereQuery']> & {
+      createdAt: Record<symbol, Date>;
+      amount?: Record<symbol, number>;
+    } = {
       ...this.transactionsWhereQuery(),
       createdAt: { [Op.lt]: endDate },
     };
@@ -3346,8 +3655,13 @@ class Collective extends ModelWithPublicId<
    * @param {*} until
    * @param {*} tags if not null, only takes into account donations made to collectives that contains one of those tags
    */
-  getLatestTransactions = function (since, until, tags) {
-    const conditionOnCollective: any = {};
+  getLatestTransactions = function (
+    this: Collective,
+    since: Date | null | undefined,
+    until: Date | null | undefined,
+    tags: string[] | null | undefined,
+  ) {
+    const conditionOnCollective: WhereOptions<Attributes<Collective>> = {};
     if (tags) {
       conditionOnCollective.tags = { [Op.overlap]: tags };
     }
@@ -3367,7 +3681,7 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  isHost = function ({ transaction = undefined }: { transaction?: SequelizeTransaction } = {}) {
+  isHost = function (this: Collective, { transaction = undefined }: { transaction?: SequelizeTransaction } = {}) {
     if (this.hasMoneyManagement) {
       return Promise.resolve(true);
     }
@@ -3379,13 +3693,21 @@ class Collective extends ModelWithPublicId<
     return Member.findOne({ where: { MemberCollectiveId: this.id, role: 'HOST' }, transaction }).then(r => Boolean(r));
   };
 
-  isHostOf = function (CollectiveId) {
+  /**
+   * Returns true if this account has been approved by a host (or is its own host). An account that
+   * only has a pending host application does not have an active host.
+   */
+  hasActiveHost = function (this: Collective): boolean {
+    return Boolean(this.HostCollectiveId && this.approvedAt);
+  };
+
+  isHostOf = function (this: Collective, CollectiveId: number) {
     return Collective.findOne({
       where: { id: CollectiveId, HostCollectiveId: this.id },
     }).then(r => Boolean(r));
   };
 
-  isPlatformAccount = function () {
+  isPlatformAccount = function (this: Collective) {
     if (this.ParentCollectiveId) {
       return PlatformConstants.CurrentPlatformCollectiveIds.includes(this.ParentCollectiveId);
     } else {
@@ -3394,11 +3716,18 @@ class Collective extends ModelWithPublicId<
   };
 
   // get the host of the parent collective if any, or of this collective
-  getHostCollective = async function ({
-    loaders = null,
-    returnEvenIfNotApproved = false,
-    transaction = undefined,
-  } = {}): Promise<null | Collective> {
+  getHostCollective = async function (
+    this: Collective,
+    {
+      loaders = null,
+      returnEvenIfNotApproved = false,
+      transaction = undefined,
+    }: {
+      loaders?: Pick<CollectiveLoaders, 'Collective'> | null;
+      returnEvenIfNotApproved?: boolean;
+      transaction?: SequelizeTransaction;
+    } = {},
+  ): Promise<null | Collective> {
     if (!this.isActive && !returnEvenIfNotApproved) {
       return null;
     }
@@ -3424,7 +3753,7 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getHostCollectiveId = async function ({ returnEvenIfNotApproved = false } = {}) {
+  getHostCollectiveId = async function (this: Collective, { returnEvenIfNotApproved = false } = {}) {
     if (!this.isActive && !returnEvenIfNotApproved) {
       return null;
     }
@@ -3438,7 +3767,11 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getCustomerStripeAccount = function (hostStripeAccount, sequelizeOptions = {}) {
+  getCustomerStripeAccount = function (
+    this: Collective,
+    hostStripeAccount: string,
+    sequelizeOptions: { transaction?: SequelizeTransaction } = {},
+  ) {
     return ConnectedAccount.findOne({
       where: {
         clientId: hostStripeAccount,
@@ -3449,19 +3782,17 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getHostStripeAccount = function () {
-    let HostCollectiveId;
+  getHostStripeAccount = function (this: Collective): Promise<ConnectedAccount> {
+    let HostCollectiveId: number | null;
     return this.getHostCollectiveId()
       .then(id => {
         HostCollectiveId = id;
         debug('getHostStripeAccount for collective', this.slug, `(id: ${this.id})`, 'HostCollectiveId', id);
-        return (
-          id &&
+        return (id &&
           ConnectedAccount.findOne({
             where: { service: 'stripe', CollectiveId: id },
             order: [['createdAt', 'DESC']],
-          })
-        );
+          })) as Promise<ConnectedAccount | null> | null;
       })
       .then(stripeAccount => {
         debug('getHostStripeAccount', 'using stripe account', stripeAccount && stripeAccount.username);
@@ -3480,12 +3811,19 @@ class Collective extends ModelWithPublicId<
   };
 
   getAccountForPaymentProvider = async function (
+    this: Collective,
     provider: Service,
     options: { throwIfMissing?: boolean; CreatedByUserId?: number; fallbackToNonUserAccount?: boolean } = {
       throwIfMissing: true,
     },
   ) {
     const where: WhereOptions<ConnectedAccount> = { service: provider, CollectiveId: this.id };
+    if (provider === Service.PAYPAL) {
+      // "Log in with PayPal" payee accounts (see `connectPaypalPayoutMethod`) share the 'paypal' service but have no
+      // `clientId`: they must never be used as the host's payments/payouts credentials.
+      where.clientId = { [Op.ne]: null };
+      where.token = { [Op.ne]: null };
+    }
     if (options.CreatedByUserId) {
       where.CreatedByUserId = options.CreatedByUserId;
     }
@@ -3514,27 +3852,21 @@ class Collective extends ModelWithPublicId<
     return connectedAccount;
   };
 
-  getTopBackers = async function (since, until, limit) {
-    const backers = await queries.getMembersWithTotalDonations(
-      { CollectiveId: this.id, role: 'BACKER' },
-      { since, until, limit },
-    );
-    debug(
-      'getTopBackers',
-      backers.map(b => b.dataValues),
-    );
-    return backers;
-  };
-
-  getImageUrl = function (args = {}) {
+  getImageUrl = function (this: Collective, args = {}) {
     return getCollectiveAvatarUrl(this.slug, this.type, this.image, args);
   };
 
-  getBackgroundImageUrl = function (args: Parameters<typeof getCollectiveBackgroundImageUrl>[2] = {}) {
+  getBackgroundImageUrl = function (
+    this: Collective,
+    args: Parameters<typeof getCollectiveBackgroundImageUrl>[2] = {},
+  ) {
     return getCollectiveBackgroundImageUrl(this.backgroundImage, this.slug, args);
   };
 
-  getHostedCollectivesCount = function ({ transaction = undefined }: { transaction?: SequelizeTransaction } = {}) {
+  getHostedCollectivesCount = function (
+    this: Collective,
+    { transaction = undefined }: { transaction?: SequelizeTransaction } = {},
+  ) {
     // This method is intended for hosts
     if (!this.hasMoneyManagement) {
       return Promise.resolve(null);
@@ -3550,13 +3882,13 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  getTotalAddedFunds = async function () {
+  getTotalAddedFunds = async function (this: Collective) {
     // This method is intended for hosts
     if (!this.hasMoneyManagement) {
       return Promise.resolve(null);
     }
 
-    const transactions = await Transaction.findAll({
+    const transactions = (await Transaction.findAll({
       attributes: [
         [Sequelize.col('Transaction.currency'), 'currency'],
         [Sequelize.fn('COALESCE', Sequelize.fn('SUM', Sequelize.col('amount')), 0), 'total'],
@@ -3588,9 +3920,9 @@ class Collective extends ModelWithPublicId<
         },
       ],
       raw: true,
-    });
+    })) as unknown as RawCurrencyTotal[];
 
-    const processOtherCurrency = async t => {
+    const processOtherCurrency = async (t: RawCurrencyTotal) => {
       const fx = await getFxRate(t.currency, 'USD');
       return roundCentsAmount(t.total * fx, 'USD');
     };
@@ -3598,13 +3930,13 @@ class Collective extends ModelWithPublicId<
     return total;
   };
 
-  getTotalTransferwisePayouts = async function () {
+  getTotalTransferwisePayouts = async function (this: Collective) {
     // This method is intended for hosts
     if (!this.hasMoneyManagement) {
       return Promise.resolve(null);
     }
 
-    const transactions = await Transaction.findAll({
+    const transactions = (await Transaction.findAll({
       attributes: [
         [Sequelize.col('Transaction.currency'), 'currency'],
         [Sequelize.fn('COALESCE', Sequelize.fn('SUM', Sequelize.col('Transaction.amount')), 0), 'total'],
@@ -3631,9 +3963,9 @@ class Collective extends ModelWithPublicId<
         },
       ],
       raw: true,
-    });
+    })) as unknown as RawCurrencyTotal[];
 
-    const processTransaction = async t => {
+    const processTransaction = async (t: RawCurrencyTotal) => {
       const fx = await getFxRate(t.currency, 'USD');
       return roundCentsAmount(t.total * fx, 'USD');
     };
@@ -3641,13 +3973,13 @@ class Collective extends ModelWithPublicId<
     return total;
   };
 
-  getTotalBankTransfers = async function () {
+  getTotalBankTransfers = async function (this: Collective) {
     // This method is intended for hosts
     if (!this.hasMoneyManagement) {
       return Promise.resolve(null);
     }
 
-    const transactions = await Transaction.findAll({
+    const transactions = (await Transaction.findAll({
       attributes: [
         [Sequelize.col('Transaction.currency'), 'currency'],
         [Sequelize.fn('COALESCE', Sequelize.fn('SUM', Sequelize.col('amount')), 0), 'total'],
@@ -3670,9 +4002,9 @@ class Collective extends ModelWithPublicId<
         },
       ],
       raw: true,
-    });
+    })) as unknown as RawCurrencyTotal[];
 
-    const processTransaction = async t => {
+    const processTransaction = async (t: RawCurrencyTotal) => {
       const fx = await getFxRate(t.currency, 'USD');
       return roundCentsAmount(t.total * fx, 'USD');
     };
@@ -3683,7 +4015,7 @@ class Collective extends ModelWithPublicId<
   /**
    * @deprecated Make sure to check the subscription first.
    */
-  getLegacyPlan = function () {
+  getLegacyPlan = function (this: Collective): LegacyPlan {
     if (this.plan) {
       const planData = plans[this.plan];
       if (planData) {
@@ -3719,7 +4051,10 @@ class Collective extends ModelWithPublicId<
     return plan;
   };
 
-  hasPlatformTips = async function ({ loaders = null } = {}): Promise<boolean> {
+  hasPlatformTips = async function (
+    this: Collective,
+    { loaders = null }: { loaders?: CollectiveLoaders | null } = {},
+  ): Promise<boolean> {
     if (!isNil(this.data?.platformTips)) {
       return Boolean(this.data.platformTips);
     }
@@ -3751,7 +4086,7 @@ class Collective extends ModelWithPublicId<
     } else {
       const subscription = await PlatformSubscription.getCurrentSubscription(host.id);
       if (subscription) {
-        return Boolean(subscription.plan.pricing.platformTips);
+        return Boolean(subscription.plan.pricing!.platformTips);
       }
     }
 
@@ -3767,7 +4102,7 @@ class Collective extends ModelWithPublicId<
    * If you need any of these numbers, derive them inline from transactions or settlement state
    * rather than reintroducing the old metrics helpers.
    */
-  getHostMetrics = async function () {
+  getHostMetrics = async function (this: Collective) {
     if (!this.hasMoneyManagement || !this.isActive || this.type !== CollectiveType.ORGANIZATION) {
       return null;
     }
@@ -3785,9 +4120,9 @@ class Collective extends ModelWithPublicId<
     };
   };
 
-  setPolicies = async function (policies: Policies) {
+  setPolicies = async function (this: Collective, policies: Policies) {
     for (const policy of Object.keys(policies)) {
-      if (!POLICIES[policy]) {
+      if (!POLICIES[policy as keyof typeof POLICIES]) {
         throw new Error(`Policy ${policy} is not supported`);
       }
     }
@@ -3795,7 +4130,12 @@ class Collective extends ModelWithPublicId<
     return this.update({ data: { ...this.data, policies: policies } });
   };
 
-  generateCollectiveCreatedActivity = async function (user, userToken, data = null) {
+  generateCollectiveCreatedActivity = async function (
+    this: Collective,
+    user: Pick<User, 'id'>,
+    userToken: Pick<UserToken, 'id'> | null | undefined,
+    data: Record<string, unknown> | null = null,
+  ) {
     let type = activities.COLLECTIVE_CREATED;
     if (this.type === 'ORGANIZATION') {
       type = activities.ORGANIZATION_COLLECTIVE_CREATED;
@@ -3814,7 +4154,10 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  doesUserHaveTotalExpensesOverThreshold = async function ({ threshold, year, UserId }) {
+  doesUserHaveTotalExpensesOverThreshold = async function (
+    this: Collective,
+    { threshold, year, UserId }: { threshold: number; year: number; UserId: number },
+  ) {
     const { PENDING, APPROVED, PAID, PROCESSING } = expenseStatus;
     const since = moment({ year });
     const until = moment({ year }).add(1, 'y');
@@ -3828,7 +4171,10 @@ class Collective extends ModelWithPublicId<
     return userTotal >= threshold;
   };
 
-  async findOrCreatePaymentMethod(paymentMethodService, paymentMethodType) {
+  async findOrCreatePaymentMethod(
+    paymentMethodService: PAYMENT_METHOD_SERVICE,
+    paymentMethodType: PAYMENT_METHOD_TYPE,
+  ) {
     const host = this.hasMoneyManagement ? this : await this.getHostCollective();
     const attributes = {
       CollectiveId: this.id,
@@ -3874,8 +4220,8 @@ Collective.init(
       unique: true,
       allowNull: false,
       set(slug: string) {
-        if (slug && slug.toLowerCase) {
-          this.setDataValue('slug', slug.toLowerCase().replace(/ /g, '-').replace(/\./g, ''));
+        if (slug && typeof slug === 'string') {
+          this.setDataValue('slug', normalizeSlug(slug));
         }
       },
       validate: {
@@ -3885,7 +4231,7 @@ Collective.init(
           args: [collectiveSlugReservedList],
           msg: 'The slug given for this collective is a reserved keyword',
         },
-        isValid(value) {
+        isValid(value: string) {
           if (!/^[\w-]+$/.test(value)) {
             throw new Error('Slug may only contain alphanumeric characters or hyphens.');
           }
@@ -4069,7 +4415,7 @@ Collective.init(
     image: {
       type: DataTypes.STRING,
       validate: {
-        isValidUrl(url) {
+        isValidUrl(url: string | null) {
           if (url && !isValidURL(url)) {
             throw new Error('The image URL is not valid');
           }
@@ -4078,7 +4424,7 @@ Collective.init(
           args: [0, MAX_UPLOADED_FILE_URL_LENGTH],
           msg: 'The image URL is too long',
         },
-        isValidImage(url) {
+        isValidImage(this: Collective, url: string | null) {
           // Only validate for new images
           if (!url || (this.id && this.previous('image') === undefined)) {
             return;
@@ -4117,7 +4463,7 @@ Collective.init(
     backgroundImage: {
       type: DataTypes.STRING,
       validate: {
-        isValidUrl(url) {
+        isValidUrl(url: string | null) {
           if (url && !isValidURL(url)) {
             throw new Error('The background image URL is not valid');
           }
@@ -4126,9 +4472,9 @@ Collective.init(
           args: [0, MAX_UPLOADED_FILE_URL_LENGTH],
           msg: 'The background image URL is too long',
         },
-        isValidImage(url) {
+        isValidImage(this: Collective, url: string | null) {
           // Only validate for new images
-          if (!url || (this.id && this.previous('image') === undefined)) {
+          if (!url || (this.id && this.previous('backgroundImage') === undefined)) {
             return;
           } else if (!isValidUploadedImage(url, { allowTrustedThirdPartyImages: true })) {
             throw new Error('The background image URL is not valid');
@@ -4162,7 +4508,7 @@ Collective.init(
       type: DataTypes.STRING,
       validate: {
         len: [2, 2],
-        isCountryISO(value) {
+        isCountryISO(value: string | null) {
           if (!(isNull(value) || validator.isISO31661Alpha2(value))) {
             throw new Error('Invalid Country ISO.');
           }
@@ -4177,11 +4523,11 @@ Collective.init(
       },
       set(value: Settings) {
         sanitizeSettingsValue(value);
-        this.setDataValue('settings', filterCollectiveSettings(value));
+        this.setDataValue('settings', filterCollectiveSettings(value, this.getDataValue('settings')));
       },
       validate: {
-        validate(settings) {
-          const error = validateSettings(settings);
+        validate(this: Collective, settings: Record<string, unknown>) {
+          const error = validateSettings(settings, this.isNewRecord ? null : this.previous('settings'));
           if (error) {
             throw new Error(error as string);
           }
@@ -4364,7 +4710,7 @@ Collective.init(
     paranoid: true,
     sequelize,
     hooks: {
-      beforeValidate: instance => {
+      beforeValidate: (instance, options) => {
         if (instance.slug) {
           return Promise.resolve();
         }
@@ -4383,7 +4729,9 @@ Collective.init(
         ];
 
         const baseSlug = compact(potentialSlugs)[0];
-        return Collective.generateSlug(baseSlug).then(slug => {
+        // Sequelize passes the save options (including the transaction) to validation hooks, but does not type it
+        const { transaction } = (options || {}) as { transaction?: SequelizeTransaction };
+        return Collective.generateSlug(baseSlug, { transaction }).then(slug => {
           if (!slug) {
             return Promise.reject(new Error("We couldn't generate a unique slug for this collective"));
           }
@@ -4450,7 +4798,6 @@ Collective.init(
             { transaction: options.transaction },
           );
         }
-        return null;
       },
       afterUpdate: async (instance, options) => {
         const spamReport = await collectiveSpamCheck(instance, 'Collective.afterUpdate');

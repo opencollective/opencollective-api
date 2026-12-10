@@ -2,10 +2,12 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { pick } from 'lodash';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSpy } from 'sinon';
 import Stripe from 'stripe';
+import { v4 as uuid } from 'uuid';
 
 import { activities } from '../../../../../server/constants';
+import { CollectiveType } from '../../../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../../../server/constants/currencies';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import MemberRoles from '../../../../../server/constants/roles';
@@ -15,9 +17,17 @@ import * as TransactionMutationHelpers from '../../../../../server/graphql/commo
 import emailLib from '../../../../../server/lib/email';
 import { calcFee, executeOrder } from '../../../../../server/lib/payments';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, extractFees } from '../../../../../server/lib/stripe';
-import models from '../../../../../server/models';
+import models, { Collective, Order, Transaction, User } from '../../../../../server/models';
 import stripeMocks from '../../../../mocks/stripe';
-import { fakeCollective, fakeOrder, fakeTransaction, fakeUser, randStr } from '../../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  FakeOrder,
+  fakeOrder,
+  fakeTransaction,
+  fakeUser,
+  randStr,
+} from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
 import { graphqlQueryV2 } from '../../../../utils';
 
@@ -53,18 +63,36 @@ const refundTransactionAsHostMutation = gql`
   }
 `;
 
+const snapshotTransactionsForRefund = async transactions => {
+  const columns = [
+    'type',
+    'kind',
+    'isRefund',
+    'CollectiveId',
+    'FromCollectiveId',
+    'amount',
+    'paymentProcessorFeeInHostCurrency',
+    'platformFeeInHostCurrency',
+    'taxAmount',
+    'netAmountInCollectiveCurrency',
+  ];
+
+  await utils.preloadAssociationsForTransactions(transactions, columns);
+  utils.snapshotTransactions(transactions, { columns });
+};
+
 describe('server/graphql/v2/mutation/TransactionMutations', () => {
   let sandbox,
-    collectiveAdminUser,
-    hostAdminUser,
-    randomUser,
-    collective,
+    collectiveAdminUser: User,
+    hostAdminUser: User,
+    randomUser: User,
+    collective: Collective,
     order1,
-    order2,
-    transaction1,
-    transaction2,
-    sendEmailSpy,
-    refundTransactionSpy;
+    order2: FakeOrder | Order,
+    transaction1: Transaction | null,
+    transaction2: Transaction | null,
+    sendEmailSpy: SinonSpy,
+    refundTransactionSpy: SinonSpy;
 
   before(async () => {
     await utils.resetTestDB();
@@ -111,7 +139,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     randomUser = await fakeUser();
     collective = await fakeCollective();
     await collective.addUserWithRole(collectiveAdminUser, 'ADMIN');
-    await collective.host.addUserWithRole(hostAdminUser, 'ADMIN');
+    await collective.host!.addUserWithRole(hostAdminUser, 'ADMIN');
     await collectiveAdminUser.populateRoles();
     await hostAdminUser.populateRoles();
     order1 = await fakeOrder({
@@ -127,7 +155,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     await models.ConnectedAccount.create({
       service: 'stripe',
       token: 'abc',
-      CollectiveId: collective.host.id,
+      CollectiveId: collective.host!.id,
       username: 'stripeAccount',
     });
     await executeOrder(randomUser, order1);
@@ -166,15 +194,36 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     });
 
     it("should error if user isn't logged in", async () => {
-      const transaction = { legacyId: transaction1.id };
+      const transaction = { legacyId: transaction1!.id };
       const result = await graphqlQueryV2(refundTransactionMutation, { transaction }, null);
       const [{ message }] = result.errors;
       expect(message).to.equal('You need to be logged in to manage transactions.');
     });
 
     it("should error if user isn't allowed", async () => {
-      const transaction = { legacyId: transaction1.id };
+      const transaction = { legacyId: transaction1!.id };
       const result = await graphqlQueryV2(refundTransactionMutation, { transaction }, randomUser);
+      const [{ message }] = result.errors;
+      expect(message).to.equal('Cannot refund this transaction');
+    });
+
+    it('should error when trying to refund an internal transfer (BALANCE_TRANSFER)', async () => {
+      // Use a dedicated collective/order so this doesn't affect the shared `collective`'s
+      // balance used by the balance-check tests below.
+      const internalTransferCollective = await fakeCollective();
+      const internalTransferOrder = await fakeOrder({ CollectiveId: internalTransferCollective.id });
+      const internalTransferTransaction = await fakeTransaction({
+        CollectiveId: internalTransferCollective.id,
+        HostCollectiveId: internalTransferCollective.HostCollectiveId,
+        type: TransactionTypes.CREDIT,
+        kind: TransactionKind.BALANCE_TRANSFER,
+        OrderId: internalTransferOrder.id,
+      });
+      const result = await graphqlQueryV2(
+        refundTransactionMutation,
+        { transaction: { legacyId: internalTransferTransaction.id } },
+        hostAdminUser,
+      );
       const [{ message }] = result.errors;
       expect(message).to.equal('Cannot refund this transaction');
     });
@@ -182,7 +231,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     it('refunds the transaction', async () => {
       const result = await graphqlQueryV2(
         refundTransactionMutation,
-        { transaction: { legacyId: transaction1.id } },
+        { transaction: { legacyId: transaction1!.id } },
         hostAdminUser,
       );
 
@@ -192,7 +241,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
 
       // And then all the transactions with that same order id are retrieved.
       const [refund1, refund2] = await models.Transaction.findAll({
-        where: { OrderId: transaction1.OrderId, kind: 'CONTRIBUTION', isRefund: true },
+        where: { OrderId: transaction1!.OrderId, kind: 'CONTRIBUTION', isRefund: true },
         order: [['id', 'ASC']],
       });
 
@@ -203,9 +252,9 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
 
       // Host admin refunds always notify the contributor, even without explicit
       // host-only options like `messageForContributor`.
-      const refundActivity = await models.Activity.findOne({
-        where: { type: activities.CONTRIBUTION_REFUNDED, OrderId: transaction1.OrderId },
-      });
+      const refundActivity = (await models.Activity.findOne({
+        where: { type: activities.CONTRIBUTION_REFUNDED, OrderId: transaction1!.OrderId },
+      }))!;
       expect(refundActivity).to.exist;
       expect(refundActivity.data.messageSource).to.equal('HOST');
       expect(refundActivity.data.messageForContributors).to.be.null;
@@ -217,9 +266,18 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     });
 
     it('error if the collective does not have enough funds', async () => {
+      // Spend part of what the collective received from transaction2, so it can't be fully refunded
+      await fakeTransaction({
+        CollectiveId: collective.id,
+        HostCollectiveId: collective.HostCollectiveId,
+        type: TransactionTypes.DEBIT,
+        kind: TransactionKind.EXPENSE,
+        amount: -100,
+      });
+
       const result = await graphqlQueryV2(
         refundTransactionMutation,
-        { transaction: { legacyId: transaction2.id } },
+        { transaction: { legacyId: transaction2!.id } },
         hostAdminUser,
       );
       const [{ message }] = result.errors;
@@ -229,7 +287,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
     it('allows use to bypass the balance check', async () => {
       const result = await graphqlQueryV2(
         refundTransactionMutation,
-        { transaction: { legacyId: transaction2.id }, ignoreBalanceCheck: true },
+        { transaction: { legacyId: transaction2!.id }, ignoreBalanceCheck: true },
         hostAdminUser,
       );
       expect(result.errors).to.not.exist;
@@ -242,7 +300,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       const result = await graphqlQueryV2(
         refundTransactionAsHostMutation,
         {
-          transaction: { legacyId: transaction2.id },
+          transaction: { legacyId: transaction2!.id },
           removeAsContributor: true,
           messageForContributor: 'A note from the host',
         },
@@ -250,7 +308,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Only host admins can use these options on refundTransaction/);
+      expect(result.errors![0].message).to.match(/Only host admins can use these options on refundTransaction/);
     });
 
     it('allows host admins to refund, cancel the recurring contribution, and remove the contributor', async () => {
@@ -266,13 +324,13 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       );
       hostOrder = await hostOrder.setPaymentMethod({ token: STRIPE_TOKEN });
       await executeOrder(randomUser, hostOrder);
-      const hostTransaction = await models.Transaction.findOne({
+      const hostTransaction = (await models.Transaction.findOne({
         where: {
           OrderId: hostOrder.id,
           type: TransactionTypes.CREDIT,
           kind: TransactionKind.CONTRIBUTION,
         },
-      });
+      }))!;
       await models.Member.create({
         CollectiveId: collective.id,
         MemberCollectiveId: randomUser.CollectiveId,
@@ -311,9 +369,9 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       });
       expect(membership).to.not.exist;
 
-      const refundActivity = await models.Activity.findOne({
+      const refundActivity = (await models.Activity.findOne({
         where: { type: activities.CONTRIBUTION_REFUNDED, OrderId: hostOrder.id },
-      });
+      }))!;
       expect(refundActivity.data.messageForContributors).to.equal(messageForContributor);
       expect(refundActivity.data.hostAction).to.deep.equal({
         cancel: true,
@@ -321,9 +379,9 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
         removeAsContributor: true,
       });
 
-      const cancelActivity = await models.Activity.findOne({
+      const cancelActivity = (await models.Activity.findOne({
         where: { type: activities.SUBSCRIPTION_CANCELED, OrderId: hostOrder.id },
-      });
+      }))!;
       expect(cancelActivity.data.messageSource).to.equal('HOST');
       expect(cancelActivity.data.hostAction).to.deep.equal({
         cancel: true,
@@ -331,9 +389,9 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
         removeAsContributor: true,
       });
 
-      const removeActivity = await models.Activity.findOne({
+      const removeActivity = (await models.Activity.findOne({
         where: { type: activities.CONTRIBUTOR_REMOVED_BY_HOST, OrderId: hostOrder.id },
-      });
+      }))!;
       expect(removeActivity).to.exist;
       expect(removeActivity.data.hostAction).to.deep.equal({
         cancel: true,
@@ -358,13 +416,13 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       });
       oneTimeOrder = await oneTimeOrder.setPaymentMethod({ token: STRIPE_TOKEN });
       await executeOrder(randomUser, oneTimeOrder);
-      const oneTimeTransaction = await models.Transaction.findOne({
+      const oneTimeTransaction = (await models.Transaction.findOne({
         where: {
           OrderId: oneTimeOrder.id,
           type: TransactionTypes.CREDIT,
           kind: TransactionKind.CONTRIBUTION,
         },
-      });
+      }))!;
 
       const result = await graphqlQueryV2(
         refundTransactionAsHostMutation,
@@ -376,21 +434,389 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Only recurring contributions can be cancelled/);
+      expect(result.errors![0].message).to.match(/Only recurring contributions can be cancelled/);
     });
 
     it('rejects long host messages while refunding', async () => {
       const result = await graphqlQueryV2(
         refundTransactionAsHostMutation,
         {
-          transaction: { legacyId: transaction2.id },
+          transaction: { legacyId: transaction2!.id },
           messageForContributor: 'a'.repeat(2001),
         },
         hostAdminUser,
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/messageForContributor must be at most 2000 characters/);
+      expect(result.errors![0].message).to.match(/messageForContributor must be at most 2000 characters/);
+    });
+
+    it('regression: refunds a cross-host contribution with platform tip, platform tip debt, host fee and payment processor fee transactions', async () => {
+      const contributor = await fakeUser({ name: 'Contributor' });
+      const giverCollective = contributor.collective!;
+      const ofico = await fakeActiveHost({ name: 'OFiCo', currency: 'USD' });
+      const stripeFeesCollective = await fakeCollective({ name: 'Stripe', HostCollectiveId: null });
+      const recipientHost = await fakeActiveHost({ name: 'OSE', currency: 'EUR' });
+      const recipientCollective = await fakeCollective({
+        name: 'Collective',
+        HostCollectiveId: recipientHost.id,
+        currency: 'EUR',
+      });
+
+      const recipientHostAdmin = await fakeUser();
+      await recipientHost.addUserWithRole(recipientHostAdmin, MemberRoles.ADMIN);
+      await recipientHostAdmin.populateRoles();
+
+      const order = await fakeOrder({
+        CreatedByUserId: contributor.id,
+        FromCollectiveId: giverCollective.id,
+        CollectiveId: recipientCollective.id,
+        totalAmount: 110000,
+        currency: 'EUR',
+      });
+
+      const TransactionGroup = uuid();
+      const commonData = { OrderId: order.id, TransactionGroup };
+
+      // DEBIT/CREDIT Platform Tip: giverCollective -> ocInc
+      await fakeTransaction({
+        ...commonData,
+        type: 'DEBIT',
+        kind: TransactionKind.PLATFORM_TIP,
+        description: 'Financial contribution to the Open Collective Platform',
+        amount: -10000,
+        currency: 'EUR',
+        CollectiveId: giverCollective.id,
+        CreatedByUserId: contributor.id,
+        FromCollectiveId: ofico.id,
+        HostCollectiveId: null,
+        hostCurrency: 'USD',
+        hostCurrencyFxRate: 1.141161,
+        amountInHostCurrency: -11412,
+        netAmountInCollectiveCurrency: -10000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+      await fakeTransaction({
+        ...commonData,
+        type: 'CREDIT',
+        kind: TransactionKind.PLATFORM_TIP,
+        description: 'Financial contribution to the Open Collective Platform',
+        amount: 10000,
+        currency: 'EUR',
+        CollectiveId: ofico.id,
+        CreatedByUserId: contributor.id,
+        FromCollectiveId: giverCollective.id,
+        HostCollectiveId: ofico.id,
+        hostCurrency: 'USD',
+        hostCurrencyFxRate: 1.141161,
+        amountInHostCurrency: 11412,
+        netAmountInCollectiveCurrency: 10000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+
+      // DEBIT/CREDIT Platform Tip Debt: ocInc owes platformCollective
+      await fakeTransaction({
+        ...commonData,
+        type: 'DEBIT',
+        kind: TransactionKind.PLATFORM_TIP_DEBT,
+        isDebt: true,
+        description: 'Platform Tip collected for the Open Collective platform',
+        amount: -10000,
+        currency: 'EUR',
+        CollectiveId: ofico.id,
+        CreatedByUserId: null,
+        FromCollectiveId: recipientHost.id,
+        HostCollectiveId: ofico.id,
+        hostCurrency: 'USD',
+        hostCurrencyFxRate: 1.141161,
+        amountInHostCurrency: -11412,
+        netAmountInCollectiveCurrency: -10000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+      await fakeTransaction({
+        ...commonData,
+        type: 'CREDIT',
+        kind: TransactionKind.PLATFORM_TIP_DEBT,
+        isDebt: true,
+        description: 'Platform Tip collected for the Open Collective platform',
+        amount: 10000,
+        currency: 'EUR',
+        CollectiveId: recipientHost.id,
+        CreatedByUserId: null,
+        FromCollectiveId: ofico.id,
+        HostCollectiveId: recipientHost.id,
+        hostCurrency: 'EUR',
+        hostCurrencyFxRate: 1,
+        amountInHostCurrency: 10000,
+        netAmountInCollectiveCurrency: 10000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+
+      // DEBIT/CREDIT Host Fee: recipientCollective -> recipientHost
+      await fakeTransaction({
+        ...commonData,
+        type: 'DEBIT',
+        kind: TransactionKind.HOST_FEE,
+        description: 'Host Fee',
+        amount: -8000,
+        currency: 'EUR',
+        CollectiveId: recipientCollective.id,
+        CreatedByUserId: null,
+        FromCollectiveId: recipientHost.id,
+        HostCollectiveId: recipientHost.id,
+        hostCurrency: 'EUR',
+        hostCurrencyFxRate: 1,
+        amountInHostCurrency: -8000,
+        netAmountInCollectiveCurrency: -8000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+      await fakeTransaction({
+        ...commonData,
+        type: 'CREDIT',
+        kind: TransactionKind.HOST_FEE,
+        description: 'Host Fee',
+        amount: 8000,
+        currency: 'EUR',
+        CollectiveId: recipientHost.id,
+        CreatedByUserId: null,
+        FromCollectiveId: recipientCollective.id,
+        HostCollectiveId: recipientHost.id,
+        hostCurrency: 'EUR',
+        hostCurrencyFxRate: 1,
+        amountInHostCurrency: 8000,
+        netAmountInCollectiveCurrency: 8000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+
+      // DEBIT/CREDIT Payment Processor Fee: recipientCollective -> stripeFeesCollective
+      await fakeTransaction({
+        ...commonData,
+        type: 'DEBIT',
+        kind: TransactionKind.PAYMENT_PROCESSOR_FEE,
+        description: 'Stripe payment processor fee',
+        amount: -3600,
+        currency: 'EUR',
+        CollectiveId: recipientCollective.id,
+        CreatedByUserId: null,
+        FromCollectiveId: stripeFeesCollective.id,
+        HostCollectiveId: recipientHost.id,
+        hostCurrency: 'EUR',
+        hostCurrencyFxRate: 1,
+        amountInHostCurrency: -3600,
+        netAmountInCollectiveCurrency: -3600,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+      await fakeTransaction({
+        ...commonData,
+        type: 'CREDIT',
+        kind: TransactionKind.PAYMENT_PROCESSOR_FEE,
+        description: 'Stripe payment processor fee',
+        amount: 3600,
+        currency: 'EUR',
+        CollectiveId: stripeFeesCollective.id,
+        CreatedByUserId: null,
+        FromCollectiveId: recipientCollective.id,
+        HostCollectiveId: null,
+        hostCurrency: 'EUR',
+        hostCurrencyFxRate: 1,
+        amountInHostCurrency: 3600,
+        netAmountInCollectiveCurrency: 3600,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+
+      // DEBIT/CREDIT Contribution: giverCollective -> recipientCollective
+      await fakeTransaction({
+        ...commonData,
+        type: 'DEBIT',
+        kind: TransactionKind.CONTRIBUTION,
+        description: 'Monthly financial contribution to Recipient Collective (Partner)',
+        amount: -100000,
+        currency: 'EUR',
+        CollectiveId: giverCollective.id,
+        CreatedByUserId: contributor.id,
+        FromCollectiveId: recipientCollective.id,
+        HostCollectiveId: null,
+        hostCurrency: 'EUR',
+        hostCurrencyFxRate: 1,
+        amountInHostCurrency: -100000,
+        netAmountInCollectiveCurrency: -100000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+      const contributionCredit = await fakeTransaction({
+        ...commonData,
+        type: 'CREDIT',
+        kind: TransactionKind.CONTRIBUTION,
+        description: 'Monthly financial contribution to Recipient Collective (Partner)',
+        amount: 100000,
+        currency: 'EUR',
+        CollectiveId: recipientCollective.id,
+        CreatedByUserId: contributor.id,
+        FromCollectiveId: giverCollective.id,
+        HostCollectiveId: recipientHost.id,
+        hostCurrency: 'EUR',
+        hostCurrencyFxRate: 1,
+        amountInHostCurrency: 100000,
+        netAmountInCollectiveCurrency: 100000,
+        platformFeeInHostCurrency: 0,
+        hostFeeInHostCurrency: 0,
+        paymentProcessorFeeInHostCurrency: 0,
+      });
+
+      const result = await graphqlQueryV2(
+        refundTransactionMutation,
+        { transaction: { legacyId: contributionCredit.id } },
+        recipientHostAdmin,
+      );
+
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.refundTransaction.id).to.exist;
+
+      const orderTransactions = await models.Transaction.findAll({
+        where: {
+          OrderId: order.id,
+        },
+        order: [['id', 'ASC']],
+      });
+
+      await snapshotTransactionsForRefund(orderTransactions);
+    });
+
+    it('records a Stripe refund only once when two refunds of the same transaction run at the same time', async () => {
+      const stripeCollective = await fakeCollective();
+      await stripeCollective.host!.addUserWithRole(hostAdminUser, 'ADMIN');
+      await hostAdminUser.populateRoles();
+      await models.ConnectedAccount.create({
+        service: 'stripe',
+        token: 'abc',
+        CollectiveId: stripeCollective.host!.id,
+        username: 'stripeAccount',
+      });
+      let order = await fakeOrder({ CollectiveId: stripeCollective.id, totalAmount: stripeMocks.balance.amount });
+      order = await order.setPaymentMethod({ token: STRIPE_TOKEN });
+      await executeOrder(randomUser, order);
+      const transaction = (await models.Transaction.findOne({
+        where: { OrderId: order.id, type: 'CREDIT', kind: 'CONTRIBUTION' },
+      }))!;
+
+      // The collective cannot cover the processor fee, so the host admin skips the balance check
+      const variables = { transaction: { legacyId: transaction.id }, ignoreBalanceCheck: true };
+      const results = await Promise.all([
+        graphqlQueryV2(refundTransactionMutation, variables, hostAdminUser),
+        graphqlQueryV2(refundTransactionMutation, variables, hostAdminUser),
+      ]);
+
+      expect(results.filter(r => !r.errors)).to.have.length(1);
+      const refunds = await models.Transaction.findAll({
+        where: { OrderId: order.id, kind: 'CONTRIBUTION', isRefund: true },
+      });
+      expect(refunds).to.have.length(2); // One CREDIT and one DEBIT
+    });
+
+    describe('when accounts change host', () => {
+      let hostA: Collective, hostB: Collective, hostAAdmin: User, hostBAdmin: User;
+
+      const fakeManualCredit = async (CollectiveId: number, FromCollectiveId: number, kind: TransactionKind) => {
+        const order = await fakeOrder({ CollectiveId, FromCollectiveId, totalAmount: 10000, PaymentMethodId: null });
+        const collective = (await models.Collective.findByPk(CollectiveId))!;
+        return fakeTransaction(
+          {
+            CollectiveId,
+            FromCollectiveId,
+            HostCollectiveId: collective.HostCollectiveId,
+            OrderId: order.id,
+            PaymentMethodId: null,
+            amount: 10000,
+            kind,
+          },
+          { createDoubleEntry: true },
+        );
+      };
+
+      const moveToHost = async (account, host, hostAdmin) => {
+        await account.changeHost(null);
+        await account.changeHost(host.id, hostAdmin, { shouldAutomaticallyApprove: true });
+      };
+
+      const refund = (transaction, user, ignoreBalanceCheck = false) =>
+        graphqlQueryV2(
+          refundTransactionMutation,
+          { transaction: { legacyId: transaction.id }, ignoreBalanceCheck },
+          user,
+        );
+
+      beforeEach(async () => {
+        hostAAdmin = await fakeUser();
+        hostBAdmin = await fakeUser();
+        hostA = await fakeActiveHost({ admin: hostAAdmin });
+        hostB = await fakeActiveHost({ admin: hostBAdmin });
+      });
+
+      it('refunds added funds as admin of the current host', async () => {
+        const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+        const credit = await fakeManualCredit(collective.id, hostA.id, TransactionKind.ADDED_FUNDS);
+        const result = await refund(credit, hostAAdmin);
+        expect(result.errors).to.not.exist;
+        await credit.reload();
+        expect(credit.RefundTransactionId).to.exist;
+      });
+
+      it('former host admins cannot refund the transactions of an account that moved to another host', async () => {
+        const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+        const credit = await fakeManualCredit(collective.id, hostA.id, TransactionKind.ADDED_FUNDS);
+        await fakeTransaction({
+          CollectiveId: collective.id,
+          HostCollectiveId: hostA.id,
+          kind: TransactionKind.EXPENSE,
+          amount: -10000,
+        });
+        await moveToHost(collective, hostB, hostBAdmin);
+
+        for (const user of [hostAAdmin, hostBAdmin]) {
+          const result = await refund(credit, user, true);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.equal('Cannot refund this transaction');
+        }
+
+        await credit.reload();
+        expect(credit.RefundTransactionId).to.be.null;
+        expect(await collective.getBalance()).to.equal(0);
+      });
+
+      it('host admins cannot refund a contribution from an account that moved to another host', async () => {
+        const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: hostA.id });
+        const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+        await fakeTransaction(
+          { CollectiveId: fund.id, HostCollectiveId: hostA.id, amount: 10000, kind: TransactionKind.ADDED_FUNDS },
+          { createDoubleEntry: true },
+        );
+        const credit = await fakeManualCredit(collective.id, fund.id, TransactionKind.CONTRIBUTION);
+        expect(await fund.getBalance()).to.equal(0);
+        await moveToHost(fund, hostB, hostBAdmin);
+
+        const result = await refund(credit, hostAAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.equal('Cannot refund this transaction');
+        expect(await fund.getBalance()).to.equal(0);
+      });
     });
   });
 
@@ -407,7 +833,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       await graphqlQueryV2(
         rejectTransactionMutation,
         {
-          transaction: { legacyId: transaction1.id },
+          transaction: { legacyId: transaction1!.id },
         },
         collectiveAdminUser,
       );
@@ -419,13 +845,13 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       const result = await graphqlQueryV2(
         rejectTransactionMutation,
         {
-          transaction: { legacyId: transaction2.id },
+          transaction: { legacyId: transaction2!.id },
         },
         randomUser,
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Cannot reject this transaction/);
+      expect(result.errors![0].message).to.match(/Cannot reject this transaction/);
     });
 
     it('rejects the transaction', async () => {
@@ -438,20 +864,20 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       const result = await graphqlQueryV2(
         rejectTransactionMutation,
         {
-          transaction: { legacyId: transaction2.id },
+          transaction: { legacyId: transaction2!.id },
           message,
         },
         hostAdminUser,
       );
 
-      const updatedOrder = await models.Order.findOne({
+      const updatedOrder = (await models.Order.findOne({
         where: { id: order2.id },
-      });
+      }))!;
 
       const memberships = await models.Member.findOne({
         where: {
-          MemberCollectiveId: transaction2.FromCollectiveId,
-          CollectiveId: transaction2.CollectiveId,
+          MemberCollectiveId: transaction2!.FromCollectiveId,
+          CollectiveId: transaction2!.CollectiveId,
           role: 'BACKER',
         },
       });
@@ -593,24 +1019,6 @@ describe('refundTransaction legacy tests', () => {
     return { user, host, collective, tier, paymentMethod, order, transaction };
   }
 
-  const snapshotTransactionsForRefund = async transactions => {
-    const columns = [
-      'type',
-      'kind',
-      'isRefund',
-      'CollectiveId',
-      'FromCollectiveId',
-      'amount',
-      'paymentProcessorFeeInHostCurrency',
-      'platformFeeInHostCurrency',
-      'taxAmount',
-      'netAmountInCollectiveCurrency',
-    ];
-
-    await utils.preloadAssociationsForTransactions(transactions, columns);
-    utils.snapshotTransactions(transactions, { columns });
-  };
-
   beforeEach(async () => {
     await utils.resetTestDB();
   });
@@ -676,7 +1084,7 @@ describe('refundTransaction legacy tests', () => {
       const allContributions = allTransactions.filter(t => t.kind === 'CONTRIBUTION');
       const [tr1, tr2, tr3, tr4] = allContributions;
       const refunds = allTransactions.filter(t => t.isRefund);
-      const processorFeeRefund = refunds.find(t => t.kind === 'PAYMENT_PROCESSOR_COVER' && t.type === 'CREDIT');
+      const processorFeeRefund = refunds.find(t => t.kind === 'PAYMENT_PROCESSOR_COVER' && t.type === 'CREDIT')!;
       const hostFeeRefund = refunds.find(t => t.kind === 'HOST_FEE' && t.type === 'CREDIT');
 
       // 1. User Ledger

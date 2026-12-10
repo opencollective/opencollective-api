@@ -2,8 +2,10 @@
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { stub } from 'sinon';
+import { SinonStub, stub } from 'sinon';
 
+import { BadRequest } from '../../../../server/graphql/errors';
+import * as SentryLib from '../../../../server/lib/sentry';
 import models from '../../../../server/models';
 import {
   exchangeAuthCodeForToken,
@@ -49,7 +51,7 @@ describe('server/paymentProviders/paypal/api', () => {
       await utils.resetTestDB({ groupedTruncate: false });
     });
 
-    let configStub;
+    let configStub: SinonStub;
     before(() => {
       /* Stub out the configuration with authentication information
          and environment name. */
@@ -121,9 +123,43 @@ describe('server/paymentProviders/paypal/api', () => {
           });
 
         await expect(paypalRequestV2('payments/captures/capture-id/refund', host, 'POST', {})).to.be.rejectedWith(
-          Error,
+          BadRequest,
           'This contribution is too old to refund through PayPal. PayPal only allows refunds within 180 days of the original payment.',
         );
+      });
+
+      describe('Sentry reporting', () => {
+        let reportMessageStub: SinonStub;
+        beforeEach(() => {
+          reportMessageStub = stub(SentryLib, 'reportMessageToSentry');
+        });
+        afterEach(() => {
+          reportMessageStub.restore();
+        });
+
+        const mockAuthorizeError = issue =>
+          nock('https://api.sandbox.paypal.com')
+            .matchHeader('Authorization', 'Bearer dat-token')
+            .post('/v2/checkout/orders/order-id/authorize')
+            .reply(422, { name: 'UNPROCESSABLE_ENTITY', message: 'Unprocessable', details: [{ issue }] });
+
+        it('returns a declined payment as a user-facing error, without reporting it', async () => {
+          mockAuthorizeError('INSTRUMENT_DECLINED');
+          await expect(paypalRequestV2('checkout/orders/order-id/authorize', host, 'POST')).to.be.rejectedWith(
+            BadRequest,
+            'The payment method was declined by PayPal. Please try with a different payment method.',
+          );
+          expect(reportMessageStub.called).to.be.false;
+        });
+
+        it('reports unexpected errors', async () => {
+          mockAuthorizeError('SOMETHING_ELSE');
+          const error = await paypalRequestV2('checkout/orders/order-id/authorize', host, 'POST').catch(e => e);
+          expect(error).to.not.be.instanceOf(BadRequest);
+          expect(error.message).to.include('SOMETHING_ELSE');
+          expect(reportMessageStub.calledOnce).to.be.true;
+          expect(reportMessageStub.firstCall.args[0]).to.eq('PayPal request V2 failed');
+        });
       });
     }); /* End of "#paypalRequest" */
   }); /* End of "With PayPal auth" */
@@ -140,7 +176,7 @@ describe('server/paymentProviders/paypal/api', () => {
       connect: connectConfig,
     };
 
-    let configPaypalStub;
+    let configPaypalStub: SinonStub;
 
     before(() => {
       nock.disableNetConnect();
@@ -148,9 +184,9 @@ describe('server/paymentProviders/paypal/api', () => {
     });
 
     after(() => {
-      configPaypalStub.restore();
       nock.enableNetConnect();
       nock.cleanAll();
+      configPaypalStub.restore();
     });
 
     describe('#paypalConnectAuthorizeUrl', () => {

@@ -1,7 +1,9 @@
-import { GraphQLNonNull } from 'graphql';
+import type express from 'express';
+import { GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 
 import { checkFeatureAccess, FEATURE } from '../../../lib/allowed-features';
 import { getKYCProvider } from '../../../lib/kyc';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { Collective } from '../../../models';
 import { KYCVerification } from '../../../models/KYCVerification';
 import { checkRemoteUserCanUseKYC } from '../../common/scope-check';
@@ -15,7 +17,7 @@ import {
 } from '../input/RequestKYCVerificationInput';
 import { GraphQLKYCVerification } from '../object/KYCVerification';
 
-const KYCMutations = {
+const KYCMutations: GraphQLFieldConfigMap<void, express.Request> = {
   requestKYCVerification: {
     type: new GraphQLNonNull(GraphQLKYCVerification),
     description: 'Requests an account to be verified using a KYC provider',
@@ -46,6 +48,7 @@ const KYCMutations = {
       await checkFeatureAccess(requestedByAccount, FEATURE.KYC);
 
       const verifyAccount = await fetchAccountWithReference(args.verifyAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req as express.Request, verifyAccount);
 
       const provider = getKYCProvider(args.provider);
       const providerRequest = args.request[provider.providerName];
@@ -91,6 +94,7 @@ const KYCMutations = {
       await checkFeatureAccess(requestedByAccount, FEATURE.KYC);
 
       const verifyAccount = await fetchAccountWithReference(args.verifyAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req as express.Request, verifyAccount);
 
       const provider = getKYCProvider(args.provider);
       const providerRequest = args.request[provider.providerName];
@@ -136,7 +140,7 @@ const KYCMutations = {
         throw new Forbidden();
       }
 
-      await checkFeatureAccess(kycVerification.requestedByCollective, FEATURE.KYC);
+      await checkFeatureAccess(kycVerification.requestedByCollective!, FEATURE.KYC);
 
       return await kycVerification.revoke(req.remoteUser.id, req.userToken?.id);
     },

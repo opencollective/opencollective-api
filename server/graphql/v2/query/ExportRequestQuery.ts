@@ -3,6 +3,7 @@ import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
 
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import ExportRequest from '../../../models/ExportRequest';
+import { canUseExportRequestsForAccount } from '../../common/export-requests';
 import { checkRemoteUserCanUseExportRequests } from '../../common/scope-check';
 import { Forbidden, NotFound } from '../../errors';
 import {
@@ -24,7 +25,11 @@ const ExportRequestQuery = {
       defaultValue: true,
     },
   },
-  async resolve(_: void, args, req: express.Request): Promise<ExportRequest | null> {
+  async resolve(
+    _: void,
+    args: { exportRequest: Parameters<typeof fetchExportRequestWithReference>[0]; throwIfMissing: boolean },
+    req: express.Request,
+  ): Promise<ExportRequest | null> {
     checkRemoteUserCanUseExportRequests(req);
 
     const exportRequest = await fetchExportRequestWithReference(args.exportRequest, {
@@ -43,7 +48,7 @@ const ExportRequestQuery = {
     }
 
     await assertCanSeeAccount(req, account);
-    if (!req.remoteUser.isAdminOfCollective(account)) {
+    if (!canUseExportRequestsForAccount(req.remoteUser, account)) {
       throw new Forbidden('You do not have permission to view this export request');
     }
 

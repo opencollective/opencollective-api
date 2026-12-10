@@ -6,7 +6,7 @@ import handlebars from './handlebars';
  * Loads all the email templates
  */
 
-const templates = {};
+const templates: Record<string, handlebars.TemplateDelegate> = {};
 
 export const templateNames = [
   'order.canceled.archived.collective',
@@ -32,6 +32,7 @@ export const templateNames = [
   'collective.expense.error.for.host',
   'collective.expense.paid',
   'collective.expense.paid.for.host',
+  'collective.expense.scheduledForPayment.for.host',
   'collective.expense.invite.drafted',
   'collective.expense.missing.receipt',
   'collective.expense.recurring.drafted',
@@ -41,7 +42,6 @@ export const templateNames = [
   'collective.expense.draft.updated.to.invitee',
   'collective.expense.reApprovalRequested',
   'collective.member.created',
-  'collective.monthlyreport',
   'collective.newmember',
   'collective.update.published',
   'collective.virtualcard.added',
@@ -88,8 +88,6 @@ export const templateNames = [
   'platform.billing.payment.confirmation',
   'export.request.completed',
   'export.request.failed',
-  'report.platform',
-  'report.platform.weekly',
   'subscription.canceled',
   'subscription.paused',
   'subscription.ready.to.be.resumed',
@@ -100,8 +98,6 @@ export const templateNames = [
   'order.processed',
   'order.processed.fr',
   'order.processed.opensource',
-  'user.card.claimed',
-  'user.card.invited',
   'user.changeEmail',
   'user.monthlyreport',
   'user.new.token',
@@ -115,6 +111,7 @@ export const templateNames = [
   'deactivated.hosting',
   'contribution.rejected',
   'contribution.refunded',
+  'contributor.info.requested',
   'virtualcard.charge.declined',
   'virtualcard.requested',
   'conversation.comment.created',
@@ -165,7 +162,7 @@ handlebars.registerPartial('plan-details', planDetails);
 handlebars.registerPartial('subscription-details', subscriptionDetails);
 
 export const isValidTemplate = (template: string): template is EmailTemplates => {
-  return Boolean(templates[template]);
+  return Object.hasOwn(templates, template) && typeof templates[template] === 'function';
 };
 
 export const recompileAllTemplates = () => {

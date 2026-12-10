@@ -1,10 +1,11 @@
 import url from 'url';
 
-import OAuth2Server, { AccessDeniedError, UnauthorizedRequestError } from '@node-oauth/oauth2-server';
+import OAuth2Server, { AccessDeniedError, OAuthError, UnauthorizedRequestError } from '@node-oauth/oauth2-server';
 import InvalidArgumentError from '@node-oauth/oauth2-server/lib/errors/invalid-argument-error';
 import AuthorizeHandler from '@node-oauth/oauth2-server/lib/handlers/authorize-handler';
 import TokenHandler from '@node-oauth/oauth2-server/lib/handlers/token-handler';
 import BearerTokenType from '@node-oauth/oauth2-server/lib/token-types/bearer-token-type';
+import type express from 'express';
 import { assign } from 'lodash';
 
 import * as auth from '../../lib/auth';
@@ -16,11 +17,11 @@ const Request = OAuth2Server.Request;
 const Response = OAuth2Server.Response;
 
 class CustomTokenHandler extends TokenHandler {
-  constructor(...args) {
+  constructor(...args: unknown[]) {
     super(...args);
   }
 
-  getTokenType = function (model) {
+  getTokenType = function (model: OAuth2Server.Token) {
     const accessToken = model.user.jwt(
       {
         scope: 'oauth',
@@ -42,11 +43,15 @@ class CustomTokenHandler extends TokenHandler {
 }
 
 class CustomAuthorizeHandler extends AuthorizeHandler {
-  constructor(...args) {
+  constructor(...args: unknown[]) {
     super(...args);
   }
 
-  updateResponse = function (response, redirectUri, state) {
+  updateResponse = function (
+    response: OAuth2Server.Response,
+    redirectUri: Omit<url.UrlObject, 'query'> & { query?: Record<string, string> },
+    state?: string,
+  ) {
     redirectUri.query = redirectUri.query || {};
 
     if (state) {
@@ -58,8 +63,11 @@ class CustomAuthorizeHandler extends AuthorizeHandler {
   };
 }
 
+type OAuthServerInstance = { useErrorHandler?: boolean; continueMiddleware?: boolean; server?: CustomOAuth2Server };
+
 class CustomOAuth2Server extends OAuth2Server {
   authorize = function (
+    this: CustomOAuth2Server,
     request: OAuth2Server.Request,
     response: OAuth2Server.Response,
     options?: OAuth2Server.AuthorizeOptions,
@@ -78,7 +86,12 @@ class CustomOAuth2Server extends OAuth2Server {
   };
 
   // Library accepts a 4th parameter "callback", but it's not used there so we're omitting it
-  token = function (request, response, options): Promise<OAuth2Server.Token> {
+  token = function (
+    this: CustomOAuth2Server,
+    request: OAuth2Server.Request,
+    response: OAuth2Server.Response,
+    options?: OAuth2Server.TokenOptions,
+  ): Promise<OAuth2Server.Token> {
     options = assign(
       {
         accessTokenLifetime: auth.TOKEN_EXPIRATION_SESSION_OAUTH, // 90 days
@@ -97,7 +110,10 @@ class CustomOAuth2Server extends OAuth2Server {
 
 // The following code is a copy of https://github.com/oauthjs/express-oauth-server */
 
-function OAuthServer(options) {
+function OAuthServer(
+  this: OAuthServerInstance,
+  options: Partial<OAuth2Server.ServerOptions> & { useErrorHandler?: boolean; continueMiddleware?: boolean },
+) {
   options = options || {};
 
   if (!options.model) {
@@ -110,7 +126,7 @@ function OAuthServer(options) {
   this.continueMiddleware = options.continueMiddleware ? true : false;
   delete options.continueMiddleware;
 
-  this.server = new CustomOAuth2Server(options);
+  this.server = new CustomOAuth2Server(options as OAuth2Server.ServerOptions); // `model` is checked above
 }
 
 /**
@@ -121,8 +137,8 @@ function OAuthServer(options) {
  * (See: https://tools.ietf.org/html/rfc6749#section-7)
  */
 
-OAuthServer.prototype.authenticate = function (options) {
-  return (req, res, next) => {
+OAuthServer.prototype.authenticate = function (options?: OAuth2Server.AuthenticateOptions) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const request = new Request(req);
     const response = new Response(res);
     return Promise.resolve()
@@ -148,8 +164,8 @@ OAuthServer.prototype.authenticate = function (options) {
  * (See: https://tools.ietf.org/html/rfc6749#section-3.1)
  */
 
-OAuthServer.prototype.authorize = function (options) {
-  return (req, res, next) => {
+OAuthServer.prototype.authorize = function (options?: OAuth2Server.AuthorizeOptions) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const request = new Request(req);
     const response = new Response(res);
 
@@ -181,8 +197,8 @@ OAuthServer.prototype.authorize = function (options) {
  * (See: https://tools.ietf.org/html/rfc6749#section-3.2)
  */
 
-OAuthServer.prototype.token = function (options) {
-  return (req, res, next) => {
+OAuthServer.prototype.token = function (options?: OAuth2Server.TokenOptions) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const request = new Request(req);
     const response = new Response(res);
 
@@ -209,15 +225,16 @@ OAuthServer.prototype.token = function (options) {
 /**
  * Handle response.
  */
-const handleResponse = function (req, res, response) {
+// `OAuth2Server.Response` always initializes `headers` and `status`
+const handleResponse = function (req: express.Request, res: express.Response, response: OAuth2Server.Response) {
   if (response.status === 302) {
-    const location = response.headers.location;
-    delete response.headers.location;
+    const location = response.headers!.location;
+    delete response.headers!.location;
     res.set(response.headers);
     res.redirect(location);
   } else {
     res.set(response.headers);
-    res.status(response.status).send(response.body);
+    res.status(response.status!).send(response.body);
   }
 };
 
@@ -225,7 +242,14 @@ const handleResponse = function (req, res, response) {
  * Handle error.
  */
 
-const handleError = function (e, req, res, response, next) {
+const handleError = function (
+  this: OAuthServerInstance,
+  e: OAuthError,
+  req: express.Request,
+  res: express.Response,
+  response: OAuth2Server.Response | null,
+  next: express.NextFunction,
+) {
   // https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2.1
   //
   // This implementation is both correct and technically incorrect, in theory
@@ -239,9 +263,10 @@ const handleError = function (e, req, res, response, next) {
   //
   // Therefore, we're only returning the redirect for the frontend if the error
   // is explicitly the AccessDeniedError (i.e., user clicked "cancel")
+  // `AccessDeniedError` is only thrown by `authorize`, which always passes a `response`
   if (e instanceof AccessDeniedError) {
-    res.set(response.headers);
-    res.status(response.status).send(response.body);
+    res.set(response!.headers);
+    res.status(response!.status!).send(response!.body);
     return;
   }
 
@@ -270,9 +295,14 @@ const oauth = new OAuthServer({
 });
 
 export const authorizeAuthenticateHandler = {
-  handle: function (req) {
+  handle: function (req: express.Request) {
     if (!req.remoteUser) {
       throw new UnauthorizedRequestError('You must be signed in');
+    }
+
+    // An OAuth or personal token identifies the user, but cannot grant new permissions on their behalf.
+    if (req.userToken || req.personalToken || (req.jwtPayload?.scope && req.jwtPayload.scope !== 'session')) {
+      throw new UnauthorizedRequestError('You must be signed in with a user session to authorize an application');
     }
 
     return req.remoteUser;

@@ -7,13 +7,13 @@ import {
   NonAttribute,
   QueryTypes,
 } from 'sequelize';
-import Temporal from 'sequelize-temporal';
 
 import { sortResultsSimple } from '../graphql/loaders/helpers';
 import { getKYCProvider } from '../lib/kyc';
 import { KYCProviderName } from '../lib/kyc/providers';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize from '../lib/sequelize';
+import Temporal from '../lib/sequelize-temporal';
 
 import Collective from './Collective';
 import { ModelWithPublicId } from './ModelWithPublicId';
@@ -79,7 +79,13 @@ export class KYCVerification<Provider extends KYCProviderName = KYCProviderName>
   }
 
   static get loaders() {
-    const byRequestedByCollectiveId = {
+    const byRequestedByCollectiveId: {
+      verifiedStatusByProvider: Partial<Record<KYCProviderName, Record<number, DataLoader<number, KYCVerification>>>>;
+      latestKycRequestsByProvider: Partial<
+        Record<KYCProviderName, Record<number, DataLoader<number, KYCVerification>>>
+      >;
+      latestKycRequests: Record<number, DataLoader<number, KYCVerification>>;
+    } = {
       verifiedStatusByProvider: {},
       latestKycRequestsByProvider: {},
       latestKycRequests: {},

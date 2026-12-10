@@ -14,6 +14,21 @@ import { Forbidden, NotFound } from '../../errors';
 import { fetchTransactionWithReference, GraphQLTransactionReferenceInput } from '../input/TransactionReferenceInput';
 import { GraphQLTransaction } from '../interface/Transaction';
 
+type TransactionReference = Parameters<typeof fetchTransactionWithReference>[0];
+
+type RefundTransactionArgs = {
+  transaction: TransactionReference;
+  ignoreBalanceCheck?: boolean;
+  cancelRecurringContribution?: boolean;
+  removeAsContributor?: boolean;
+  messageForContributor?: string;
+};
+
+type RejectTransactionArgs = {
+  transaction: TransactionReference;
+  message?: string;
+};
+
 const transactionMutations = {
   refundTransaction: {
     type: GraphQLTransaction,
@@ -42,9 +57,9 @@ const transactionMutations = {
         description: 'Optional message to include in the contributor notification email. Host admins only.',
       },
     },
-    async resolve(_: void, args, req: Express.Request): Promise<Transaction> {
+    async resolve(_: void, args: RefundTransactionArgs, req: Express.Request): Promise<Transaction> {
       checkRemoteUserCanUseTransactions(req);
-      const transaction = await fetchTransactionWithReference(args.transaction, { throwIfMissing: true });
+      const transaction = (await fetchTransactionWithReference(args.transaction, { throwIfMissing: true }))!;
       const hasHostOptions = Boolean(
         args.cancelRecurringContribution || args.removeAsContributor || args.messageForContributor,
       );
@@ -85,11 +100,11 @@ const transactionMutations = {
         description: 'Message to send to the contributor whose contribution has been rejected',
       },
     },
-    async resolve(_: void, args, req: Express.Request): Promise<Transaction> {
+    async resolve(_: void, args: RejectTransactionArgs, req: Express.Request): Promise<Transaction> {
       checkRemoteUserCanUseTransactions(req);
 
       // get transaction info
-      const transaction = await fetchTransactionWithReference(args.transaction);
+      const transaction = (await fetchTransactionWithReference(args.transaction))!;
 
       const canUserReject = await canReject(transaction, undefined, req);
       if (!canUserReject) {
@@ -136,7 +151,7 @@ const transactionMutations = {
 
       if (orderToUpdate.SubscriptionId) {
         await orderToUpdate.update({ status: orderStatus.REJECTED });
-        await orderToUpdate.Subscription.deactivate('Contribution rejected');
+        await orderToUpdate.Subscription!.deactivate('Contribution rejected');
       } else {
         // else just update the status to REJECTED
         await orderToUpdate.update({

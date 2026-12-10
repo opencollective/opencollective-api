@@ -18,7 +18,7 @@ import { populateModelAssociations, sortResultsArray } from './helpers';
  * Loader for expense's items.
  */
 export const generateExpenseItemsLoader = (): DataLoader<number, ExpenseItem[]> => {
-  return new DataLoader(async (expenseIds: number[]) => {
+  return new DataLoader(async (expenseIds: readonly number[]) => {
     const items = await models.ExpenseItem.findAll({
       where: { ExpenseId: { [Op.in]: expenseIds } },
       order: [['id', 'ASC']],
@@ -32,7 +32,7 @@ export const generateExpenseItemsLoader = (): DataLoader<number, ExpenseItem[]> 
  * Load all activities for an expense
  */
 export const generateExpenseActivitiesLoader = (): DataLoader<number, Activity[]> => {
-  return new DataLoader(async (expenseIDs: number[]) => {
+  return new DataLoader(async (expenseIDs: readonly number[]) => {
     const activities = await models.Activity.findAll({
       order: [['createdAt', 'ASC']],
       where: {
@@ -55,6 +55,7 @@ export const generateExpenseActivitiesLoader = (): DataLoader<number, Activity[]
             ACTIVITY.COLLECTIVE_EXPENSE_MARKED_AS_UNPAID,
             ACTIVITY.COLLECTIVE_EXPENSE_PROCESSING,
             ACTIVITY.COLLECTIVE_EXPENSE_ERROR,
+            ACTIVITY.COLLECTIVE_EXPENSE_PAYMENT_ERROR,
             ACTIVITY.COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT,
             ACTIVITY.COLLECTIVE_EXPENSE_MARKED_AS_SPAM,
             ACTIVITY.COLLECTIVE_EXPENSE_MARKED_AS_INCOMPLETE,
@@ -77,7 +78,7 @@ export const generateExpenseActivitiesLoader = (): DataLoader<number, Activity[]
  * Loader for expense's attachedFiles.
  */
 export const attachedFiles = (): DataLoader<number, ExpenseAttachedFile[]> => {
-  return new DataLoader(async (expenseIds: number[]) => {
+  return new DataLoader(async (expenseIds: readonly number[]) => {
     const attachedFiles = await models.ExpenseAttachedFile.findAll({
       where: { ExpenseId: { [Op.in]: expenseIds } },
     });
@@ -90,7 +91,7 @@ export const attachedFiles = (): DataLoader<number, ExpenseAttachedFile[]> => {
  * Expense loader to check if userTaxForm is required before expense payment
  */
 export const taxFormRequiredBeforePayment = (): DataLoader<number, boolean> => {
-  return new DataLoader<number, boolean>(async (expenseIds: number[]): Promise<boolean[]> => {
+  return new DataLoader<number, boolean>(async (expenseIds: readonly number[]): Promise<boolean[]> => {
     const expenseIdsPendingTaxForm = await queries.getTaxFormsRequiredForExpenses(expenseIds);
     return expenseIds.map(id => expenseIdsPendingTaxForm.has(id));
   });
@@ -103,7 +104,7 @@ export const generateExpenseToHostTransactionFxRateLoader = (): DataLoader<
   number,
   { rate: number; currency: SupportedCurrency }
 > =>
-  new DataLoader(async (expenseIds: number[]) => {
+  new DataLoader(async (expenseIds: readonly number[]) => {
     const transactions = (await models.Transaction.findAll({
       raw: true,
       attributes: [
@@ -137,13 +138,17 @@ export const generateExpenseToHostTransactionFxRateLoader = (): DataLoader<
 
 export const generateExpensesSecurityCheckLoader = req => {
   return new DataLoader(
-    async (expenses: Expense[]) => {
-      await populateModelAssociations(req, expenses, [
-        { fkField: 'CollectiveId', as: 'collective', modelName: 'Collective' },
-        { fkField: 'FromCollectiveId', as: 'fromCollective', modelName: 'Collective' },
-        { fkField: 'UserId', modelName: 'User' },
-        { fkField: 'PayoutMethodId', modelName: 'PayoutMethod' },
-      ]);
+    async (expenses: readonly Expense[]) => {
+      await populateModelAssociations(
+        req,
+        [...expenses],
+        [
+          { fkField: 'CollectiveId', as: 'collective', modelName: 'Collective' },
+          { fkField: 'FromCollectiveId', as: 'fromCollective', modelName: 'Collective' },
+          { fkField: 'UserId', modelName: 'User' },
+          { fkField: 'PayoutMethodId', modelName: 'PayoutMethod' },
+        ],
+      );
       await Promise.all(
         expenses.map(async expense => {
           expense.items = await req.loaders.Expense.items.load(expense.id);
@@ -151,7 +156,7 @@ export const generateExpensesSecurityCheckLoader = req => {
         }),
       );
 
-      return checkExpensesBatch(req, expenses);
+      return checkExpensesBatch(req, [...expenses]);
     },
     {
       cacheKeyFn: (expense: Expense) => expense.id,

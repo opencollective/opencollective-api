@@ -1,10 +1,14 @@
 import config from 'config';
+import type express from 'express';
 import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { omit, pick } from 'lodash';
 
 import { Service } from '../../../constants/connected-account';
 import FEATURE_STATUS from '../../../constants/feature-status';
 import OrderStatuses from '../../../constants/order-status';
+import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
+import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import stripe, { sanitizeStripeError } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { Op } from '../../../models';
@@ -12,8 +16,12 @@ import { createOrRetrievePaymentMethodFromSetupIntent } from '../../../paymentPr
 import { setupCreditCard } from '../../../paymentProviders/stripe/creditcard';
 import { checkCanUsePaymentMethods } from '../../common/features';
 import { checkRemoteUserCanUseOrders } from '../../common/scope-check';
-import { BadRequest, Forbidden, NotFound, Unauthorized } from '../../errors';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import { BadRequest, Forbidden, NotFound, RateLimitExceeded, Unauthorized } from '../../errors';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLCreditCardCreateInput } from '../input/CreditCardCreateInput';
 import {
   fetchPaymentMethodWithReference,
@@ -23,6 +31,26 @@ import GraphQLSetupIntentInput from '../input/SetupIntentInput';
 import { GraphQLPaymentMethod } from '../object/PaymentMethod';
 import GraphQLSetupIntent from '../object/SetupIntent';
 import { GraphQLStripeError } from '../object/StripeError';
+
+type PaymentMethodReference = Parameters<typeof fetchPaymentMethodWithReference>[0];
+
+type AddCreditCardArgs = {
+  creditCardInfo: { token: string };
+  name: string;
+  isSavedForLater?: boolean;
+  account: AccountReferenceInput;
+};
+
+type PaymentMethodArgs = { paymentMethod: PaymentMethodReference };
+
+type CreateSetupIntentArgs = { host: AccountReferenceInput; account: AccountReferenceInput };
+
+type AddFromSetupIntentArgs = {
+  setupIntent: { id: string; stripeAccount: string };
+  account: AccountReferenceInput;
+};
+
+type RemovePaymentMethodArgs = PaymentMethodArgs & { cancelActiveSubscriptions?: boolean };
 
 const GraphQLCreditCardWithStripeError = new GraphQLObjectType({
   name: 'CreditCardWithStripeError',
@@ -60,10 +88,11 @@ const addCreditCard = {
       description: 'Account to add the credit card to',
     },
   },
-  async resolve(_, args, req) {
+  async resolve(_: void, args: AddCreditCardArgs, req: express.Request) {
     checkRemoteUserCanUseOrders(req);
 
     const collective = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+    await assertCanSeeAccount(req, collective);
     if (!req.remoteUser?.isAdminOfCollective(collective)) {
       throw new Forbidden(`Must be an admin of ${collective.name}`);
     } else if ((await checkCanUsePaymentMethods(collective)) === FEATURE_STATUS.UNSUPPORTED) {
@@ -73,10 +102,28 @@ const addCreditCard = {
     // Check 2FA
     await twoFactorAuthLib.enforceForAccount(req, collective, { onlyAskOnLogin: true });
 
+    const rateLimit = new RateLimit(
+      `add-credit-card-user-${req.remoteUser.id}`,
+      config.limits.addCreditCardPerUserPerHour,
+      ONE_HOUR_IN_SECONDS,
+    );
+    if (!(await rateLimit.registerCall())) {
+      throw new RateLimitExceeded('Too many credit cards added. Please try again later.');
+    }
+
+    const creditCardCount = await models.PaymentMethod.count({
+      where: { CollectiveId: collective.id, type: 'creditcard' },
+    });
+    if (creditCardCount >= config.limits.maxCreditCardsPerAccount) {
+      throw new RateLimitExceeded(
+        `Accounts cannot have more than ${config.limits.maxCreditCardsPerAccount} credit cards`,
+      );
+    }
+
     const token = await stripe.tokens.retrieve(args.creditCardInfo.token);
     const newPaymentMethodData = {
-      service: 'stripe',
-      type: 'creditcard',
+      service: PAYMENT_METHOD_SERVICE.STRIPE,
+      type: PAYMENT_METHOD_TYPE.CREDITCARD,
       name: args.name,
       CreatedByUserId: req.remoteUser.id,
       currency: collective.currency,
@@ -85,13 +132,13 @@ const addCreditCard = {
       token: args.creditCardInfo.token,
       data: {
         ...pick(token.card, ['brand', 'country', 'fullName', 'funding', 'zip', 'fingerprint']),
-        name: token.card.name,
-        expMonth: token.card.exp_month,
-        expYear: token.card.exp_year,
+        name: token.card!.name,
+        expMonth: token.card!.exp_month,
+        expYear: token.card!.exp_year,
       },
     };
 
-    let pm = await models.PaymentMethod.create(newPaymentMethodData as any);
+    let pm = await models.PaymentMethod.create(newPaymentMethodData);
 
     try {
       pm = await setupCreditCard(pm, { collective, user: req.remoteUser });
@@ -101,18 +148,25 @@ const addCreditCard = {
         await pm.update({ saved: false, data: { ...pm.data, saveCardOnConfirm: true } });
       }
 
-      if (error.type === 'StripeCardError') {
-        throw new Error(error.raw?.message || 'An error occurred while processing the card');
-      } else if (!error.stripeResponse) {
+      const stripeError = error as {
+        type?: string;
+        raw?: { message?: string };
+        stripeResponse?: unknown;
+        stripeAccount?: string;
+      };
+      if (stripeError.type === 'StripeCardError') {
+        // Declined cards are an expected outcome on the payer's side (and a common card-testing pattern), not a bug
+        throw new BadRequest(stripeError.raw?.message || 'An error occurred while processing the card');
+      } else if (!stripeError.stripeResponse) {
         throw error;
       }
 
       return {
         paymentMethod: pm,
         stripeError: sanitizeStripeError({
-          message: error.message,
-          account: error.stripeAccount,
-          response: error.stripeResponse,
+          message: (error as Error).message,
+          account: stripeError.stripeAccount,
+          response: stripeError.stripeResponse,
         }),
       };
     }
@@ -136,7 +190,7 @@ const confirmCreditCard = {
       type: new GraphQLNonNull(GraphQLPaymentMethodReferenceInput),
     },
   },
-  async resolve(_, args, req) {
+  async resolve(_: void, args: PaymentMethodArgs, req: express.Request) {
     checkRemoteUserCanUseOrders(req);
 
     const paymentMethod = await fetchPaymentMethodWithReference(args.paymentMethod);
@@ -170,10 +224,11 @@ const paymentMethodMutations = {
         type: new GraphQLNonNull(GraphQLAccountReferenceInput),
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: CreateSetupIntentArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
+      await assertCanSeeAccount(req, host);
       const [hostStripeAccount] = await host.getConnectedAccounts({
         limit: 1,
         where: {
@@ -249,10 +304,11 @@ const paymentMethodMutations = {
         type: new GraphQLNonNull(GraphQLAccountReferenceInput),
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: AddFromSetupIntentArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
       const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+      await assertCanSeeAccount(req, account);
       if (!req.remoteUser?.isAdminOfCollective(account)) {
         throw new Forbidden(`Must be an admin of ${account.name}`);
       } else if ((await checkCanUsePaymentMethods(account)) === FEATURE_STATUS.UNSUPPORTED) {
@@ -300,7 +356,7 @@ const paymentMethodMutations = {
         description: 'Whether to cancel active subscriptions using this payment method',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: RemovePaymentMethodArgs, req: express.Request) {
       checkRemoteUserCanUseOrders(req);
 
       const paymentMethod = await fetchPaymentMethodWithReference(args.paymentMethod);
@@ -328,7 +384,7 @@ const paymentMethodMutations = {
         if (args.cancelActiveSubscriptions) {
           await Promise.all(
             recurringOrders.map(async order => {
-              await order.Subscription.deactivate();
+              await order.Subscription!.deactivate();
               return order.update({ status: OrderStatuses.CANCELLED });
             }),
           );

@@ -1,6 +1,6 @@
 import DataLoader from 'dataloader';
 import { get } from 'lodash';
-import { Association, Model, ModelStatic } from 'sequelize';
+import { Association, Model, ModelStatic, WhereOptions } from 'sequelize';
 
 import { ModelNames } from '../../models';
 
@@ -126,7 +126,7 @@ export function buildLoaderForAssociation<SM extends Model, AM extends Model>(
   } = {},
 ): DataLoader<SM, AM, string> {
   return new DataLoader(
-    async (entities: SM[]): Promise<AM[]> => {
+    async (entities: readonly SM[]): Promise<AM[]> => {
       const associationInfo = staticModel['associations'][association] as Association<SM, AM>;
       const associationsByForeignKey: Record<ForeignKeyType, SM | AM> = {};
       type ForeignKeyType = typeof associationInfo.foreignKey;
@@ -155,7 +155,7 @@ export function buildLoaderForAssociation<SM extends Model, AM extends Model>(
         } else {
           // Otherwise fallback on making a query using the model + foreign key
           loadedAssociations = await associationInfo.target.findAll({
-            where: { [associationInfo.target.primaryKeyAttribute]: associationsIdsToLoad } as any,
+            where: { [associationInfo.target.primaryKeyAttribute]: associationsIdsToLoad } as WhereOptions<AM>,
           });
         }
 

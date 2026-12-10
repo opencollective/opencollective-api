@@ -3,29 +3,31 @@ import debugLib from 'debug';
 import { htmlToText } from 'html-to-text';
 import juice from 'juice';
 import { cloneDeep, get, includes, isArray, merge, pick } from 'lodash';
-import nodemailer from 'nodemailer';
-import SMTPTransport from 'nodemailer/lib/smtp-transport';
+import nodemailer, { type SendMailOptions, type SMTPSentMessageInfo } from 'nodemailer';
 
 import { activities } from '../constants';
 import { EmailTheme } from '../constants/email-theme';
 import { ENGINEERING_DOMAINS } from '../constants/engineering-domains';
 import models from '../models';
+import type Collective from '../models/Collective';
+import type User from '../models/User';
 
 import templates, { EmailTemplates } from './emailTemplates';
+import { timingSafeEqualString } from './encryption';
 import logger from './logger';
+import { redactSecrets, redactSecretsFromError, redactSecretsFromString } from './redact-secrets';
 import { reportErrorToSentry } from './sentry';
-import { isEmailInternal, md5, sha512 } from './utils';
+import { isEmailInternal, sha512 } from './utils';
 
 const debug = debugLib('email');
 const isDev = config.env === 'development';
 
 type SendMessageOptions = Pick<
-  nodemailer.SendMailOptions,
+  SendMailOptions,
   'from' | 'cc' | 'to' | 'bcc' | 'subject' | 'text' | 'html' | 'headers' | 'attachments'
 > & {
-  tag?;
-  replyTo?;
-  attachments?;
+  tag?: string;
+  replyTo?: string;
   sendEvenIfNotProduction?: boolean;
   type?: EmailTemplates | 'onboarding';
   isTransactional?: boolean;
@@ -33,14 +35,20 @@ type SendMessageOptions = Pick<
   accountSlug?: string;
   listId?: string;
   customEmailHeaders?: Record<string, string>;
+  /**
+   * Skips the legacy `Notification.isActive` check on `data.user`. Set by `notify.*`, which already checks
+   * the recipients' email subscriptions (in a single query for all recipients).
+   */
+  skipNotificationActiveCheck?: boolean;
 };
 
 type SendMessageData = {
   notificationTypeLabel?: string;
   unsubscribeUrl?: string;
   interval?: string;
-  config?;
-} & Record<string, any>;
+  config?: unknown;
+  theme?: typeof EmailTheme;
+} & Record<string, unknown>;
 
 export const getMailer = () => {
   if (config.mailpit.client && config.env !== 'production') {
@@ -61,32 +69,51 @@ export const getMailer = () => {
   }
 };
 
-const render = (template: EmailTemplates, data: any) => {
-  data.imageNotSvg = data.collective && data.collective.image && !data.collective.image.endsWith('.svg');
+/**
+ * Returns the compiled template function for `template`, or `undefined` if it's not a known template.
+ * Guards against inherited properties like `constructor` or `__proto__` being used as template names.
+ */
+const getTemplateRenderer = (template: string): (typeof templates)[EmailTemplates] | undefined => {
+  if (!Object.hasOwn(templates, template)) {
+    return undefined;
+  }
+
+  const renderer = templates[template as EmailTemplates];
+  return typeof renderer === 'function' ? renderer : undefined;
+};
+
+const render = (template: string, data: Record<string, unknown>) => {
+  const renderTemplate = getTemplateRenderer(template);
+  if (!renderTemplate) {
+    throw new Error(`Invalid email template: ${template}`);
+  }
+
+  const collectiveImage = (data.collective as { image?: string } | undefined)?.image;
+  data.imageNotSvg = Boolean(collectiveImage) && !collectiveImage!.endsWith('.svg');
   data = merge({}, data);
   delete data.config;
   data.config = { host: config.host };
 
-  const html = juice(templates[template](data));
+  const html = juice(renderTemplate(data));
   const text = htmlToText(html);
   return { text, html };
 };
 
-const generateUnsubscribeToken = (email, collectiveSlug, type, hashingFunction = sha512) => {
+const generateUnsubscribeToken = (email: string, collectiveSlug: string | null | undefined, type: string) => {
   const uid = `${email}.${collectiveSlug || 'any'}.${type}.${config.keys.opencollective.emailUnsubscribeSecret}`;
-  const token = hashingFunction(uid);
-  return token;
+  return sha512(uid);
 };
 
-const isValidUnsubscribeToken = (token, email, collectiveSlug, type) => {
-  // Check token using the latest procedure
-  const computedToken = emailLib.generateUnsubscribeToken(email, collectiveSlug, type, sha512);
-  if (computedToken === token) {
-    return true;
-  }
-
-  // Backward-compatibility: check legacy tokens
-  return emailLib.generateUnsubscribeToken(email, collectiveSlug, type, md5) === token;
+/**
+ * Legacy MD5 tokens (emails sent before June 2020) are no longer accepted.
+ */
+const isValidUnsubscribeToken = (
+  token: string | null | undefined,
+  email: string,
+  collectiveSlug: string | null | undefined,
+  type: string,
+) => {
+  return timingSafeEqualString(token, emailLib.generateUnsubscribeToken(email, collectiveSlug, type));
 };
 
 /*
@@ -95,8 +122,8 @@ const isValidUnsubscribeToken = (token, email, collectiveSlug, type) => {
 export const getTemplateAttributes = (str: string) => {
   let index = 0;
   const lines = str.split('\n');
-  const attributes = { body: '', subject: '' };
-  let tokens;
+  const attributes: { body: string; subject: string; [attribute: string]: string } = { body: '', subject: '' };
+  let tokens: RegExpMatchArray | null;
   do {
     tokens = lines[index++].match(/^([a-z]+):(.+)/i);
     if (tokens) {
@@ -108,13 +135,13 @@ export const getTemplateAttributes = (str: string) => {
   return attributes;
 };
 
-const filterBccForTestEnv = emails => {
+const filterBccForTestEnv = (emails: SendMailOptions['bcc']): SendMailOptions['bcc'] => {
   if (!emails) {
     return emails;
   }
 
   const isString = typeof emails === 'string';
-  const list = isString ? emails.split(',') : emails;
+  const list = isString ? emails.split(',') : (emails as string[]);
   const filtered = list.filter(isEmailInternal);
   return isString ? filtered.join(',') : filtered;
 };
@@ -127,7 +154,7 @@ const sendMessage = (
   subject: string,
   html: string,
   options: SendMessageOptions = {},
-): Promise<SMTPTransport.SentMessageInfo | void> => {
+): Promise<SMTPSentMessageInfo | void> => {
   if (!isArray(recipients)) {
     recipients = [recipients];
   }
@@ -149,7 +176,7 @@ const sendMessage = (
     subject = `[TESTING] ${subject}`;
   }
 
-  let to;
+  let to: string | undefined;
   if (recipients.length > 0) {
     to = recipients.join(', ');
   }
@@ -168,7 +195,10 @@ const sendMessage = (
 
     let sendToBcc = true;
     // Don't send to BCC if sendEvenIfNotProduction and NOT in testing env
-    if (options.sendEvenIfNotProduction === true && !['ci', 'test'].includes(config.env)) {
+    if (
+      options.sendEvenIfNotProduction === true &&
+      !(['ci', 'test'] as Array<string | undefined>).includes(config.env)
+    ) {
       sendToBcc = false;
     }
     if (sendToBcc) {
@@ -192,7 +222,8 @@ const sendMessage = (
 
       // only attach tag in production to keep data clean
       const tag = config.env === 'production' ? options.tag : 'internal';
-      const headers = { 'X-Mailgun-Tag': tag, 'X-Mailgun-Dkim': 'yes' };
+      // `tag` can be undefined when `sendMessage` is called directly without one
+      const headers: Record<string, string> = { 'X-Mailgun-Tag': tag as string, 'X-Mailgun-Dkim': 'yes' };
       if (replyTo) {
         headers['Reply-To'] = replyTo;
       }
@@ -215,9 +246,9 @@ const sendMessage = (
       return mailer.sendMail({ from, cc, to, bcc, subject, text, html, headers, attachments }, (err, info) => {
         if (err) {
           debug('>>> mailer.sendMail error', err);
-          reportErrorToSentry(err, {
+          reportErrorToSentry(redactSecretsFromError(err), {
             transactionName: 'emailLib.sendMessage',
-            extra: { recipients, subject, html, options },
+            extra: redactSecrets({ recipients, subject, html, options }) as Record<string, unknown>,
           });
           if (isDev && err.message.includes('ECONNREFUSED')) {
             return resolve();
@@ -239,19 +270,17 @@ const sendMessage = (
  * Get the label to unsubscribe from the email notification
  * Shown in the footer of the email following "To unsubscribe from "
  */
-const getNotificationLabel = (template): string => {
-  const notificationTypeLabels = {
+const getNotificationLabel = (template: string): string | undefined => {
+  const notificationTypeLabels: Record<string, string> = {
     'collective.apply.for.host': 'notifications of new collectives applying to this host',
     'collective.order.created': 'notifications of new donations for this collective',
     'collective.comment.created': 'notifications of new comments submitted to this collective',
     'collective.expense.created': 'notifications of new expenses submitted to this collective',
     'collective.expense.approved.for.host': 'notifications of new expenses approved under this host',
     'collective.expense.paid.for.host': 'notifications of new expenses paid under this host',
-    'collective.monthlyreport': 'monthly reports for collectives',
+    'collective.expense.scheduledForPayment.for.host': 'notifications of PayPal payouts scheduled under this host',
     'collective.member.created': 'notifications of new members',
     'collective.update.published': 'notifications of new updates from this collective',
-    'host.monthlyreport': 'monthly reports for host',
-    'host.yearlyreport': 'yearly reports for host',
     'collective.transaction.created': 'notifications of new transactions for this collective',
     onboarding: 'onboarding emails',
     'user.monthlyreport': 'monthly reports for backers',
@@ -269,16 +298,16 @@ const getNotificationLabel = (template): string => {
  * Given a template, recipient and data, generates email.
  */
 const generateEmailFromTemplate = (
-  template,
-  recipient,
+  template: string,
+  recipient: string,
   data: SendMessageData = {},
   options: SendMessageOptions = {},
 ): ReturnType<typeof render> => {
-  const slug = get(options, 'collective.slug') || get(data, 'collective.slug') || '';
-  const hostSlug = get(data, 'host.slug');
-  const eventSlug = get(data, 'event.slug');
-  const projectSlug = get(data, 'project.slug');
-  const emailId = get(options, 'type') || template;
+  const slug = (get(options, 'collective.slug') || get(data, 'collective.slug') || '') as string;
+  const hostSlug = get(data, 'host.slug') as string;
+  const eventSlug = get(data, 'event.slug') as string;
+  const projectSlug = get(data, 'project.slug') as string;
+  const emailId = (get(options, 'type') || template) as string;
 
   // Populate the `listId` and `accountSlug` options to later populate the email headers. We're doing that here for
   // consistency with the unsubscribe link handling below, but mutating `data` is not ideal and should be refactored.
@@ -291,8 +320,10 @@ const generateEmailFromTemplate = (
   if (!isArray(recipient) && !options?.isTransactional) {
     data.notificationTypeLabel = getNotificationLabel(emailId);
     if (data.notificationTypeLabel) {
-      const encodedEmail = encodeURIComponent(recipient || options.bcc);
-      const unsubscribeToken = generateUnsubscribeToken(recipient || options.bcc, slug || 'undefined', emailId);
+      // `bcc` is used when there is no recipient: both calls below already stringify it
+      const unsubscribeEmail = String(recipient || options.bcc);
+      const encodedEmail = encodeURIComponent(unsubscribeEmail);
+      const unsubscribeToken = generateUnsubscribeToken(unsubscribeEmail, slug || 'undefined', emailId);
       // We don't support unsubscribe at the event/project level, so we use the collective `slug`. See https://github.com/opencollective/opencollective/issues/7243.
       data.unsubscribeUrl = `${config.host.website}/email/unsubscribe/${encodedEmail}/${slug || 'undefined'}/${emailId}/${unsubscribeToken}`;
     }
@@ -325,17 +356,14 @@ const generateEmailFromTemplate = (
   data.config = pick(config, ['host']);
   data.theme = EmailTheme;
 
-  if (!templates[template]) {
-    throw new Error(`Invalid email template: ${template}`);
-  }
-
-  const renderedTemplate = render(template, data);
+  const renderedTemplate = render(template, data); // Throws if the template is invalid
   return renderedTemplate;
 };
 
 const isNotificationActive = async (template: string, data: SendMessageData) => {
-  if (data.user && data.user.id) {
-    return models.Notification.isActive(template, data.user, data.collective);
+  const user = data.user as User;
+  if (user && user.id) {
+    return models.Notification.isActive(template, user, data.collective as Collective);
   } else {
     return true;
   }
@@ -355,7 +383,8 @@ const generateEmailFromTemplateAndSend = async (
     return;
   }
 
-  const notificationIsActive = await isNotificationActive(template, dataInput);
+  const notificationIsActive =
+    optionsInput.skipNotificationActiveCheck || (await isNotificationActive(template, dataInput));
   if (!notificationIsActive) {
     logger.info(`Email with template '${template}' not sent. Recipient email notification is not active.`);
     return;
@@ -374,17 +403,16 @@ const generateEmailFromTemplateAndSend = async (
     debug(`Sending email to: ${recipient} subject: ${attributes.subject}`);
     return emailLib.sendMessage(recipient, attributes.subject, attributes.body, options);
   } catch (err) {
-    logger.error(err.message);
-    logger.debug(err);
-    reportErrorToSentry(err, {
+    logger.error(redactSecretsFromString((err as Error).message));
+    reportErrorToSentry(redactSecretsFromError(err as Error), {
       severity: 'error',
       domain: ENGINEERING_DOMAINS.EMAIL_NOTIFICATIONS,
-      extra: { template, recipient, data, options },
+      extra: redactSecrets({ template, recipient, data, options }) as Record<string, unknown>,
     });
   }
 };
 
-const generateFromEmailHeader = (name, email = 'no-reply@opencollective.com') => {
+const generateFromEmailHeader = (name: string, email = 'no-reply@opencollective.com') => {
   // Remove extra spaces/newlines and replace `"` by another quote character to avoid errors
   const sanitizedName = name.replace(/\s+/g, ' ').trim().replaceAll('"', '“');
   return `"${sanitizedName}" <${email}>`;

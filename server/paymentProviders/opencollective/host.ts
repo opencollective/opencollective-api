@@ -3,6 +3,7 @@ import { TransactionKind } from '../../constants/transaction-kind';
 import { TransactionTypes } from '../../constants/transactions';
 import { getFxRate, roundCentsAmount } from '../../lib/currency';
 import { createRefundTransaction, getHostFee, getHostFeeSharePercent } from '../../lib/payments';
+import { getRefundableAmountFromCollectiveInHostCurrency } from '../../lib/refunds';
 import { formatCurrency } from '../../lib/utils';
 import models from '../../models';
 import type { BasePaymentProviderService } from '../types';
@@ -27,13 +28,14 @@ const paymentMethodProvider: BasePaymentProviderService = {
     const collective = await models.Collective.findByPk(transaction.CollectiveId);
 
     if (!opts?.ignoreBalanceCheck) {
-      const balance = await collective.getBalanceWithBlockedFunds({ currency: transaction.currency });
-      if (balance < transaction.amount) {
+      const balance = await collective.getBalanceWithBlockedFunds({ currency: transaction.hostCurrency });
+      const refundableAmountFromCollective = await getRefundableAmountFromCollectiveInHostCurrency(transaction);
+      if (balance < refundableAmountFromCollective) {
         throw new Error(
           `Not enough funds available (${formatCurrency(
             balance,
-            transaction.currency,
-          )} left) to process this refund (${formatCurrency(transaction.amount, transaction.currency)})`,
+            transaction.hostCurrency,
+          )} left) to process this refund (${formatCurrency(refundableAmountFromCollective, transaction.hostCurrency)})`,
         );
       }
     }
@@ -47,9 +49,9 @@ const paymentMethodProvider: BasePaymentProviderService = {
   },
 
   processOrder: async (order, options) => {
-    const host = await order.collective.getHostCollective();
+    const host = await order.collective!.getHostCollective();
 
-    if (order.paymentMethod.CollectiveId !== order.collective.HostCollectiveId) {
+    if (order.paymentMethod!.CollectiveId !== order.collective!.HostCollectiveId) {
       throw new Error('Can only use the Host payment method to Add Funds to an hosted Collective.');
     }
 

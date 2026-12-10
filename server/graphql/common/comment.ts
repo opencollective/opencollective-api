@@ -1,10 +1,11 @@
+import type express from 'express';
 import { lowerCase, pick } from 'lodash';
 
 import ActivityTypes from '../../constants/activities';
 import ExpenseStatuses from '../../constants/expense-status';
 import MemberRoles from '../../constants/roles';
 import { mustBeLoggedInTo } from '../../lib/auth';
-import { assertCanSeeAccount } from '../../lib/private-accounts';
+import { assertCanSeeAccount, canSeePrivateAccount } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
 import models, { HostApplication, sequelize, User } from '../../models';
 import Comment, { CommentMainRole, CommentType } from '../../models/Comment';
@@ -14,6 +15,7 @@ import Order from '../../models/Order';
 import Update from '../../models/Update';
 import { canComment as canCommentOrder } from '../common/orders';
 import { NotFound, Unauthorized, ValidationFailed } from '../errors';
+import type { Loaders } from '../loaders';
 
 import { canComment as canCommentExpense, canUsePrivateNotes as canUseExpensePrivateNotes } from './expenses';
 import { canCommentHostApplication, canMakePrivateNoteOnHostApplication } from './host-applications';
@@ -22,18 +24,19 @@ import { canSeeUpdate } from './update';
 
 type CommentableEntity = Update | Expense | Conversation | Order | HostApplication;
 
-type CommentAssociationData = Pick<
-  Comment,
-  'UpdateId' | 'ExpenseId' | 'OrderId' | 'ConversationId' | 'HostApplicationId'
+type CommentAssociationData = Partial<
+  Pick<Comment, 'UpdateId' | 'ExpenseId' | 'OrderId' | 'ConversationId' | 'HostApplicationId'>
 >;
+
+type CreateCommentData = CommentAssociationData & { html?: string; type?: CommentType };
 
 const loadCommentedEntity = async (
   commentValues: CommentAssociationData,
-  loaders: any,
-): Promise<[CommentableEntity, ActivityTypes, Record<string, any>]> => {
+  loaders: Loaders,
+): Promise<[CommentableEntity | null | undefined, ActivityTypes, Record<string, unknown>]> => {
   let activityType = ActivityTypes.COLLECTIVE_COMMENT_CREATED;
-  let entity: CommentableEntity;
-  let activityData: Record<string, any> = {};
+  let entity: CommentableEntity | undefined;
+  let activityData: Record<string, unknown> = {};
 
   if (commentValues.ExpenseId) {
     activityType = ActivityTypes.EXPENSE_COMMENT_CREATED;
@@ -93,7 +96,11 @@ const loadCommentedEntity = async (
 };
 
 /* eslint-disable custom-errors/no-unthrown-errors */
-const getCommentPermissionsError = async (req, commentedEntity, commentType) => {
+const getCommentPermissionsError = async (
+  req: express.Request,
+  commentedEntity: CommentableEntity | null | undefined,
+  commentType: CommentType | undefined,
+) => {
   if (!commentedEntity?.collective) {
     return new Unauthorized('Cannot find the account for the commented entity');
   }
@@ -137,7 +144,7 @@ const getCommentPermissionsError = async (req, commentedEntity, commentType) => 
 };
 /* eslint-enable custom-errors/no-unthrown-errors */
 
-export async function canSeeComment(req, comment: Comment): Promise<boolean> {
+export async function canSeeComment(req: express.Request, comment: Comment): Promise<boolean> {
   const [entity] = await loadCommentedEntity(comment, req.loaders);
   const error = await getCommentPermissionsError(req, entity, comment.type);
   return !error;
@@ -167,7 +174,7 @@ const canEditComment = (remoteUser: User, comment: Comment): boolean => {
   ) {
     return true;
   } else if (comment.UpdateId || comment.ConversationId) {
-    return remoteUser.isCommunityManager(comment.fromCollective) || remoteUser.isCommunityManager(comment.collective);
+    return remoteUser.isCommunityManager(comment.fromCollective!) || remoteUser.isCommunityManager(comment.collective!);
   } else {
     return false;
   }
@@ -183,7 +190,11 @@ const EXPENSE_LOCKED_STATUSES = [
  * Throws if the comment belongs to an expense that is in a locked status (paid, processing, or scheduled for payment).
  * Fiscal host admins are exempt from this restriction.
  */
-async function assertCanEditOrDeleteComment(req, comment: Comment, action: 'edit' | 'delete'): Promise<void> {
+async function assertCanEditOrDeleteComment(
+  req: express.Request,
+  comment: Comment,
+  action: 'edit' | 'delete',
+): Promise<void> {
   // Private notes
   if (comment.type === CommentType.PRIVATE_NOTE) {
     if (!req.remoteUser) {
@@ -216,7 +227,7 @@ async function assertCanEditOrDeleteComment(req, comment: Comment, action: 'edit
   }
 
   // General case
-  if (!canEditComment(req.remoteUser, comment)) {
+  if (!canEditComment(req.remoteUser!, comment)) {
     throw new Unauthorized(
       action === 'edit'
         ? 'You must be the author, an admin, or a community manager of this collective to edit this comment'
@@ -247,7 +258,7 @@ async function assertExpenseIsNotFulfilled(comment: Comment, remoteUser?: User):
  * @param {object} comment - comment to edit
  * @param {object} remoteUser - logged user
  */
-async function editComment(commentData, req): Promise<Comment> {
+async function editComment(commentData: { id: number; html?: string }, req: express.Request): Promise<Comment> {
   mustBeLoggedInTo(req.remoteUser, 'edit this comment');
 
   const comment = await loadCommentWithAccounts(commentData.id);
@@ -270,7 +281,7 @@ async function editComment(commentData, req): Promise<Comment> {
  * @param {number} id - comment identifier
  * @param {object} remoteUser - logged user
  */
-async function deleteComment(id: number, req): Promise<void> {
+async function deleteComment(id: number, req: express.Request): Promise<void> {
   mustBeLoggedInTo(req.remoteUser, 'delete this comment');
 
   const comment = await loadCommentWithAccounts(id);
@@ -288,7 +299,7 @@ async function deleteComment(id: number, req): Promise<void> {
 
 type CommentEntityContext = {
   hostCollectiveId: number | null;
-  collectiveId: number;
+  collectiveId: number | null;
   fromCollectiveId?: number | null;
   submitterUserId?: number | null;
 };
@@ -353,11 +364,11 @@ function computeMainCommenterRole(remoteUser: User, commentedEntity: Commentable
   }
 }
 
-async function createComment(commentData, req): Promise<Comment> {
+async function createComment(commentData: CreateCommentData, req: express.Request): Promise<Comment> {
   const { remoteUser } = req;
   mustBeLoggedInTo(remoteUser, 'create a comment');
 
-  checkRemoteUserCanUseComment(commentData, req);
+  checkRemoteUserCanUseComment(commentData as Comment, req);
 
   if (!commentData.html) {
     throw new ValidationFailed('Comment is empty');
@@ -383,14 +394,14 @@ async function createComment(commentData, req): Promise<Comment> {
   }
 
   // Create comment
-  const mainCommenterRole = computeMainCommenterRole(remoteUser, commentedEntity);
+  const mainCommenterRole = computeMainCommenterRole(remoteUser!, commentedEntity);
 
   const comment = await sequelize.transaction(async transaction => {
     const comment = await Comment.create(
       {
-        CreatedByUserId: remoteUser.id,
-        FromCollectiveId: remoteUser.CollectiveId,
-        CollectiveId: commentedEntity.collective.id,
+        CreatedByUserId: remoteUser!.id,
+        FromCollectiveId: remoteUser!.CollectiveId,
+        CollectiveId: commentedEntity.collective!.id,
         ExpenseId,
         UpdateId,
         ConversationId,
@@ -415,8 +426,8 @@ async function createComment(commentData, req): Promise<Comment> {
         HostCollectiveId:
           commentedEntity instanceof HostApplication
             ? commentedEntity.HostCollectiveId
-            : commentedEntity.collective.approvedAt
-              ? commentedEntity.collective.HostCollectiveId
+            : commentedEntity.collective!.approvedAt
+              ? commentedEntity.collective!.HostCollectiveId
               : null,
         ExpenseId: comment.ExpenseId,
         OrderId: comment.OrderId,
@@ -448,7 +459,7 @@ async function createComment(commentData, req): Promise<Comment> {
 
   if (ConversationId) {
     // Async and out of the transaction - we don't care if this fails
-    models.ConversationFollower.follow(remoteUser.id, ConversationId).catch((error: Error) => {
+    models.ConversationFollower.follow(remoteUser!.id, ConversationId).catch((error: Error) => {
       reportErrorToSentry(error, { req });
     });
   }
@@ -456,12 +467,20 @@ async function createComment(commentData, req): Promise<Comment> {
   return comment;
 }
 
-function collectiveResolver({ CollectiveId }, _, { loaders }) {
-  return loaders.Collective.byId.load(CollectiveId);
+// The resolvers below return `null` for a profile that the user cannot see, rather than throwing, to still return
+// the other comments of the thread.
+async function collectiveResolver({ CollectiveId }: { CollectiveId: number }, _: unknown, req: express.Request) {
+  const collective = await req.loaders.Collective.byId.load(CollectiveId);
+  return (await canSeePrivateAccount(req, collective)) ? collective : null;
 }
 
-function fromCollectiveResolver({ FromCollectiveId }, _, { loaders }) {
-  return loaders.Collective.byId.load(FromCollectiveId);
+async function fromCollectiveResolver(
+  { FromCollectiveId }: { FromCollectiveId: number },
+  _: unknown,
+  req: express.Request,
+) {
+  const fromCollective = await req.loaders.Collective.byId.load(FromCollectiveId);
+  return (await canSeePrivateAccount(req, fromCollective)) ? fromCollective : null;
 }
 
 export { editComment, deleteComment, createComment, collectiveResolver, fromCollectiveResolver };

@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 
 import { runPlansFeatureProvisioningCron } from '../../../cron/daily/70-handle-plans-feature-provisioning';
 import FEATURE from '../../../server/constants/feature';
@@ -11,7 +11,7 @@ import { fakeActiveHost, fakePlatformSubscription, fakeRequiredLegalDocument } f
 import { resetTestDB } from '../../utils';
 
 describe('cron/daily/70-handle-plans-feature-provisioning', () => {
-  let sandbox, provisionFeatureChangesSpy, reportErrorToSentryStub;
+  let sandbox: SinonSandbox, provisionFeatureChangesSpy: SinonSpy, reportErrorToSentryStub: SinonStub;
 
   beforeEach(async () => {
     await resetTestDB();

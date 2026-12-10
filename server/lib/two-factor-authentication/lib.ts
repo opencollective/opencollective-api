@@ -1,12 +1,15 @@
+import { Mutex } from 'async-mutex';
 import type Express from 'express';
 import { isNil, pick } from 'lodash';
 
 import { activities } from '../../constants';
 import POLICIES from '../../constants/policies';
-import { ApolloError, Unauthorized } from '../../graphql/errors';
+import { ApolloError, BadRequest, Forbidden, RateLimitExceeded, Unauthorized } from '../../graphql/errors';
 import { Activity, Collective, User, UserTwoFactorMethod } from '../../models';
 import { sessionCache } from '../cache';
+import { lockUntilResolved } from '../mutex';
 import { getPolicy } from '../policies';
+import RateLimit, { ONE_HOUR_IN_SECONDS } from '../rate-limit';
 import { reportMessageToSentry } from '../sentry';
 
 import recoveryCode from './recovery-code';
@@ -18,6 +21,9 @@ import yubikeyOTP from './yubikey-otp';
 export { TwoFactorMethod };
 
 const DEFAULT_TWO_FACTOR_AUTH_SESSION_DURATION = 24 * 60 * 60; // 24 hour
+
+// Keep same-user requests serialized even when the session cache uses in-memory storage.
+const tokenValidationLocks = new Map<number, Mutex>();
 
 type ValidateRequestOptions = {
   // require user configured 2FA
@@ -58,8 +64,8 @@ export type Token = {
 };
 
 interface TwoFactorAuthProvider {
-  validateToken(user: User, token: Token, req?): Promise<void>;
-  authenticationOptions?(user: User, req): Promise<unknown>;
+  validateToken(user: User, token: Token, req?: Express.Request): Promise<void>;
+  authenticationOptions?(user: User, req: Express.Request): Promise<unknown>;
 }
 
 const providers: { [method in TwoFactorMethod]: TwoFactorAuthProvider } = {
@@ -69,7 +75,7 @@ const providers: { [method in TwoFactorMethod]: TwoFactorAuthProvider } = {
   [TwoFactorMethod.WEBAUTHN]: webauthn,
 };
 
-function getTwoFactorAuthTokenFromRequest(req: Express.Request): Token {
+function getTwoFactorAuthTokenFromRequest(req: Express.Request): Token | null {
   const header = req.get(TwoFactorAuthenticationHeader);
   if (!header) {
     return null;
@@ -80,7 +86,7 @@ function getTwoFactorAuthTokenFromRequest(req: Express.Request): Token {
   const code = parts[1];
 
   if (!type || !code) {
-    throw new Error('Malformed 2FA token header');
+    throw new BadRequest('Malformed 2FA token header');
   }
 
   return {
@@ -89,7 +95,7 @@ function getTwoFactorAuthTokenFromRequest(req: Express.Request): Token {
   };
 }
 
-async function validateToken(user: User, token: Token, req): Promise<void> {
+async function validateToken(user: User, token: Token, req?: Express.Request): Promise<void> {
   if (!SupportedTwoFactorMethods.includes(token.type)) {
     throw new Error(`Unsupported 2FA type ${token.type}`);
   }
@@ -104,7 +110,8 @@ const DefaultValidateRequestOptions: ValidateRequestOptions = {
 };
 
 function getSessionKey(req: Express.Request, options: ValidateRequestOptions): string {
-  const userId = req.remoteUser.id;
+  // Only called once `validateRequest` has checked that there is a remote user
+  const userId = req.remoteUser!.id;
   if (typeof options.sessionKey === 'function') {
     return `2fa:${userId}:${options.sessionKey()}`;
   } else if (typeof options.sessionKey === 'string') {
@@ -168,18 +175,18 @@ async function validateRequest(
     throw new ApolloError('Two factor authentication must be configured', '2FA_REQUIRED');
   }
 
-  if (!userHasTwoFactorAuth || options.onlyAskOnLogin) {
-    return false;
-  }
-
   // Allow Personal Tokens and OAuth tokens to bypass 2FA check if they have been pre-authorized
-  if (req.userToken || req.personalToken) {
+  if (userHasTwoFactorAuth && (req.userToken || req.personalToken)) {
     if (req.personalToken?.preAuthorize2FA || req.userToken?.preAuthorize2FA) {
       return true;
     } else {
       const type = req.personalToken ? 'personal' : 'OAuth';
-      throw new Error(`This ${type} token is not pre-authorized for 2FA`);
+      throw new Forbidden(`This ${type} token is not pre-authorized for 2FA`);
     }
+  }
+
+  if (!userHasTwoFactorAuth || options.onlyAskOnLogin) {
+    return false;
   }
 
   if (!options.alwaysAskForToken) {
@@ -230,11 +237,35 @@ async function validateRequest(
     });
   }
 
-  await validateToken(remoteUser, token, req);
+  // All methods and GraphQL operations share a per-user budget of 10 failed attempts per hour.
+  const rateLimitKey = `user_2FA_graphql_${remoteUser.id}`;
+  const mutex = tokenValidationLocks.get(remoteUser.id) || new Mutex();
+  tokenValidationLocks.set(remoteUser.id, mutex);
+  try {
+    return await mutex.runExclusive(() =>
+      // The Redis lock also coordinates validation across API workers. Check and update the
+      // budget under the same lock so concurrent failures cannot overwrite each other's counts.
+      lockUntilResolved(rateLimitKey, async () => {
+        // Register the attempt before validating, so that the limit fails closed if the store is unavailable.
+        // Refused attempts are counted too, like with any `RateLimit`.
+        const rateLimit = new RateLimit(rateLimitKey, 10, ONE_HOUR_IN_SECONDS);
+        if (!(await rateLimit.registerCall())) {
+          throw new RateLimitExceeded('Too many attempts. Please try again in an hour');
+        }
 
-  await storeTwoFactorSession(req, options);
+        await validateToken(remoteUser, token, req);
 
-  return true;
+        // Successful validations neither consume nor reset the failed-attempt budget.
+        await rateLimit.unregisterCall();
+        await storeTwoFactorSession(req, options);
+        return true;
+      }),
+    );
+  } finally {
+    if (!mutex.isLocked()) {
+      tokenValidationLocks.delete(remoteUser.id);
+    }
+  }
 }
 
 async function twoFactorMethodsSupportedByUser(remoteUser: User): Promise<TwoFactorMethod[]> {
@@ -268,7 +299,7 @@ async function shouldEnforceForAccount(account?: Collective): Promise<boolean> {
 async function enforceForAccount(
   req: Express.Request,
   account: Collective,
-  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> = undefined,
+  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> | undefined = undefined,
 ): Promise<boolean | undefined> {
   if (!req.remoteUser) {
     return false; // Never enforce 2FA if there's no logged in user
@@ -288,7 +319,7 @@ async function enforceForAccount(
 async function enforceForAccountsUserIsAdminOf(
   req: Express.Request,
   accounts: Collective | Array<Collective>,
-  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> = undefined,
+  options: Omit<ValidateRequestOptions, 'requireTwoFactorAuthEnabled'> | undefined = undefined,
 ): Promise<boolean | undefined> {
   accounts = Array.isArray(accounts) ? accounts : [accounts];
   for (const account of accounts) {

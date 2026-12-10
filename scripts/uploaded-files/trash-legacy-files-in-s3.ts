@@ -37,7 +37,7 @@ const IGNORED_FILES = [
 ];
 
 const getNonTrashedFilesFromS3 = async (ignoreCache: boolean) => {
-  let objects: Awaited<ReturnType<typeof listFilesInS3>>;
+  let objects: NonNullable<Awaited<ReturnType<typeof listFilesInS3>>>;
   let message;
 
   if (!ignoreCache && fs.existsSync(LOCAL_CACHE_FILE)) {
@@ -46,18 +46,18 @@ const getNonTrashedFilesFromS3 = async (ignoreCache: boolean) => {
     message = `Found ${objects.length} files in local cache`;
   } else {
     // Otherwise fetch all files from S3 and save the list locally (in case we need to restart the script)
-    objects = await listFilesInS3(config.aws.s3.bucket);
+    objects = (await listFilesInS3(config.aws.s3.bucket))!;
     message = `Found ${objects.length} files in S3. Saving list to local cache`;
     fs.writeFileSync(LOCAL_CACHE_FILE, JSON.stringify(objects, null, 2));
   }
 
   const filteredList = objects
     // Filters out files that are already in the trash
-    .filter(o => !o.Key.startsWith(S3_TRASH_PREFIX))
+    .filter(o => !o.Key!.startsWith(S3_TRASH_PREFIX))
     // Filters out files recently uploaded (less than 1 week old to be safe) as they might not have been recorded yet
     .filter(o => moment(o.LastModified).isBefore(moment().subtract(1, 'week')))
     // Some static files are not recorded in the database
-    .filter(o => !IGNORED_FILES.includes(o.Key));
+    .filter(o => !IGNORED_FILES.includes(o.Key!));
 
   logger.info(`${message} (${filteredList.length} non-trashed/non-ignored files to analyze)`);
 
@@ -68,11 +68,17 @@ const getNonTrashedFilesFromS3 = async (ignoreCache: boolean) => {
  * S3 encodes all special characters (including `(` and `)`) in the key. We however want to preserve
  * the `/` characters as they are used to create a folder structure.
  */
-const formatKey = key => {
+const formatKey = (key: string) => {
   return key.split('/').map(encodeURIComponent).join('/');
 };
 
-const main = async options => {
+const main = async (options: {
+  concurrency: string;
+  ignoreCache?: boolean;
+  includeSoftDeleted?: boolean;
+  onlyRootFolder?: boolean;
+  ignoreDeprecation?: boolean;
+}) => {
   if (!options.ignoreDeprecation) {
     logger.warn(
       'This script currently has issues with parentheses we ran in subfolders. It seems that the way S3 encoded them changed through time. Please be extra careful when running without "--onlyRootFolder". Use `ignoreDeprecation` to ignore this warning.',
@@ -84,7 +90,7 @@ const main = async options => {
   const allObjects = await getNonTrashedFilesFromS3(Boolean(options['ignoreCache']));
   const includeSoftDeleted = Boolean(options['includeSoftDeleted']);
   const onlyRootFolder = Boolean(options['onlyRootFolder']);
-  const filteredObjects = onlyRootFolder ? allObjects.filter(o => !o.Key.includes('/')) : allObjects;
+  const filteredObjects = onlyRootFolder ? allObjects.filter(o => !o.Key!.includes('/')) : allObjects;
 
   // Get a report for all S3 files presence in the database
   const results = await sequelize.query<{ key: string; uploadedFileId: number; deletedAt: Date }>(
@@ -100,7 +106,7 @@ const main = async options => {
     `,
     {
       type: QueryTypes.SELECT,
-      replacements: { keys: filteredObjects.map(o => formatKey(o.Key)) },
+      replacements: { keys: filteredObjects.map(o => formatKey(o.Key!)) },
     },
   );
 
@@ -118,7 +124,7 @@ const main = async options => {
   // Actually trash files
   if (!DRY_RUN) {
     const queue = new PQueue({ concurrency });
-    const s3UrlFromKey = key => `https://${config.aws.s3.bucket}.s3.us-west-1.amazonaws.com/${key}`; // We don't care about the exact URL format here, just need to make sure it includes the bucket and the key
+    const s3UrlFromKey = (key: string) => `https://${config.aws.s3.bucket}.s3.us-west-1.amazonaws.com/${key}`; // We don't care about the exact URL format here, just need to make sure it includes the bucket and the key
     filesDeletedInDbButNotInS3.forEach(file => queue.add(() => trashFileFromS3(s3UrlFromKey(file.key), 'deleted')));
     filesNotInLocalDb.forEach(file => queue.add(() => trashFileFromS3(s3UrlFromKey(file.key), 'neverRecorded')));
 
@@ -130,7 +136,7 @@ const main = async options => {
         logger.info(`Trashed ${curFile}/${totalFiles} files (${((curFile / totalFiles) * 100).toFixed(2)}%)`);
       }
     };
-    queue.on('active', logProgress);
+    queue.addEventListener('active', logProgress);
 
     // Process the queue
     await queue.onIdle();

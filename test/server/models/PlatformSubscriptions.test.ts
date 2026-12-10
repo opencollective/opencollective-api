@@ -1,6 +1,5 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import { PlaidApi } from 'plaid';
 import sinon from 'sinon';
 
 import { activities } from '../../../server/constants';
@@ -8,17 +7,29 @@ import { Service } from '../../../server/constants/connected-account';
 import ExpenseStatuses from '../../../server/constants/expense-status';
 import ExpenseType from '../../../server/constants/expense-type';
 import FEATURE from '../../../server/constants/feature';
+import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import { PlatformSubscriptionPlan, PlatformSubscriptionTiers } from '../../../server/constants/plans';
+import { TransactionKind } from '../../../server/constants/transaction-kind';
 import * as GoCardlessConnect from '../../../server/lib/gocardless/connect';
 import * as PlaidClient from '../../../server/lib/plaid/client';
 import * as SentryLib from '../../../server/lib/sentry';
-import { Activity, PlatformSubscription, RequiredLegalDocument } from '../../../server/models';
+import {
+  Activity,
+  Collective,
+  ConnectedAccount,
+  PlatformSubscription,
+  RequiredLegalDocument,
+  TransactionsImport,
+  TransactionsImportRow,
+  User,
+} from '../../../server/models';
 import {
   BillingMonth,
   BillingPeriod,
   consolidateSubscriptionsForBillingPeriod,
   UtilizationType,
 } from '../../../server/models/PlatformSubscription';
+import { makePlaidClientStub, PlaidClientStub } from '../../mocks/plaid';
 import {
   fakeActiveHost,
   fakeActivity,
@@ -26,6 +37,10 @@ import {
   fakeConnectedAccount,
   fakeEvent,
   fakeExpense,
+  fakeManualPaymentProvider,
+  fakeOrder,
+  fakePaymentMethod,
+  fakePayoutMethod,
   fakeProject,
   fakeRequiredLegalDocument,
   fakeTransaction,
@@ -43,10 +58,26 @@ async function fakeExpensePaidWithActivity(data) {
     HostCollectiveId: expense.HostCollectiveId,
     CollectiveId: expense.CollectiveId,
     ExpenseId: expense.id,
+    UserId: expense.UserId,
+    FromCollectiveId: expense.FromCollectiveId,
     createdAt: expense.createdAt,
   });
 
   return expense;
+}
+
+/**
+ * Creates `count` paid expenses (with their activity) in parallel. They share a single submitter and payout
+ * method, which billing does not look at, to avoid creating hundreds of unrelated users/accounts.
+ */
+async function fakeManyExpensesPaidWithActivity(count: number, data) {
+  const user = await fakeUser();
+  const payoutMethod = await fakePayoutMethod({ CollectiveId: user.CollectiveId });
+  return Promise.all(
+    Array.from({ length: count }, () =>
+      fakeExpensePaidWithActivity({ ...data, UserId: user.id, PayoutMethodId: payoutMethod.id }),
+    ),
+  );
 }
 
 describe('server/models/PlatformSubscriptions', () => {
@@ -240,6 +271,79 @@ describe('server/models/PlatformSubscriptions', () => {
       ).to.be.rejectedWith(Error);
     });
 
+    it('can create a subscription the same day the previous one was terminated', async () => {
+      const admin = await fakeUser();
+      const collective = await fakeCollective({ admin });
+      const subscription = await PlatformSubscription.createSubscription(
+        collective,
+        new Date(Date.UTC(2016, 0, 1)),
+        {
+          title: 'A plan',
+        },
+        admin,
+      );
+
+      // Terminate mid-day, like `deactivateMoneyManagement` does
+      await subscription.terminate({ date: new Date(Date.UTC(2016, 0, 5, 13, 59, 46)), inclusive: false });
+
+      // The termination is aligned to the start of the day
+      await subscription.reload();
+      expect(subscription.end.inclusive).to.be.false;
+      expect(moment.utc(subscription.end.value).toISOString()).to.equal('2016-01-05T00:00:00.000Z');
+
+      const newSubscription = await PlatformSubscription.createSubscription(
+        collective,
+        new Date(Date.UTC(2016, 0, 5, 15, 0, 0)),
+        {
+          title: 'A plan',
+        },
+        admin,
+      );
+
+      expect(newSubscription.start.inclusive).to.be.true;
+      expect(moment.utc(newSubscription.start.value).toISOString()).to.equal('2016-01-05T00:00:00.000Z');
+
+      expect(newSubscription.end.inclusive).to.be.true;
+      expect(newSubscription.end.value).to.equal(Infinity);
+    });
+
+    it('supports repeatedly terminating and re-creating subscriptions the same day', async () => {
+      const admin = await fakeUser();
+      const collective = await fakeCollective({ admin });
+      const plan = { title: 'A plan' };
+      const firstSubscription = await PlatformSubscription.createSubscription(
+        collective,
+        new Date(Date.UTC(2016, 0, 1)),
+        plan,
+        admin,
+      );
+
+      // First deactivation: the subscription started on a previous day, its period is truncated
+      await firstSubscription.terminate({ date: new Date(Date.UTC(2016, 0, 5, 10, 0, 0)), inclusive: false });
+
+      // Second and third cycles: the subscription started the same day, it is destroyed on termination
+      for (const hour of [11, 13]) {
+        const subscription = await PlatformSubscription.createSubscription(
+          collective,
+          new Date(Date.UTC(2016, 0, 5, hour, 0, 0)),
+          plan,
+          admin,
+        );
+        await subscription.terminate({ date: new Date(Date.UTC(2016, 0, 5, hour + 1, 0, 0)), inclusive: false });
+        await subscription.reload({ paranoid: false });
+        expect(subscription.deletedAt).to.not.be.null;
+      }
+
+      const lastSubscription = await PlatformSubscription.createSubscription(
+        collective,
+        new Date(Date.UTC(2016, 0, 5, 15, 0, 0)),
+        plan,
+        admin,
+      );
+      expect(moment.utc(lastSubscription.start.value).toISOString()).to.equal('2016-01-05T00:00:00.000Z');
+      expect(lastSubscription.end.value).to.equal(Infinity);
+    });
+
     it('emits PLATFORM_SUBSCRIPTION_UPDATED activity', async () => {
       const admin = await fakeUser();
       const collective = await fakeCollective({ admin });
@@ -348,6 +452,37 @@ describe('server/models/PlatformSubscriptions', () => {
 
       expect(newSubscription.start.inclusive).to.be.true;
       expect(moment.utc(newSubscription.start.value).toISOString()).to.equal('2016-01-02T00:00:00.000Z');
+
+      expect(newSubscription.end.inclusive).to.be.true;
+      expect(newSubscription.end.value).to.equal(Infinity);
+    });
+
+    it('can replace a subscription the same day the previous one was terminated', async () => {
+      const admin = await fakeUser();
+      const collective = await fakeCollective({ admin });
+      const subscription = await PlatformSubscription.createSubscription(
+        collective,
+        new Date(Date.UTC(2016, 0, 1)),
+        {
+          title: 'A plan',
+        },
+        admin,
+      );
+
+      // Terminate mid-day, like `deactivateMoneyManagement` does
+      await subscription.terminate({ date: new Date(Date.UTC(2016, 0, 5, 13, 59, 46)), inclusive: false });
+
+      const newSubscription = await PlatformSubscription.replaceCurrentSubscription(
+        collective,
+        new Date(Date.UTC(2016, 0, 5, 15, 0, 0)),
+        {
+          title: 'A new plan',
+        },
+        admin,
+      );
+
+      expect(newSubscription.start.inclusive).to.be.true;
+      expect(moment.utc(newSubscription.start.value).toISOString()).to.equal('2016-01-05T00:00:00.000Z');
 
       expect(newSubscription.end.inclusive).to.be.true;
       expect(newSubscription.end.value).to.equal(Infinity);
@@ -471,14 +606,20 @@ describe('server/models/PlatformSubscriptions', () => {
       });
 
       describe('Off-platform transactions', () => {
-        let admin, host, connectedAccount, transactionsImport, row;
+        let admin: User,
+          host: Collective,
+          connectedAccount: ConnectedAccount,
+          transactionsImport: TransactionsImport,
+          row: TransactionsImportRow;
 
         describe('Plaid', () => {
-          let stubPlaidAPI: sinon.SinonStubbedInstance<PlaidApi>;
+          let stubPlaidAPI: PlaidClientStub;
 
           beforeEach(async () => {
-            stubPlaidAPI = sandbox.createStubInstance(PlaidApi);
-            sandbox.stub(PlaidClient, 'getPlaidClient').returns(stubPlaidAPI);
+            stubPlaidAPI = makePlaidClientStub(sandbox);
+            sandbox
+              .stub(PlaidClient, 'getPlaidClient')
+              .returns(stubPlaidAPI as unknown as ReturnType<typeof PlaidClient.getPlaidClient>);
 
             admin = await fakeUser();
             host = await fakeActiveHost({ admin });
@@ -510,8 +651,8 @@ describe('server/models/PlatformSubscriptions', () => {
             await row.reload({ paranoid: false });
             expect(row.deletedAt).to.be.null; // Rows should be preserved
 
-            expect(stubPlaidAPI.itemRemove).to.have.been.calledOnce;
-            expect(stubPlaidAPI.itemRemove).to.have.been.calledWith({
+            expect(stubPlaidAPI.item.remove).to.have.been.calledOnce;
+            expect(stubPlaidAPI.item.remove).to.have.been.calledWith({
               /* eslint-disable camelcase */
               access_token: connectedAccount.token,
               /* eslint-enable camelcase */
@@ -532,7 +673,7 @@ describe('server/models/PlatformSubscriptions', () => {
             await row.reload({ paranoid: false });
             expect(row.deletedAt).to.be.null; // Rows should be preserved
 
-            expect(stubPlaidAPI.itemRemove).to.not.have.been.called;
+            expect(stubPlaidAPI.item.remove).to.not.have.been.called;
           });
         });
 
@@ -911,6 +1052,80 @@ describe('server/models/PlatformSubscriptions', () => {
     });
   });
 
+  describe('hosts billed together', () => {
+    const billingPeriod: BillingPeriod = { year: 2026, month: BillingMonth.OCTOBER };
+    const start = new Date(Date.UTC(2026, 9, 1));
+    const proPlan = {
+      title: 'Pro 20',
+      pricing: {
+        pricePerMonth: 32000,
+        includedCollectives: 1,
+        pricePerAdditionalCollective: 2000,
+        includedExpensesPerMonth: 200,
+        pricePerAdditionalExpense: 200,
+        platformTips: true,
+      },
+    };
+
+    const setupHosts = async () => {
+      const parent = await fakeActiveHost();
+      const secondary = await fakeActiveHost();
+      await PlatformSubscription.createSubscription(parent, start, proPlan, null);
+      await PlatformSubscription.createSubscription(
+        secondary,
+        start,
+        {
+          title: 'Secondary host',
+          billedToCollectiveId: parent.id,
+          pricing: {
+            pricePerMonth: 0,
+            includedCollectives: 0,
+            pricePerAdditionalCollective: 0,
+            includedExpensesPerMonth: 0,
+            pricePerAdditionalExpense: 0,
+            platformTips: true,
+          },
+        },
+        null,
+      );
+
+      const transactionDate = new Date(Date.UTC(2026, 9, 15));
+      for (const host of [parent, secondary]) {
+        const collective = await fakeCollective({ HostCollectiveId: host.id });
+        await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: host.id, createdAt: transactionDate });
+      }
+
+      return { parent, secondary };
+    };
+
+    it('counts the activity of the secondary host on the parent, with a single base price', async () => {
+      const { parent } = await setupHosts();
+      const bill = await PlatformSubscription.calculateBilling(parent.id, billingPeriod);
+      expect(bill.utilization.activeCollectives).to.eq(2);
+      expect(bill.base.total).to.eq(32000);
+      expect(bill.additional.utilization.activeCollectives).to.eq(1);
+      expect(bill.totalAmount).to.eq(34000);
+    });
+
+    it('does not bill the secondary host', async () => {
+      const { secondary } = await setupHosts();
+      const bill = await PlatformSubscription.calculateBilling(secondary.id, billingPeriod);
+      expect(bill.utilization.activeCollectives).to.eq(1);
+      expect(bill.totalAmount).to.eq(0);
+    });
+
+    it('ignores hosts that do not point to this one', async () => {
+      const { parent, secondary } = await setupHosts();
+      await expect(PlatformSubscription.getBilledHostIds(parent.id, billingPeriod)).to.eventually.have.members([
+        parent.id,
+        secondary.id,
+      ]);
+      await expect(PlatformSubscription.getBilledHostIds(secondary.id, billingPeriod)).to.eventually.eql([
+        secondary.id,
+      ]);
+    });
+  });
+
   describe('consolidateSubscriptionsForBillingPeriod', () => {
     const billingPeriod: BillingPeriod = { year: 2016, month: BillingMonth.JANUARY };
     const discoverPlan = PlatformSubscriptionTiers.find(t => t.id === 'discover-1') as PlatformSubscriptionPlan;
@@ -1060,25 +1275,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       let billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
       expect(billing).to.containSubset({
@@ -1196,25 +1411,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
       expect(billing).to.containSubset({
@@ -1257,25 +1472,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       await sub.update({
         period: [
@@ -1309,6 +1524,346 @@ describe('server/models/PlatformSubscriptions', () => {
           subscriptions: [{ amount: 2710 }],
         },
         totalAmount: 11710,
+      });
+    });
+
+    describe('getBillableCollectiveIds', () => {
+      const billingPeriod = { year: 2016, month: BillingMonth.JANUARY };
+      const start = new Date(Date.UTC(2016, 0, 1));
+      const inPeriod = new Date(Date.UTC(2016, 0, 15));
+      const freePlan = PlatformSubscriptionTiers.find(plan => plan.id === 'discover-1');
+      const paidPlan = PlatformSubscriptionTiers.find(plan => plan.id === 'basic-5');
+
+      async function fakeHostWithPlan(plan) {
+        const admin = await fakeUser();
+        const host = await fakeActiveHost({ admin });
+        await PlatformSubscription.createSubscription(host, start, plan, admin);
+        return host;
+      }
+
+      it('only selects collectives that may have a non-zero bill', async () => {
+        const inactiveFree = await fakeHostWithPlan(freePlan);
+        await fakeTransaction({ HostCollectiveId: inactiveFree.id, createdAt: new Date(Date.UTC(2016, 1, 15)) });
+
+        const inactivePaid = await fakeHostWithPlan(paidPlan);
+
+        const freeWithTransaction = await fakeHostWithPlan(freePlan);
+        await fakeTransaction({ HostCollectiveId: freeWithTransaction.id, createdAt: inPeriod });
+
+        const freeWithPaidExpense = await fakeHostWithPlan(freePlan);
+        await fakeActivity({
+          type: activities.COLLECTIVE_EXPENSE_PAID,
+          HostCollectiveId: freeWithPaidExpense.id,
+          createdAt: inPeriod,
+        });
+
+        const freeParent = await fakeHostWithPlan(freePlan);
+        const linkedHost = await fakeHostWithPlan({
+          ...freePlan,
+          billedToCollectiveId: freeParent.id,
+        });
+        await fakeTransaction({ HostCollectiveId: linkedHost.id, createdAt: inPeriod });
+
+        const ids = await PlatformSubscription.getBillableCollectiveIds(billingPeriod);
+        expect(ids).to.not.include(inactiveFree.id);
+        expect(ids).to.not.include(linkedHost.id); // its activity is on freeParent's bill
+        expect(ids).to.include.members([
+          inactivePaid.id,
+          freeWithTransaction.id,
+          freeWithPaidExpense.id,
+          freeParent.id,
+        ]);
+      });
+    });
+
+    describe('crowdfunding fee', () => {
+      const billingPeriod = {
+        year: 2016,
+        month: BillingMonth.JANUARY,
+      };
+
+      const basicPlan = PlatformSubscriptionTiers.find(plan => plan.id === 'basic-5');
+      const tipsOffPlan = {
+        ...basicPlan,
+        pricing: { ...basicPlan.pricing, platformTips: false, crowdfundingFeePercent: 5 },
+      };
+
+      async function fakeCrowdfundedHost(plan, subscriptionStart = new Date(Date.UTC(2016, 0, 1))) {
+        const admin = await fakeUser();
+        const host = await fakeActiveHost({ admin });
+        await PlatformSubscription.createSubscription(host, subscriptionStart, plan, admin);
+        const collective = await fakeCollective({ HostCollectiveId: host.id });
+        const stripePaymentMethod = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.CREDITCARD,
+        });
+        const order = await fakeOrder({ CollectiveId: collective.id, platformTipEligible: false });
+        return {
+          admin,
+          host,
+          collective,
+          contribution: {
+            kind: TransactionKind.CONTRIBUTION,
+            HostCollectiveId: host.id,
+            CollectiveId: collective.id,
+            PaymentMethodId: stripePaymentMethod.id,
+            OrderId: order.id,
+          },
+        };
+      }
+
+      // Refunds `contribution` with a refund transaction linked to it, like `createRefundTransaction`
+      async function fakeRefund(contribution, amount: number, createdAt: Date) {
+        const refund = await fakeTransaction({
+          kind: contribution.kind,
+          HostCollectiveId: contribution.HostCollectiveId,
+          CollectiveId: contribution.CollectiveId,
+          PaymentMethodId: contribution.PaymentMethodId,
+          OrderId: contribution.OrderId,
+          amount: -amount,
+          isRefund: true,
+          RefundTransactionId: contribution.id,
+          createdAt,
+        });
+        await contribution.update({ RefundTransactionId: refund.id });
+        return refund;
+      }
+
+      it('charges the fee on crowdfunding contributions, net of refunds', async () => {
+        const { host, contribution } = await fakeCrowdfundedHost(tipsOffPlan);
+
+        // Two Stripe contributions in the period: $100 + $50
+        await fakeTransaction({ ...contribution, amount: 10000, createdAt: new Date(Date.UTC(2016, 0, 10)) });
+        const refunded = await fakeTransaction({
+          ...contribution,
+          amount: 5000,
+          createdAt: new Date(Date.UTC(2016, 0, 12)),
+        });
+        // A $20 partial refund in the period
+        await fakeRefund(refunded, 2000, new Date(Date.UTC(2016, 0, 15)));
+        // Outside the billing period: ignored
+        await fakeTransaction({ ...contribution, amount: 99900, createdAt: new Date(Date.UTC(2015, 11, 15)) });
+        // Added Funds: ignored
+        const hostPaymentMethod = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+          type: PAYMENT_METHOD_TYPE.HOST,
+        });
+        await fakeTransaction({
+          ...contribution,
+          PaymentMethodId: hostPaymentMethod.id,
+          amount: 30000,
+          createdAt: new Date(Date.UTC(2016, 0, 10)),
+        });
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 13000, feePercent: 5, fee: 650 });
+        expect(billing.totalAmount).to.equal(billing.base.total + billing.additional.total + 650);
+      });
+
+      it('does not charge the fee when the plan has platform tips disabled but no fee percent', async () => {
+        const { host, contribution } = await fakeCrowdfundedHost({
+          ...basicPlan,
+          pricing: { ...basicPlan.pricing, platformTips: false },
+        });
+
+        await fakeTransaction({ ...contribution, amount: 10000, createdAt: new Date(Date.UTC(2016, 0, 10)) });
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 0, feePercent: 0, fee: 0 });
+        expect(billing.totalAmount).to.equal(billing.base.total + billing.additional.total);
+      });
+
+      it('does not charge the fee when the plan has platform tips enabled', async () => {
+        const { host, contribution } = await fakeCrowdfundedHost(basicPlan);
+
+        await fakeTransaction({ ...contribution, amount: 10000, createdAt: new Date(Date.UTC(2016, 0, 10)) });
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 0, feePercent: 0, fee: 0 });
+        expect(billing.totalAmount).to.equal(billing.base.total + billing.additional.total);
+      });
+
+      it('charges the fee with platform tips enabled when the plan sets a fee percent, on contributions without tips only', async () => {
+        const { host, collective, contribution } = await fakeCrowdfundedHost({
+          ...basicPlan,
+          pricing: { ...basicPlan.pricing, platformTips: true, crowdfundingFeePercent: 1.5 },
+        });
+
+        await fakeTransaction({ ...contribution, amount: 10000, createdAt: new Date(Date.UTC(2016, 0, 10)) });
+        const orderWithTip = await fakeOrder({
+          CollectiveId: collective.id,
+          platformTipEligible: true,
+          platformTipAmount: 500,
+        });
+        await fakeTransaction({
+          ...contribution,
+          OrderId: orderWithTip.id,
+          amount: 20000,
+          createdAt: new Date(Date.UTC(2016, 0, 10)),
+        });
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 10000, feePercent: 1.5, fee: 150 });
+        expect(await collective.hasPlatformTips()).to.equal(true);
+      });
+
+      it('only charges contributions that were not subject to platform tips', async () => {
+        const { host, collective, contribution } = await fakeCrowdfundedHost(tipsOffPlan);
+
+        // Contribution from an order still subject to platform tips (e.g. an older recurring
+        // contribution, or one made before a mid-month plan switch): ignored
+        const tipEligibleOrder = await fakeOrder({ CollectiveId: collective.id, platformTipEligible: true });
+        await fakeTransaction({
+          ...contribution,
+          OrderId: tipEligibleOrder.id,
+          amount: 10000,
+          createdAt: new Date(Date.UTC(2016, 0, 10)),
+        });
+
+        // Contribution from a legacy order carrying a tip, from before eligibility was recorded: ignored
+        const legacyTipOrder = await fakeOrder({
+          CollectiveId: collective.id,
+          platformTipEligible: null,
+          platformTipAmount: 500,
+        });
+        await fakeTransaction({
+          ...contribution,
+          OrderId: legacyTipOrder.id,
+          amount: 10000,
+          createdAt: new Date(Date.UTC(2016, 0, 10)),
+        });
+
+        // Contribution from a legacy order without a tip, from before eligibility was recorded: charged
+        const legacyOrder = await fakeOrder({ CollectiveId: collective.id, platformTipEligible: null });
+        await fakeTransaction({
+          ...contribution,
+          OrderId: legacyOrder.id,
+          amount: 3000,
+          createdAt: new Date(Date.UTC(2016, 0, 10)),
+        });
+
+        // Contribution from an order not subject to platform tips: charged
+        await fakeTransaction({ ...contribution, amount: 10000, createdAt: new Date(Date.UTC(2016, 0, 20)) });
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 13000, feePercent: 5, fee: 650 });
+      });
+
+      it('includes contributor bank transfers but not host-created pending contributions', async () => {
+        const { host, collective, contribution } = await fakeCrowdfundedHost(tipsOffPlan);
+
+        // Contributor-initiated bank transfer: no payment method on the transaction, but the
+        // order points to the host's manual payment provider: charged
+        const manualPaymentProvider = await fakeManualPaymentProvider({ CollectiveId: host.id });
+        const bankTransferOrder = await fakeOrder({
+          CollectiveId: collective.id,
+          platformTipEligible: false,
+          ManualPaymentProviderId: manualPaymentProvider.id,
+        });
+        await fakeTransaction({
+          ...contribution,
+          PaymentMethodId: null,
+          OrderId: bankTransferOrder.id,
+          amount: 10000,
+          createdAt: new Date(Date.UTC(2016, 0, 10)),
+        });
+
+        // Host-created pending contribution (expected funds): ignored
+        const pendingOrder = await fakeOrder({
+          CollectiveId: collective.id,
+          platformTipEligible: false,
+          data: { isPendingContribution: true },
+        });
+        await fakeTransaction({
+          ...contribution,
+          PaymentMethodId: null,
+          OrderId: pendingOrder.id,
+          amount: 20000,
+          createdAt: new Date(Date.UTC(2016, 0, 12)),
+        });
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 10000, feePercent: 5, fee: 500 });
+      });
+
+      it('only charges contributions received while a tips-off subscription was active', async () => {
+        // Subscription starts mid-month: contributions received before that (e.g. still charged
+        // as legacy Platform Share) are ignored
+        const { host, contribution } = await fakeCrowdfundedHost(tipsOffPlan, new Date(Date.UTC(2016, 0, 15)));
+
+        await fakeTransaction({ ...contribution, amount: 10000, createdAt: new Date(Date.UTC(2016, 0, 10)) });
+        await fakeTransaction({ ...contribution, amount: 4000, createdAt: new Date(Date.UTC(2016, 0, 20)) });
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 4000, feePercent: 5, fee: 200 });
+      });
+
+      it('charges each subscription window at its own rate', async () => {
+        const { admin, host, contribution } = await fakeCrowdfundedHost(tipsOffPlan);
+        await PlatformSubscription.replaceCurrentSubscription(
+          host,
+          new Date(Date.UTC(2016, 0, 15)),
+          { ...tipsOffPlan, pricing: { ...tipsOffPlan.pricing, crowdfundingFeePercent: 10 } },
+          admin,
+        );
+
+        await fakeTransaction({ ...contribution, amount: 10000, createdAt: new Date(Date.UTC(2016, 0, 10)) });
+        await fakeTransaction({ ...contribution, amount: 4000, createdAt: new Date(Date.UTC(2016, 0, 20)) });
+
+        // 5% of $100 + 10% of $40, reported as the effective rate
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 14000, feePercent: 6.43, fee: 900 });
+      });
+
+      it('does not charge a contribution refunded in the period, whatever the rate', async () => {
+        const { admin, host, contribution } = await fakeCrowdfundedHost({
+          ...tipsOffPlan,
+          pricing: { ...tipsOffPlan.pricing, crowdfundingFeePercent: 10 },
+        });
+        await PlatformSubscription.replaceCurrentSubscription(
+          host,
+          new Date(Date.UTC(2016, 0, 15)),
+          tipsOffPlan,
+          admin,
+        );
+
+        // Received at 10%, refunded after the switch to 5%
+        const refunded = await fakeTransaction({
+          ...contribution,
+          amount: 10000,
+          createdAt: new Date(Date.UTC(2016, 0, 10)),
+        });
+        await fakeRefund(refunded, 10000, new Date(Date.UTC(2016, 0, 20)));
+
+        const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(billing.crowdfunding).to.deep.equal({ totalAmount: 0, feePercent: 5, fee: 0 });
+      });
+
+      it('ignores refunds recorded after the billing period', async () => {
+        const { host, contribution } = await fakeCrowdfundedHost(tipsOffPlan, new Date(Date.UTC(2015, 11, 1)));
+
+        // Received in December, refunded in January: billed in December, not credited in January
+        const december = await fakeTransaction({
+          ...contribution,
+          amount: 10000,
+          createdAt: new Date(Date.UTC(2015, 11, 20)),
+        });
+        await fakeRefund(december, 10000, new Date(Date.UTC(2016, 0, 10)));
+        // Received in January, refunded in February: billed in January
+        const january = await fakeTransaction({
+          ...contribution,
+          amount: 4000,
+          createdAt: new Date(Date.UTC(2016, 0, 20)),
+        });
+        await fakeRefund(january, 4000, new Date(Date.UTC(2016, 1, 5)));
+
+        const decemberBilling = await PlatformSubscription.calculateBilling(host.id, {
+          year: 2015,
+          month: BillingMonth.DECEMBER,
+        });
+        expect(decemberBilling.crowdfunding).to.deep.equal({ totalAmount: 10000, feePercent: 5, fee: 500 });
+        const januaryBilling = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
+        expect(januaryBilling.crowdfunding).to.deep.equal({ totalAmount: 4000, feePercent: 5, fee: 200 });
       });
     });
   });

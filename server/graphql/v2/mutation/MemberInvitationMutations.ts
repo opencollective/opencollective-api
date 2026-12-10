@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { pick } from 'lodash';
 
@@ -8,12 +8,14 @@ import { CollectiveType } from '../../../constants/collectives';
 import FEATURE from '../../../constants/feature';
 import POLICIES from '../../../constants/policies';
 import MemberRoles from '../../../constants/roles';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
+import { stripHTML } from '../../../lib/sanitize-html';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models from '../../../models';
 import { MEMBER_INVITATION_SUPPORTED_ROLES } from '../../../models/MemberInvitation';
-import { processInviteMembersInput } from '../../common/members';
+import { checkCanEditTeam, processInviteMembersInput } from '../../common/members';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
-import { BadRequest, Forbidden, Unauthorized } from '../../errors';
+import { BadRequest, Forbidden, NotFound, Unauthorized } from '../../errors';
 import { GraphQLMemberRole } from '../enum';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import { GraphQLInviteMemberInput } from '../input/InviteMemberInput';
@@ -25,7 +27,32 @@ import { GraphQLMemberInvitation } from '../object/MemberInvitation';
 
 const INVITABLE_ROLES = [roles.ADMIN, roles.ACCOUNTANT, roles.COMMUNITY_MANAGER, roles.MEMBER];
 
-const memberInvitationMutations = {
+/**
+ * Returns true if the remote user is an admin of the fiscal host of `account`,
+ * the collective is actively hosted (approvedAt + isActive), and the collective
+ * currently has zero admin members.  This is the condition that allows a host
+ * admin to manage invitations before any collective admin has accepted.
+ */
+async function isFiscalHostAdminWithNoCollectiveAdmins(
+  req: express.Request,
+  account: InstanceType<typeof models.Collective>,
+): Promise<boolean> {
+  if (!account.approvedAt || !account.isActive || !account.HostCollectiveId) {
+    return false;
+  }
+  if (!req.remoteUser?.isAdmin(account.HostCollectiveId)) {
+    return false;
+  }
+  const adminCount = await models.Member.count({
+    where: {
+      CollectiveId: account.ParentCollectiveId || account.id,
+      role: MemberRoles.ADMIN,
+    },
+  });
+  return adminCount === 0;
+}
+
+const memberInvitationMutations: GraphQLFieldConfigMap<void, express.Request> = {
   inviteMember: {
     type: new GraphQLNonNull(GraphQLMemberInvitation),
     description: 'Invite a new member to the Collective. Scope: "account".',
@@ -48,6 +75,10 @@ const memberInvitationMutations = {
       since: {
         type: GraphQLDateTime,
       },
+      privateNote: {
+        type: GraphQLString,
+        description: 'Optional private note included in the invitation email sent to the invitee.',
+      },
     },
     async resolve(_, args, req) {
       checkRemoteUserCanUseAccount(req);
@@ -55,15 +86,20 @@ const memberInvitationMutations = {
       let { memberAccount, account } = args;
 
       memberAccount = await fetchAccountWithReference(memberAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req, memberAccount);
       account = await fetchAccountWithReference(account, { throwIfMissing: true });
 
-      if (!req.remoteUser.isAdminOfCollective(account)) {
+      const isCollectiveAdmin = req.remoteUser.isAdminOfCollective(account);
+      const isHostAdminNoAdmins = !isCollectiveAdmin && (await isFiscalHostAdminWithNoCollectiveAdmins(req, account));
+      if (!isCollectiveAdmin && !isHostAdminNoAdmins) {
         throw new Unauthorized('Only admins can send an invitation.');
       } else if (!MEMBER_INVITATION_SUPPORTED_ROLES.includes(args.role)) {
         throw new Forbidden('You can only invite accountants, admins, or members.');
       } else if (memberAccount.type !== CollectiveType.USER) {
         throw new Forbidden('You can only invite users.');
       }
+
+      await checkCanEditTeam(account, req);
 
       await twoFactorAuthLib.enforceForAccount(req, account);
 
@@ -73,12 +109,19 @@ const memberInvitationMutations = {
         CreatedByUserId: req.remoteUser.id,
       };
 
+      // Sanitize private note (strip any HTML, preserve line breaks)
+      const privateNote = args.privateNote ? stripHTML(args.privateNote).trim() : null;
+
       // Invite member
-      return models.MemberInvitation.invite(account, memberParams);
+      return models.MemberInvitation.invite(account, memberParams, {
+        privateNote: privateNote,
+      });
     },
   },
   inviteMembers: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLMemberInvitation))),
+    // One per invited member
+    extensions: { cost: { listSize: 50 } },
     description: 'Creates and invites admins to an existing Account. Scope: "account".',
     args: {
       account: {
@@ -101,15 +144,21 @@ const memberInvitationMutations = {
       if (account.type === CollectiveType.USER) {
         throw new Forbidden('You can only invite admins to an Organization or a Collective.');
       }
-      if (!req.remoteUser.isAdminOfCollective(account)) {
+      if (
+        !req.remoteUser.isAdminOfCollective(account) &&
+        !(await isFiscalHostAdminWithNoCollectiveAdmins(req, account))
+      ) {
         throw new Forbidden('You need to be an Admin of the provided account in order to invite members.');
       }
+
+      await checkCanEditTeam(account, req);
 
       // Enforce 2FA for invite actions
       await twoFactorAuthLib.enforceForAccount(req, account, { onlyAskOnLogin: true });
       return await processInviteMembersInput(account, args.members, {
         supportedRoles: INVITABLE_ROLES,
         user: req.remoteUser,
+        isPrivate: account.isPrivate,
       });
     },
   },
@@ -144,13 +193,18 @@ const memberInvitationMutations = {
       memberAccount = await fetchAccountWithReference(memberAccount, { throwIfMissing: true });
       account = await fetchAccountWithReference(account, { throwIfMissing: true });
 
-      if (!req.remoteUser.isAdminOfCollective(account)) {
+      if (
+        !req.remoteUser.isAdminOfCollective(account) &&
+        !(await isFiscalHostAdminWithNoCollectiveAdmins(req, account))
+      ) {
         throw new Unauthorized('Only admins can edit members.');
       }
 
       if (!INVITABLE_ROLES.includes(args.role)) {
         throw new Forbidden('You can only edit accountants, admins, members, or community managers.');
       }
+
+      await checkCanEditTeam(account, req);
 
       await twoFactorAuthLib.enforceForAccount(req, account);
 
@@ -166,6 +220,65 @@ const memberInvitationMutations = {
       });
 
       return invitations[0];
+    },
+  },
+  cancelMemberInvitation: {
+    type: new GraphQLNonNull(GraphQLBoolean),
+    description: 'Cancel a pending member invitation. Scope: "account".',
+    args: {
+      invitation: {
+        type: GraphQLMemberInvitationReferenceInput,
+        description: 'Reference to the invitation to cancel (by id or legacyId)',
+      },
+      memberAccount: {
+        type: GraphQLAccountReferenceInput,
+        description: 'Reference to the invited account. Must be combined with account (and optionally role).',
+      },
+      account: {
+        type: GraphQLAccountReferenceInput,
+        description: 'Reference to the collective the invitation belongs to. Must be combined with memberAccount.',
+      },
+      role: {
+        type: GraphQLMemberRole,
+        description:
+          'Role of the invitation to cancel. Used to disambiguate when combined with account and memberAccount.',
+      },
+    },
+    async resolve(_, args, req) {
+      checkRemoteUserCanUseAccount(req);
+
+      let invitation;
+      let account;
+
+      if (args.invitation) {
+        invitation = await fetchMemberInvitationWithReference(args.invitation, { throwIfMissing: true });
+        account = await invitation!.getCollective();
+      } else if (args.account && args.memberAccount) {
+        account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+        const memberAccount = await fetchAccountWithReference(args.memberAccount, { throwIfMissing: true });
+        const where: Record<string, unknown> = { CollectiveId: account.id, MemberCollectiveId: memberAccount.id };
+        if (args.role) {
+          where.role = args.role;
+        }
+        invitation = await models.MemberInvitation.findOne({ where });
+        if (!invitation) {
+          throw new NotFound('MemberInvitation Not Found');
+        }
+      } else {
+        throw new BadRequest('Please provide either an invitation reference or both account and memberAccount.');
+      }
+
+      if (
+        !req.remoteUser.isAdminOfCollective(account) &&
+        !(await isFiscalHostAdminWithNoCollectiveAdmins(req, account))
+      ) {
+        throw new Forbidden('Only admins can cancel an invitation.');
+      }
+
+      await checkCanEditTeam(account, req);
+      await twoFactorAuthLib.enforceForAccount(req, account);
+      await invitation!.destroy();
+      return true;
     },
   },
   replyToMemberInvitation: {
@@ -186,15 +299,17 @@ const memberInvitationMutations = {
 
       const invitation = await fetchMemberInvitationWithReference(args.invitation, { throwIfMissing: true });
 
-      if (!req.remoteUser.isAdmin(invitation.MemberCollectiveId)) {
+      if (!req.remoteUser.isAdmin(invitation!.MemberCollectiveId)) {
         throw new Forbidden('Only an admin of the invited account can reply to the invitation');
       }
 
+      const collective = await invitation!.getCollective();
+      await checkCanEditTeam(collective, req);
+
       if (args.accept) {
-        await invitation.accept();
+        await invitation!.accept();
 
         // Restore financial contributions if Collective now has enough admins to comply with host policy
-        const collective = await invitation.getCollective();
         if (collective.data?.features?.[FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS] === false) {
           const host = await collective.getHostCollective({ loaders: req.loaders });
           const adminCount = await models.Member.count({
@@ -203,12 +318,12 @@ const memberInvitationMutations = {
               role: MemberRoles.ADMIN,
             },
           });
-          if (host?.data?.policies?.[POLICIES.COLLECTIVE_MINIMUM_ADMINS]?.numberOfAdmins <= adminCount) {
+          if ((host?.data?.policies?.[POLICIES.COLLECTIVE_MINIMUM_ADMINS]?.numberOfAdmins as number) <= adminCount) {
             await collective.enableFeature(FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS);
           }
         }
       } else {
-        await invitation.decline();
+        await invitation!.decline();
       }
 
       return args.accept;

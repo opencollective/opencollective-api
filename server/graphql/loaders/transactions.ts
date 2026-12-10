@@ -7,7 +7,7 @@ import Transaction from '../../models/Transaction';
 
 export const generateHostFeeAmountForTransactionLoader = (): DataLoader<Transaction, number> =>
   new DataLoader(
-    async (transactions: Transaction[]) => {
+    async (transactions: readonly Transaction[]) => {
       const transactionsWithoutHostFee = transactions.filter(transaction => {
         // Legacy transactions have their host fee set on `hostFeeInHostCurrency`. No need to fetch for them
         // Also only contributions and added funds can have host fees
@@ -15,7 +15,13 @@ export const generateHostFeeAmountForTransactionLoader = (): DataLoader<Transact
       });
 
       const hostFeeTransactions = await models.Transaction.findAll({
-        attributes: ['TransactionGroup', 'CollectiveId', 'amountInHostCurrency'],
+        attributes: [
+          'TransactionGroup',
+          'CollectiveId',
+          'FromCollectiveId',
+          'HostCollectiveId',
+          'amountInHostCurrency',
+        ],
         mapToModel: false,
         raw: true,
         where: {
@@ -34,9 +40,15 @@ export const generateHostFeeAmountForTransactionLoader = (): DataLoader<Transact
           return transaction.hostFeeInHostCurrency;
         } else {
           const key = keyBuilder(transaction);
-          const hostFeeTransactions = groupedTransactions[key];
-          if (hostFeeTransactions && Transaction.canHaveFees(transaction)) {
-            return hostFeeTransactions[0].amountInHostCurrency;
+          // The host fee leg charged to an account comes from its host. Matching on `FromCollectiveId` prevents
+          // picking the host's own HOST_FEE CREDIT when the host is also the contributor. Without a host id
+          // (e.g. a host contributing with Stripe or PayPal to a collective it hosts), skip the legs booked on
+          // the host's own ledger (`HostCollectiveId` equals `CollectiveId`): they are fees received, not charged.
+          const hostFeeTransaction = transaction.HostCollectiveId
+            ? groupedTransactions[key]?.find(t => t.FromCollectiveId === transaction.HostCollectiveId)
+            : groupedTransactions[key]?.find(t => t.HostCollectiveId !== t.CollectiveId);
+          if (hostFeeTransaction && Transaction.canHaveFees(transaction)) {
+            return hostFeeTransaction.amountInHostCurrency;
           } else {
             return 0;
           }
@@ -50,7 +62,7 @@ export const generateHostFeeAmountForTransactionLoader = (): DataLoader<Transact
 
 export const generatePaymentProcessorFeeAmountForTransactionLoader = (): DataLoader<Transaction, number> =>
   new DataLoader(
-    async (transactions: Transaction[]) => {
+    async (transactions: readonly Transaction[]) => {
       const transactionsWithoutProcessorFee = transactions.filter(transaction => {
         // Legacy transactions have their payment processor fee set on `paymentProcessorFeeInHostCurrency`. No need to fetch for them.
         // Platform tips also had processor fees as we used to split them with the collective, but we stopped doing that on 2021-04-01.
@@ -93,7 +105,7 @@ export const generatePaymentProcessorFeeAmountForTransactionLoader = (): DataLoa
 
 export const generateTaxAmountForTransactionLoader = (): DataLoader<Transaction, number> =>
   new DataLoader(
-    async (transactions: Transaction[]) => {
+    async (transactions: readonly Transaction[]) => {
       const transactionsThatMayHaveSeparateTaxes = transactions.filter(transaction => {
         return !transaction.taxAmount && Transaction.canHaveFees(transaction);
       });
@@ -134,7 +146,7 @@ export const generateTaxAmountForTransactionLoader = (): DataLoader<Transaction,
 
 export const generateRelatedTransactionsLoader = (): DataLoader<Transaction, Transaction[]> =>
   new DataLoader(
-    async (transactions: Transaction[]) => {
+    async (transactions: readonly Transaction[]) => {
       const transactionGroups = transactions.map(transaction => transaction.TransactionGroup);
       const relatedTransactions = await models.Transaction.findAll({ where: { TransactionGroup: transactionGroups } });
       const groupedTransactions = groupBy(relatedTransactions, 'TransactionGroup');
@@ -153,7 +165,7 @@ export const generateRelatedTransactionsLoader = (): DataLoader<Transaction, Tra
 
 export const generateRelatedContributionTransactionLoader = (): DataLoader<Transaction, Transaction> => {
   return new DataLoader(
-    async (transactions: Transaction[]) => {
+    async (transactions: readonly Transaction[]) => {
       const relatedTransactions = await models.Transaction.findAll({
         where: {
           [Op.or]: transactions.map(transaction => ({

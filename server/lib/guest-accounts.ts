@@ -34,7 +34,7 @@ type UserCreationRequest = {
  */
 export const getOrCreateGuestProfile = async (
   { email, name, legalName, location, currency }: UserInfoInput,
-  creationRequest: UserCreationRequest = null,
+  creationRequest: UserCreationRequest | null = null,
   { throwIfAVerifiedAccountExists = true } = {},
 ): Promise<GuestProfileDetails> => {
   const emailConfirmationToken = crypto.randomBytes(48).toString('hex');
@@ -44,22 +44,22 @@ export const getOrCreateGuestProfile = async (
   }
 
   return sequelize.transaction(async transaction => {
-    // Create (or fetch) the user associated with the email
-    let user, collective;
-    user = await models.User.findOne({ where: { email }, transaction });
-    if (!user) {
-      user = await models.User.create(
-        {
-          email,
-          confirmedAt: null,
-          emailConfirmationToken,
-          data: {
-            creationRequest,
-          },
+    // Use findOrCreate to recover from a unique-constraint conflict when
+    // concurrent requests both try to create the same user.
+    let collective;
+    const [user, created] = await models.User.findOrCreate({
+      where: { email },
+      defaults: {
+        confirmedAt: null,
+        emailConfirmationToken,
+        data: {
+          creationRequest,
         },
-        { transaction },
-      );
-    } else if (user.CollectiveId) {
+      },
+      transaction,
+    });
+
+    if (!created && user.CollectiveId) {
       collective = await models.Collective.findByPk(user.CollectiveId, {
         transaction,
         include: [{ association: 'location' }],

@@ -80,7 +80,7 @@ const storeContributorsInCache = (collectiveId: number, allContributors: Contrib
   const cacheKey = getCacheKey(collectiveId);
 
   // Store contributors by tier. TierId can be null for custom donations.
-  const contributorsByTier = allContributors.reduce((tiers, contributor) => {
+  const contributorsByTier = allContributors.reduce<Record<string, Contributor[]>>((tiers, contributor) => {
     contributor.tiersIds.forEach(tierId => {
       if (!tierId) {
         return;
@@ -131,17 +131,7 @@ const contributorsQuery = `
     AND transactions."kind" NOT IN ('HOST_FEE', 'HOST_FEE_SHARE', 'HOST_FEE_SHARE_DEBT', 'PLATFORM_TIP_DEBT')
     AND transactions."deletedAt" IS NULL
     AND transactions."RefundTransactionId" IS NULL
-  LEFT JOIN LATERAL (
-    SELECT
-      CASE WHEN "from" = "to" THEN 1 ELSE "rate" END AS "rate",
-      "from",
-      "to"
-    FROM "CurrencyExchangeRates"
-    WHERE "from" = transactions."hostCurrency"
-      AND "to" = :currency
-    ORDER BY "createdAt" DESC
-    LIMIT 1
-  ) fx ON true
+  LEFT JOIN LATERAL (SELECT fx_rate(transactions."hostCurrency", :currency) AS "rate") fx ON true
   LEFT JOIN "Tiers" tiers
     ON m."TierId" IS NOT NULL AND m."TierId" = tiers.id 
   LEFT JOIN "Expenses" e
@@ -151,7 +141,6 @@ const contributorsQuery = `
     m."CollectiveId" = :collectiveId
     AND m."MemberCollectiveId" != :collectiveId
     AND m."deletedAt" IS NULL
-    AND m."role" != 'FOLLOWER'
     AND c."deletedAt" IS NULL
     AND (transactions."ExpenseId" IS NULL OR (e."type" != 'SETTLEMENT' AND e."type" != 'PLATFORM_BILLING'))
   GROUP BY
@@ -203,7 +192,7 @@ type ContributorsFilteringFunc = (contributors: Contributor) => boolean;
  * roles are BACKER, MEMBER and ADMIN so for most of them we'll only check a boolean.
  */
 const getContributorsFilteringFuncForRoles = (roles: Array<MemberRoles>): ContributorsFilteringFunc => {
-  const rolesCheckFuncs = roles.map(role => {
+  const rolesCheckFuncs = roles.map((role): ContributorsFilteringFunc => {
     if (role === MemberRoles.BACKER) {
       return c => c.isBacker;
     } else if (role === MemberRoles.ADMIN) {

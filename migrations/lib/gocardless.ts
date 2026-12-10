@@ -1,9 +1,9 @@
-import { QueryTypes } from 'sequelize';
+import { QueryInterface, QueryTypes } from 'sequelize';
 
 import { BookedTransaction, getDescriptionForTransaction } from '../../server/lib/gocardless/sync';
 
 export const regenerateRowsDescriptionsForGocardlessInstitution = async (
-  queryInterface,
+  queryInterface: QueryInterface,
   institutionIdsInput: string | string[],
 ) => {
   const institutionIds = Array.isArray(institutionIdsInput) ? institutionIdsInput : [institutionIdsInput];

@@ -1,8 +1,15 @@
 import { expect } from 'chai';
+import { get } from 'lodash';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import FEATURE from '../../../server/constants/feature';
-import { checkFeatureAccess, getFeatureAccess, getFeaturesAccessMap } from '../../../server/lib/allowed-features';
+import {
+  checkFeatureAccess,
+  getFeatureAccess,
+  getFeaturesAccessMap,
+  isFeatureBlockedForAccount,
+} from '../../../server/lib/allowed-features';
+import models, { Collective } from '../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -16,13 +23,101 @@ import {
 import { getOrCreatePlatformAccount } from '../../utils';
 
 describe('server/lib/allowed-features', () => {
-  let platform;
+  let platform: Collective | null;
 
   before(async () => {
     platform = await getOrCreatePlatformAccount();
   });
 
+  describe('isFeatureBlockedForAccount', () => {
+    it('blocks a regular feature when suspended, globally blocked, or specifically blocked', async () => {
+      const suspended = { data: { isSuspended: true } } as any;
+      expect(isFeatureBlockedForAccount(suspended, FEATURE.CONVERSATIONS)).to.be.true;
+
+      const globallyBlocked = { data: { features: { ALL: false } } } as any;
+      expect(isFeatureBlockedForAccount(globallyBlocked, FEATURE.CONVERSATIONS)).to.be.true;
+
+      const specificallyBlocked = { data: { features: { [FEATURE.CONVERSATIONS]: false } } } as any;
+      expect(isFeatureBlockedForAccount(specificallyBlocked, FEATURE.CONVERSATIONS)).to.be.true;
+
+      const notBlocked = {} as any;
+      expect(isFeatureBlockedForAccount(notBlocked, FEATURE.CONVERSATIONS)).to.be.false;
+    });
+
+    it('does not block PUBLIC_PROFILE when suspended or globally blocked, only when explicitly disabled', async () => {
+      const suspended = { data: { isSuspended: true } } as any;
+      expect(isFeatureBlockedForAccount(suspended, FEATURE.PUBLIC_PROFILE)).to.be.false;
+
+      const globallyBlocked = { data: { features: { ALL: false } } } as any;
+      expect(isFeatureBlockedForAccount(globallyBlocked, FEATURE.PUBLIC_PROFILE)).to.be.false;
+
+      const explicitlyDisabled = { data: { isSuspended: true, features: { [FEATURE.PUBLIC_PROFILE]: false } } } as any;
+      expect(isFeatureBlockedForAccount(explicitlyDisabled, FEATURE.PUBLIC_PROFILE)).to.be.true;
+    });
+  });
+
   // This test case is expected to be the most comprehensive one, covering all the feature flags
+  describe('isFeatureBlockedForAccount, compared with its previous implementation', () => {
+    /** The implementation before the flags were read with plain property accesses */
+    const isFeatureBlockedWithLodashPaths = (collective, feature: FEATURE): boolean => {
+      if (feature === FEATURE.PUBLIC_PROFILE) {
+        return get(collective, `data.features.${feature}`) === false;
+      }
+
+      return (
+        get(collective, `data.features.${FEATURE.ALL}`) === false ||
+        get(collective, `data.features.${feature}`) === false ||
+        get(collective, `data.isSuspended`) === true
+      );
+    };
+
+    it('answers like the lodash paths for every feature and shape of data', () => {
+      const dataShapes = [
+        undefined,
+        null,
+        {},
+        'not an object',
+        { features: null },
+        { features: 'not an object' },
+        { features: {} },
+        { isSuspended: true },
+        { isSuspended: false },
+        { isSuspended: 'true' },
+        { features: { ALL: false } },
+        { features: { ALL: true } },
+        { features: { ALL: null } },
+        { features: { ALL: 0 } },
+        ...Object.values(FEATURE).flatMap(feature => [
+          { features: { [feature]: false } },
+          { features: { [feature]: true } },
+          { features: { [feature]: null } },
+          { features: { [feature]: true, ALL: false } },
+          { features: { [feature]: false }, isSuspended: true },
+        ]),
+      ];
+
+      let nbBlocked = 0;
+      const accounts = [
+        null,
+        undefined,
+        ...dataShapes.map(data => ({ data })),
+        ...dataShapes.map(data => models.Collective.build({ data } as never)),
+      ];
+      for (const account of accounts) {
+        for (const feature of Object.values(FEATURE)) {
+          const expected = isFeatureBlockedWithLodashPaths(account, feature);
+          expect(
+            isFeatureBlockedForAccount(account as never, feature),
+            `${feature} ${JSON.stringify(account)}`,
+          ).to.equal(expected);
+          nbBlocked += expected ? 1 : 0;
+        }
+      }
+
+      expect(nbBlocked).to.be.above(1000);
+    });
+  });
+
   describe('getFeatureAccess', () => {
     it('returns UNSUPPORTED if collective is null', async () => {
       expect(await getFeatureAccess(null, FEATURE.CONVERSATIONS)).to.deep.eq({ access: 'UNSUPPORTED', reason: null });
@@ -52,6 +147,29 @@ describe('server/lib/allowed-features', () => {
       });
     });
 
+    it('does not block PUBLIC_PROFILE for suspended accounts or when globally blocked, only when explicitly disabled', async () => {
+      const suspended = await fakeCollective({ isActive: true, data: { isSuspended: true } });
+      expect(await getFeatureAccess(suspended, FEATURE.PUBLIC_PROFILE)).to.deep.eq({
+        access: 'AVAILABLE',
+        reason: null,
+      });
+
+      const globallyBlocked = await fakeCollective({ isActive: true, data: { features: { ALL: false } } });
+      expect(await getFeatureAccess(globallyBlocked, FEATURE.PUBLIC_PROFILE)).to.deep.eq({
+        access: 'AVAILABLE',
+        reason: null,
+      });
+
+      const explicitlyDisabled = await fakeCollective({
+        isActive: true,
+        data: { isSuspended: true, features: { [FEATURE.PUBLIC_PROFILE]: false } },
+      });
+      expect(await getFeatureAccess(explicitlyDisabled, FEATURE.PUBLIC_PROFILE)).to.deep.eq({
+        access: 'DISABLED',
+        reason: 'BLOCKED',
+      });
+    });
+
     it('returns DISABLED + PRICING if feature is not available in current plan', async () => {
       const host = await fakeActiveHost({ data: { features: { [FEATURE.CHART_OF_ACCOUNTS]: true } } });
       await fakePlatformSubscription({
@@ -62,23 +180,6 @@ describe('server/lib/allowed-features', () => {
       expect(await getFeatureAccess(host, FEATURE.CHART_OF_ACCOUNTS)).to.deep.eq({
         access: 'DISABLED',
         reason: 'PRICING',
-      });
-    });
-
-    describe('ALIPAY', () => {
-      it('is AVAILABLE for active hosts, UNSUPPORTED otherwise', async () => {
-        const host = await fakeActiveHost();
-        expect(await getFeatureAccess(host, FEATURE.ALIPAY)).to.deep.eq({ access: 'AVAILABLE', reason: null });
-        const inactiveHost = await fakeCollective({ hasMoneyManagement: true, isActive: false });
-        expect(await getFeatureAccess(inactiveHost, FEATURE.ALIPAY)).to.deep.eq({
-          access: 'UNSUPPORTED',
-          reason: 'ACCOUNT_TYPE',
-        });
-        const org = await fakeOrganization();
-        expect(await getFeatureAccess(org, FEATURE.ALIPAY)).to.deep.eq({
-          access: 'UNSUPPORTED',
-          reason: 'ACCOUNT_TYPE',
-        });
       });
     });
 
@@ -565,6 +666,19 @@ describe('server/lib/allowed-features', () => {
         });
       });
 
+      it('is DISABLED when the host is on hold for unpaid platform billing', async () => {
+        const host = await fakeActiveHost({
+          plan: 'start-plan-2021',
+          hasHosting: true,
+          settings: { apply: true },
+          data: { isBlockedForUnpaidPlatformBilling: true },
+        });
+        expect(await getFeatureAccess(host, FEATURE.RECEIVE_HOST_APPLICATIONS)).to.deep.eq({
+          access: 'DISABLED',
+          reason: 'BLOCKED',
+        });
+      });
+
       describe('with the new pricing', () => {
         it('is AVAILABLE for active hosts if opted in, DISABLED if not, UNSUPPORTED for others', async () => {
           const host = await fakeActiveHost({ hasHosting: true, settings: { apply: true } });
@@ -657,6 +771,37 @@ describe('server/lib/allowed-features', () => {
         });
         const flagOverride = await fakeCollective({ settings: { features: { stripePaymentIntent: true } } });
         expect(await getFeatureAccess(flagOverride, FEATURE.STRIPE_PAYMENT_INTENT)).to.deep.eq({
+          access: 'AVAILABLE',
+          reason: null,
+        });
+      });
+    });
+
+    describe('PUBLIC_PROFILE', () => {
+      it('is AVAILABLE for allowed account types, DISABLED if opted out via flagOverride, UNSUPPORTED for others', async () => {
+        const collective = await fakeCollective({ isActive: true });
+        expect(await getFeatureAccess(collective, FEATURE.PUBLIC_PROFILE)).to.deep.eq({
+          access: 'AVAILABLE',
+          reason: null,
+        });
+        const user = await fakeUser({ isActive: true });
+        expect(await getFeatureAccess(user.collective, FEATURE.PUBLIC_PROFILE)).to.deep.eq({
+          access: 'AVAILABLE',
+          reason: null,
+        });
+        const disabled = await fakeCollective({
+          isActive: true,
+          settings: { features: { publicProfile: false } },
+        });
+        expect(await getFeatureAccess(disabled, FEATURE.PUBLIC_PROFILE)).to.deep.eq({
+          access: 'DISABLED',
+          reason: 'BLOCKED',
+        });
+        const enabled = await fakeCollective({
+          isActive: true,
+          settings: { features: { publicProfile: true } },
+        });
+        expect(await getFeatureAccess(enabled, FEATURE.PUBLIC_PROFILE)).to.deep.eq({
           access: 'AVAILABLE',
           reason: null,
         });
@@ -807,7 +952,6 @@ describe('server/lib/allowed-features', () => {
     describe('USER', () => {
       const basePermissions = {
         ABOUT: { access: 'AVAILABLE', reason: null },
-        ALIPAY: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         COLLECTIVE_GOALS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         CONNECTED_ACCOUNTS: { access: 'AVAILABLE', reason: null },
         CONTACT_COLLECTIVE: { access: 'AVAILABLE', reason: null },
@@ -815,7 +959,6 @@ describe('server/lib/allowed-features', () => {
         CONVERSATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         CREATE_COLLECTIVE: { access: 'AVAILABLE', reason: null },
         EMAIL_NOTIFICATIONS_PANEL: { access: 'AVAILABLE', reason: null },
-        EMIT_GIFT_CARDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EVENTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         HOST_DASHBOARD: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         KYC: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -881,7 +1024,6 @@ describe('server/lib/allowed-features', () => {
     describe('ORGANIZATION', () => {
       const basePermissions = {
         ABOUT: { access: 'AVAILABLE', reason: null },
-        ALIPAY: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         COLLECTIVE_GOALS: { access: 'DISABLED', reason: 'OPT_IN' },
         CONNECTED_ACCOUNTS: { access: 'AVAILABLE', reason: null },
         CONTACT_COLLECTIVE: { access: 'AVAILABLE', reason: null },
@@ -889,7 +1031,6 @@ describe('server/lib/allowed-features', () => {
         CONVERSATIONS: { access: 'AVAILABLE', reason: null },
         CREATE_COLLECTIVE: { access: 'AVAILABLE', reason: null },
         EMAIL_NOTIFICATIONS_PANEL: { access: 'AVAILABLE', reason: null },
-        EMIT_GIFT_CARDS: { access: 'AVAILABLE', reason: null },
         EVENTS: { access: 'AVAILABLE', reason: null },
         HOST_DASHBOARD: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         KYC: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -904,6 +1045,7 @@ describe('server/lib/allowed-features', () => {
         PUBLIC_PROFILE: { access: 'AVAILABLE', reason: null },
         RECEIVE_EXPENSES: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECEIVE_GRANTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
+        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECEIVE_FINANCIAL_CONTRIBUTIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECEIVE_HOST_APPLICATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECURRING_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
@@ -924,7 +1066,6 @@ describe('server/lib/allowed-features', () => {
         CHART_OF_ACCOUNTS: { access: 'AVAILABLE', reason: null },
         EXPECTED_FUNDS: { access: 'AVAILABLE', reason: null },
         EXPENSE_SECURITY_CHECKS: { access: 'AVAILABLE', reason: null },
-        FUNDS_GRANTS_MANAGEMENT: { access: 'AVAILABLE', reason: null },
         TAX_FORMS: { access: 'AVAILABLE', reason: null },
         VENDORS: { access: 'AVAILABLE', reason: null },
       };
@@ -939,13 +1080,13 @@ describe('server/lib/allowed-features', () => {
         const featuresMap = await getFeaturesAccessMap(hostOrg);
         expect(featuresMap).to.deep.equal({
           ...basePermissions,
-          ALIPAY: { access: 'AVAILABLE', reason: null },
           HOST_DASHBOARD: { access: 'AVAILABLE', reason: null },
           OFF_PLATFORM_TRANSACTIONS: { access: 'DISABLED', reason: 'OPT_IN' },
           PAYPAL_DONATIONS: { access: 'DISABLED', reason: 'OPT_IN' },
           PAYPAL_PAYOUTS: { access: 'DISABLED', reason: 'OPT_IN' },
           RECEIVE_EXPENSES: { access: 'AVAILABLE', reason: null },
           RECEIVE_GRANTS: { access: 'AVAILABLE', reason: null },
+          FUNDS_GRANTS_MANAGEMENT: { access: 'AVAILABLE', reason: null },
           RECEIVE_FINANCIAL_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
           RECEIVE_HOST_APPLICATIONS: { access: 'DISABLED', reason: 'OPT_IN' },
           TRANSFERWISE: { access: 'AVAILABLE', reason: null },
@@ -956,7 +1097,6 @@ describe('server/lib/allowed-features', () => {
     describe('COLLECTIVE', () => {
       const basePermissions = {
         ABOUT: { access: 'AVAILABLE', reason: null },
-        ALIPAY: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         COLLECTIVE_GOALS: { access: 'DISABLED', reason: 'OPT_IN' },
         CONNECTED_ACCOUNTS: { access: 'AVAILABLE', reason: null },
         CONTACT_COLLECTIVE: { access: 'AVAILABLE', reason: null },
@@ -964,7 +1104,6 @@ describe('server/lib/allowed-features', () => {
         CONVERSATIONS: { access: 'AVAILABLE', reason: null },
         CREATE_COLLECTIVE: { access: 'AVAILABLE', reason: null },
         EMAIL_NOTIFICATIONS_PANEL: { access: 'AVAILABLE', reason: null },
-        EMIT_GIFT_CARDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EVENTS: { access: 'AVAILABLE', reason: null },
         HOST_DASHBOARD: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         KYC: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -979,6 +1118,7 @@ describe('server/lib/allowed-features', () => {
         PUBLIC_PROFILE: { access: 'AVAILABLE', reason: null },
         RECEIVE_EXPENSES: { access: 'AVAILABLE', reason: null },
         RECEIVE_GRANTS: { access: 'AVAILABLE', reason: null },
+        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECEIVE_FINANCIAL_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
         RECEIVE_HOST_APPLICATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECURRING_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
@@ -999,7 +1139,6 @@ describe('server/lib/allowed-features', () => {
         CHART_OF_ACCOUNTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPECTED_FUNDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPENSE_SECURITY_CHECKS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
-        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         TAX_FORMS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         VENDORS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
       };
@@ -1023,7 +1162,6 @@ describe('server/lib/allowed-features', () => {
         const featuresMap = await getFeaturesAccessMap(selfHosted);
         expect(featuresMap).to.deep.equal({
           ...basePermissions,
-          ALIPAY: { access: 'AVAILABLE', reason: null },
           CHARGE_HOSTING_FEES: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
           CHART_OF_ACCOUNTS: { access: 'AVAILABLE', reason: null },
           EXPECTED_FUNDS: { access: 'AVAILABLE', reason: null },
@@ -1069,7 +1207,6 @@ describe('server/lib/allowed-features', () => {
     describe('FUND', () => {
       const basePermissions = {
         ABOUT: { access: 'AVAILABLE', reason: null },
-        ALIPAY: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         COLLECTIVE_GOALS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         CONNECTED_ACCOUNTS: { access: 'AVAILABLE', reason: null },
         CONTACT_COLLECTIVE: { access: 'AVAILABLE', reason: null },
@@ -1077,7 +1214,6 @@ describe('server/lib/allowed-features', () => {
         CONVERSATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         CREATE_COLLECTIVE: { access: 'AVAILABLE', reason: null },
         EMAIL_NOTIFICATIONS_PANEL: { access: 'AVAILABLE', reason: null },
-        EMIT_GIFT_CARDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EVENTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         HOST_DASHBOARD: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         KYC: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -1092,6 +1228,7 @@ describe('server/lib/allowed-features', () => {
         PUBLIC_PROFILE: { access: 'AVAILABLE', reason: null },
         RECEIVE_EXPENSES: { access: 'AVAILABLE', reason: null },
         RECEIVE_GRANTS: { access: 'AVAILABLE', reason: null },
+        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECEIVE_FINANCIAL_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
         RECEIVE_HOST_APPLICATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECURRING_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
@@ -1112,7 +1249,6 @@ describe('server/lib/allowed-features', () => {
         CHART_OF_ACCOUNTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPECTED_FUNDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPENSE_SECURITY_CHECKS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
-        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         TAX_FORMS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         VENDORS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
       };
@@ -1127,7 +1263,6 @@ describe('server/lib/allowed-features', () => {
     describe('PROJECT', () => {
       const basePermissions = {
         ABOUT: { access: 'AVAILABLE', reason: null },
-        ALIPAY: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         COLLECTIVE_GOALS: { access: 'DISABLED', reason: 'OPT_IN' },
         CONNECTED_ACCOUNTS: { access: 'AVAILABLE', reason: null },
         CONTACT_COLLECTIVE: { access: 'AVAILABLE', reason: null },
@@ -1135,7 +1270,6 @@ describe('server/lib/allowed-features', () => {
         CONVERSATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         CREATE_COLLECTIVE: { access: 'AVAILABLE', reason: null },
         EMAIL_NOTIFICATIONS_PANEL: { access: 'AVAILABLE', reason: null },
-        EMIT_GIFT_CARDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EVENTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         HOST_DASHBOARD: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         KYC: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -1150,6 +1284,7 @@ describe('server/lib/allowed-features', () => {
         PUBLIC_PROFILE: { access: 'AVAILABLE', reason: null },
         RECEIVE_EXPENSES: { access: 'AVAILABLE', reason: null },
         RECEIVE_GRANTS: { access: 'AVAILABLE', reason: null },
+        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECEIVE_FINANCIAL_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
         RECEIVE_HOST_APPLICATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECURRING_CONTRIBUTIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -1170,7 +1305,6 @@ describe('server/lib/allowed-features', () => {
         CHART_OF_ACCOUNTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPECTED_FUNDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPENSE_SECURITY_CHECKS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
-        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         TAX_FORMS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         VENDORS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
       };
@@ -1185,7 +1319,6 @@ describe('server/lib/allowed-features', () => {
     describe('EVENT', () => {
       const basePermissions = {
         ABOUT: { access: 'AVAILABLE', reason: null },
-        ALIPAY: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         COLLECTIVE_GOALS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         CONNECTED_ACCOUNTS: { access: 'AVAILABLE', reason: null },
         CONTACT_COLLECTIVE: { access: 'AVAILABLE', reason: null },
@@ -1193,7 +1326,6 @@ describe('server/lib/allowed-features', () => {
         CONVERSATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         CREATE_COLLECTIVE: { access: 'AVAILABLE', reason: null },
         EMAIL_NOTIFICATIONS_PANEL: { access: 'AVAILABLE', reason: null },
-        EMIT_GIFT_CARDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EVENTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         HOST_DASHBOARD: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         KYC: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -1208,6 +1340,7 @@ describe('server/lib/allowed-features', () => {
         PUBLIC_PROFILE: { access: 'AVAILABLE', reason: null },
         RECEIVE_EXPENSES: { access: 'AVAILABLE', reason: null },
         RECEIVE_GRANTS: { access: 'AVAILABLE', reason: null },
+        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECEIVE_FINANCIAL_CONTRIBUTIONS: { access: 'AVAILABLE', reason: null },
         RECEIVE_HOST_APPLICATIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         RECURRING_CONTRIBUTIONS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
@@ -1228,7 +1361,6 @@ describe('server/lib/allowed-features', () => {
         CHART_OF_ACCOUNTS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPECTED_FUNDS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         EXPENSE_SECURITY_CHECKS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
-        FUNDS_GRANTS_MANAGEMENT: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         TAX_FORMS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
         VENDORS: { access: 'UNSUPPORTED', reason: 'ACCOUNT_TYPE' },
       };

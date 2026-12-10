@@ -1,10 +1,17 @@
 import config from 'config';
 import { pick } from 'lodash';
-import { CreateOptions, InferAttributes, InferCreationAttributes, Transaction } from 'sequelize';
+import {
+  BelongsToGetAssociationMixin,
+  CreateOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  Transaction,
+} from 'sequelize';
 
 import ActivityTypes from '../constants/activities';
 import { CollectiveType } from '../constants/collectives';
 import roles, { MemberRoleLabels } from '../constants/roles';
+import { ValidationFailed } from '../graphql/errors';
 import { purgeCacheForCollective } from '../lib/cache';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize, { DataTypes } from '../lib/sequelize';
@@ -47,15 +54,34 @@ class MemberInvitation extends ModelWithPublicId<
   declare collective?: Collective;
   declare memberCollective?: Collective;
 
-  declare sendEmail: (remoteUser: User, skipDefaultAdmin, sequelizeParams?: CreateOptions) => Promise<void>;
+  declare getCollective: BelongsToGetAssociationMixin<Collective>;
+  declare getMemberCollective: BelongsToGetAssociationMixin<Collective>;
+
+  declare sendEmail: (
+    remoteUser: User | null,
+    skipDefaultAdmin: boolean,
+    sequelizeParams?: CreateOptions | null,
+    privateNote?: string | null,
+    options?: { isNewUser?: boolean },
+  ) => Promise<void>;
 
   declare invite: (
-    collective,
+    collective: Collective,
     memberParams,
-    { transaction, skipDefaultAdmin }?: { transaction?: Transaction; skipDefaultAdmin?: boolean },
+    {
+      transaction,
+      skipDefaultAdmin,
+      privateNote,
+      isNewUser,
+    }?: {
+      transaction?: Transaction;
+      skipDefaultAdmin?: boolean;
+      privateNote?: string;
+      isNewUser?: boolean;
+    },
   ) => Promise<MemberInvitation>;
 
-  declare accept: () => Promise<MemberInvitation>;
+  declare accept: () => Promise<void>;
 
   declare decline: () => Promise<void>;
 
@@ -63,9 +89,17 @@ class MemberInvitation extends ModelWithPublicId<
    * Class Methods
    */
   static async invite(
-    collective,
+    collective: Collective,
     memberParams,
-    { transaction, skipDefaultAdmin }: { transaction?: Transaction; skipDefaultAdmin?: boolean } = {},
+    {
+      transaction,
+      skipDefaultAdmin,
+      privateNote,
+    }: {
+      transaction?: Transaction;
+      skipDefaultAdmin?: boolean;
+      privateNote?: string;
+    } = {},
   ) {
     const sequelizeParams = transaction ? { transaction } : undefined;
 
@@ -76,6 +110,11 @@ class MemberInvitation extends ModelWithPublicId<
       throw new Error(`Private accounts do not support the ${memberParams.role} role`);
     } else if (collective.type === CollectiveType.USER) {
       throw new Error('Individual accounts do not support members');
+    }
+
+    const inviteeCollective = await Collective.findByPk(memberParams.MemberCollectiveId, sequelizeParams);
+    if (!inviteeCollective || inviteeCollective.type !== CollectiveType.USER) {
+      throw new Error('Invitee does not exists');
     }
 
     // Ensure the user is not already a member
@@ -89,7 +128,7 @@ class MemberInvitation extends ModelWithPublicId<
     });
 
     if (existingMember) {
-      throw new Error(`This user already have the ${memberParams.role} role on this Collective`);
+      throw new ValidationFailed(`This user already have the ${memberParams.role} role on this Collective`);
     }
 
     // Update the existing invitation if it exists
@@ -125,9 +164,10 @@ class MemberInvitation extends ModelWithPublicId<
           CollectiveId: collective.id,
           FromCollectiveId: memberParams.MemberCollectiveId,
           HostCollectiveId: collective.approvedAt ? collective.HostCollectiveId : null,
+          UserId: memberParams.CreatedByUserId,
           data: {
             notify: false,
-            memberCollective: memberCollective.activity,
+            memberCollective: memberCollective!.activity,
             collective: collective.activity,
             invitation: pick(invitation, ['id', 'role', 'description', 'since']),
           },
@@ -143,7 +183,9 @@ class MemberInvitation extends ModelWithPublicId<
       ...sequelizeParams,
     });
 
-    await invitation.sendEmail(createdByUser, skipDefaultAdmin, sequelizeParams);
+    await invitation.sendEmail(createdByUser, skipDefaultAdmin, sequelizeParams, privateNote, {
+      isNewUser: inviteeCollective.data?.requiresProfileCompletion === true,
+    });
     return invitation;
   }
 }
@@ -281,7 +323,7 @@ MemberInvitation.prototype.accept = async function () {
     TierId: this.TierId,
     CreatedByUserId: this.CreatedByUserId,
     description: this.description,
-    since: this.since,
+    since: this.since as Date,
   });
   purgeCacheForCollective(collective.slug);
 
@@ -295,7 +337,7 @@ MemberInvitation.prototype.accept = async function () {
       HostCollectiveId: collective.approvedAt ? collective.HostCollectiveId : null,
       data: {
         notify: false,
-        memberCollective: memberCollective.activity,
+        memberCollective: memberCollective!.activity,
         collective: collective.activity,
         member: member.info,
       },
@@ -323,7 +365,13 @@ MemberInvitation.prototype.decline = async function () {
   });
 };
 
-MemberInvitation.prototype.sendEmail = async function (remoteUser, skipDefaultAdmin = false, sequelizeParams = null) {
+MemberInvitation.prototype.sendEmail = async function (
+  remoteUser,
+  skipDefaultAdmin = false,
+  sequelizeParams = null,
+  privateNote = null,
+  { isNewUser = false }: { isNewUser?: boolean } = {},
+) {
   // Load invitee
   const invitedUser = await User.findOne({
     where: { CollectiveId: this.MemberCollectiveId },
@@ -345,13 +393,16 @@ MemberInvitation.prototype.sendEmail = async function (remoteUser, skipDefaultAd
       CollectiveId: collective.id,
       FromCollectiveId: this.MemberCollectiveId,
       HostCollectiveId: collective.approvedAt ? collective.HostCollectiveId : null,
+      UserId: remoteUser?.id,
       data: {
         role: MemberRoleLabels[this.role] || this.role.toLowerCase(),
         invitation: pick(this, ['id', 'role', 'description', 'since']),
-        collective: pick(collective, ['id', 'slug', 'name']),
-        memberCollective: pick(invitedUser.collective, ['id', 'slug', 'name']),
-        invitedByUser: pick(remoteUser, ['collective.id', 'collective.slug', 'collective.name']),
+        collective: collective.activity,
+        memberCollective: invitedUser.collective!.activity,
+        invitedByUser: remoteUser ? { collective: remoteUser.collective?.activity } : null,
         skipDefaultAdmin: skipDefaultAdmin,
+        privateNote: privateNote || null,
+        isNewUser: isNewUser || false,
       },
     },
     sequelizeParams,

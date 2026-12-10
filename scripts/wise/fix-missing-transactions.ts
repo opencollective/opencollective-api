@@ -6,9 +6,9 @@ import { checkHasBalanceToPayExpense, setTransferWiseExpenseAsProcessing } from 
 import models from '../../server/models';
 
 const IS_DRY = process.env.DRY !== 'false';
-const checkPathIsUndefined = (object, path) => get(object, path) === undefined;
+const checkPathIsUndefined = (object: unknown, path: string) => get(object, path) === undefined;
 
-const checkExpense = async expenseId => {
+const checkExpense = async (expenseId: number) => {
   const expense = await models.Expense.findByPk(expenseId, {
     include: [
       { model: models.Collective, as: 'collective' },
@@ -27,7 +27,7 @@ const checkExpense = async expenseId => {
 
   const host = await expense.collective.getHostCollective();
   const payoutMethod = await expense.getPayoutMethod();
-  const { feesInHostCurrency } = await checkHasBalanceToPayExpense(host, expense, payoutMethod, {
+  const { feesInHostCurrency } = await checkHasBalanceToPayExpense(host, expense!, payoutMethod, {
     useExistingWiseData: true,
   });
 

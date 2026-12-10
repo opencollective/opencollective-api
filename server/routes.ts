@@ -6,12 +6,13 @@ import { expressMiddleware } from '@as-integrations/express5';
 import { ApolloArmor } from '@escape.tech/graphql-armor';
 import config from 'config';
 import type express from 'express';
-import { print as convertASTToString } from 'graphql';
-import graphqlUploadExpress from 'graphql-upload/graphqlUploadExpress.js';
-import { get, pick } from 'lodash';
+import { type GraphQLError, print as convertASTToString, type ValidationContext } from 'graphql';
+import graphqlUploadExpress from 'graphql-upload/graphqlUploadExpress.mjs';
+import { get } from 'lodash';
 import multer from 'multer';
 
 import * as connectedAccounts from './controllers/connectedAccounts';
+import * as ecosystems from './controllers/ecosystems';
 import * as filesController from './controllers/files';
 import * as gitbook from './controllers/gitbook';
 import uploadImage from './controllers/images';
@@ -21,34 +22,44 @@ import * as transferwise from './controllers/transferwise';
 import * as users from './controllers/users';
 import { paypalWebhook, plaidWebhook, stripeWebhook, transferwiseWebhook } from './controllers/webhooks';
 import { getGraphqlCacheProperties } from './graphql/cache';
+import { queryCostPlugin } from './graphql/cost/plugin';
+import { formatGraphQLError } from './graphql/format-error';
+import {
+  structuralLimitsPlugin,
+  structuralLimitsTokenMiddleware,
+  structuralLimitsValidationRule,
+} from './graphql/protection/structural-limits-plugin';
 import graphqlSchemaV1 from './graphql/v1/schema';
 import graphqlSchemaV2 from './graphql/v2/schema';
 import { apolloSlowRequestCachePlugin, apolloSlowResolverDebugPlugin, apolloStudioUsagePlugin } from './lib/apollo';
 import cache from './lib/cache';
 import errors from './lib/errors';
+import { runBeforeRoutesHooks } from './lib/express-hooks';
 import expressLimiter from './lib/express-limiter';
 import logger from './lib/logger';
 import { withTiming } from './lib/middleware-timing';
 import oauth, { authorizeAuthenticateHandler } from './lib/oauth';
 import { handlePermalink } from './lib/permalink/handler';
+import { ONE_HOUR_IN_SECONDS } from './lib/rate-limit';
 import { createRedisClient, RedisInstanceType } from './lib/redis';
 import { HandlerType, reportMessageToSentry, SentryGraphQLPlugin } from './lib/sentry';
 import { checkIfSentryConfigured } from './lib/sentry/init';
 import { parseToBoolean } from './lib/utils';
 import * as authentication from './middleware/authentication';
 import errorHandler from './middleware/error-handler';
+import { rateLimitPerUserOrIp } from './middleware/rate-limit';
 import required from './middleware/required-param';
 import sanitizer from './middleware/sanitizer';
-import paypal from './paymentProviders/paypal';
 
 const upload = multer();
 
-const noCache = (req, res, next) => {
+const noCache = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   res.set('Cache-Control', 'no-cache');
   next();
 };
 
-export default async (app: express.Application) => {
+export default async (app: express.Application & { oauth?: typeof oauth }) => {
+  await runBeforeRoutesHooks(app);
   /**
    * Extract GraphQL API Key
    */
@@ -62,6 +73,8 @@ export default async (app: express.Application) => {
   app.use(withTiming('checkPersonalToken', authentication.checkPersonalToken));
 
   app.use(withTiming('authorizeClient', authentication.authorizeClient));
+
+  app.use(authentication.identifyService); // sets req.service when one of our services makes the request
 
   /**
    * Sign In related features
@@ -99,7 +112,12 @@ export default async (app: express.Application) => {
   const redisClient = await createRedisClient(RedisInstanceType.DEFAULT);
   if (redisClient) {
     const expressLimiterOptions = {
-      lookup: function (req: express.Request, res: express.Response, opts, next: express.NextFunction) {
+      lookup: function (
+        req: express.Request,
+        res: express.Response,
+        opts: { lookup: unknown; total?: number; expire?: number },
+        next: express.NextFunction,
+      ) {
         if (req.personalToken) {
           opts.lookup = 'personalToken.id';
           // 100 requests / minute for registered API Key
@@ -118,11 +136,8 @@ export default async (app: express.Application) => {
         }
         return next();
       },
-      whitelist: function (req: express.Request) {
-        const apiKey = req.query.api_key || req.body?.api_key;
-        // No limit with internal API Key
-        return apiKey === config.keys.opencollective.apiKey;
-      },
+      // No limit for our own services
+      whitelist: authentication.isRateLimitExempt,
       onRateLimited: function (req: express.Request, res: express.Response) {
         let message;
         if (req.personalToken) {
@@ -202,22 +217,23 @@ export default async (app: express.Application) => {
    * @param {ValidationContext} ctx
    * @param {GraphQLError} err
    */
-  const getGraphQLComplexityRejectionLogger = checkName => (ctx, err) => {
-    let queryName = 'Query';
-    const document = ctx?.getDocument();
-    const operation = document?.definitions?.find(d => d.kind === 'OperationDefinition');
-    queryName = get(operation, 'name.value') || queryName;
-    reportMessageToSentry(`Query complexity is too high (${checkName})`, {
-      handler: HandlerType.GQL,
-      severity: 'warning',
-      transactionName: `GraphQL complexity too high (${checkName}): ${queryName}`,
-      extra: {
-        message: err.message,
-        body: document?.loc?.source?.body || '',
-        query: document ? convertASTToString(document) : '',
-      },
-    });
-  };
+  const getGraphQLComplexityRejectionLogger =
+    (checkName: string) => (ctx: ValidationContext | null, err: GraphQLError) => {
+      let queryName = 'Query';
+      const document = ctx?.getDocument();
+      const operation = document?.definitions?.find(d => d.kind === 'OperationDefinition');
+      queryName = get(operation, 'name.value') || queryName;
+      reportMessageToSentry(`Query complexity is too high (${checkName})`, {
+        handler: HandlerType.GQL,
+        severity: 'warning',
+        transactionName: `GraphQL complexity too high (${checkName}): ${queryName}`,
+        extra: {
+          message: err.message,
+          body: document?.loc?.source?.body || '',
+          query: document ? convertASTToString(document) : '',
+        },
+      });
+    };
 
   const apolloArmor = new ApolloArmor({
     // Depth is the number of nested fields in a query
@@ -260,10 +276,12 @@ export default async (app: express.Application) => {
 
   const graphqlPlugins = [
     ...graphqlProtection.plugins,
+    structuralLimitsPlugin, // Log-only until GraphQL Armor is removed, see opencollective/opencollective#9086
     ApolloServerPluginDrainHttpServer({ httpServer }),
     apolloSlowRequestCachePlugin,
     apolloSlowResolverDebugPlugin,
     apolloStudioUsagePlugin,
+    queryCostPlugin, // Log-only by default, see opencollective/opencollective#9081
   ];
 
   // /* GraphQL server generic options */
@@ -272,7 +290,6 @@ export default async (app: express.Application) => {
   }
 
   const apolloServerOptions = {
-    includeStacktraceInErrorResponses: config.env !== 'production',
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#introspection
     introspection: true,
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#persistedqueries
@@ -280,39 +297,25 @@ export default async (app: express.Application) => {
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#csrfprevention
     csrfPrevention: { requestHeaders: ['Authorization'] },
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#formaterror
-    formatError: (formattedError, error) => {
-      logger.error(`GraphQL error: ${formattedError.message}`);
-      const extra = pick(formattedError, ['locations', 'path']);
-      if (Object.keys(extra).length) {
-        logger.error(JSON.stringify(extra));
-      }
-
-      const stacktrace = get(formattedError, 'extensions.exception.stacktrace');
-      if (stacktrace) {
-        logger.error(stacktrace);
-      }
-
-      if (parseToBoolean(config.graphql.error.detailed)) {
-        /* eslint-disable no-console */
-        console.log(formattedError);
-        console.log(error);
-        /* eslint-enable no-console */
-      }
-
-      return formattedError;
-    },
+    formatError: formatGraphQLError,
     ...graphqlProtection,
+    validationRules: [...graphqlProtection.validationRules, structuralLimitsValidationRule],
     plugins: graphqlPlugins,
+    // GraphQL Armor's options above already force both, set them explicitly so that removing Armor does not change
+    // them (opencollective/opencollective#9086). Stack traces are never sent to clients, in any environment.
+    includeStacktraceInErrorResponses: false,
+    allowBatchedHttpRequests: false,
   };
 
   const apolloExpressMiddlewareOptions = {
     // Align with behavior from previously used `express-graphql` package
-    context: async ({ req }) => {
+    context: async ({ req }: { req: express.Request }) => {
       return req;
     },
   };
 
   app.use('/graphql', graphqlUploadExpress());
+  app.use('/graphql', structuralLimitsTokenMiddleware);
 
   /**
    * GraphQL v1
@@ -347,7 +350,7 @@ export default async (app: express.Application) => {
    * Generic OAuth (ConnectedAccounts)
    * To keep in sync with opencollective-frontend/pages/api/connected-accounts/[service]/oauthUrl.js
    */
-  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise', 'paypal']);
+  const oauthServiceAllowlist = new Set(['github', 'stripe', 'transferwise']);
 
   /**
    * Webhooks that should bypass api key check
@@ -362,11 +365,6 @@ export default async (app: express.Application) => {
     }
     return authentication.authenticateServiceCallback(req, res, next);
   }); // oauth callback
-
-  /** Returns the PayPal Connect client ID when configured on this platform (used to initialize the SDK button) */
-  app.get('/connected-accounts/paypal/connect-config', noCache, paypal.oauth.connectConfig);
-  /** PayPal Connect JSON endpoint (used by the PayPal SDK button in the expense form) */
-  app.post('/connected-accounts/paypal/connect', noCache, paypal.oauth.connect);
 
   /**
    * Contact Form
@@ -388,22 +386,41 @@ export default async (app: express.Application) => {
   app.post('/images', upload.single('file'), uploadImage);
 
   // backward compatibility
-  app.get('/connected-accounts/:service', noCache, (req, res, next) => {
-    if (!oauthServiceAllowlist.has(req.params.service)) {
-      return next(new errors.NotFound('Service not supported'));
-    }
-    return authentication.authenticateService(req, res, next);
-  });
-  app.get('/connected-accounts/:service/oauthUrl', noCache, (req, res, next) => {
-    if (!oauthServiceAllowlist.has(req.params.service)) {
-      return next(new errors.NotFound('Service not supported'));
-    }
-    return authentication.authenticateService(req, res, next);
-  });
+  app.get(
+    '/connected-accounts/:service',
+    noCache,
+    authentication.rateLimitServiceAuthentication,
+    authentication.requireSessionToken,
+    (req, res, next) => {
+      if (!oauthServiceAllowlist.has(req.params.service)) {
+        return next(new errors.NotFound('Service not supported'));
+      }
+      return authentication.authenticateService(req, res, next);
+    },
+  );
+  app.get(
+    '/connected-accounts/:service/oauthUrl',
+    noCache,
+    authentication.rateLimitServiceAuthentication,
+    authentication.requireSessionToken,
+    (req, res, next) => {
+      if (!oauthServiceAllowlist.has(req.params.service)) {
+        return next(new errors.NotFound('Service not supported'));
+      }
+      return authentication.authenticateService(req, res, next);
+    },
+  );
   app.get('/connected-accounts/:service/verify', noCache, connectedAccounts.verify);
 
   /* TransferWise OTT Request Endpoint */
-  app.post('/services/transferwise/pay-batch', noCache, transferwise.payBatch);
+  app.post(
+    '/services/transferwise/pay-batch',
+    noCache,
+    // Before the limiter, so rejected OAuth/personal tokens don't consume the user's budget
+    authentication.requireSessionToken,
+    rateLimitPerUserOrIp('wise-pay-batch', config.limits.wiseBatchPaymentPerHour, ONE_HOUR_IN_SECONDS),
+    transferwise.payBatch,
+  );
 
   /**
    * External services
@@ -419,13 +436,18 @@ export default async (app: express.Application) => {
   /**
    * File downloads
    */
-  app.get('/legal-documents/:id/download', LegalDocumentsController.download as any);
-  app.get('/files/:uploadedFileId', filesController.getFile as any);
+  app.get('/legal-documents/:id/download', (req, res) => LegalDocumentsController.download(req, res));
+  app.get('/files/:uploadedFileId', filesController.getFile);
 
   /**
    * Gitbook Search API
    */
   app.get('/docs/search', gitbook.search);
+
+  /**
+   * Ecosyste.ms repository info proxy (public, rate limited)
+   */
+  app.get('/ecosystems/repository', ecosystems.getRepositoryInfo);
 
   /**
    * Status endpoint
@@ -455,7 +477,7 @@ export default async (app: express.Application) => {
   /**
    * Override default 404 handler to make sure to obfuscate api_key visible in URL
    */
-  function simple404Middleware(_req, res: express.Response) {
+  function simple404Middleware(_req: express.Request, res: express.Response) {
     res.sendStatus(404);
   }
   app.use(simple404Middleware);
@@ -463,7 +485,7 @@ export default async (app: express.Application) => {
   /**
    * Cleanup middleware timing tracking
    */
-  function timeTrackingMiddleware(req, res, next) {
+  function timeTrackingMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
     if (req.middlewareTimingTracker) {
       req.middlewareTimingTracker.clear();
     }

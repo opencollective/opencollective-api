@@ -1,5 +1,6 @@
 import config from 'config';
 
+import { BadRequest } from '../../graphql/errors';
 import logger from '../../lib/logger';
 import { getHostPaypalAccount } from '../../lib/paypal';
 import { reportMessageToSentry } from '../../lib/sentry';
@@ -28,7 +29,13 @@ export function paypalConnectAuthorizeUrl(): string {
 }
 
 /** Exchange clientid and secretid by an auth token with PayPal API */
-export async function retrieveOAuthToken({ clientId, clientSecret }): Promise<string> {
+export async function retrieveOAuthToken({
+  clientId,
+  clientSecret,
+}: {
+  clientId: string;
+  clientSecret: string;
+}): Promise<string> {
   const url = paypalUrl('oauth2/token');
   const body = 'grant_type=client_credentials';
   /* The OAuth token entrypoint uses Basic HTTP Auth */
@@ -67,7 +74,7 @@ export async function exchangeAuthCodeForToken(code: string): Promise<{
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     throw new Error(
-      `PayPal token exchange failed (${response.status}): ${(error as any).error_description || response.statusText}`,
+      `PayPal token exchange failed (${response.status}): ${error.error_description || response.statusText}`,
     );
   }
 
@@ -92,7 +99,7 @@ export async function refreshPaypalUserToken(
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     throw new Error(
-      `PayPal token refresh failed (${response.status}): ${(error as any).error_description || response.statusText}`,
+      `PayPal token refresh failed (${response.status}): ${error.error_description || response.statusText}`,
     );
   }
   return response.json();
@@ -100,7 +107,7 @@ export async function refreshPaypalUserToken(
 
 /**
  * Retrieve the authenticated user's PayPal identity information using their access token.
- * Requires the `openid`, `email`, and `https://uri.paypal.com/services/paypalattributes` scopes.
+ * Requires the `openid`, `profile`, `email`, `address`, and `https://uri.paypal.com/services/paypalattributes` scopes.
  */
 export async function retrievePaypalUserInfo(accessToken: string): Promise<PaypalUserInfo> {
   const url = `${paypalUrl('identity/oauth2/userinfo')}?schema=paypalv1.1`;
@@ -108,9 +115,7 @@ export async function retrievePaypalUserInfo(accessToken: string): Promise<Paypa
   const response = await fetch(url, { method: 'get', headers });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(
-      `PayPal userinfo request failed (${response.status}): ${(error as any).message || response.statusText}`,
-    );
+    throw new Error(`PayPal userinfo request failed (${response.status}): ${error.message || response.statusText}`);
   }
   return response.json();
 }
@@ -129,7 +134,7 @@ export async function retrieveGrantedScopes(clientId: string, clientSecret: stri
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     throw new Error(
-      `PayPal credentials check failed (${response.status}): ${(error as any).error_description || response.statusText}`,
+      `PayPal credentials check failed (${response.status}): ${error.error_description || response.statusText}`,
     );
   }
   const result = (await response.json()) as { scope?: string };
@@ -141,10 +146,13 @@ const parsePaypalError = async (
   defaultMessage = 'PayPal request failed',
 ): Promise<{
   message: string;
+  /** The error is caused by the payer or the request (e.g. declined card), not by our integration */
+  isUserFacing: boolean;
   metadata: { response: Response; error: Error | Record<string, unknown>; status: number; url: string };
 }> => {
   let error;
   let message = defaultMessage;
+  let isUserFacing = false;
 
   // Parse error
   try {
@@ -166,23 +174,28 @@ const parsePaypalError = async (
     const errorDetails = error.details[0];
     if (errorDetails.issue === 'INSTRUMENT_DECLINED') {
       message = 'The payment method was declined by PayPal. Please try with a different payment method.';
+      isUserFacing = true;
     } else if (errorDetails.issue === 'REFUND_FAILED_INSUFFICIENT_FUNDS') {
       message =
         'Capture could not be refunded due to insufficient funds. Please check to see if you have sufficient funds in your PayPal account or if the bank account linked to your PayPal account is verified and has sufficient funds.';
+    } else if (errorDetails.issue === 'CAPTURE_FULLY_REFUNDED') {
+      // Matched by `refundTransaction` in `server/lib/payments.ts` to record the refund only in our ledger
+      message = 'This PayPal capture has already been refunded';
     } else if (errorDetails.issue === 'REFUND_TIME_LIMIT_EXCEEDED') {
       message =
         'This contribution is too old to refund through PayPal. PayPal only allows refunds within 180 days of the original payment.';
+      isUserFacing = true;
     } else {
       message = `${message} (${errorDetails.issue})`;
     }
   }
 
-  return { message, metadata: { response, error, status: response.status, url: response.url } };
+  return { message, isUserFacing, metadata: { response, error, status: response.status, url: response.url } };
 };
 
 /** Assemble POST requests for communicating with PayPal API */
 export async function paypalRequest(
-  urlPath,
+  urlPath: string,
   body,
   hostCollective,
   method = 'POST',
@@ -207,7 +220,7 @@ export async function paypalRequest(
   const result: Response = await fetch(url, params);
   if (!result.ok) {
     const { message, metadata } = await parsePaypalError(result);
-    const error = new Error(message);
+    const error: Error & { metadata?: typeof metadata } = new Error(message);
     error['metadata'] = metadata;
     if (shouldReportErrors) {
       logger.error('PayPal request failed', metadata);
@@ -226,7 +239,7 @@ export async function paypalRequestV2(
   urlPath: string,
   hostCollective: Collective,
   method = 'POST',
-  body = null,
+  body: object | null = null,
 ): Promise<Record<string, unknown>> {
   const paypal = await getHostPaypalAccount(hostCollective);
   if (!paypal) {
@@ -246,7 +259,13 @@ export async function paypalRequestV2(
 
   const result: Response = await fetch(url, params);
   if (!result.ok) {
-    const { message, metadata } = await parsePaypalError(result);
+    const { message, isUserFacing, metadata } = await parsePaypalError(result);
+    if (isUserFacing) {
+      // Expected errors that the user can act on: return them as a clean GraphQL error, not reported to Sentry
+      logger.warn(`PayPal request V2 failed: ${message}`);
+      throw new BadRequest(message);
+    }
+
     logger.error(`PayPal request V2 failed`, metadata);
     reportMessageToSentry(`PayPal request V2 failed`, { extra: metadata });
     throw new Error(message);

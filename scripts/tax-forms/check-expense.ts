@@ -8,6 +8,7 @@ import { Command } from 'commander';
 import { difference } from 'lodash';
 
 import logger from '../../server/lib/logger';
+import { enableActivityDispatchTracking } from '../../server/lib/notifications/activity-dispatch-tracker';
 import SQLQueries from '../../server/lib/queries';
 import models, { Expense, Op } from '../../server/models';
 import { LEGAL_DOCUMENT_REQUEST_STATUS, LEGAL_DOCUMENT_TYPE } from '../../server/models/LegalDocument';
@@ -31,10 +32,11 @@ const parseCommandLine = () => {
 };
 
 const expenseURL = (expense: Expense) => {
-  return `https://opencollective.com/${expense.collective.slug}/expenses/${expense.id}`;
+  return `https://opencollective.com/${expense.collective!.slug}/expenses/${expense.id}`;
 };
 
 const main = async () => {
+  enableActivityDispatchTracking();
   const { expenseIds, mustUpdate, hostSlug, year } = parseCommandLine();
 
   const whereHost = hostSlug ? { slug: hostSlug } : {};
@@ -77,7 +79,7 @@ const main = async () => {
 
   // Process expenses
   for (const expense of expenses) {
-    const host = expense.host ?? expense.collective.host;
+    const host = expense.host ?? expense.collective!.host;
     if (!host) {
       logger.error(`Expense ${expenseURL(expense)} has no host`);
       continue;
@@ -97,7 +99,7 @@ const main = async () => {
     }
 
     if (mustUpdate && isMissingTaxForm) {
-      const taxForm = await expense.updateTaxFormStatus(host, expense.fromCollective, expense.User);
+      const taxForm = await expense.updateTaxFormStatus(host, expense.fromCollective!, expense.User!);
       if (!taxForm) {
         logger.info(`[Fix] Expense #${expense.id} has no tax form required`);
       } else {
@@ -106,6 +108,8 @@ const main = async () => {
     }
   }
 
+  // Tax-form changes fan out to expense threads after the call returns: wait for them before exiting
+  await models.Activity.waitAllDispatch();
   console.log('Done ✓');
 };
 

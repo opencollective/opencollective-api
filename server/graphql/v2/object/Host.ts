@@ -1,5 +1,6 @@
 import assert from 'assert';
 
+import type { Request } from 'express';
 import {
   GraphQLBoolean,
   GraphQLFloat,
@@ -11,12 +12,13 @@ import {
 } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { compact, get, isEmpty, isNil, keyBy, mapValues, pick, set, uniq } from 'lodash';
-import moment from 'moment';
-import { QueryTypes } from 'sequelize';
+import moment, { Moment } from 'moment';
+import { IncludeOptions, OrderItem, QueryTypes } from 'sequelize';
 
 import ActivityTypes from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
+import MemberRoles, { MemberRolesForPrivateAccounts } from '../../../constants/roles';
 import { FEATURE } from '../../../lib/allowed-features';
 import { listMatchingDimensionValues } from '../../../lib/metrics';
 import { GraphQLMetricsDateRangeInput, hostMetricsField } from '../../../lib/metrics/graphql';
@@ -26,6 +28,7 @@ import {
   HostedCollectivesMembership,
 } from '../../../lib/metrics/sources';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
+import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
 import sequelize from '../../../lib/sequelize';
 import { buildSearchConditions } from '../../../lib/sql-search';
@@ -34,8 +37,18 @@ import { ifStr } from '../../../lib/utils';
 import models, { Collective, Op } from '../../../models';
 import Agreement from '../../../models/Agreement';
 import { LEGAL_DOCUMENT_TYPE } from '../../../models/LegalDocument';
-import { checkRemoteUserCanUseHost } from '../../common/scope-check';
-import { Unauthorized, ValidationFailed } from '../../errors';
+import {
+  checkRemoteUserCanUseApplications,
+  checkRemoteUserCanUseExpenses,
+  checkRemoteUserCanUseHost,
+  checkRemoteUserCanUseOrders,
+  checkRemoteUserCanUseTransactions,
+  checkRemoteUserCanUseVirtualCards,
+  isRemoteUserRoot,
+} from '../../common/scope-check';
+import { getTimeSeriesListSize } from '../../cost/argument-costs';
+import { CostTier } from '../../cost/extensions';
+import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAgreementCollection } from '../collection/AgreementCollection';
 import { GraphQLHostApplicationCollection } from '../collection/HostApplicationCollection';
@@ -43,6 +56,7 @@ import { GraphQLHostedAccountCollection } from '../collection/HostedAccountColle
 import { GraphQLLegalDocumentCollection } from '../collection/LegalDocumentCollection';
 import { GraphQLVirtualCardCollection } from '../collection/VirtualCardCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType } from '../enum';
+import type { GraphQLAccountTypeKeys } from '../enum/AccountType';
 import { GraphQLHostApplicationStatus } from '../enum/HostApplicationStatus';
 import GraphQLHostContext from '../enum/HostContext';
 import { GraphQLHostFeeStructure } from '../enum/HostFeeStructure';
@@ -52,6 +66,7 @@ import { GraphQLLegalDocumentType } from '../enum/LegalDocumentType';
 import { GraphQLTimeUnit, TimeUnit } from '../enum/TimeUnit';
 import { GraphQLVirtualCardStatusEnum } from '../enum/VirtualCardStatus';
 import {
+  AccountReferenceInput,
   fetchAccountsIdsWithReference,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
@@ -86,7 +101,11 @@ import { GraphQLHostStats } from './HostStats';
 import { GraphQLHostTransactionReports } from './HostTransactionReports';
 import { getOrganizationFields } from './Organization';
 
-const getNumberOfDays = (startDate, endDate, host) => {
+const getNumberOfDays = (
+  startDate: Date | Moment | null | undefined,
+  endDate: Date | Moment | null | undefined,
+  host: Collective,
+) => {
   const momentStartDate = startDate && moment(startDate);
   const momentCreated = moment(host.createdAt);
   const momentFrom = momentStartDate?.isAfter(momentCreated) ? momentStartDate : momentCreated; // We bound the date range to the host creation date
@@ -94,7 +113,7 @@ const getNumberOfDays = (startDate, endDate, host) => {
   return Math.abs(momentFrom.diff(momentTo, 'days'));
 };
 
-const getTimeUnit = numberOfDays => {
+const getTimeUnit = (numberOfDays: number) => {
   if (numberOfDays < 21) {
     return 'DAY'; // Up to 3 weeks
   } else if (numberOfDays < 90) {
@@ -106,7 +125,16 @@ const getTimeUnit = numberOfDays => {
   }
 };
 
-export const GraphQLHost = new GraphQLObjectType({
+/** The financial stats of a private host are only available to its admins and accountants */
+const assertCanSeeHostStats = (req: Request, host: Collective): void => {
+  if (!canSeeAllHostedAccounts(req, host)) {
+    throw new Forbidden(
+      'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
+    );
+  }
+};
+
+export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
   name: 'Host',
   description: 'This represents an Host account',
   interfaces: () => [GraphQLAccount, GraphQLAccountWithContributions, GraphQLAccountWithPlatformSubscription],
@@ -156,6 +184,7 @@ export const GraphQLHost = new GraphQLObjectType({
         },
       },
       hostTransactionsReports: {
+        extensions: { cost: { weight: CostTier.Report } },
         type: GraphQLHostTransactionReports,
         description: 'EXPERIMENTAL (this may change or be removed)',
         args: {
@@ -170,7 +199,14 @@ export const GraphQLHost = new GraphQLObjectType({
             type: GraphQLDateTime,
           },
         },
-        resolve: async (host, args) => {
+        resolve: async (host, args, req) => {
+          checkRemoteUserCanUseHost(req);
+          checkRemoteUserCanUseTransactions(req);
+          if (!req.remoteUser.isAdminOfCollective(host) && !req.remoteUser.hasRole(MemberRoles.ACCOUNTANT, host.id)) {
+            throw new Unauthorized(
+              'You need to be logged in as an admin or an accountant of the host to see its transaction reports',
+            );
+          }
           if (args.timeUnit !== 'MONTH' && args.timeUnit !== 'QUARTER' && args.timeUnit !== 'YEAR') {
             throw new Error('Only monthly, quarterly and yearly reports are supported.');
           }
@@ -353,6 +389,8 @@ export const GraphQLHost = new GraphQLObjectType({
         },
       },
       hostStats: {
+        // Loads the IDs of the hosted accounts
+        extensions: { cost: { weight: CostTier.Query } },
         type: new GraphQLNonNull(GraphQLHostStats),
         args: {
           hostContext: {
@@ -360,24 +398,27 @@ export const GraphQLHost = new GraphQLObjectType({
             defaultValue: 'ALL',
           },
         },
-        async resolve(host, args) {
-          let collectiveIds: number[];
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
+          let collectiveIds: number[] | undefined;
 
           const allHostedCollectiveIds = (await host.getHostedCollectives({ attributes: ['id'], raw: true })).map(
-            ({ id }) => id,
+            ({ id }: { id: number }) => id,
           );
 
           if (args.hostContext === 'ALL') {
             collectiveIds = allHostedCollectiveIds;
           } else {
             const hostInternalChildren = (await host.getChildren({ attributes: ['id'], raw: true })).map(
-              ({ id }) => id,
+              ({ id }: { id: number }) => id,
             );
             const hostInternalIds = [host.id, ...hostInternalChildren];
             if (args.hostContext === 'INTERNAL') {
               collectiveIds = hostInternalIds;
             } else if (args.hostContext === 'HOSTED') {
-              collectiveIds = allHostedCollectiveIds.filter(collectiveId => !hostInternalIds.includes(collectiveId));
+              collectiveIds = allHostedCollectiveIds.filter(
+                (collectiveId: number) => !hostInternalIds.includes(collectiveId),
+              );
             }
           }
           return { host, collectiveIds };
@@ -400,21 +441,18 @@ export const GraphQLHost = new GraphQLObjectType({
             description: 'The end date of the time series',
           },
         },
-        async resolve(host, args) {
-          let collectiveIds;
-          if (args.account) {
-            const collectives = await fetchAccountsWithReferences(args.account, {
-              attributes: ['id'],
-            });
-            collectiveIds = collectives.map(collective => collective.id);
-          }
-          const metrics = await host.getHostMetrics(args.dateFrom || args.from, args.dateTo || args.to, collectiveIds);
-          const toAmount = value => ({ value, currency: host.currency });
+        async resolve(host, _, req) {
+          assertCanSeeHostStats(req, host);
+          // getHostMetrics is a stub that ignores the account and date arguments (see the model)
+          const metrics = await host.getHostMetrics();
+          const toAmount = (value: number) => ({ value, currency: host.currency });
           return mapValues(metrics, (value, key) => (key.includes('Percent') ? value : toAmount(value)));
         },
       },
       hostMetricsTimeSeries: {
         type: new GraphQLNonNull(GraphQLHostMetricsTimeSeries),
+        // The series below share the range and the time unit. Some have one node per kind or settlement status.
+        extensions: { cost: { listSize: getTimeSeriesListSize({ labels: 5 }) } },
         args: {
           account: {
             type: new GraphQLList(new GraphQLNonNull(GraphQLAccountReferenceInput)),
@@ -434,7 +472,8 @@ export const GraphQLHost = new GraphQLObjectType({
               'The time unit of the time series (such as MONTH, YEAR, WEEK etc). If no value is provided this is calculated using the dateFrom and dateTo values.',
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
           const dateFrom = args.dateFrom ? moment(args.dateFrom) : null;
           const dateTo = args.dateTo ? moment(args.dateTo) : null;
           const timeUnit = args.timeUnit || getTimeUnit(getNumberOfDays(dateFrom, dateTo, host) || 1);
@@ -444,6 +483,7 @@ export const GraphQLHost = new GraphQLObjectType({
       },
       metrics: hostMetricsField,
       hostExpensesReport: {
+        extensions: { cost: { weight: CostTier.Report } },
         type: GraphQLHostExpensesReports,
         description: 'EXPERIMENTAL (this may change or be removed)',
         args: {
@@ -458,7 +498,14 @@ export const GraphQLHost = new GraphQLObjectType({
             type: GraphQLDateTime,
           },
         },
-        resolve: async (host: Collective, args: { timeUnit: TimeUnit; dateFrom: Date; dateTo: Date }) => {
+        resolve: async (host: Collective, args: { timeUnit: TimeUnit; dateFrom: Date; dateTo: Date }, req) => {
+          checkRemoteUserCanUseHost(req);
+          checkRemoteUserCanUseExpenses(req);
+          if (!req.remoteUser.isAdminOfCollective(host) && !req.remoteUser.hasRole(MemberRoles.ACCOUNTANT, host.id)) {
+            throw new Unauthorized(
+              'You need to be logged in as an admin or an accountant of the host to see its expense reports',
+            );
+          }
           if (args.timeUnit !== 'MONTH' && args.timeUnit !== 'QUARTER' && args.timeUnit !== 'YEAR') {
             throw new Error('Only monthly, quarterly and yearly reports are supported.');
           }
@@ -514,6 +561,7 @@ export const GraphQLHost = new GraphQLObjectType({
         },
       },
       hostContributionsReport: {
+        extensions: { cost: { weight: CostTier.Report } },
         type: GraphQLHostExpensesReports,
         description: 'EXPERIMENTAL (this may change or be removed)',
         args: {
@@ -528,7 +576,15 @@ export const GraphQLHost = new GraphQLObjectType({
             type: GraphQLDateTime,
           },
         },
-        resolve: async (host: Collective, args: { timeUnit: TimeUnit; dateFrom: Date; dateTo: Date }) => {
+        resolve: async (host: Collective, args: { timeUnit: TimeUnit; dateFrom: Date; dateTo: Date }, req) => {
+          checkRemoteUserCanUseHost(req);
+          checkRemoteUserCanUseOrders(req);
+          if (!req.remoteUser.isAdminOfCollective(host) && !req.remoteUser.hasRole(MemberRoles.ACCOUNTANT, host.id)) {
+            throw new Unauthorized(
+              'You need to be logged in as an admin or an accountant of the host to see its contribution reports',
+            );
+          }
+
           if (args.timeUnit !== 'MONTH' && args.timeUnit !== 'QUARTER' && args.timeUnit !== 'YEAR') {
             throw new Error('Only monthly, quarterly and yearly reports are supported.');
           }
@@ -583,7 +639,7 @@ export const GraphQLHost = new GraphQLObjectType({
       },
       hostApplications: {
         type: new GraphQLNonNull(GraphQLHostApplicationCollection),
-        description: 'Applications for this host',
+        description: 'Applications for this host. Scope: "applications".',
         args: {
           ...CollectionArgs,
           searchTerm: {
@@ -605,11 +661,12 @@ export const GraphQLHost = new GraphQLObjectType({
           },
         },
         resolve: async (host, args, req) => {
-          if (!req.remoteUser?.isAdmin(host.id)) {
+          checkRemoteUserCanUseApplications(req);
+          if (!req.remoteUser.isAdminOfCollective(host)) {
             throw new Unauthorized('You need to be logged in as an admin of the host to see its applications');
           }
 
-          const where = {};
+          const where: Record<string, unknown> & { [Op.and]?: unknown[] } = {};
 
           if (args.lastCommentBy?.length) {
             const conditions = [];
@@ -633,7 +690,7 @@ export const GraphQLHost = new GraphQLObjectType({
             }
 
             where[Op.and] = where[Op.and] || [];
-            where[Op.and].push(conditions.length > 1 ? { [Op.or]: conditions } : conditions[0]);
+            where[Op.and]!.push(conditions.length > 1 ? { [Op.or]: conditions } : conditions[0]);
           }
 
           where['HostCollectiveId'] = host.id;
@@ -642,13 +699,22 @@ export const GraphQLHost = new GraphQLObjectType({
           }
 
           const searchTermConditions = buildSearchConditions(args.searchTerm, {
-            idFields: ['id'],
-            slugFields: ['slug'],
-            textFields: ['name', 'description', 'longDescription'],
-            stringArrayFields: ['tags'],
+            idFields: ['id', '$collective.id$'],
+            slugFields: ['$collective.slug$'],
+            textFields: ['$collective.name$', '$collective.description$', '$collective.longDescription$'],
+            stringArrayFields: ['$collective.tags$'],
             stringArrayTransformFn: str => str.toLowerCase(), // collective tags are stored lowercase
-            publicIdFields: [{ field: 'publicId', prefix: EntityShortIdPrefix.Collective }],
+            castStringArraysToVarchar: true,
+            publicIdFields: [
+              { field: 'publicId', prefix: EntityShortIdPrefix.HostApplication },
+              { field: '$collective.publicId$', prefix: EntityShortIdPrefix.Collective },
+            ],
           });
+
+          if (searchTermConditions.length) {
+            where[Op.and] = where[Op.and] || [];
+            where[Op.and]!.push({ [Op.or]: searchTermConditions });
+          }
 
           const { rows, count } = await models.HostApplication.findAndCountAll({
             order: [[args.orderBy.field, args.orderBy.direction]],
@@ -664,7 +730,6 @@ export const GraphQLHost = new GraphQLObjectType({
                   ...(args.status !== 'REJECTED' && {
                     HostCollectiveId: host.id,
                   }),
-                  ...(searchTermConditions.length && { [Op.or]: searchTermConditions }),
                 },
               },
             ],
@@ -675,7 +740,7 @@ export const GraphQLHost = new GraphQLObjectType({
       },
       pendingApplications: {
         type: new GraphQLNonNull(GraphQLHostApplicationCollection),
-        description: 'Pending applications for this host',
+        description: 'Pending applications for this host. Scope: "applications".',
         deprecationReason: '2023-08-25: Deprecated in favour of host.hostApplications(status: PENDING).',
         args: {
           ...CollectionArgs,
@@ -691,12 +756,18 @@ export const GraphQLHost = new GraphQLObjectType({
           },
         },
         resolve: async (host, args, req) => {
-          if (!req.remoteUser?.isAdmin(host.id)) {
-            throw new Unauthorized('You need to be logged in as an admin of the host to see its pending application');
+          checkRemoteUserCanUseApplications(req);
+          if (!req.remoteUser.isAdminOfCollective(host)) {
+            throw new Unauthorized('You need to be logged in as an admin of the host to see its pending applications');
           }
 
           const applyTypes = [CollectiveType.COLLECTIVE, CollectiveType.FUND];
-          const where = { HostCollectiveId: host.id, approvedAt: null, type: { [Op.in]: applyTypes } };
+          const where: {
+            HostCollectiveId: number;
+            approvedAt: null;
+            type: { [Op.in]: CollectiveType[] };
+            [Op.or]?: ReturnType<typeof buildSearchConditions>;
+          } = { HostCollectiveId: host.id, approvedAt: null, type: { [Op.in]: applyTypes } };
 
           const searchTermConditions = buildSearchConditions(args.searchTerm, {
             idFields: ['id'],
@@ -775,7 +846,9 @@ export const GraphQLHost = new GraphQLObjectType({
           },
         },
         async resolve(host, args, req) {
-          if (!req.remoteUser?.isAdmin(host.id)) {
+          checkRemoteUserCanUseHost(req);
+          checkRemoteUserCanUseVirtualCards(req);
+          if (!req.remoteUser.isAdminOfCollective(host)) {
             throw new Unauthorized('You need to be logged in as an admin of the host to see its hosted virtual cards');
           }
 
@@ -877,7 +950,7 @@ export const GraphQLHost = new GraphQLObjectType({
 
           const pageQuery = `
                 SELECT * FROM (${baseQuery}) as base
-                ORDER BY "createdAt" ${args.orderBy.direction === 'DESC' ? 'DESC' : 'ASC'}
+                ORDER BY "createdAt" ${args.orderBy?.direction === 'ASC' ? 'ASC' : 'DESC'}
                 LIMIT :limit
                 OFFSET :offset
           `;
@@ -892,7 +965,7 @@ export const GraphQLHost = new GraphQLObjectType({
           const collectiveIds = isEmpty(args.collectiveAccountIds)
             ? [null]
             : await Promise.all(
-                args.collectiveAccountIds.map(collectiveAccountId =>
+                args.collectiveAccountIds.map((collectiveAccountId: AccountReferenceInput) =>
                   fetchAccountWithReference(collectiveAccountId, { throwIfMissing: true, loaders: req.loaders }),
                 ),
               ).then(collectives => collectives.map(collective => collective.id));
@@ -927,7 +1000,7 @@ export const GraphQLHost = new GraphQLObjectType({
                 plain: true,
                 replacements: queryReplacements,
               })
-              .then(result => result.total);
+              .then(result => result!.total);
 
           return {
             nodes,
@@ -944,8 +1017,12 @@ export const GraphQLHost = new GraphQLObjectType({
           offset: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 0 },
         },
         async resolve(host, args, req) {
-          if (!req.remoteUser?.isAdmin(host.id)) {
-            throw new Unauthorized('You need to be logged in as an admin to see the virtual card merchants');
+          checkRemoteUserCanUseHost(req);
+          checkRemoteUserCanUseVirtualCards(req);
+          if (!req.remoteUser.isAdminOfCollective(host)) {
+            throw new Unauthorized(
+              'You need to be logged in as an admin of the host to see the virtual card merchants',
+            );
           }
 
           const result = await models.Collective.findAndCountAll({
@@ -988,8 +1065,12 @@ export const GraphQLHost = new GraphQLObjectType({
           offset: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 0 },
         },
         async resolve(host, args, req) {
-          if (!req.remoteUser?.isAdmin(host.id)) {
-            throw new Unauthorized('You need to be logged in as an admin to see the virtual card merchants');
+          checkRemoteUserCanUseHost(req);
+          checkRemoteUserCanUseVirtualCards(req);
+          if (!req.remoteUser.isAdminOfCollective(host)) {
+            throw new Unauthorized(
+              'You need to be logged in as an admin of the host to see the virtual card merchants',
+            );
           }
 
           const result = await models.Collective.findAndCountAll({
@@ -1040,13 +1121,14 @@ export const GraphQLHost = new GraphQLObjectType({
           },
         },
         async resolve(host, args, req) {
+          checkRemoteUserCanUseHost(req);
           if (!Agreement.canSeeAgreementsForHostCollectiveId(req.remoteUser, host.id)) {
             throw new Unauthorized(
               'You need to be logged in as an admin or accountant of the host to see its agreements',
             );
           }
 
-          const includeWhereArgs = {};
+          const includeWhereArgs: { id?: number[] } = {};
 
           if (args.accounts && args.accounts.length > 0) {
             const accounts = await fetchAccountsWithReferences(args.accounts, {
@@ -1156,16 +1238,32 @@ export const GraphQLHost = new GraphQLObjectType({
             type: GraphQLMetricsDateRangeInput,
           },
         },
-        async resolve(host, args) {
-          const where: Parameters<typeof models.Collective.findAndCountAll>[0]['where'] = {
+        async resolve(host, args, req) {
+          const where: NonNullable<Parameters<typeof models.Collective.findAndCountAll>[0]>['where'] = {
             HostCollectiveId: host.id,
             id: { [Op.not]: host.id },
             [Op.and]: [],
           };
 
+          // Only the admins and accountants of the host can list all its private accounts. Other viewers only get the
+          // ones they have access to: seeing the host does not give access to all the accounts it hosts.
+          if (!isRemoteUserRoot(req) && !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id)) {
+            const directAccess = req.remoteUser
+              ? Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts))
+              : [];
+            // @ts-expect-error Type 'unique symbol' cannot be used as an index type. Not sure why TS is not happy here.
+            where[Op.and].push(
+              directAccess.length
+                ? { [Op.or]: [{ isPrivate: false }, { id: directAccess }, { ParentCollectiveId: directAccess }] }
+                : { isPrivate: false },
+            );
+          }
+
           if (args.accountType && args.accountType.length > 0) {
             where.type = {
-              [Op.in]: [...new Set(args.accountType.map(value => AccountTypeToModelMapping[value]))],
+              [Op.in]: [
+                ...new Set(args.accountType.map((value: GraphQLAccountTypeKeys) => AccountTypeToModelMapping[value])),
+              ],
             };
           }
 
@@ -1347,7 +1445,7 @@ export const GraphQLHost = new GraphQLObjectType({
             where[Op.and].push({ startsAt: { [Op.lte]: args.startsAtTo } });
           }
 
-          const orderBy = [];
+          const orderBy: OrderItem[] = [];
           if (args.orderBy) {
             const { field, direction } = args.orderBy;
             if (field === ORDER_BY_PSEUDO_FIELDS.CREATED_AT) {
@@ -1440,25 +1538,35 @@ export const GraphQLHost = new GraphQLObjectType({
           }
 
           const { offset, limit } = args;
+          // Finding which accounts require a tax form is expensive when done host-wide. When the
+          // caller already targets specific accounts, scope the query to them: Postgres then starts
+          // from the payees' expenses instead of scanning every expense of the host (see
+          // `getTaxFormsRequiredForAccounts`).
+          const requestedAccountIds =
+            args.account?.length > 0
+              ? uniq(await fetchAccountsIdsWithReference(args.account, { throwIfMissing: true }))
+              : null;
           const accountIds = await SQLQueries.getTaxFormsRequiredForAccounts({
             HostCollectiveId: host.id,
+            CollectiveId: requestedAccountIds ?? undefined,
             allTime: true,
           });
           if (!accountIds.size) {
             return { nodes: [], totalCount: 0, limit, offset };
           }
 
-          const where = { CollectiveId: Array.from(accountIds) };
+          const where: {
+            CollectiveId: number[];
+            documentType?: LEGAL_DOCUMENT_TYPE[];
+            requestStatus?: string[];
+            createdAt?: { [Op.gte]?: Date; [Op.lte]?: Date };
+            [Op.or]?: ReturnType<typeof buildSearchConditions>;
+          } = { CollectiveId: Array.from(accountIds) };
           if (args.type) {
             where['documentType'] = args.type;
           }
           if (args.status) {
             where['requestStatus'] = args.status;
-          }
-
-          if (args.account && args.account.length > 0) {
-            const accountIds = await fetchAccountsIdsWithReference(args.account, { throwIfMissing: true });
-            where['CollectiveId'] = uniq(accountIds);
           }
 
           if (args.requestedAtFrom) {
@@ -1468,7 +1576,7 @@ export const GraphQLHost = new GraphQLObjectType({
             where['createdAt'] = { ...where['createdAt'], [Op.lte]: args.requestedAtTo };
           }
 
-          const include = [];
+          const include: IncludeOptions[] = [];
 
           // Add support for text search
           const searchTermConditions = buildSearchConditions(args.searchTerm, {
@@ -1504,10 +1612,13 @@ export const GraphQLHost = new GraphQLObjectType({
           };
         },
       },
+      // Host is an Account, and `Account.location` is not deprecated: since graphql@17, an implementing field
+      // can't be deprecated when the interface field isn't, so this one keeps the Organization resolver undeprecated.
+      location: getOrganizationFields().location,
       ...mapValues(
         pick(getOrganizationFields(), [
-          'location',
           'accountingCategories',
+          'suggestedBalanceAccountingCategories',
           'contributionAccountingCategoryRules',
           'hasMoneyManagement',
           'supportedPayoutMethods',

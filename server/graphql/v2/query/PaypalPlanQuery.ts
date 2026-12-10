@@ -1,16 +1,29 @@
+import type express from 'express';
 import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 
+import type { SupportedCurrency } from '../../../constants/currencies';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit from '../../../lib/rate-limit';
 import PaypalPlanModel from '../../../models/PaypalPlan';
 import Tier from '../../../models/Tier';
 import { getOrCreatePlan } from '../../../paymentProviders/paypal/subscription';
-import { RateLimitExceeded } from '../../errors';
+import { RateLimitExceeded, ValidationFailed } from '../../errors';
 import { GraphQLContributionFrequency } from '../enum';
-import { getIntervalFromContributionFrequency } from '../enum/ContributionFrequency';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
-import { getValueInCentsFromAmountInput, GraphQLAmountInput } from '../input/AmountInput';
-import { fetchOrderWithReference, GraphQLOrderReferenceInput } from '../input/OrderReferenceInput';
+import {
+  getIntervalFromContributionFrequency,
+  type GraphQLContributionFrequencyType,
+} from '../enum/ContributionFrequency';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
+import { type AmountInputType, getValueInCentsFromAmountInput, GraphQLAmountInput } from '../input/AmountInput';
+import {
+  fetchOrderWithReference,
+  GraphQLOrderReferenceInput,
+  type OrderReferenceInputGraphQLType,
+} from '../input/OrderReferenceInput';
 import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
 
 const GraphQLPaypalPlan = new GraphQLObjectType({
@@ -46,7 +59,17 @@ const PaypalPlanQuery = {
       description: 'The tier you are contributing to',
     },
   },
-  async resolve(_, args, req): Promise<PaypalPlanModel> {
+  async resolve(
+    _: void,
+    args: {
+      account: AccountReferenceInput;
+      amount: AmountInputType & { currency?: SupportedCurrency };
+      frequency: GraphQLContributionFrequencyType;
+      order?: OrderReferenceInputGraphQLType;
+      tier?: { id?: string; legacyId?: number };
+    },
+    req: express.Request,
+  ): Promise<PaypalPlanModel> {
     const rateLimit = new RateLimit(`paypal_plan_${req.remoteUser?.id || req.ip}`, 30, 60);
     if (!(await rateLimit.registerCall())) {
       throw new RateLimitExceeded();
@@ -54,7 +77,7 @@ const PaypalPlanQuery = {
 
     const interval = getIntervalFromContributionFrequency(args.frequency);
     if (!interval) {
-      throw new Error('An interval must be provided to fetch PayPal plans');
+      throw new ValidationFailed('An interval must be provided to fetch PayPal plans');
     }
 
     const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -69,20 +92,31 @@ const PaypalPlanQuery = {
     const order =
       args.order && (await fetchOrderWithReference(args.order, { throwIfMissing: true, loaders: req.loaders }));
     if (tier && tier.CollectiveId !== collective.id) {
-      throw new Error('The tier does not belong to the account');
+      throw new ValidationFailed('The tier does not belong to the account');
     } else if (order && order.CollectiveId !== collective.id) {
-      throw new Error('The order does not belong to the account');
+      throw new ValidationFailed('The order does not belong to the account');
     }
 
     const allowedCurrencies = [collective.currency, tier?.currency, order?.currency].filter(Boolean);
     const amount = getValueInCentsFromAmountInput(args.amount, { allowNilCurrency: false });
     const currency = args.amount.currency;
-    if (!allowedCurrencies.includes(currency)) {
-      throw new Error(`This currency is not allowed for PayPal, must be one of: ${allowedCurrencies.join(', ')}`);
+    if (amount <= 0) {
+      // PayPal rejects plans without a positive price (422 INVALID_PARAMETER_VALUE)
+      throw new ValidationFailed('The amount of a PayPal recurring contribution must be greater than zero');
+    } else if (!allowedCurrencies.includes(currency)) {
+      throw new ValidationFailed(
+        `This currency is not allowed for PayPal, must be one of: ${allowedCurrencies.join(', ')}`,
+      );
     }
 
     const host = await collective.getHostCollective({ loaders: req.loaders });
-    return getOrCreatePlan(host, collective, interval, amount, currency, tier);
+    if (!host) {
+      throw new ValidationFailed(
+        'This account does not have an active fiscal host and cannot accept PayPal contributions',
+      );
+    }
+
+    return getOrCreatePlan(host, collective, interval, amount, currency!, tier);
   },
 };
 

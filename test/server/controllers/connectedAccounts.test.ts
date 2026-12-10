@@ -75,7 +75,7 @@ describe('server/controllers/connectedAccounts', () => {
       });
       req.remoteUser = user;
       const res = httpMocks.createResponse();
-      res.redirect = sandbox.stub();
+      sandbox.stub(res, 'redirect');
 
       await createOrUpdate(req, res, next, accessToken, makeGithubOAuthData(username));
 
@@ -111,7 +111,7 @@ describe('server/controllers/connectedAccounts', () => {
       });
       req.remoteUser = user;
       const res = httpMocks.createResponse();
-      res.redirect = sandbox.stub();
+      sandbox.stub(res, 'redirect');
 
       await createOrUpdate(req, res, next, newToken, makeGithubOAuthData(username));
 
@@ -134,7 +134,7 @@ describe('server/controllers/connectedAccounts', () => {
       });
       req.remoteUser = user;
       const res = httpMocks.createResponse();
-      res.redirect = sandbox.stub();
+      sandbox.stub(res, 'redirect');
 
       await createOrUpdate(req, res, next, randStr('gh-token-'), makeGithubOAuthData(username));
 
@@ -266,7 +266,7 @@ describe('server/controllers/connectedAccounts', () => {
         { fork: true, stargazers_count: 100, name: 'forked-repo' },
         { fork: false, stargazers_count: 10, name: 'small-repo' },
         { fork: false, stargazers_count: 50, name: 'popular-repo' },
-      ]);
+      ] as Awaited<ReturnType<typeof github.getAllUserPublicRepos>>);
 
       const next = sandbox.stub();
       const send = sandbox.stub();
@@ -317,6 +317,35 @@ describe('server/controllers/connectedAccounts', () => {
       await fetchAllRepositories(req, res, next);
 
       expect(next).to.have.been.calledOnceWith(githubError);
+    });
+
+    it('calls next with Unauthorized when GitHub rejects the stored token (401)', async () => {
+      const user = await fakeUser();
+      const connectedAccount = await fakeConnectedAccount({
+        service: 'github',
+        CollectiveId: user.CollectiveId,
+        token: randStr('gh-token-'),
+      });
+      const githubError = Object.assign(new Error('Bad credentials - https://docs.github.com/rest'), { status: 401 });
+      sandbox.stub(github, 'getAllUserPublicRepos').rejects(githubError);
+
+      const next = sandbox.stub();
+      const req = httpMocks.createRequest({
+        ip: randIPV4(),
+        params: { service: 'github' },
+      });
+      req.jwtPayload = {
+        scope: 'connected-account',
+        connectedAccountId: connectedAccount.id,
+      } as any;
+      req.setTimeout = sandbox.stub();
+      const res = httpMocks.createResponse();
+
+      await fetchAllRepositories(req, res, next);
+
+      expect(next).to.have.been.calledOnce;
+      expect(next.firstCall.args[0]).to.be.instanceOf(errors.Unauthorized);
+      expect(next.firstCall.args[0].message).to.include('reconnect your GitHub account');
     });
   });
 });

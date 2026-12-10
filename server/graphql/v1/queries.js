@@ -1,22 +1,19 @@
 import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
-import { uniq } from 'lodash';
 import { isEmail } from 'validator';
 
 import { roles } from '../../constants';
 import { CollectiveType } from '../../constants/collectives';
-import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
-import { fetchCollectiveId } from '../../lib/cache';
 import logger from '../../lib/logger';
 import { getConsolidatedInvoicesData } from '../../lib/pdf';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
-import rawQueries from '../../lib/queries';
-import { searchCollectivesByEmail, searchCollectivesInDB } from '../../lib/sql-search';
-import models, { Op, sequelize } from '../../models';
-import { NotFound, Unauthorized } from '../errors';
+import { searchCollectivesByEmail, searchCollectivesInDBWithLazyTotal } from '../../lib/sql-search';
+import models from '../../models';
+import { isRemoteUserRoot } from '../common/scope-check';
+import { BadRequest, NotFound, Unauthorized } from '../errors';
 
 import { CollectiveInterfaceType, CollectiveSearchResultsType, TypeOfCollectiveType } from './CollectiveInterface';
 import { TransactionInterfaceType } from './TransactionInterface';
-import { InvoiceType, MemberType, PaymentMethodType, TierType, UserType } from './types';
+import { InvoiceType, TierType, UserType } from './types';
 
 const queries = {
   // Still used by the collective page
@@ -58,8 +55,17 @@ const queries = {
     args: {
       id: { type: new GraphQLNonNull(GraphQLInt) },
     },
-    resolve(_, args) {
-      return models.Tier.findByPk(args.id);
+    async resolve(_, args, req) {
+      const tier = await models.Tier.findByPk(args.id);
+      if (tier) {
+        const collective = await req.loaders.Collective.byId.load(tier.CollectiveId);
+        if (!collective) {
+          // The tier's collective was deleted: treat the tier as not found
+          return null;
+        }
+        await assertCanSeeAccount(req, collective);
+      }
+      return tier;
     },
   },
 
@@ -125,7 +131,7 @@ const queries = {
       kinds: { type: new GraphQLList(GraphQLString) },
       includeExpenseTransactions: {
         type: GraphQLBoolean,
-        default: true,
+        default: { value: true },
         description: 'If false, only the transactions not linked to an expense (orders/refunds) will be returned',
       },
       includeHostedCollectivesTransactions: {
@@ -137,12 +143,12 @@ const queries = {
       // Load collective
       const { CollectiveId, collectiveSlug } = args;
       if (!CollectiveId && !collectiveSlug) {
-        throw new Error('You must specify a collective ID or a Slug');
+        throw new BadRequest('You must specify a collective ID or a Slug');
       }
       const where = CollectiveId ? { id: CollectiveId } : { slug: collectiveSlug };
       const collective = await models.Collective.findOne({ where });
       if (!collective) {
-        throw new Error('This collective does not exist');
+        throw new NotFound('This collective does not exist');
       }
 
       await assertCanSeeAccount(req, collective);
@@ -158,290 +164,6 @@ const queries = {
         kinds: args.kinds,
         excludePrivateAccounts: true,
       });
-    },
-  },
-
-  /*
-   * Given a Transaction id, returns a transaction details
-   * Still used by the REST API v1 endpoints.
-   */
-  Transaction: {
-    type: TransactionInterfaceType,
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    args: {
-      id: {
-        type: GraphQLInt,
-      },
-      uuid: {
-        type: GraphQLString,
-      },
-    },
-    resolve(_, args) {
-      return models.Transaction.findOne({ where: { ...args } });
-    },
-  },
-
-  /*
-   * Still used by "Create Gift Cards" form
-   * Returns all hosts
-   */
-  allHosts: {
-    type: CollectiveSearchResultsType,
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    description: 'Returns all public hosts that are open for applications',
-    args: {
-      tags: {
-        type: new GraphQLList(GraphQLString),
-        description: 'Fetch all collectives that match at least one of the tags',
-      },
-      currency: {
-        type: GraphQLString,
-        description: 'Filter hosts by currency',
-      },
-      limit: {
-        defaultValue: 10,
-        type: GraphQLInt,
-      },
-      offset: {
-        defaultValue: 0,
-        type: GraphQLInt,
-      },
-      onlyOpenHosts: {
-        type: GraphQLBoolean,
-        defaultValue: true,
-      },
-      minNbCollectivesHosted: {
-        type: new GraphQLNonNull(GraphQLInt),
-        defaultValue: 0,
-      },
-    },
-    async resolve(_, args) {
-      const { collectives, total } = await rawQueries.getHosts({
-        ...args,
-        orderBy: 'collectives',
-        orderDirection: 'DESC',
-      });
-      return {
-        total,
-        collectives,
-        limit: args.limit,
-        offset: args.offset,
-      };
-    },
-  },
-
-  /*
-   * Given a collective slug, returns all members/memberships
-   * Still used by the images service + frontend widgets.
-   */
-  allMembers: {
-    type: new GraphQLList(MemberType),
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    args: {
-      CollectiveId: { type: GraphQLInt },
-      collectiveSlug: { type: GraphQLString },
-      includeHostedCollectives: {
-        type: GraphQLBoolean,
-        description:
-          'Include the members of the hosted collectives. Useful to get the list of all users/organizations from a host.',
-      },
-      memberCollectiveSlug: { type: GraphQLString },
-      TierId: { type: GraphQLInt },
-      role: { type: GraphQLString },
-      type: { type: GraphQLString },
-      isActive: { type: GraphQLBoolean },
-      orderBy: { type: GraphQLString },
-      orderDirection: { type: GraphQLString },
-      limit: { type: GraphQLInt },
-      offset: { type: GraphQLInt },
-    },
-    async resolve(_, args, req) {
-      if (!args.CollectiveId && !args.collectiveSlug && !args.memberCollectiveSlug) {
-        throw new Error('Please provide a CollectiveId, a collectiveSlug or a memberCollectiveSlug');
-      }
-
-      if (args.collectiveSlug) {
-        args.CollectiveId = await fetchCollectiveId(args.collectiveSlug);
-        if (!args.CollectiveId) {
-          throw new Error(`No collective found with collectiveSlug ${args.collectiveSlug}`);
-        }
-      }
-
-      if (args.memberCollectiveSlug) {
-        args.MemberCollectiveId = await fetchCollectiveId(args.memberCollectiveSlug);
-        if (!args.MemberCollectiveId) {
-          throw new Error(`No collective found with memberCollectiveSlug ${args.memberCollectiveSlug}`);
-        }
-      }
-
-      const memberTable = args.MemberCollectiveId ? 'collective' : 'memberCollective';
-      const attr = args.CollectiveId ? 'CollectiveId' : 'MemberCollectiveId';
-      const where = { [attr]: args[attr] };
-      if (args.role) {
-        where.role = args.role.toUpperCase();
-      }
-      if (where.role === 'HOST') {
-        where.HostCollectiveId = args.MemberCollectiveId;
-      }
-
-      if (['totalDonations', 'balance'].indexOf(args.orderBy) !== -1) {
-        const queryName = args.orderBy === 'totalDonations' ? 'getMembersWithTotalDonations' : 'getMembersWithBalance';
-        const tiersById = {};
-
-        const options = args.isActive ? { ...args, limit: args.limit * 2 } : args;
-
-        let results = await rawQueries[queryName](where, options);
-
-        if (args.isActive) {
-          const TierIds = uniq(results.map(r => r.dataValues.TierId));
-          const tiers = await models.Tier.findAll({
-            where: { id: { [Op.in]: TierIds } },
-          });
-          tiers.map(t => (tiersById[t.id] = t.dataValues));
-          results = results
-            .filter(r =>
-              models.Member.isActive({
-                tier: tiersById[r.dataValues.TierId],
-                lastDonation: r.dataValues.lastDonation,
-              }),
-            )
-            .slice(0, args.limit);
-        }
-
-        return Promise.all(
-          results.map(collective => {
-            const res = {
-              id: collective.dataValues.MemberId,
-              role: collective.dataValues.role,
-              createdAt: collective.dataValues.createdAt,
-              CollectiveId: collective.dataValues.CollectiveId,
-              MemberCollectiveId: collective.dataValues.MemberCollectiveId,
-              ParentCollectiveId: collective.dataValues.ParentCollectiveId,
-              totalDonations: collective.dataValues.totalDonations,
-              TierId: collective.dataValues.TierId,
-            };
-            res[memberTable] = collective;
-            return res;
-          }),
-        );
-      } else {
-        const query = { where, include: [] };
-        if (args.TierId) {
-          query.where.TierId = args.TierId;
-        }
-
-        // If we request the data of the member, we do a JOIN query
-        // that allows us to sort by Member.member.name
-        const memberCond = {};
-        if (req.body.query.match(/ member ?\{/) || args.type) {
-          if (args.type) {
-            const types = args.type.split(',');
-            memberCond.type = { [Op.in]: types };
-          }
-          query.include.push({
-            model: models.Collective,
-            as: memberTable,
-            required: true,
-            where: memberCond,
-          });
-          query.order = [[sequelize.literal(`"${memberTable}".name`), 'ASC']];
-        }
-        if (args.limit) {
-          query.limit = args.limit;
-        }
-        if (args.offset) {
-          query.offset = args.offset;
-        }
-
-        let collectiveIds;
-        if (args.includeHostedCollectives) {
-          const members = await models.Member.findAll({
-            where: {
-              MemberCollectiveId: args.CollectiveId,
-              role: 'HOST',
-            },
-          });
-          collectiveIds = members.map(members => members.CollectiveId);
-        } else {
-          collectiveIds = [args[attr]];
-        }
-
-        query.where[attr] = { [Op.in]: collectiveIds };
-        query.where.role = { [Op.ne]: 'HOST' };
-        const members = await models.Member.findAll(query);
-
-        // also fetch the list of collectives that are members of the host
-        if (args.includeHostedCollectives) {
-          query.where = {
-            MemberCollectiveId: args.CollectiveId,
-            role: 'HOST',
-          };
-          query.order = [[sequelize.literal('collective.name'), 'ASC']];
-          query.include = [
-            {
-              model: models.Collective,
-              as: 'collective',
-              required: true,
-            },
-          ];
-          const hostedMembers = await models.Member.findAll(query);
-          await Promise.all(
-            hostedMembers.map(m => {
-              m.memberCollective = m.collective;
-              delete m.collective;
-              members.push(m);
-            }),
-          );
-          return members;
-        } else if (args.CollectiveId && !req.remoteUser?.isAdmin(args.CollectiveId)) {
-          return members.filter(m => !m.collective?.isIncognito);
-        } else {
-          return members;
-        }
-      }
-    },
-  },
-
-  /*
-   * Given a prepaid code, return validity and amount
-   * Still used by the "Update Payment Method" page + redeemed gift card page.
-   */
-  PaymentMethod: {
-    type: PaymentMethodType,
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    args: {
-      id: { type: GraphQLInt },
-      code: { type: GraphQLString },
-    },
-    async resolve(_, args, req) {
-      if (args.id) {
-        const paymentMethod = await models.PaymentMethod.findByPk(args.id, {
-          include: [{ model: models.Collective, required: true }],
-        });
-
-        if (!paymentMethod || !req.remoteUser?.isAdminOfCollective(paymentMethod.Collective)) {
-          return null;
-        } else {
-          return paymentMethod;
-        }
-      } else if (args.code) {
-        const redeemCodeRegex = /^[a-zA-Z0-9]{8}$/;
-        if (!redeemCodeRegex.test(args.code)) {
-          throw Error(`Code "${args.code}" has invalid format`);
-        }
-
-        return models.PaymentMethod.findOne({
-          where: sequelize.and(
-            sequelize.where(sequelize.cast(sequelize.col('uuid'), 'text'), {
-              [Op.like]: `${args.code}%`,
-            }),
-            { service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE },
-            { type: PAYMENT_METHOD_TYPE.GIFTCARD },
-          ),
-        });
-      } else {
-        return new Error('Please provide an id or a code.');
-      }
     },
   },
 
@@ -527,7 +249,7 @@ const queries = {
         includeAllVendors,
       } = args;
 
-      if (includeAllVendors && !req.remoteUser?.isRoot()) {
+      if (includeAllVendors && !isRemoteUserRoot(req)) {
         throw new Unauthorized('You must be root to include all vendors');
       }
 
@@ -562,7 +284,8 @@ const queries = {
         const [collectives, total] = await searchCollectivesByEmail(cleanTerm, req.remoteUser);
         return generateResults(collectives, total);
       } else {
-        const [collectives, total] = await searchCollectivesInDB(req, cleanTerm, offset, limit, {
+        // `total` is resolved by calling `getTotal`, so the count only runs when the field is requested
+        const { collectives, getTotal } = await searchCollectivesInDBWithLazyTotal(req, cleanTerm, offset, limit, {
           types,
           hostCollectiveIds,
           parentCollectiveIds,
@@ -574,7 +297,7 @@ const queries = {
           includeAllVendors,
           vendorVisibleToAccountIds,
         });
-        return generateResults(collectives, total);
+        return generateResults(collectives, getTotal);
       }
     },
   },

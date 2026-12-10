@@ -1,5 +1,6 @@
 import express from 'express';
 import { GraphQLBoolean, GraphQLInt, GraphQLNonNull, GraphQLString } from 'graphql';
+import type { InferAttributes } from 'sequelize';
 
 import { activities } from '../../../constants';
 import FEATURE_STATUS from '../../../constants/feature-status';
@@ -10,6 +11,7 @@ import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/en
 import { getPolicy } from '../../../lib/policies';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
+import { getAllowedSpendingLimitIntervals } from '../../../lib/virtual-cards';
 import models from '../../../models';
 import VirtualCardModel, { VirtualCardStatus } from '../../../models/VirtualCard';
 import VirtualCardRequest, { VirtualCardRequestStatus } from '../../../models/VirtualCardRequest';
@@ -18,8 +20,12 @@ import { checkCanRequestVirtualCards } from '../../common/features';
 import { checkRemoteUserCanUseVirtualCards } from '../../common/scope-check';
 import { BadRequest, NotFound, Unauthorized } from '../../errors';
 import { GraphQLVirtualCardLimitInterval } from '../enum/VirtualCardLimitInterval';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
-import { getValueInCentsFromAmountInput, GraphQLAmountInput } from '../input/AmountInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
+import { type AmountInputType, getValueInCentsFromAmountInput, GraphQLAmountInput } from '../input/AmountInput';
 import { GraphQLVirtualCardInput } from '../input/VirtualCardInput';
 import { GraphQLVirtualCardReferenceInput } from '../input/VirtualCardReferenceInput';
 import {
@@ -28,6 +34,46 @@ import {
 } from '../input/VirtualCardRequestReferenceInput';
 import { GraphQLVirtualCard } from '../object/VirtualCard';
 import { GraphQLVirtualCardRequest } from '../object/VirtualCardRequest';
+
+type AssignVirtualCardArgs = {
+  virtualCard: { name?: string; privateData: { cardNumber?: string; expiryDate?: string; cvv?: string } };
+  account: AccountReferenceInput;
+  assignee: AccountReferenceInput;
+};
+
+type CreateVirtualCardArgs = {
+  name: string;
+  limitAmount: AmountInputType;
+  limitInterval: VirtualCardLimitIntervals;
+  account: AccountReferenceInput;
+  assignee: AccountReferenceInput;
+  virtualCardRequest?: Parameters<typeof fetchVirtualCardRequestWithReference>[0];
+};
+
+type EditVirtualCardArgs = {
+  virtualCard: { id: string };
+  name?: string;
+  assignee?: AccountReferenceInput;
+  limitAmount?: AmountInputType;
+  limitInterval?: VirtualCardLimitIntervals;
+};
+
+type RequestVirtualCardArgs = {
+  notes?: string;
+  purpose?: string;
+  budget?: number;
+  spendingLimitAmount?: AmountInputType;
+  spendingLimitInterval?: VirtualCardLimitIntervals;
+  account: AccountReferenceInput;
+};
+
+type RejectVirtualCardRequestArgs = {
+  virtualCardRequest?: Parameters<typeof fetchVirtualCardRequestWithReference>[0];
+};
+
+type VirtualCardArgs = {
+  virtualCard: { id: string };
+};
 
 const virtualCardMutations = {
   assignNewVirtualCard: {
@@ -47,11 +93,11 @@ const virtualCardMutations = {
         description: 'Individual account responsible for the card',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<VirtualCardModel> {
+    async resolve(_: void, args: AssignVirtualCardArgs, req: express.Request): Promise<VirtualCardModel> {
       checkRemoteUserCanUseVirtualCards(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
-      const host = await collective.getHostCollective({ loaders: req.loaders });
+      const host = (await collective.getHostCollective({ loaders: req.loaders }))!;
       if (!req.remoteUser.isAdminOfCollective(host)) {
         throw new Unauthorized("You don't have permission to edit this collective");
       }
@@ -136,11 +182,11 @@ const virtualCardMutations = {
         description: 'Virtual card request to link to this virtual card',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<VirtualCardModel> {
+    async resolve(_: void, args: CreateVirtualCardArgs, req: express.Request): Promise<VirtualCardModel> {
       checkRemoteUserCanUseVirtualCards(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
-      const host = await collective.getHostCollective({ loaders: req.loaders });
+      const host = (await collective.getHostCollective({ loaders: req.loaders }))!;
 
       const limitAmountInCents = getValueInCentsFromAmountInput(args.limitAmount, {
         expectedCurrency: host.currency,
@@ -152,14 +198,14 @@ const virtualCardMutations = {
         host,
         POLICIES.MAXIMUM_VIRTUAL_CARD_LIMIT_AMOUNT_FOR_INTERVAL,
       );
-      const maximumLimitForInterval = virtualCardMaximumLimitForIntervalPolicy[limitInterval];
+      const maximumLimitForIntervalInCents = virtualCardMaximumLimitForIntervalPolicy![limitInterval]!;
 
-      if (limitAmountInCents > maximumLimitForInterval * 100) {
+      if (limitAmountInCents > maximumLimitForIntervalInCents) {
         throw new BadRequest(
-          `Limit for interval should not exceed ${maximumLimitForInterval} ${host.currency}`,
+          `Limit for interval should not exceed ${maximumLimitForIntervalInCents / 100} ${host.currency}`,
           undefined,
           {
-            limitAmount: `Limit for interval should not exceed ${maximumLimitForInterval} ${host.currency}`,
+            limitAmount: `Limit for interval should not exceed ${maximumLimitForIntervalInCents / 100} ${host.currency}`,
           },
         );
       }
@@ -182,7 +228,7 @@ const virtualCardMutations = {
         throw new BadRequest('Could not find the assigned user');
       }
 
-      let virtualCardRequest: VirtualCardRequest;
+      let virtualCardRequest: VirtualCardRequest | null | undefined;
       if (args.virtualCardRequest) {
         virtualCardRequest = await fetchVirtualCardRequestWithReference(args.virtualCardRequest);
         if (
@@ -268,7 +314,7 @@ const virtualCardMutations = {
         description: 'Virtual card limit interval',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<VirtualCardModel> {
+    async resolve(_: void, args: EditVirtualCardArgs, req: express.Request): Promise<VirtualCardModel> {
       checkRemoteUserCanUseVirtualCards(req);
 
       const virtualCard = await models.VirtualCard.findOne({
@@ -285,12 +331,18 @@ const virtualCardMutations = {
         throw new NotFound('Could not find Virtual Card');
       }
 
-      if (args.limitAmount && !req.remoteUser.isAdmin(virtualCard.HostCollectiveId)) {
-        throw new Unauthorized("You don't have permission to update this Virtual Card's limit");
+      if (args.limitAmount) {
+        if (!req.remoteUser.isAdmin(virtualCard.HostCollectiveId)) {
+          throw new Unauthorized("You don't have permission to update this Virtual Card's limit");
+        }
+
+        // A limit change is a host-scoped financial action: always step up against the host,
+        // regardless of any additional collective-admin role (see resumeVirtualCard).
+        await twoFactorAuthLib.enforceForAccount(req, virtualCard.host!);
       } else if (req.remoteUser.isAdminOfCollective(virtualCard.collective)) {
-        await twoFactorAuthLib.enforceForAccount(req, virtualCard.collective);
+        await twoFactorAuthLib.enforceForAccount(req, virtualCard.collective!);
       } else if (req.remoteUser.isAdminOfCollective(virtualCard.host)) {
-        await twoFactorAuthLib.enforceForAccount(req, virtualCard.host);
+        await twoFactorAuthLib.enforceForAccount(req, virtualCard.host!);
       } else {
         throw new Unauthorized("You don't have permission to update this Virtual Card");
       }
@@ -299,7 +351,7 @@ const virtualCardMutations = {
         throw new BadRequest('This Virtual Card cannot be edited');
       }
 
-      const updateAttributes = {};
+      const updateAttributes: Partial<InferAttributes<VirtualCardModel>> = {};
 
       if (args.assignee) {
         const userCollective = await fetchAccountWithReference(args.assignee, {
@@ -326,21 +378,21 @@ const virtualCardMutations = {
 
         const { limitInterval } = args;
         const virtualCardMaximumLimitForIntervalPolicy = await getPolicy(
-          virtualCard.host,
+          virtualCard.host!,
           POLICIES.MAXIMUM_VIRTUAL_CARD_LIMIT_AMOUNT_FOR_INTERVAL,
         );
-        const maximumLimitForInterval = virtualCardMaximumLimitForIntervalPolicy[limitInterval];
+        const maximumLimitForIntervalInCents = virtualCardMaximumLimitForIntervalPolicy![limitInterval]!;
 
         const limitAmountInCents = getValueInCentsFromAmountInput(args.limitAmount, {
-          expectedCurrency: virtualCard.host.currency,
+          expectedCurrency: virtualCard.host!.currency,
         });
 
-        if (limitAmountInCents > maximumLimitForInterval * 100) {
+        if (limitAmountInCents > maximumLimitForIntervalInCents) {
           throw new BadRequest(
-            `Limit for interval should not exceed ${maximumLimitForInterval} ${virtualCard.host.currency}`,
+            `Limit for interval should not exceed ${maximumLimitForIntervalInCents / 100} ${virtualCard.host!.currency}`,
             undefined,
             {
-              limitAmount: `Limit for interval should not exceed ${maximumLimitForInterval} ${virtualCard.host.currency}`,
+              limitAmount: `Limit for interval should not exceed ${maximumLimitForIntervalInCents / 100} ${virtualCard.host!.currency}`,
             },
           );
         }
@@ -385,7 +437,7 @@ const virtualCardMutations = {
         description: 'Account where the virtual card will be associated',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<boolean> {
+    async resolve(_: void, args: RequestVirtualCardArgs, req: express.Request): Promise<boolean> {
       checkRemoteUserCanUseVirtualCards(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -401,11 +453,18 @@ const virtualCardMutations = {
       // Check 2FA
       await twoFactorAuthLib.enforceForAccount(req, collective);
 
-      const host = await collective.getHostCollective({ loaders: req.loaders });
+      const host = (await collective.getHostCollective({ loaders: req.loaders }))!;
       const userCollective = await req.remoteUser.getCollective({ loaders: req.loaders });
 
       const spendingLimitAmount = args.budget ? args.budget : getValueInCentsFromAmountInput(args.spendingLimitAmount);
       const spendingLimitInterval = args.spendingLimitInterval ?? VirtualCardLimitIntervals.MONTHLY;
+
+      const allowedSpendingLimitIntervals = getAllowedSpendingLimitIntervals(host);
+      if (!allowedSpendingLimitIntervals.includes(spendingLimitInterval)) {
+        throw new BadRequest(
+          `The ${spendingLimitInterval} limit interval is not available for virtual card requests from this host`,
+        );
+      }
 
       const virtualCardRequest = await VirtualCardRequest.create({
         CollectiveId: collective.id,
@@ -450,7 +509,7 @@ const virtualCardMutations = {
         description: 'Virtual card request',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<VirtualCardRequest> {
+    async resolve(_: void, args: RejectVirtualCardRequestArgs, req: express.Request): Promise<VirtualCardRequest> {
       checkRemoteUserCanUseVirtualCards(req);
       const virtualCardRequest = await fetchVirtualCardRequestWithReference(args.virtualCardRequest, {
         include: ['host', 'collective', 'user'],
@@ -464,11 +523,11 @@ const virtualCardMutations = {
       }
 
       // Enforce 2FA
-      await twoFactorAuthLib.enforceForAccount(req, virtualCardRequest.host);
+      await twoFactorAuthLib.enforceForAccount(req, virtualCardRequest.host!);
 
       await virtualCardRequest.update({ status: VirtualCardRequestStatus.REJECTED });
 
-      const userCollective = await virtualCardRequest.user.getCollective();
+      const userCollective = await virtualCardRequest.user!.getCollective();
 
       await models.Activity.create({
         type: activities.COLLECTIVE_VIRTUAL_CARD_REQUEST_REJECTED,
@@ -476,8 +535,8 @@ const virtualCardMutations = {
         CollectiveId: virtualCardRequest.CollectiveId,
         HostCollectiveId: virtualCardRequest.HostCollectiveId,
         data: {
-          host: virtualCardRequest.host.activity,
-          collective: virtualCardRequest.collective.activity,
+          host: virtualCardRequest.host!.activity,
+          collective: virtualCardRequest.collective!.activity,
           userCollective: userCollective.activity,
           user: req.remoteUser.minimal,
           virtualCardRequest: virtualCardRequest.info,
@@ -496,7 +555,7 @@ const virtualCardMutations = {
         description: 'Virtual Card reference',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<VirtualCardModel> {
+    async resolve(_: void, args: VirtualCardArgs, req: express.Request): Promise<VirtualCardModel> {
       checkRemoteUserCanUseVirtualCards(req);
 
       const virtualCard = await models.VirtualCard.findOne({
@@ -519,9 +578,9 @@ const virtualCardMutations = {
       }
 
       if (req.remoteUser.isAdmin(virtualCard.HostCollectiveId)) {
-        await twoFactorAuthLib.enforceForAccount(req, virtualCard.host);
+        await twoFactorAuthLib.enforceForAccount(req, virtualCard.host!);
       } else if (req.remoteUser.isAdmin(virtualCard.CollectiveId)) {
-        await twoFactorAuthLib.enforceForAccount(req, virtualCard.collective);
+        await twoFactorAuthLib.enforceForAccount(req, virtualCard.collective!);
       } else {
         throw new Unauthorized("You don't have permission to pause this Virtual Card");
       }
@@ -532,14 +591,14 @@ const virtualCardMutations = {
 
       const card = await virtualCard.pause({ pauseReason: 'MANUAL' });
       const data = {
-        virtualCard,
-        host: virtualCard.host.info,
-        collective: virtualCard.collective.info,
+        virtualCard: card.info,
+        host: virtualCard.host!.info,
+        collective: virtualCard.collective!.info,
       };
       await models.Activity.create({
         type: activities.COLLECTIVE_VIRTUAL_CARD_SUSPENDED,
-        CollectiveId: virtualCard.collective.id,
-        HostCollectiveId: virtualCard.host.id,
+        CollectiveId: virtualCard.collective!.id,
+        HostCollectiveId: virtualCard.host!.id,
         UserId: req.remoteUser.id,
         data,
       });
@@ -556,7 +615,7 @@ const virtualCardMutations = {
         description: 'Virtual Card reference',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<VirtualCardModel> {
+    async resolve(_: void, args: VirtualCardArgs, req: express.Request): Promise<VirtualCardModel> {
       checkRemoteUserCanUseVirtualCards(req);
 
       const virtualCard = await models.VirtualCard.findOne({
@@ -576,6 +635,8 @@ const virtualCardMutations = {
         throw new Unauthorized("You don't have permission to edit this Virtual Card");
       }
 
+      await twoFactorAuthLib.enforceForAccount(req, virtualCard.host!);
+
       if (virtualCard.data.status === VirtualCardStatus.CANCELED) {
         throw new BadRequest('This Virtual Card cannot be activated');
       }
@@ -584,13 +645,13 @@ const virtualCardMutations = {
 
       await models.Activity.create({
         type: activities.COLLECTIVE_VIRTUAL_CARD_RESUMED,
-        CollectiveId: virtualCard.collective.id,
-        HostCollectiveId: virtualCard.host.id,
+        CollectiveId: virtualCard.collective!.id,
+        HostCollectiveId: virtualCard.host!.id,
         UserId: req.remoteUser.id,
         data: {
-          virtualCard: resumedVirtualCard,
-          host: resumedVirtualCard.host.info,
-          collective: resumedVirtualCard.collective.info,
+          virtualCard: resumedVirtualCard.info,
+          host: resumedVirtualCard.host!.info,
+          collective: resumedVirtualCard.collective!.info,
         },
       });
 
@@ -606,7 +667,7 @@ const virtualCardMutations = {
         description: 'Virtual Card reference',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<boolean> {
+    async resolve(_: void, args: VirtualCardArgs, req: express.Request): Promise<boolean> {
       checkRemoteUserCanUseVirtualCards(req);
 
       const virtualCard = await models.VirtualCard.findOne({
@@ -630,9 +691,9 @@ const virtualCardMutations = {
       }
 
       if (req.remoteUser.isAdminOfCollective(virtualCard.collective)) {
-        await twoFactorAuthLib.enforceForAccount(req, virtualCard.collective);
+        await twoFactorAuthLib.enforceForAccount(req, virtualCard.collective!);
       } else if (req.remoteUser.isAdminOfCollective(virtualCard.host)) {
-        await twoFactorAuthLib.enforceForAccount(req, virtualCard.host);
+        await twoFactorAuthLib.enforceForAccount(req, virtualCard.host!);
       } else {
         throw new Unauthorized("You don't have permission to edit this Virtual Card");
       }
@@ -643,13 +704,13 @@ const virtualCardMutations = {
 
       await models.Activity.create({
         type: activities.COLLECTIVE_VIRTUAL_CARD_DELETED,
-        CollectiveId: virtualCard.collective.id,
-        HostCollectiveId: virtualCard.host.id,
+        CollectiveId: virtualCard.collective!.id,
+        HostCollectiveId: virtualCard.host!.id,
         UserId: req.remoteUser.id,
         data: {
           virtualCard: virtualCard.info,
-          collective: virtualCard.collective.info,
-          host: virtualCard.host.info,
+          collective: virtualCard.collective!.info,
+          host: virtualCard.host!.info,
           deletedBy: userCollective.info,
         },
       });

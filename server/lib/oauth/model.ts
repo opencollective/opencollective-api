@@ -7,6 +7,7 @@ import {
   Client,
   InvalidClientError,
   InvalidGrantError,
+  InvalidScopeError,
   InvalidTokenError,
   RefreshToken,
   RefreshTokenModel,
@@ -16,17 +17,21 @@ import config from 'config';
 import debugLib from 'debug';
 
 import activities from '../../constants/activities';
+import OAuthScopes from '../../constants/oauth-scopes';
 import models from '../../models';
 import Application from '../../models/Application';
 import type OAuthAuthorizationCode from '../../models/OAuthAuthorizationCode';
 import User from '../../models/User';
 import UserToken, { TokenType } from '../../models/UserToken';
+import { timingSafeEqualString } from '../encryption';
 
 const debug = debugLib('oAuth');
 
 const TOKEN_LENGTH = 64;
 
-interface OauthModel extends AuthorizationCodeModel, RefreshTokenModel {}
+interface OauthModel extends AuthorizationCodeModel, RefreshTokenModel {
+  validateScope(user: User, client: Client, scope?: string | string[]): Promise<string[]>;
+}
 
 // Helpers to convert data from/to our model types to OAuth2Server types.
 
@@ -37,6 +42,7 @@ export const dbApplicationToClient = (application: Application): OAuth2Server.Cl
   grants: ['authorization_code', 'refresh_token'],
 });
 
+// `application` and `user` are always loaded by the callers (included or set right before)
 export const dbOAuthAuthorizationCodeToAuthorizationCode = (
   authorization: OAuthAuthorizationCode,
 ): AuthorizationCode => ({
@@ -45,8 +51,8 @@ export const dbOAuthAuthorizationCodeToAuthorizationCode = (
   redirectUri: authorization.redirectUri,
   codeChallenge: authorization.codeChallenge,
   codeChallengeMethod: authorization.codeChallengeMethod,
-  client: dbApplicationToClient(authorization.application),
-  user: authorization.user,
+  client: dbApplicationToClient(authorization.application!),
+  user: authorization.user!,
   scope: authorization.scope,
 });
 
@@ -114,7 +120,8 @@ const model: OauthModel = {
   async saveToken(token: OAuth2Server.Token, client: Client, user: User): Promise<Token> {
     debug('model.saveToken', token, client, user);
     try {
-      const application = await models.Application.findOne({ where: { clientId: client.id } });
+      // The client was validated by `getClient`
+      const application = (await models.Application.findOne({ where: { clientId: client.id } }))!;
       const scope = parseScopes(token.scope);
 
       // Delete existing Tokens as we have a 1 token only policy
@@ -193,7 +200,8 @@ const model: OauthModel = {
 
   async saveAuthorizationCode(code: AuthorizationCode, client: Client, user: User): Promise<AuthorizationCode> {
     debug('model.saveAuthorizationCode', code, client);
-    const application = await models.Application.findOne({ where: { clientId: client.id } });
+    // The client was validated by `getClient`
+    const application = (await models.Application.findOne({ where: { clientId: client.id } }))!;
     const collective = await user.getCollective();
     const scope = parseScopes(code.scope);
 
@@ -247,12 +255,12 @@ const model: OauthModel = {
 
   // -- Client --
 
-  async getClient(clientId: string, clientSecret: string | null): Promise<Client> {
+  async getClient(clientId: string, clientSecret?: string | null): Promise<Client> {
     debug('model.getClient', clientId, clientSecret);
     const application = await models.Application.findOne({ where: { clientId } });
     if (!application) {
       throw new InvalidClientError('Invalid client');
-    } else if (clientSecret && application.clientSecret !== clientSecret) {
+    } else if (clientSecret && !timingSafeEqualString(application.clientSecret, clientSecret)) {
       throw new InvalidClientError('Invalid client credentials');
     }
 
@@ -267,15 +275,29 @@ const model: OauthModel = {
     return true; // Scope verification is not implemented yet, but it's required by the library
   },
 
-  // We're not validating scope at this point, because due to internal library implementation
-  // that would disallow any connection attempt without scope
-  /*
-  async validateScope(user: User, client: Client, scope: string | string[]): Promise<string | string[]> {
+  async validateScope(user: User, client: Client, scope?: string | string[]): Promise<string[]> {
     debug('model.validateScope', user, client, scope);
 
-    return scope) // Scope validation is not implemented yet, and is not required by the library
+    let requestedScopes: string[];
+    try {
+      requestedScopes = (Array.isArray(scope) ? scope : [scope])
+        .filter((value): value is string => typeof value === 'string')
+        .flatMap(value => decodeURIComponent(value).split(/[,\s]+/))
+        .filter(Boolean);
+    } catch (error) {
+      if (error instanceof URIError) {
+        throw new InvalidScopeError('Invalid scope: Malformed encoding');
+      }
+      throw error;
+    }
+
+    const supportedScopes = new Set<string>(Object.values(OAuthScopes));
+    if (requestedScopes.some(requestedScope => !supportedScopes.has(requestedScope))) {
+      throw new InvalidScopeError('Invalid scope: Requested scope is unsupported');
+    }
+
+    return [...new Set(requestedScopes)];
   },
-  */
 };
 
 export default model;

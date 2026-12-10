@@ -2,9 +2,9 @@
 import config from 'config';
 import debugLib from 'debug';
 import { Request } from 'express';
-import { get, omit } from 'lodash';
+import { omit } from 'lodash';
 import moment from 'moment';
-import { Op, QueryTypes, Transaction } from 'sequelize';
+import { FindOptions, Op, QueryTypes, Transaction } from 'sequelize';
 import type Stripe from 'stripe';
 import { v4 as uuid } from 'uuid';
 
@@ -17,10 +17,12 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE, PAYMENT_METHOD_TYPES } fro
 import { RefundKind } from '../../constants/refund-kind';
 import { TransactionKind } from '../../constants/transaction-kind';
 import { TransactionTypes } from '../../constants/transactions';
+import { applyBalanceAccountingCategory } from '../../lib/accounting/categorization/balance-accounts';
 import { applyContributionAccountingCategoryRules } from '../../lib/accounting/categorization/contribution-rules';
 import { getFxRate, isSupportedCurrency } from '../../lib/currency';
 import logger from '../../lib/logger';
 import { lockUntilResolved } from '../../lib/mutex';
+import { applyPendingTierChangeAfterCharge } from '../../lib/order-tier-change';
 import {
   createRefundTransaction,
   createSubscription,
@@ -28,23 +30,147 @@ import {
   sendOrderFailedEmail,
 } from '../../lib/payments';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates, MAX_RETRIES } from '../../lib/recurring-contributions';
+import { cleanOrdersLimitForOrder } from '../../lib/security/limit';
 import { reportMessageToSentry } from '../../lib/sentry';
-import stripe, { convertToStripeAmount, getDashboardObjectIdURL } from '../../lib/stripe';
+import {
+  mapErrorToType,
+  MetricEvent,
+  MetricFlow,
+  MetricProvider,
+  recordPaymentOutcome,
+} from '../../lib/sentry/metrics';
+import stripe, { convertFromStripeAmount, convertToStripeAmount, getDashboardObjectIdURL } from '../../lib/stripe';
 import { createTransactionsFromPaidStripeExpense, getPaymentProcessorFeeVendor } from '../../lib/transactions';
 import models, { sequelize } from '../../models';
-import { ExpenseStatus } from '../../models/Expense';
+import type Collective from '../../models/Collective';
+import Expense, { ExpenseStatus } from '../../models/Expense';
 import Order from '../../models/Order';
 import PaymentMethod from '../../models/PaymentMethod';
+import { PayoutMethodTypes } from '../../models/PayoutMethod';
 
 import { getVirtualCardForTransaction } from './../utils';
-import { createChargeTransactions, createPaymentMethod, UNKNOWN_ERROR_MSG, userFriendlyErrorMessage } from './common';
+import {
+  createChargeTransactions,
+  createPaymentMethod,
+  getPaymentIntentCharge,
+  UNKNOWN_ERROR_MSG,
+  userFriendlyErrorMessage,
+} from './common';
 import * as virtualcard from './virtual-cards';
 
 const debug = debugLib('stripe');
 
+/** An order loaded with its `collective` and `fromCollective` associations */
+type OrderWithAccounts = Order & { collective: Collective; fromCollective: Collective };
+
 const getWhereStripePaymentIntentId = (id: string) => ({
   data: { stripePaymentIntent: { id } },
 });
+
+const getPaymentIntentExpenseIdFromMetadata = (stripePaymentIntent: Stripe.PaymentIntent): number | null => {
+  const expenseId = parseInt(stripePaymentIntent.metadata?.expenseId);
+  return Number.isSafeInteger(expenseId) && expenseId > 0 ? expenseId : null;
+};
+
+const isPlatformStripeAccount = (stripeAccount: string | undefined) =>
+  !stripeAccount || stripeAccount === config.stripe.accountId;
+
+/**
+ * Returns `previousStripePaymentIntents` with the current intent archived in it, if `stripePaymentIntent` replaces it.
+ * Keeps every intent created for the expense traceable, so that a late webhook for one of them can still be resolved.
+ */
+const getPreviousStripePaymentIntentsWithCurrent = (
+  data: Expense['data'],
+  stripePaymentIntent: Stripe.PaymentIntent,
+): Stripe.PaymentIntent[] => {
+  const previous = data?.previousStripePaymentIntents ?? [];
+  const current = data?.stripePaymentIntent;
+  return current?.id && current.id !== stripePaymentIntent.id ? [...previous, current] : previous;
+};
+
+const isPaymentIntentInExpenseHistory = (expense: Expense, stripePaymentIntentId: string) =>
+  expense.data?.stripePaymentIntent?.id === stripePaymentIntentId ||
+  Boolean(expense.data?.previousStripePaymentIntents?.some(pi => pi?.id === stripePaymentIntentId));
+
+/**
+ * Finds the expense a payment intent belongs to.
+ *
+ * Expenses only reference their *current* payment intent in `data.stripePaymentIntent`, but an older
+ * intent can still succeed: a declined intent goes back to `requires_payment_method` and can be confirmed
+ * again by the payer, and platform billing confirms the intent before it gets stored on the expense.
+ * We fall back on `metadata.expenseId` for these, but only when we can trust it: either the intent is
+ * part of the expense history, or the event comes from the platform Stripe account (connected accounts
+ * control the metadata of their own payment intents, so it is not trusted on its own for them).
+ */
+async function findExpenseForStripePaymentIntent(
+  stripePaymentIntent: Stripe.PaymentIntent,
+  stripeAccount: string | undefined,
+  options: Omit<FindOptions<Expense>, 'where'> = {},
+): Promise<Expense | null> {
+  const expense = await models.Expense.findOne({
+    ...options,
+    where: getWhereStripePaymentIntentId(stripePaymentIntent.id),
+  });
+  if (expense) {
+    return expense;
+  }
+
+  const expenseId = getPaymentIntentExpenseIdFromMetadata(stripePaymentIntent);
+  if (!expenseId) {
+    return null;
+  }
+
+  const expenseFromMetadata = await models.Expense.findByPk(expenseId, options);
+  if (!expenseFromMetadata) {
+    return null;
+  } else if (
+    !isPaymentIntentInExpenseHistory(expenseFromMetadata, stripePaymentIntent.id) &&
+    !isPlatformStripeAccount(stripeAccount)
+  ) {
+    // Not reported to Sentry here: callers report the unmatched intent, with the event's context.
+    logger.warn(
+      `Stripe Webhook: Payment Intent ${stripePaymentIntent.id} references Expense ${expenseId} in its metadata, but is not part of its history`,
+    );
+    return null;
+  }
+
+  return expenseFromMetadata;
+}
+
+/**
+ * Whether the payment intent was created by this deployment: all our intents point `metadata.to` at our website.
+ * The ones that don't come from somewhere else and can never match our database: another deployment sharing
+ * the same Stripe account (e.g. local dev or e2e tests against the test account used by staging), or a third
+ * party app using the Stripe account a host connected to us.
+ */
+const isPaymentIntentFromThisDeployment = (stripePaymentIntent: Stripe.PaymentIntent): boolean => {
+  const to = stripePaymentIntent.metadata?.to;
+  return typeof to === 'string' && to.startsWith(`${config.host.website}/`);
+};
+
+const reportUnmatchedSucceededPaymentIntent = (
+  targetType: 'Order' | 'Expense',
+  stripePaymentIntent: Stripe.PaymentIntent,
+  stripeAccount: string,
+) => {
+  const message = `Stripe Webhook: Could not find ${targetType} for succeeded Payment Intent ${stripePaymentIntent.id}`;
+  if (!isPaymentIntentFromThisDeployment(stripePaymentIntent)) {
+    logger.info(`${message} (not created by this deployment, ignoring)`);
+    return;
+  }
+
+  // A succeeded payment intent means the money moved: never drop it silently, someone needs to look at it.
+  logger.warn(message);
+  reportMessageToSentry(message, {
+    extra: {
+      paymentIntentId: stripePaymentIntent.id,
+      stripeAccount,
+      amount: stripePaymentIntent.amount,
+      currency: stripePaymentIntent.currency,
+      metadata: stripePaymentIntent.metadata,
+    },
+  });
+};
 
 export async function createOrUpdatePaymentMethod(
   PaymentMethodCollectiveId: number,
@@ -217,7 +343,7 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
   const stripeAccount = event.account ?? config.stripe.accountId;
   const stripePaymentIntent = event.data.object as Stripe.PaymentIntent;
 
-  let charge = stripePaymentIntent.latest_charge || ((stripePaymentIntent as any).charges?.data?.[0] as Stripe.Charge);
+  let charge = stripePaymentIntent.latest_charge || getPaymentIntentCharge(stripePaymentIntent);
   if (typeof charge === 'string') {
     charge = await stripe.charges.retrieve(charge, { stripeAccount });
   }
@@ -232,7 +358,21 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
   });
 
   if (!order) {
-    logger.debug(`Stripe Webhook: Could not find Order for Payment Intent ${stripePaymentIntent.id}`);
+    // Hosts connect their own Stripe accounts, so we can receive intents that have nothing to do with us:
+    // only report the ones we created, which all carry their order ID.
+    if (!stripePaymentIntent.metadata?.orderId) {
+      logger.debug(`Stripe Webhook: Could not find Order for Payment Intent ${stripePaymentIntent.id}`);
+      return;
+    }
+
+    // Synchronous card payments are recorded right away and move their intent to `previousStripePaymentIntents`
+    // before this webhook arrives. Only a recorded charge proves the payment is in the ledger: report everything else.
+    const existingChargeTransaction =
+      charge?.id &&
+      (await models.Transaction.findOne({ attributes: ['id'], where: { data: { charge: { id: charge.id } } } }));
+    if (!existingChargeTransaction) {
+      reportUnmatchedSucceededPaymentIntent('Order', stripePaymentIntent, stripeAccount);
+    }
     return;
   }
 
@@ -269,11 +409,23 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
     return;
   }
 
-  await createOrUpdateOrderStripePaymentMethod(order, stripeAccount, stripePaymentIntent);
+  const paymentMethod = await createOrUpdateOrderStripePaymentMethod(order, stripeAccount, stripePaymentIntent);
 
   const wasCancelled = order.status === OrderStatuses.CANCELLED;
   const transaction = await createChargeTransactions(charge, { order });
+
+  // Terminal success of the payment attempt. Emitted after the existing-charge dedupe above and once
+  // the ledger records the payment, so redeliveries and settle-twice flows count exactly once.
+  recordPaymentOutcome({
+    provider: MetricProvider.STRIPE,
+    flow: MetricFlow.CONTRIBUTION,
+    method: paymentMethod.type,
+    outcome: MetricEvent.SUCCEEDED,
+  });
+
   const sideEffects: (() => Promise<unknown>)[] = [
+    // Payment is in the ledger: release the orders limit first, so it can't stay locked if a later effect fails
+    () => (order.SubscriptionId ? Promise.resolve() : cleanOrdersLimitForOrder(order)),
     () =>
       order.update({
         status: wasCancelled
@@ -287,6 +439,8 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
           previousStripePaymentIntents: [...(order.data.previousStripePaymentIntents ?? []), stripePaymentIntent],
         },
       }),
+    // Apply a tier change waiting for this payment before registering the membership
+    () => applyPendingTierChangeAfterCharge(order, transaction),
     () => order.getOrCreateMembers(),
   ];
 
@@ -319,13 +473,18 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
     sideEffects.push(() => applyContributionAccountingCategoryRules(order));
   }
 
+  sideEffects.push(() => applyBalanceAccountingCategory(order));
+
   sendEmailNotifications(order, transaction, { firstPayment: order.interval && !order.SubscriptionId });
 
-  await sideEffects.reduce(async (promise, effect) => {
+  await sideEffects.reduce<Promise<unknown>>(async (promise, effect) => {
     await promise;
     return effect();
   }, Promise.resolve());
 };
+
+/** The expense, and whether it has to be marked as paid (in which case the payment date is set) */
+type ExpensePaymentResult = [Expense, true, Date] | [Expense | null, false, undefined?];
 
 async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
   const stripeAccount = event.account ?? config.stripe.accountId;
@@ -336,11 +495,10 @@ async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
     charge = await stripe.charges.retrieve(charge, { expand: ['balance_transaction'] }, { stripeAccount });
   }
 
-  const [expense, shouldMarkPaid, paidAt] = await sequelize.transaction(async transaction => {
-    const expense = await models.Expense.findOne({
+  const [expense, shouldMarkPaid, paidAt] = await sequelize.transaction<ExpensePaymentResult>(async transaction => {
+    const expense = await findExpenseForStripePaymentIntent(stripePaymentIntent, event.account, {
       lock: transaction.LOCK.UPDATE,
       transaction,
-      where: getWhereStripePaymentIntentId(stripePaymentIntent.id),
       include: [
         { association: 'collective', required: true },
         {
@@ -357,7 +515,7 @@ async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
     });
 
     if (!expense) {
-      logger.debug(`Stripe Webhook: Could not find Expense for Payment Intent ${stripePaymentIntent.id}`);
+      reportUnmatchedSucceededPaymentIntent('Expense', stripePaymentIntent, stripeAccount);
       return [expense, false];
     }
 
@@ -394,6 +552,31 @@ async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
       return [expense, false];
     }
 
+    // `markAsPaid` runs after this transaction commits: under the expense lock, the ledger is what tells
+    // whether a concurrent delivery for another intent of the same expense already recorded the payment.
+    const existingExpenseCredit = await models.Transaction.findOne({
+      attributes: ['id'],
+      where: {
+        ExpenseId: expense.id,
+        kind: TransactionKind.EXPENSE,
+        type: TransactionTypes.CREDIT,
+        isRefund: false,
+        RefundTransactionId: null,
+      },
+      transaction,
+    });
+
+    if (expense.status === ExpenseStatus.PAID || existingExpenseCredit) {
+      // The expense was already paid by another payment intent (e.g. payer retried with two intents
+      // still open): do not record it twice, but make sure the extra payment gets refunded.
+      const message = `Stripe Webhook: Payment Intent ${stripePaymentIntent.id} succeeded for Expense ${expense.id}, which is already paid. The payment probably needs to be refunded.`;
+      logger.error(message);
+      reportMessageToSentry(message, {
+        extra: { paymentIntentId: stripePaymentIntent.id, expenseId: expense.id, chargeId: charge.id, stripeAccount },
+      });
+      return [expense, false];
+    }
+
     const pm = await createOrUpdatePaymentMethod(
       expense.CollectiveId,
       expense.lastEditedById,
@@ -407,7 +590,10 @@ async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
       {
         data: {
           ...omit(expense.data, ['stripePaymentIntent']),
-          previousStripePaymentIntents: [...(expense.data.previousStripePaymentIntents ?? []), stripePaymentIntent],
+          previousStripePaymentIntents: [
+            ...getPreviousStripePaymentIntentsWithCurrent(expense.data, stripePaymentIntent),
+            stripePaymentIntent,
+          ],
         },
         PaymentMethodId: pm.id,
         feesPayer: 'PAYEE',
@@ -425,6 +611,18 @@ async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
 
   if (shouldMarkPaid) {
     await expense.markAsPaid({ paidAt });
+
+    // Terminal success of the payout attempt. Emitted only when this delivery records the payment
+    // (redeliveries are deduped on the charge transaction and never reach this line).
+    // The payout method is not necessarily Stripe: platform billing uses a STRIPE payout method,
+    // but card-funded expense payments carry the payee's method, so load the real one.
+    const payoutMethod = await expense.getPayoutMethod();
+    recordPaymentOutcome({
+      provider: MetricProvider.STRIPE,
+      flow: MetricFlow.PAYOUT,
+      method: payoutMethod?.type ?? PayoutMethodTypes.STRIPE,
+      outcome: MetricEvent.SUCCEEDED,
+    });
   }
 }
 
@@ -450,11 +648,17 @@ async function paymentIntentTarget(stripePaymentIntent: Stripe.PaymentIntent): P
     },
   );
 
-  if (!result?.length) {
-    return 'ORDER';
+  if (result?.length) {
+    return result[0].target;
   }
 
-  return result[0].target;
+  // The intent is not the current one of any order/expense (e.g. retried after a decline). Expense payment
+  // intents carry their expense ID in their metadata: let the expense handler resolve (and validate) it.
+  if (getPaymentIntentExpenseIdFromMetadata(stripePaymentIntent)) {
+    return 'EXPENSE';
+  }
+
+  return 'ORDER';
 }
 
 export const stripePaymentIntentProcessing = async (event: Stripe.Event) => {
@@ -555,8 +759,7 @@ async function handleExpensePaymentIntentProcessing(event: Stripe.Event) {
   const stripeAccount = event.account ?? config.stripe.accountId;
 
   await sequelize.transaction(async transaction => {
-    const expense = await models.Expense.findOne({
-      where: getWhereStripePaymentIntentId(stripePaymentIntent.id),
+    const expense = await findExpenseForStripePaymentIntent(stripePaymentIntent, stripeAccount, {
       transaction,
       lock: transaction.LOCK.UPDATE,
       include: [
@@ -569,6 +772,12 @@ async function handleExpensePaymentIntentProcessing(event: Stripe.Event) {
       reportMessageToSentry(`Stripe Webhook: Could not find Expense for Payment Intent ${stripePaymentIntent.id}`, {
         extra: { event },
       });
+      return;
+    } else if (expense.status === ExpenseStatus.PAID) {
+      // Late or out-of-order event: the payment was already recorded, don't move the expense back to PROCESSING
+      logger.info(
+        `Stripe Webhook: Expense ${expense.id} is already paid, ignoring processing event for Payment Intent ${stripePaymentIntent.id}`,
+      );
       return;
     }
 
@@ -613,7 +822,11 @@ async function handleExpensePaymentIntentProcessing(event: Stripe.Event) {
         status: ExpenseStatus.PROCESSING,
         feesPayer: 'PAYEE',
         PaymentMethodId: pm.id,
-        data: { ...expense.data, stripePaymentIntent: stripePaymentIntent },
+        data: {
+          ...expense.data,
+          previousStripePaymentIntents: getPreviousStripePaymentIntentsWithCurrent(expense.data, stripePaymentIntent),
+          stripePaymentIntent: stripePaymentIntent,
+        },
       },
       { transaction },
     );
@@ -646,6 +859,7 @@ const handleOrderPaymentIntentFailed = async (event: Stripe.Event) => {
       { association: 'collective', required: true },
       { association: 'fromCollective', required: true },
       { association: 'createdByUser', required: true },
+      { association: 'paymentMethod', required: false },
     ],
   });
 
@@ -654,17 +868,36 @@ const handleOrderPaymentIntentFailed = async (event: Stripe.Event) => {
     return;
   }
 
-  const charge = (stripePaymentIntent as any).charges?.data?.[0] as Stripe.Charge;
+  const charge = getPaymentIntentCharge(stripePaymentIntent);
   const reason = stripePaymentIntent.last_payment_error?.message || charge?.failure_message || 'unknown';
-  logger.info(`Stripe Webook: Payment Intent failed for Order #${order.id}. Reason: ${reason}`);
+  const errorCode = stripePaymentIntent.last_payment_error?.code;
+  logger.info(
+    `Stripe Webook: Payment Intent failed for Order #${order.id}. Reason: ${reason}${errorCode ? ` (${errorCode})` : ''}`,
+  );
 
   const wasCancelled = order.status === OrderStatuses.CANCELLED;
+  const wasAlreadyFailed = order.status === OrderStatuses.ERROR;
   await order.update({
     status: wasCancelled ? OrderStatuses.CANCELLED : OrderStatuses.ERROR,
     data: { ...order.data, stripePaymentIntent: stripePaymentIntent },
   });
 
-  const userFriendlyError = userFriendlyErrorMessage({ message: reason }) || UNKNOWN_ERROR_MSG;
+  // Terminal failure of the payment attempt. Counted only when the order transitions to ERROR, which
+  // keeps redeliveries of the same event from double-counting. `REQUIRE_CLIENT_CONFIRMATION` (3DS)
+  // failures still land here once the attempt is terminally declined.
+  if (!wasCancelled && !wasAlreadyFailed) {
+    recordPaymentOutcome({
+      provider: MetricProvider.STRIPE,
+      flow: MetricFlow.CONTRIBUTION,
+      method: order.paymentMethod?.type ?? 'unknown',
+      outcome: MetricEvent.FAILED,
+      errorType: mapErrorToType(stripePaymentIntent.last_payment_error || reason),
+    });
+  }
+
+  const userFriendlyError =
+    userFriendlyErrorMessage({ message: reason, code: stripePaymentIntent.last_payment_error?.code }) ||
+    UNKNOWN_ERROR_MSG;
 
   if (order.SubscriptionId) {
     const subscription = await models.Subscription.findByPk(order.SubscriptionId);
@@ -692,35 +925,99 @@ const handleOrderPaymentIntentFailed = async (event: Stripe.Event) => {
   sendOrderFailedEmail(order, userFriendlyError);
 };
 
+/** The expense, and whether it transitioned to ERROR */
+type ExpenseFailureResult = [Expense, true] | [Expense | null, false];
+
 async function handleExpensePaymentIntentFailed(event: Stripe.Event) {
   const stripePaymentIntent = event.data.object as Stripe.PaymentIntent;
-  const expense = await models.Expense.findOne({
-    where: getWhereStripePaymentIntentId(stripePaymentIntent.id),
-    include: [
-      { association: 'collective', required: true },
-      { association: 'fromCollective', required: true },
-    ],
+  const charge = getPaymentIntentCharge(stripePaymentIntent);
+  const reason = stripePaymentIntent.last_payment_error?.message || charge?.failure_message || 'unknown';
+
+  // Lock the expense: the webhook lock is per payment intent, so a success for another intent of the same
+  // expense can be handled concurrently, and a failure must never overwrite a recorded payment.
+  const [expense, isTerminalFailure] = await sequelize.transaction<ExpenseFailureResult>(async transaction => {
+    const expense = await findExpenseForStripePaymentIntent(stripePaymentIntent, event.account, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+      include: [
+        { association: 'collective', required: true },
+        { association: 'fromCollective', required: true },
+      ],
+    });
+
+    if (!expense) {
+      reportMessageToSentry(`Stripe Webhook: Could not find Expense for Payment Intent ${stripePaymentIntent.id}`, {
+        extra: { event },
+      });
+      return [null, false];
+    }
+
+    logger.info(`Stripe Webook: Payment Intent failed for Expense #${expense.id}. Reason: ${reason}`);
+
+    const isCurrentPaymentIntent = expense.data?.stripePaymentIntent?.id === stripePaymentIntent.id;
+    if (!isCurrentPaymentIntent || expense.status === ExpenseStatus.PAID) {
+      return [expense, false];
+    } else if (expense.status === ExpenseStatus.PROCESSING) {
+      await expense.update(
+        {
+          status: ExpenseStatus.ERROR,
+          data: {
+            ...omit(expense.data, ['stripePaymentIntent']),
+            previousStripePaymentIntents: [...(expense.data.previousStripePaymentIntents ?? []), stripePaymentIntent],
+          },
+        },
+        { transaction },
+      );
+      return [expense, true];
+    } else {
+      // The payment failed straight away (e.g. card declined): the intent goes back to `requires_payment_method`
+      // and the payer can retry it with another card. Keep it as the current intent so the retry is recorded
+      // and `createExpenseStripePaymentIntent` reuses it instead of opening a second live intent.
+      await expense.update({ data: { ...expense.data, stripePaymentIntent } }, { transaction });
+      return [expense, false];
+    }
   });
 
-  if (!expense) {
-    reportMessageToSentry(`Stripe Webhook: Could not find Expense for Payment Intent ${stripePaymentIntent.id}`, {
-      extra: { event },
+  // Terminal failure of the payout attempt: counted only when the expense transitions to ERROR, so
+  // redeliveries and failures arriving for already-settled expenses are not counted twice.
+  // The payout method is not necessarily Stripe (card-funded expense payments carry the payee's
+  // method), so load the real one rather than assuming STRIPE.
+  if (isTerminalFailure) {
+    const payoutMethod = await expense.getPayoutMethod();
+    recordPaymentOutcome({
+      provider: MetricProvider.STRIPE,
+      flow: MetricFlow.PAYOUT,
+      method: payoutMethod?.type ?? PayoutMethodTypes.STRIPE,
+      outcome: MetricEvent.FAILED,
+      errorType: mapErrorToType(stripePaymentIntent.last_payment_error || reason),
     });
+  }
+}
+
+// Final statuses an Order returns to when its dispute is won, so it is not revived as PAID
+const DISPUTE_WON_RESTORED_ORDER_STATUSES = [
+  OrderStatuses.REFUNDED,
+  OrderStatuses.CANCELLED,
+  OrderStatuses.REJECTED,
+  OrderStatuses.EXPIRED,
+];
+
+// A lost dispute records a refund, so only statuses that already mean "refunded" are kept
+const DISPUTE_LOST_RESTORED_ORDER_STATUSES = [OrderStatuses.REFUNDED, OrderStatuses.REJECTED];
+
+/**
+ * Moves a DISPUTED Order out of DISPUTED once its dispute is closed: back to the status it had before the
+ * dispute when that is one of `restoredStatuses`, otherwise to `defaultStatus`.
+ */
+const closeOrderDispute = async (order: Order, defaultStatus: OrderStatuses, restoredStatuses: OrderStatuses[]) => {
+  if (order.status !== OrderStatuses.DISPUTED) {
     return;
   }
 
-  const charge = (stripePaymentIntent as any).charges?.data?.[0] as Stripe.Charge;
-  const reason = stripePaymentIntent.last_payment_error?.message || charge?.failure_message || 'unknown';
-  logger.info(`Stripe Webook: Payment Intent failed for Expense #${expense.id}. Reason: ${reason}`);
-
-  await expense.update({
-    status: expense.status === ExpenseStatus.PROCESSING ? ExpenseStatus.ERROR : undefined,
-    data: {
-      ...omit(expense.data, ['stripePaymentIntent']),
-      previousStripePaymentIntents: [...(expense.data.previousStripePaymentIntents ?? []), stripePaymentIntent],
-    },
-  });
-}
+  const statusBeforeDispute = order.data?.statusBeforeDispute;
+  const status = restoredStatuses.includes(statusBeforeDispute!) ? statusBeforeDispute : defaultStatus;
+  await order.update({ status, data: omit(order.data, 'statusBeforeDispute') });
+};
 
 export const chargeDisputeCreated = async (event: Stripe.Event) => {
   const dispute = event.data.object as Stripe.Dispute;
@@ -753,7 +1050,7 @@ export const chargeDisputeCreated = async (event: Stripe.Event) => {
     return;
   }
 
-  const user = chargeTransaction.createdByUser;
+  const user = chargeTransaction.createdByUser!;
 
   const transactions = await models.Transaction.findAll({
     where: {
@@ -772,9 +1069,13 @@ export const chargeDisputeCreated = async (event: Stripe.Event) => {
   await Promise.all(
     transactions.map(async transaction => {
       await transaction.update({ isDisputed: true });
-      const order = transaction.Order;
+      const order = transaction.Order!;
       if (order.status !== OrderStatuses.DISPUTED) {
-        await order.update({ status: OrderStatuses.DISPUTED });
+        // Keep the previous status so `chargeDisputeClosed` can restore it
+        await order.update({
+          status: OrderStatuses.DISPUTED,
+          data: { ...order.data, statusBeforeDispute: order.status },
+        });
 
         if (order.SubscriptionId) {
           await order.Subscription.deactivate();
@@ -783,7 +1084,7 @@ export const chargeDisputeCreated = async (event: Stripe.Event) => {
     }),
   );
 
-  const order = chargeTransaction.Order;
+  const order = chargeTransaction.Order as OrderWithAccounts;
   await models.Activity.create({
     type: ActivityTypes.ORDER_DISPUTE_CREATED,
     CollectiveId: order.collective.id,
@@ -857,22 +1158,21 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
   });
 
   if (transactions.length > 0) {
-    const order = chargeTransaction.Order;
+    const order = chargeTransaction.Order as OrderWithAccounts;
 
     const disputeTransaction = dispute.balance_transactions.find(
       tx => tx.type === 'adjustment' && tx.reporting_category === 'dispute',
     );
-    const clearedAt = disputeTransaction?.created && moment.unix(disputeTransaction.created).toDate();
+    const clearedAt = (disputeTransaction?.created && moment.unix(disputeTransaction.created).toDate()) as
+      Date | undefined;
     const refundTransactionGroup = uuid();
     // A lost dispute means it was decided as fraudulent
     if (dispute.status === 'lost') {
-      if (order.status === OrderStatuses.DISPUTED) {
-        if (order.SubscriptionId) {
-          await order.update({ status: OrderStatuses.CANCELLED });
-        } else {
-          await order.update({ status: OrderStatuses.REFUNDED });
-        }
-      }
+      await closeOrderDispute(
+        order,
+        order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.REFUNDED,
+        DISPUTE_LOST_RESTORED_ORDER_STATUSES,
+      );
 
       const paymentMethod = await order.getPaymentMethod();
       if (paymentMethod?.type === PAYMENT_METHOD_TYPE.CREDITCARD) {
@@ -895,16 +1195,14 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
           RefundKind.DISPUTE,
         );
       }
-      // A won dispute means it was decided as not fraudulent
-    } else if (dispute.status === 'won') {
-      if (order.status === OrderStatuses.DISPUTED) {
-        if (order.SubscriptionId) {
-          // We should not resume the subscription because a dispute is a strong signal the user does not want to pay anymore
-          await order.update({ status: OrderStatuses.CANCELLED });
-        } else {
-          await order.update({ status: OrderStatuses.PAID });
-        }
-      }
+      // A won dispute means it was decided as not fraudulent, and a closed inquiry (warning_closed) never escalated
+    } else if (dispute.status === 'won' || dispute.status === 'warning_closed') {
+      // We should not resume the subscription because a dispute is a strong signal the user does not want to pay anymore
+      await closeOrderDispute(
+        order,
+        order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.PAID,
+        DISPUTE_WON_RESTORED_ORDER_STATUSES,
+      );
     }
 
     // Create transaction for dispute fee debiting the fiscal host
@@ -917,7 +1215,7 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
         });
       }
 
-      const amount = Math.abs(feeDetails.amount);
+      const amount = convertFromStripeAmount(currency, Math.abs(feeDetails.amount));
       const fiscalHost = await models.Collective.findByPk(chargeTransaction.HostCollectiveId);
       const hostCurrencyFxRate = await getFxRate(currency, fiscalHost.currency);
       const vendor = await getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE);
@@ -943,18 +1241,25 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
         data: { dispute },
         refundKind: RefundKind.DISPUTE,
       });
+    }
 
-      const user = chargeTransaction.createdByUser;
-      const userHasDisputedOrders = await user.hasDisputedOrders();
-      if (!userHasDisputedOrders) {
-        await user.unlimitFeature(FEATURE.ORDER);
-      }
-
+    // The dispute is settled, whether or not Stripe charged a dispute fee
+    if (['won', 'lost', 'warning_closed'].includes(dispute.status)) {
       await Promise.all(
         transactions.map(async transaction => {
           await transaction.update({ isDisputed: false });
         }),
       );
+
+      // A recurring order leaves DISPUTED on its first close, so also look for other charges that are still disputed
+      const user = chargeTransaction.createdByUser!;
+      const userHasDisputedOrders = await user.hasDisputedOrders();
+      const userHasDisputedCharges = await models.Transaction.count({
+        where: { CreatedByUserId: user.id, isDisputed: true },
+      });
+      if (!userHasDisputedOrders && !userHasDisputedCharges) {
+        await user.unlimitFeature(FEATURE.ORDER);
+      }
     }
 
     await models.Activity.create({
@@ -978,9 +1283,23 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
   }
 };
 
+// ERROR is live: a failed recurring charge keeps the subscription active for retries, which must stop during the review
+const REVIEWABLE_ORDER_STATUSES = [
+  OrderStatuses.NEW,
+  OrderStatuses.PROCESSING,
+  OrderStatuses.PAID,
+  OrderStatuses.ACTIVE,
+  OrderStatuses.ERROR,
+];
+
 // Charge on Stripe had a fraud review opened
 export const reviewOpened = async (event: Stripe.Event) => {
   const review = event.data.object as Stripe.Review;
+  // Without this, the lookup below would match any transaction that has no payment intent
+  if (!review.payment_intent) {
+    return;
+  }
+
   const paymentIntentTransaction = await models.Transaction.findOne({
     where: { data: { charge: { payment_intent: review.payment_intent } } },
     include: [
@@ -1020,8 +1339,10 @@ export const reviewOpened = async (event: Stripe.Event) => {
   await Promise.all(
     transactions.map(async transaction => {
       await transaction.update({ isInReview: true });
-      const order = transaction.Order;
-      if (order.status !== OrderStatuses.IN_REVIEW) {
+      const order = transaction.Order!;
+      // Only put live orders in review: approving the review restores them as ACTIVE/PAID, which must not
+      // revive an order that was cancelled, refunded, disputed or paused in the meantime
+      if (REVIEWABLE_ORDER_STATUSES.includes(order.status)) {
         await order.update({ status: OrderStatuses.IN_REVIEW });
 
         if (order.SubscriptionId) {
@@ -1031,7 +1352,7 @@ export const reviewOpened = async (event: Stripe.Event) => {
     }),
   );
 
-  const order = paymentIntentTransaction.Order;
+  const order = paymentIntentTransaction.Order as OrderWithAccounts;
 
   await models.Activity.create({
     type: ActivityTypes.ORDER_REVIEW_OPENED,
@@ -1058,12 +1379,18 @@ export const reviewOpened = async (event: Stripe.Event) => {
 // Charge on Stripe had a fraud review closed (either approved/refunded)
 export const reviewClosed = async (event: Stripe.Event) => {
   const review = event.data.object as Stripe.Review;
+  // Without this, the lookup below would match any transaction that has no payment intent
+  if (!review.payment_intent) {
+    return;
+  }
+
   const stripePaymentIntentId = review.payment_intent;
   const closedReason = review.closed_reason;
-  const clearedAt = event.created && moment.unix(event.created).toDate();
+  const clearedAt = (event.created && moment.unix(event.created).toDate()) as Date;
 
   const paymentIntentTransaction = await models.Transaction.findOne({
-    where: { data: { charge: { payment_intent: stripePaymentIntentId } } },
+    // Refund transactions created by OC copy `data.charge`, so skip them to find the original charge
+    where: { isRefund: false, data: { charge: { payment_intent: stripePaymentIntentId } } },
     include: [
       {
         model: models.Order,
@@ -1092,7 +1419,7 @@ export const reviewClosed = async (event: Stripe.Event) => {
     return;
   }
 
-  const user = paymentIntentTransaction.createdByUser;
+  const user = paymentIntentTransaction.createdByUser!;
 
   const transactions = await models.Transaction.findAll({
     where: {
@@ -1106,32 +1433,38 @@ export const reviewClosed = async (event: Stripe.Event) => {
   });
 
   if (transactions.length > 0) {
-    const order = paymentIntentTransaction.Order;
+    const order = paymentIntentTransaction.Order as OrderWithAccounts;
 
     // closedReasons: approved, refunded, refunded_as_fraud, disputed, redacted
     if (closedReason === 'refunded_as_fraud' || closedReason === 'refunded') {
-      if (order.status === OrderStatuses.IN_REVIEW) {
+      // Also close live orders that never went IN_REVIEW, e.g. when review.opened arrived before the charge was recorded
+      if (order.status === OrderStatuses.IN_REVIEW || REVIEWABLE_ORDER_STATUSES.includes(order.status)) {
         if (order.SubscriptionId) {
           await order.update({ status: OrderStatuses.CANCELLED, data: { ...order.data, closedReason } });
+          if (order.Subscription?.isActive) {
+            await order.Subscription.deactivate();
+          }
         } else {
           await order.update({ status: OrderStatuses.REFUNDED, data: { ...order.data, closedReason } });
         }
       }
 
-      // Create refund transaction for the fraudulent charge
-      const transactionGroup = uuid();
-      await createRefundTransaction(
-        paymentIntentTransaction,
-        0,
-        {
-          ...paymentIntentTransaction.data,
-          review: event,
-          refundTransactionId: paymentIntentTransaction.id,
-        },
-        null,
-        transactionGroup,
-        clearedAt,
-      );
+      // Create refund transaction for the fraudulent charge, unless it was already refunded in OC
+      if (!paymentIntentTransaction.RefundTransactionId) {
+        const transactionGroup = uuid();
+        await createRefundTransaction(
+          paymentIntentTransaction,
+          0,
+          {
+            ...paymentIntentTransaction.data,
+            review: event,
+            refundTransactionId: paymentIntentTransaction.id,
+          },
+          null,
+          transactionGroup,
+          clearedAt,
+        );
+      }
 
       // charge review was determined to be fraudulent
       if (closedReason === 'refunded_as_fraud') {
@@ -1252,6 +1585,17 @@ export async function paymentMethodAttached(event: Stripe.Event) {
   });
 }
 
+const getIssuingVirtualCardId = (event: Stripe.Event): string | undefined => {
+  if (event.type.startsWith('issuing_authorization')) {
+    return (<Stripe.Issuing.Authorization>event.data.object).card?.id;
+  } else if (event.type.startsWith('issuing_transaction')) {
+    const card = (<Stripe.Issuing.Transaction>event.data.object).card;
+    return typeof card === 'string' ? card : card?.id;
+  } else if (event.type.startsWith('issuing_card')) {
+    return (<Stripe.Issuing.Card>event.data.object).id;
+  }
+};
+
 /*
  * Stripe issuing events are currently using account webhooks, meaning
  * that each host with virtual card enabled has an account webhook setup to this endpoint.
@@ -1259,21 +1603,19 @@ export async function paymentMethodAttached(event: Stripe.Event) {
  * This will be deprecated and unified when these events are migrated to the connect webhook.
  */
 async function handleIssuingWebhooks(request: Request<unknown, Stripe.Event>) {
-  const event = <Stripe.Event>request.body;
+  const unverifiedEvent = <Stripe.Event>request.body;
 
-  let virtualCardId;
-  if (event.type.startsWith('issuing_authorization')) {
-    virtualCardId = (<Stripe.Issuing.Authorization>event.data.object).card.id;
-  } else if (event.type.startsWith('issuing_transaction')) {
-    const transaction = <Stripe.Issuing.Transaction>event.data.object;
-    virtualCardId = get(transaction, 'transaction.card.id', transaction?.card);
-  } else if (event.type.startsWith('issuing_card')) {
-    virtualCardId = (<Stripe.Issuing.Card>event.data.object).id;
-  } else {
-    logger.debug(`Stripe: Webhooks: Received an unsupported issuing event type: ${event.type}`);
+  if (
+    !unverifiedEvent.type.startsWith('issuing_authorization') &&
+    !unverifiedEvent.type.startsWith('issuing_transaction') &&
+    !unverifiedEvent.type.startsWith('issuing_card')
+  ) {
+    logger.debug(`Stripe: Webhooks: Received an unsupported issuing event type: ${unverifiedEvent.type}`);
     return;
   }
 
+  // The unverified card is only used to select a host's signing secret.
+  const virtualCardId = getIssuingVirtualCardId(unverifiedEvent);
   if (!virtualCardId) {
     throw new Error('virtual card id not set in webhook event');
   }
@@ -1284,39 +1626,72 @@ async function handleIssuingWebhooks(request: Request<unknown, Stripe.Event>) {
     return;
   }
 
-  const stripeClient = await virtualcard.getStripeClient(virtualCard.host);
-  const webhookSigningSecret = await virtualcard.getWebhookSigninSecret(virtualCard.host);
+  const secretOwnerHost = virtualCard.host!;
+  const stripeClient = await virtualcard.getStripeClient(secretOwnerHost);
+  const webhookSigningSecret = await virtualcard.getWebhookSigninSecret(secretOwnerHost);
 
+  let verifiedEvent: Stripe.Event;
   try {
-    stripeClient.webhooks.constructEvent(request.rawBody, request.headers['stripe-signature'], webhookSigningSecret);
+    verifiedEvent = stripeClient.webhooks.constructEvent(
+      request.rawBody,
+      request.headers['stripe-signature'],
+      webhookSigningSecret,
+    );
   } catch {
     throw new Error('Source of event not recognized');
   }
 
-  switch (event.type) {
+  const verifiedCardId = getIssuingVirtualCardId(verifiedEvent);
+  const verifiedCard = verifiedCardId && (await getVirtualCardForTransaction(verifiedCardId));
+  if (!verifiedCard || verifiedCard.HostCollectiveId !== secretOwnerHost.id) {
+    throw new Error('Source of event not recognized');
+  }
+
+  switch (verifiedEvent.type) {
     case 'issuing_authorization.request':
-      return virtualcard.processAuthorization(event);
+      return virtualcard.processAuthorization(verifiedEvent);
     case 'issuing_authorization.created':
-      if (!(<Stripe.Issuing.Authorization>event.data.object).approved) {
-        return virtualcard.processDeclinedAuthorization(event);
+      if (!(<Stripe.Issuing.Authorization>verifiedEvent.data.object).approved) {
+        return virtualcard.processDeclinedAuthorization(verifiedEvent);
       }
       return;
     case 'issuing_authorization.updated':
-      return virtualcard.processUpdatedTransaction(event);
+      return virtualcard.processUpdatedTransaction(verifiedEvent);
     case 'issuing_transaction.created':
-      return virtualcard.processTransaction(<Stripe.Issuing.Transaction>event.data.object);
+      return virtualcard.processTransaction(<Stripe.Issuing.Transaction>verifiedEvent.data.object);
     case 'issuing_card.updated':
-      return virtualcard.processCardUpdate(event);
+      return virtualcard.processCardUpdate(verifiedEvent);
     default:
-      logger.debug(`Stripe: Webhooks: Received an unsupported issuing event type: ${event.type}`);
+      logger.debug(`Stripe: Webhooks: Received an unsupported issuing event type: ${verifiedEvent.type}`);
       return;
   }
 }
+
+type WebhookEventGate = (event: Stripe.Event, handle: () => Promise<unknown>) => Promise<unknown>;
+
+let webhookEventGate: WebhookEventGate | null = null;
+
+/**
+ * Lets the E2E entry point (`server/e2e/stripe-ownership.ts`) decide whether a received event may reach the
+ * mutating handlers below: E2E stacks share one Stripe test account, so a valid signature does not prove that
+ * an event belongs to them. Never set outside an owned E2E stack, where every event goes straight to its handler.
+ */
+export const setWebhookEventGate = (gate: WebhookEventGate | null): void => {
+  webhookEventGate = gate;
+};
+
+const gated = (event: Stripe.Event, handle: () => Promise<unknown>) =>
+  webhookEventGate ? webhookEventGate(event, handle) : handle();
 
 export const webhook = async (request: Request<unknown, Stripe.Event>) => {
   debug(`Stripe webhook event received : ${request.rawBody}`);
 
   let event = <Stripe.Event>request.body;
+
+  // Requests without a parsable JSON body (e.g. wrong content-type or empty body) leave `request.body` undefined
+  if (!event || typeof event !== 'object') {
+    throw new Error('Source of event not recognized');
+  }
 
   // Stripe sends test events to production as well
   // don't do anything if the event is not livemode
@@ -1325,8 +1700,13 @@ export const webhook = async (request: Request<unknown, Stripe.Event>) => {
     return Promise.resolve();
   }
 
+  // Reject payloads that don't look like a Stripe event (e.g. probes, non-Stripe callers)
+  if (typeof event.type !== 'string') {
+    throw new Error('Source of event not recognized');
+  }
+
   if (event.type.startsWith('issuing')) {
-    return handleIssuingWebhooks(request);
+    return gated(event, () => handleIssuingWebhooks(request));
   }
 
   try {
@@ -1339,6 +1719,10 @@ export const webhook = async (request: Request<unknown, Stripe.Event>) => {
     throw new Error('Source of event not recognized');
   }
 
+  return gated(event, () => dispatchWebhookEvent(event));
+};
+
+async function dispatchWebhookEvent(event: Stripe.Event) {
   switch (event.type) {
     case 'charge.dispute.created':
       return chargeDisputeCreated(event);
@@ -1364,4 +1748,4 @@ export const webhook = async (request: Request<unknown, Stripe.Event>) => {
       logger.debug(`Stripe: Webhooks: Received an unsupported event type: ${event.type}`);
       return;
   }
-};
+}

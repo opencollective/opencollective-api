@@ -1,8 +1,5 @@
 {
   "env": "development",
-  "opensearch": {
-    "url": "http://localhost:9200"
-  },
   "mailpit": {
     "client": true
   },
@@ -17,9 +14,6 @@
       "sendGuestConfirmPerMinutePerEmail": 10,
       "sendGuestConfirmPerMinutePerIp": 15,
       "confirmGuestAccountPerMinutePerIp": 15
-    },
-    "giftCards": {
-      "maxPerDay": 1000
     }
   },
   "log": {
@@ -37,5 +31,17 @@
   },
   "turnstile": {
     "secret": "1x0000000000000000000000000000000AA"
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg",
+        "workers": "public-workers"
+      }
+    }
   }
 }

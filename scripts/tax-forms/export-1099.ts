@@ -17,7 +17,7 @@ import path from 'path';
 import { Parser } from '@json2csv/plainjs';
 import { Command } from 'commander';
 import { isEmpty, omitBy, truncate } from 'lodash';
-import markdownTable from 'markdown-table';
+import { markdownTable } from 'markdown-table';
 import { QueryTypes } from 'sequelize';
 
 import { US_TAX_FORM_THRESHOLD_POST_2026, US_TAX_FORM_THRESHOLD_PRE_2026 } from '../../server/constants/tax-form';
@@ -119,6 +119,13 @@ type Recipient = {
   documentPath: string;
   paid: number;
   data: string;
+  document_id?: number | null;
+};
+
+/** Like `TaxFormCSVRow`, with the values that are not strings before the CSV is generated */
+type ExportRow = Omit<TaxFormCSVRow, TaxFormCSVColumns.DROPBOX_FORM_INSTANCE | TaxFormCSVColumns.PLATFORM_ID> & {
+  [TaxFormCSVColumns.DROPBOX_FORM_INSTANCE]?: string | null;
+  [TaxFormCSVColumns.PLATFORM_ID]?: string | number | null;
 };
 
 /**
@@ -144,6 +151,29 @@ const prepareDocumentPath = (basePath: string) => {
   return path.join(path.dirname(basePath), filename);
 };
 
+/**
+ * Resolves `relativePath` inside `baseDir`, or returns null if it would escape it (e.g. `..` segments or absolute paths
+ * coming from a stored `documentLink`).
+ */
+export const resolvePathInside = (baseDir: string, relativePath: string): string | null => {
+  const resolvedBase = path.resolve(baseDir);
+  const resolved = path.resolve(resolvedBase, relativePath);
+  return resolved.startsWith(`${resolvedBase}${path.sep}`) ? resolved : null;
+};
+
+/**
+ * Applies the same checks as the download endpoint (`LegalDocument.canDownload`): the stored link must point to the
+ * tax forms bucket, be unambiguous and belong to the document owner (or an account merged into it).
+ */
+const canExportDocumentFile = async (documentId: number | null): Promise<boolean> => {
+  if (!documentId) {
+    return false;
+  }
+
+  const legalDocument = await LegalDocument.findByPk(documentId);
+  return Boolean(legalDocument) && (await legalDocument!.canDownload());
+};
+
 const parseCommandLine = () => {
   const program = new Command();
   program.showSuggestionAfterError();
@@ -164,7 +194,8 @@ const parseCommandLine = () => {
 };
 
 // Setting the `fields` argument to enforce columns order
-const generateCSVFromData = data => new Parser({ header: true, fields: Object.values(TaxFormCSVColumns) }).parse(data);
+const generateCSVFromData = (data: ExportRow[]) =>
+  new Parser({ header: true, fields: Object.values(TaxFormCSVColumns) }).parse(data);
 
 const parseCountryFromHelloWorks = (country: string | undefined) => {
   if (!country) {
@@ -223,10 +254,14 @@ export const generateExport = async (
   hostSlug: string,
   year: number | string,
   recipients: Recipient[],
-  { outputDir = null, filesDir = null, initialWarnings = [] },
+  {
+    outputDir = null,
+    filesDir = null,
+    initialWarnings = [],
+  }: { outputDir?: string | null; filesDir?: string | null; initialWarnings?: string[] },
 ) => {
   const warnings: string[] = [...initialWarnings];
-  const preparedData: TaxFormCSVRow[] = [];
+  const preparedData: ExportRow[] = [];
   for (const recipient of recipients) {
     const data = JSON.parse(recipient.data);
 
@@ -306,14 +341,29 @@ export const generateExport = async (
           continue;
         }
 
-        const filePath = path.join(filesDir, row.File);
+        if (!(await canExportDocumentFile(Number(row[TaxFormCSVColumns.PLATFORM_ID])))) {
+          const warning = `Skipping file for document #${row[TaxFormCSVColumns.PLATFORM_ID]}: its link can't be downloaded (${row.File})`;
+          console.warn(warning);
+          warnings.push(warning);
+          continue;
+        }
+
+        const filePath = resolvePathInside(filesDir, row.File);
+        const outputFile = resolvePathInside(tmpDir, row.File);
+        if (!filePath || !outputFile) {
+          const warning = `Skipping file with a path outside of the export directories: ${row.File}`;
+          console.warn(warning);
+          warnings.push(warning);
+          continue;
+        }
+
         let actualFilePath = filePath;
 
         // If file not found at expected path, try fallback to root folder
         if (!fs.existsSync(filePath)) {
           const filename = path.basename(row.File);
-          const fallbackPath = path.join(filesDir, filename);
-          if (fs.existsSync(fallbackPath)) {
+          const fallbackPath = resolvePathInside(filesDir, filename);
+          if (fallbackPath && fs.existsSync(fallbackPath)) {
             actualFilePath = fallbackPath;
           } else {
             const warning = `File not found: ${filePath} (also tried fallback: ${fallbackPath})`;
@@ -323,7 +373,6 @@ export const generateExport = async (
           }
         }
 
-        const outputFile = path.join(tmpDir, row.File);
         const fileDir = path.dirname(outputFile);
         if (!fs.existsSync(fileDir)) {
           fs.mkdirSync(fileDir, { recursive: true });
@@ -347,7 +396,7 @@ export const generateExport = async (
       markdownTable([
         Object.keys(preparedData[0]).map(key => truncate(key, { length: 30 })),
         ...preparedData.map(recipient =>
-          Object.entries(recipient).map(([key, value]) => {
+          (Object.entries(recipient) as [string, string | null][]).map(([key, value]) => {
             if (key === 'File') {
               return value;
             } else {
@@ -379,7 +428,7 @@ const main = async () => {
 
     if (!host) {
       throw new Error(`${hostSlug} not found`);
-    } else if (!host.RequiredLegalDocuments.length) {
+    } else if (!host.RequiredLegalDocuments!.length) {
       throw new Error(`${hostSlug} is not connected to the tax form system`);
     }
 

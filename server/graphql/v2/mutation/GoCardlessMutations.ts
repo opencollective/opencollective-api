@@ -1,3 +1,4 @@
+import type express from 'express';
 import { GraphQLNonNull, GraphQLString } from 'graphql';
 
 import { hasFeature } from '../../../lib/allowed-features';
@@ -6,14 +7,19 @@ import {
   createGoCardlessLink,
   reconnectGoCardlessAccount,
 } from '../../../lib/gocardless/connect';
-import { syncGoCardlessAccount } from '../../../lib/gocardless/sync';
+import { GoCardlessRateLimitError, syncGoCardlessAccount } from '../../../lib/gocardless/sync';
 import RateLimit from '../../../lib/rate-limit';
 import { reportErrorToSentry } from '../../../lib/sentry';
+import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { ConnectedAccount } from '../../../models';
 import TransactionsImport, { TransactionsImportLockedError } from '../../../models/TransactionsImport';
 import { checkRemoteUserCanUseTransactions } from '../../common/scope-check';
 import { Forbidden, RateLimitExceeded } from '../../errors';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLGoCardlessLinkInput } from '../input/GoCardlessLinkInput';
 import {
   fetchTransactionsImportWithReference,
@@ -36,7 +42,20 @@ const goCardlessMutations = {
         description: 'The account to which the GoCardless link should be generated',
       },
     },
-    resolve: async (_: void, args, req: Express.Request) => {
+    resolve: async (
+      _: void,
+      args: {
+        host: AccountReferenceInput;
+        input: {
+          institutionId: string;
+          maxHistoricalDays?: number;
+          accessValidForDays?: number;
+          userLanguage?: string;
+          accountSelection?: boolean;
+        };
+      },
+      req: express.Request,
+    ) => {
       checkRemoteUserCanUseTransactions(req);
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -47,8 +66,10 @@ const goCardlessMutations = {
         throw new Forbidden('Off-platform transactions are not enabled for this account');
       }
 
+      await twoFactorAuthLib.enforceForAccount(req, host, { alwaysAskForToken: true });
+
       const rateLimiter = new RateLimit(`generateGoCardlessLink:${req.remoteUser.id}`, 20, 60 * 60);
-      if (await rateLimiter.hasReachedLimit()) {
+      if (!(await rateLimiter.registerCall())) {
         throw new RateLimitExceeded(
           'A link was already generated for this account recently. Please wait a few minutes before trying again.',
         );
@@ -56,15 +77,12 @@ const goCardlessMutations = {
 
       const { input } = args;
 
-      // Create the GoCardless link
-      const link = await createGoCardlessLink(input.institutionId, {
+      const link = await createGoCardlessLink(req.remoteUser, host, input.institutionId, {
         maxHistoricalDays: input.maxHistoricalDays,
         accessValidForDays: input.accessValidForDays,
         userLanguage: input.userLanguage,
         accountSelection: input.accountSelection,
       });
-
-      await rateLimiter.registerCall();
 
       return {
         id: link.id,
@@ -102,7 +120,7 @@ const goCardlessMutations = {
       },
     },
     resolve: async (
-      _,
+      _: void,
       args: {
         host: { id: string };
         requisitionId: string;
@@ -110,7 +128,7 @@ const goCardlessMutations = {
         sourceName?: string;
         transactionImport?: { id: string };
       },
-      req,
+      req: express.Request,
     ) => {
       checkRemoteUserCanUseTransactions(req);
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -119,6 +137,8 @@ const goCardlessMutations = {
       } else if (!(await hasFeature(host, 'OFF_PLATFORM_TRANSACTIONS', { loaders: req.loaders }))) {
         throw new Forbidden('Off-platform transactions are not enabled for this account');
       }
+
+      await twoFactorAuthLib.enforceForAccount(req, host);
 
       const rateLimiter = new RateLimit(`connectGoCardlessAccount:${req.remoteUser.id}`, 20, 60 * 60);
       if (!(await rateLimiter.registerCall())) {
@@ -139,14 +159,14 @@ const goCardlessMutations = {
           full: true,
           retryFor: 30_000,
         }).catch(err => {
-          if (!(err instanceof TransactionsImportLockedError)) {
+          if (!(err instanceof TransactionsImportLockedError) && !(err instanceof GoCardlessRateLimitError)) {
             reportErrorToSentry(err, { req, extra: { args } });
           }
         });
       } else {
-        const transactionsImport = await fetchTransactionsImportWithReference(args.transactionImport, {
+        const transactionsImport = (await fetchTransactionsImportWithReference(args.transactionImport, {
           throwIfMissing: true,
-        });
+        }))!;
 
         const connectedAccount = await transactionsImport.getConnectedAccount();
         if (!connectedAccount) {
@@ -169,7 +189,7 @@ const goCardlessMutations = {
           dateFrom: lastSyncedTransactionDate,
           retryFor: 30_000,
         }).catch(err => {
-          if (!(err instanceof TransactionsImportLockedError)) {
+          if (!(err instanceof TransactionsImportLockedError) && !(err instanceof GoCardlessRateLimitError)) {
             reportErrorToSentry(err, { req, extra: { args } });
           }
         });

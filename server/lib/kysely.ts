@@ -1,6 +1,7 @@
 import config from 'config';
 import debugLib from 'debug';
 import {
+  type Compilable,
   Kysely,
   type KyselyPlugin,
   type PluginTransformQueryArgs,
@@ -30,7 +31,7 @@ function rowToModel<T extends Model>(row: object, ModelClass: ModelStatic<T>): T
   const attrs: Record<string, unknown> = {};
   for (const key of Object.keys(row)) {
     if (Object.prototype.hasOwnProperty.call(rawAttrs, key)) {
-      attrs[key] = row[key];
+      attrs[key] = (row as Record<string, unknown>)[key];
     }
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- building from plain Kysely row
@@ -51,6 +52,40 @@ export function kyselyToSequelizeModels<T extends Model>(ModelClass: ModelStatic
     }
     return rowToModel(rows, ModelClass) as R extends unknown[] ? T[] : T;
   };
+}
+
+/**
+ * Returns the SQL of a Kysely query with its parameters inlined, to embed it in a Sequelize query, e.g. with
+ * `sequelize.literal`. Throws rather than return SQL that could read differently from the parameterized query:
+ * - The `$N` sequences of the compiled SQL must be `$1` to `$n` in order, for `n` parameters. Kysely emits exactly
+ *   that, so anything else is text of the query itself (`sql.lit`, `sql.raw`), which must not be replaced.
+ * - A placeholder must not directly follow a letter, digit, `_`, `$`, `&` or quote, as the value would merge with
+ *   that token: `E$1` would become an escape string (`E'…'`), where a backslash escapes the closing quote.
+ * - Parameters must be strings (escaped by Sequelize) or finite numbers. Negative numbers are put in parentheses:
+ *   `3-$1` would otherwise become `3--2`, where `--` starts a comment.
+ *
+ * Errors do not include the parameters, which can be user input.
+ */
+export function compileToInlineSQL(query: Compilable): string {
+  const { sql, parameters } = query.compile();
+  const placeholders = Array.from(sql.matchAll(/\$(\d+)/g));
+  const isExpected = (placeholder: RegExpExecArray, index: number) =>
+    placeholder[1] === String(index + 1) && !/[\w$&']/.test(sql.charAt(placeholder.index - 1));
+  if (placeholders.length !== parameters.length || !placeholders.every(isExpected)) {
+    throw new Error('compileToInlineSQL: the placeholders of the query do not match its parameters');
+  }
+
+  // Single pass with a function: `$1`-like text in a value is not replaced again
+  return sql.replace(/\$(\d+)/g, (_, position) => {
+    const value = parameters[Number(position) - 1];
+    if (typeof value === 'string') {
+      return sequelize.escape(value);
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      return value < 0 ? `(${value})` : `${value}`;
+    } else {
+      throw new Error(`compileToInlineSQL: only strings and finite numbers can be inlined (parameter $${position})`);
+    }
+  });
 }
 
 export type DatabaseWithViews = Database & ViewsDatabase;
@@ -124,7 +159,7 @@ class QueryOriginPlugin implements KyselyPlugin {
         queryOriginMap.set(args.queryId, `/* Kysely: ${methodAndPath} */`);
       }
     } catch (e) {
-      reportErrorToSentry(e);
+      reportErrorToSentry(e as Error);
     }
 
     return args.node;

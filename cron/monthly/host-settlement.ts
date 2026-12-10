@@ -16,23 +16,16 @@ import { getTransactionsCsvUrl } from '../../server/lib/csv';
 import { getFxRate, roundCentsAmount } from '../../server/lib/currency';
 import { getPendingHostFeeShare } from '../../server/lib/host-metrics';
 import logger from '../../server/lib/logger';
+import { getLastUsedPlatformPayoutMethod, selectPlatformPayoutMethod } from '../../server/lib/platform-subscriptions';
 import { reportErrorToSentry } from '../../server/lib/sentry';
 import { getHostPlatformTipsAccount } from '../../server/lib/transactions';
 import { parseToBoolean } from '../../server/lib/utils';
-import models, {
-  Collective,
-  ConnectedAccount,
-  Expense,
-  PaymentMethod,
-  sequelize,
-  Transaction,
-} from '../../server/models';
-import { ExpenseStatus, ExpenseType } from '../../server/models/Expense';
+import models, { Collective, Expense, sequelize, Transaction } from '../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../server/models/PayoutMethod';
 import { TransactionSettlementStatus } from '../../server/models/TransactionSettlement';
 import { runCronJob } from '../utils';
 
-const json2csv = (data, opts = undefined) => new Parser(opts).parse(data);
+const json2csv = (data: object[], opts = undefined) => new Parser(opts).parse(data);
 
 /**
  * Sum `amountInHostCurrency` across transactions, converting each row from its own `hostCurrency`
@@ -42,7 +35,7 @@ const json2csv = (data, opts = undefined) => new Parser(opts).parse(data);
  * onto a non-USD host by the conversion script). Mirrors the `computeTotal` helper that the
  * previous `getPendingPlatformTips` path used.
  */
-async function sumInHostCurrency(transactions, targetCurrency: SupportedCurrency): Promise<number> {
+async function sumInHostCurrency(transactions: Transaction[], targetCurrency: SupportedCurrency): Promise<number> {
   const fxRates: Record<string, number> = {};
   let total = 0;
   for (const t of transactions) {
@@ -74,68 +67,8 @@ const isProduction = config.env === 'production';
 const KIND = process.env.KIND;
 const { PLATFORM_TIP_DEBT, HOST_FEE_SHARE_DEBT } = TransactionKind;
 
-// return last payout method used for the last paid settlement if its was not manual or other.
-async function getLastPaidSettlementManagedPayoutMethod(host): Promise<PayoutMethod> {
-  const res = await Expense.findOne({
-    where: {
-      CollectiveId: host.id,
-      type: ExpenseType.SETTLEMENT,
-      status: ExpenseStatus.PAID,
-    },
-    attributes: [],
-    include: [
-      {
-        model: PayoutMethod,
-        attributes: ['type'],
-        paranoid: false, // even if it was deleted at some point, we just want to know the type used
-      },
-      {
-        model: PaymentMethod,
-        as: 'paymentMethod',
-        attributes: ['type'],
-        paranoid: false, // even if it was deleted at some point, we just want to know the type used
-      },
-    ],
-    order: [['createdAt', 'desc']],
-  });
-
-  if (!res) {
-    return null;
-  }
-
-  return res.PayoutMethod;
-}
-
-function isValidHostPayoutMethodType(
-  host: Collective,
-  hostConnectedAccounts: ConnectedAccount[],
-  payoutMethodType: PayoutMethodTypes,
-): boolean {
-  switch (payoutMethodType) {
-    case PayoutMethodTypes.PAYPAL: {
-      if (hostConnectedAccounts?.find(c => c.service === 'paypal') && !host.settings?.['disablePaypalPayouts']) {
-        return true;
-      }
-      break;
-    }
-    case PayoutMethodTypes.BANK_ACCOUNT: {
-      if (hostConnectedAccounts?.find(c => c.service === 'transferwise')) {
-        return true;
-      }
-      break;
-    }
-
-    case PayoutMethodTypes.OTHER:
-    case PayoutMethodTypes.STRIPE: {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 /**
- * Create one SETTLEMENT expense from OFiTech against `billedCollectiveId`, attach its items + CSV,
+ * Create one SETTLEMENT expense from OFiTech against `billedCollective`, attach its items + CSV,
  * mark the backing transactions INVOICED, and emit the creation activity. Returns the expense (or
  * null on a dry run).
  *
@@ -146,7 +79,7 @@ function isValidHostPayoutMethodType(
  */
 async function emitSettlementExpense({
   host,
-  billedCollectiveId,
+  billedCollective,
   billedHostId,
   items,
   transactions,
@@ -156,7 +89,7 @@ async function emitSettlementExpense({
   endDate,
 }: {
   host: Collective;
-  billedCollectiveId: number;
+  billedCollective: Collective;
   billedHostId: number;
   items: Array<{ incurredAt: Date; amount: number; currency: SupportedCurrency; description: string }>;
   transactions: Transaction[];
@@ -178,7 +111,7 @@ async function emitSettlementExpense({
     },
     PayoutMethodId: payoutMethod.id,
     amount: totalAmountCharged,
-    CollectiveId: billedCollectiveId,
+    CollectiveId: billedCollective.id,
     currency: host.currency,
     description: `Platform settlement${extraDescription} for ${momentDate.utc().format('MMMM')}`,
     incurredAt: today.toDate(),
@@ -214,21 +147,29 @@ async function emitSettlementExpense({
     return createdExpense;
   });
 
-  // Attach CSV (external S3 call, kept out of the DB transaction). New-ledger PLATFORM_TIP rows live
-  // on the host's platform-tips account (a separate collective), so the host's account-scoped
-  // `transactions` report cannot return them. Use the host-scoped `hostTransactions` report whenever
-  // such rows are in the batch — legacy *_DEBT rows carry HostCollectiveId = host too, so nothing is lost.
+  // Attach CSV (external S3 call, kept out of the DB transaction), scoped to the account being
+  // billed. The host-billed bundle mixes settled rows into the host's general ledger, so it is
+  // filtered down to the kinds actually invoiced. The platform-tips bundle is billed against the
+  // host's platform-tips account, where the invoiced amount is the tips collected net of the ones
+  // Stripe already took as an application fee, so it reports both kinds: PLATFORM_TIP alone
+  // overstates the bill, and the account's other rows (the previous settlement being paid, and its
+  // processor fee) are balance movements that are not part of it. The two kinds together sum to the
+  // amount invoiced.
   if (transactions.length > 0) {
-    const reportType = transactions.some(t => t.kind === TransactionKind.PLATFORM_TIP)
-      ? 'hostTransactions'
-      : 'transactions';
-    const csvUrl = getTransactionsCsvUrl(reportType, host, {
+    const isPlatformTipsAccountBundle = billedCollective.id !== host.id;
+    const csvUrl = getTransactionsCsvUrl('transactions', billedCollective, {
       startDate: moment(min(transactions.map(t => t.createdAt)))
         .startOf('month')
         .toDate(),
       endDate,
-      kind: uniq(transactions.map(t => t.kind)),
+      kind: isPlatformTipsAccountBundle
+        ? [TransactionKind.PLATFORM_TIP, TransactionKind.APPLICATION_FEE]
+        : uniq(transactions.map(t => t.kind)),
       add: ['orderLegacyId'],
+      // Balance is a running balance over the whole account, so on a report filtered to two kinds it
+      // never matches the rows above it. The host-scoped report used until now dropped the column for
+      // the same reason; the account-scoped one includes it by default.
+      ...(isPlatformTipsAccountBundle ? { remove: ['balance'] } : null),
     });
     if (csvUrl) {
       await models.ExpenseAttachedFile.create({
@@ -244,7 +185,7 @@ async function emitSettlementExpense({
     await expense.createActivity(activityType.COLLECTIVE_EXPENSE_CREATED, platformUser);
   } catch (error) {
     logger.warn(`Error creating activity for expense ${expense.id}: ${error}`);
-    reportErrorToSentry(error, { extra: { expenseId: expense.id } });
+    reportErrorToSentry(error as Error, { extra: { expenseId: expense.id } });
   }
 
   console.info(
@@ -487,7 +428,7 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
     }
 
     const platformSubscription = await models.PlatformSubscription.getCurrentSubscription(host.id);
-    const autoPricingMigrationDate = platformSubscription && host.settings?.automaticBillingMigration;
+    const autoPricingMigrationDate = platformSubscription && host.data?.automaticBillingMigration;
     const isLastPlatformShareExpense =
       pendingHostFeeShare &&
       autoPricingMigrationDate &&
@@ -517,32 +458,6 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
       where: { deletedAt: null },
     });
 
-    const lastPayoutMethod = await getLastPaidSettlementManagedPayoutMethod(host);
-    const payoutMethod = [
-      lastPayoutMethod?.type,
-      PayoutMethodTypes.STRIPE,
-      PayoutMethodTypes.BANK_ACCOUNT,
-      PayoutMethodTypes.PAYPAL,
-      PayoutMethodTypes.OTHER,
-    ]
-      .filter(Boolean)
-      .filter(type => isValidHostPayoutMethodType(host, connectedAccounts, type))
-      .map(type => {
-        if (type === lastPayoutMethod?.type && payoutMethods[type]?.some(pm => pm.id === lastPayoutMethod.id)) {
-          return lastPayoutMethod;
-        }
-
-        if (type === PayoutMethodTypes.BANK_ACCOUNT) {
-          return settlementBankAccountPayoutMethod;
-        }
-        return payoutMethods[type]?.[0];
-      })
-      .find(Boolean);
-
-    if (!payoutMethod) {
-      throw new Error('No Payout Method found, Open Collective Inc. needs to have at least one payout method.');
-    }
-
     const hostToUsdFxRate = await getFxRate(host.currency, 'USD');
 
     // The minimum-amount threshold is applied to the COMBINED total of both bundles, not each bundle
@@ -553,6 +468,23 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
     const combinedAmountChargedInUsd =
       (sumBy(hostItems, 'amount') + sumBy(platformTipsItems, 'amount')) * hostToUsdFxRate;
     const belowThreshold = combinedAmountChargedInUsd < MIN_AMOUNT_USD;
+
+    // Both bundles share the payout method, so Stripe is ruled out on the combined amount of the bundles that will be
+    // billed: a negative bundle is rolled forward, it doesn't lower what the other one charges.
+    const billedAmountInUsd =
+      (Math.max(sumBy(hostItems, 'amount'), 0) + Math.max(sumBy(platformTipsItems, 'amount'), 0)) * hostToUsdFxRate;
+    const payoutMethod = selectPlatformPayoutMethod({
+      host,
+      hostConnectedAccounts: connectedAccounts,
+      lastUsedPayoutMethod: await getLastUsedPlatformPayoutMethod(host),
+      platformPayoutMethods: payoutMethods,
+      bankAccountPayoutMethod: settlementBankAccountPayoutMethod,
+      amountInUSD: billedAmountInUsd,
+    });
+
+    if (!payoutMethod) {
+      throw new Error('No Payout Method found, the platform account needs to have at least one payout method.');
+    }
 
     // --- Host-billed settlement expense (legacy tips + platform share + per-collective fee) ---
     if (hostItems.length > 0) {
@@ -566,15 +498,27 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
         );
         if (isLastPlatformShareExpense) {
           // Settle the transactions, we don't want to carry them over to the new billing.
-          await models.TransactionSettlement.update(
-            { status: TransactionSettlementStatus.SETTLED },
-            {
-              where: {
-                TransactionGroup: transactions.map(t => t.TransactionGroup),
-                kind: [HOST_FEE_SHARE_DEBT],
+          // `transactions` can also hold PLATFORM_TIP_DEBT rows whose group has an already INVOICED
+          // Platform Share debt: only write off the ones that are still OWED.
+          const hostFeeShareGroups = transactions
+            .filter(t => t.kind === HOST_FEE_SHARE_DEBT)
+            .map(t => t.TransactionGroup);
+          if (DRY) {
+            console.info(
+              `${host.name} (#${host.id}): would settle ${hostFeeShareGroups.length} carried-over HOST_FEE_SHARE_DEBT row(s) (DRY).`,
+            );
+          } else {
+            await models.TransactionSettlement.update(
+              { status: TransactionSettlementStatus.SETTLED },
+              {
+                where: {
+                  TransactionGroup: hostFeeShareGroups,
+                  kind: HOST_FEE_SHARE_DEBT,
+                  status: TransactionSettlementStatus.OWED,
+                },
               },
-            },
-          );
+            );
+          }
         }
       } else {
         let extraDescription = '';
@@ -586,7 +530,7 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
 
         const expense = await emitSettlementExpense({
           host,
-          billedCollectiveId: host.id,
+          billedCollective: host,
           billedHostId: host.id,
           items: hostItems,
           transactions,
@@ -627,7 +571,7 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
       } else {
         await emitSettlementExpense({
           host,
-          billedCollectiveId: platformTipsAccount.id,
+          billedCollective: platformTipsAccount,
           billedHostId: host.id,
           items: platformTipsItems,
           transactions: newTipTransactions,

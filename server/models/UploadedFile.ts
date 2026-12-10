@@ -3,7 +3,7 @@ import path from 'path';
 import { ObjectCannedACL, PutObjectCommand } from '@aws-sdk/client-s3';
 import { encode } from 'blurhash';
 import config from 'config';
-import type { FileUpload as GraphQLFileUpload } from 'graphql-upload/Upload.js';
+import type { FileUpload as GraphQLFileUpload } from 'graphql-upload/processRequest.mjs';
 import { kebabCase } from 'lodash';
 import type { Readable } from 'node:stream';
 import {
@@ -17,6 +17,7 @@ import sharp from 'sharp';
 import { v4 as uuid } from 'uuid';
 
 import { FileKind, SUPPORTED_FILE_KINDS } from '../constants/file-kind';
+import { ValidationFailed } from '../graphql/errors';
 import { idDecode, idEncode, IDENTIFIER_TYPES } from '../graphql/v2/identifiers';
 import { checkS3Configured, streamToS3, uploadToS3 } from '../lib/awsS3';
 import { isOpenCollectiveProtectedS3BucketURL, isOpenCollectiveS3BucketURL } from '../lib/images';
@@ -145,7 +146,7 @@ class UploadedFile extends ModelWithPublicId<
     return isOpenCollectiveProtectedS3BucketURL(url);
   }
 
-  public static getFromProtectedURL(url: string): Promise<UploadedFile> {
+  public static getFromProtectedURL(url: string): Promise<UploadedFile | null> | null {
     if (!UploadedFile.isOpenCollectiveProtectedS3BucketURL(url)) {
       return null;
     }
@@ -246,7 +247,7 @@ class UploadedFile extends ModelWithPublicId<
   public static validateFile(
     file: FileUpload,
     supported: readonly SupportedFileType[] = SUPPORTED_FILE_TYPES,
-    ErrorClass: new (msg: string, ...additionalParams: unknown[]) => Error = Error,
+    ErrorClass: new (msg: string) => Error = ValidationFailed,
   ): void {
     if (!file) {
       throw new ErrorClass('File is required');
@@ -285,8 +286,21 @@ class UploadedFile extends ModelWithPublicId<
           .toBuffer(); // The default behaviour, when withMetadata is not used, is to strip all metadata and convert to the device-independent sRGB colour space
         file.size = file.buffer.length;
       } catch (e) {
-        reportErrorToSentry(e, { user });
-        throw new Error('The image is corrupted');
+        // Sharp rejects bad files (truncated or invalid data, unsupported format, too many pixels...) with a plain
+        // `Error`: these are not reported, the user is asked to fix the file instead. Anything else (a `TypeError`,
+        // a `RangeError`, libvips running out of memory...) is our problem, so it is still reported.
+        const message = (e as Error)?.message || '';
+        if (!(e instanceof Error) || e.constructor !== Error || /out of memory/i.test(message)) {
+          reportErrorToSentry(e as Error, { user });
+          throw new Error('There was a problem while processing the image');
+        }
+        logger.warn(`Could not process uploaded image: ${message}`);
+        if (/heif|hevc/i.test(message)) {
+          // HEIC photos (iPhone default) are often uploaded with a .jpg name or an image/jpeg type, and our sharp build
+          // can't decode HEVC
+          throw new ValidationFailed('HEIC/HEIF images are not supported. Please convert the image to JPEG or PNG.');
+        }
+        throw new ValidationFailed('The image is corrupted');
       }
     }
 
@@ -323,7 +337,7 @@ class UploadedFile extends ModelWithPublicId<
         CreatedByUserId: user?.id,
       });
     } catch (err) {
-      reportErrorToSentry(err, {
+      reportErrorToSentry(err as Error, {
         severity: 'error',
         extra: { kind, fileName, fileType: file.mimetype },
         user,
@@ -363,7 +377,7 @@ class UploadedFile extends ModelWithPublicId<
     };
 
     let size = 0;
-    const uploadStream = streamToS3(uploadParams);
+    const uploadStream = streamToS3(uploadParams)!;
     uploadStream.on('httpUploadProgress', progress => {
       size = progress.loaded;
       args?.onProgress?.(progress.loaded);
@@ -384,7 +398,7 @@ class UploadedFile extends ModelWithPublicId<
     });
   }
 
-  private static async getData(file, s3SHA256: string = null) {
+  private static async getData(file: FileUpload, s3SHA256: string | null | undefined = null) {
     if (UploadedFile.isSupportedImageMimeType(file.mimetype)) {
       const image = sharp(file.buffer);
       const { width, height } = await image.metadata();
@@ -398,7 +412,7 @@ class UploadedFile extends ModelWithPublicId<
           .toBuffer({ resolveWithObject: true });
         blurHash = encode(Uint8ClampedArray.from(data), info.width, info.height, 4, 4);
       } catch (err) {
-        reportErrorToSentry(err, {
+        reportErrorToSentry(err as Error, {
           severity: 'error',
         });
       }
@@ -410,7 +424,8 @@ class UploadedFile extends ModelWithPublicId<
   }
 
   private static getFilename(file?: FileUpload, fileNameFromArgs?: string | null, extension?: string) {
-    const expectedExtension = file && 'mimetype' in file ? SUPPORTED_FILE_EXTENSIONS[file.mimetype] : extension;
+    const expectedExtension =
+      file && 'mimetype' in file ? SUPPORTED_FILE_EXTENSIONS[file.mimetype as SUPPORTED_FILE_TYPES_UNION] : extension;
     const rawFileName = fileNameFromArgs || file?.originalname || uuid();
     const parsedFileName = path.parse(rawFileName);
     // S3 limits file names to 1024 characters. We're using 900 to be safe and give some room for the kind + uuid + extension.

@@ -12,13 +12,44 @@ import {
   getIpStats,
   getUserStats,
   orderFraudProtection,
+  validateStat,
 } from '../../../../server/lib/security/order';
+import { SuspendedAsset, User } from '../../../../server/models';
+import { AssetType } from '../../../../server/models/SuspendedAsset';
 import { fakeOrder, fakePaymentMethod, fakeUser, multiple } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
 describe('lib/security/order', () => {
+  describe('validateStat', () => {
+    const limits = '[["1 hour", 5, 1, 1], ["1 month", 10, 0.8, 0.8]]';
+    const emptyStats = { numberOfOrders: 0, errorRate: 0, paymentMethodRate: 0 };
+
+    it('evaluates each limit on its own interval', async () => {
+      const intervals = [];
+      const statFn = async (_user, interval) => {
+        intervals.push(interval);
+        return emptyStats;
+      };
+      await validateStat(statFn, [{ id: 1 }], limits, 'Fraud');
+      expect(intervals).to.have.members(['1 hour', '1 month']);
+    });
+
+    it('fails when only a later limit is above threshold', async () => {
+      const statFn = async (_user, interval) =>
+        interval === '1 month' ? { numberOfOrders: 12, errorRate: 1, paymentMethodRate: 1 } : emptyStats;
+      let onFailCalled = false;
+      const onFail = async () => {
+        onFailCalled = true;
+      };
+      await expect(validateStat(statFn, [{ id: 1 }], limits, 'Fraud', { onFail })).to.be.rejectedWith(
+        'above threshold 1 month',
+      );
+      expect(onFailCalled).to.be.true;
+    });
+  });
+
   describe('helper functions', () => {
-    let user;
+    let user: User;
     before(resetTestDB);
     before(async () => {
       user = await fakeUser({ email: 'crook@tempmail.com' });
@@ -129,6 +160,7 @@ describe('lib/security/order', () => {
 
   describe('orderFraudProtection', () => {
     const defaultFraudConfig = config.fraud;
+    const defaultCardLimits = config.fraud.order.card;
 
     after(() => {
       config.fraud = defaultFraudConfig;
@@ -163,7 +195,7 @@ describe('lib/security/order', () => {
     });
 
     describe('user verification', () => {
-      let remoteUser;
+      let remoteUser: User;
       before(async () => {
         remoteUser = await fakeUser({ email: 'willem@dafoe.com' });
         config.fraud.order.user = '[["1 month", 3, 1, 0.2]]';
@@ -219,7 +251,7 @@ describe('lib/security/order', () => {
           name: '4242',
           type: PAYMENT_METHOD_TYPE.CREDITCARD,
           service: PAYMENT_METHOD_SERVICE.STRIPE,
-          data: { expYear: 2022, expMonth: 13, brand: 'Visa' },
+          data: { expYear: 2022, expMonth: 13, country: 'US', brand: 'Visa' },
         },
       };
       before(() => {
@@ -233,6 +265,74 @@ describe('lib/security/order', () => {
       });
 
       it('should throw if user email is already suspended', async () => {
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith('CREDIT_CARD is suspended');
+      });
+    });
+
+    describe('credit card verification with default thresholds', () => {
+      before(() => {
+        config.fraud.order.card = defaultCardLimits;
+      });
+
+      const createFailedOrders = async (name, data) => {
+        const pm = await fakePaymentMethod({
+          type: PAYMENT_METHOD_TYPE.CREDITCARD,
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          name,
+          data,
+        });
+        await multiple(fakeOrder, 10, { status: OrderStatuses.ERROR, PaymentMethodId: pm.id });
+        return {
+          paymentMethod: { name, type: PAYMENT_METHOD_TYPE.CREDITCARD, service: PAYMENT_METHOD_SERVICE.STRIPE, data },
+        };
+      };
+
+      it('should throw for a card matched by fingerprint with many failed orders', async () => {
+        const data = { expYear: 2030, expMonth: 11, country: 'US', brand: 'Visa', fingerprint: 'fp_failing_card' };
+        const order = await createFailedOrders('5555', data);
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith(
+          'Credit Card fp_failing_card failed fraud protection',
+        );
+      });
+
+      it('should throw for a card matched by name and expiry with many failed orders', async () => {
+        const data = { expYear: 2031, expMonth: 12, country: 'FR', brand: 'Visa' };
+        const order = await createFailedOrders('1111', data);
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith(
+          'Credit Card 1111-Visa-12-2031 failed fraud protection',
+        );
+      });
+
+      it('should not flag a clean card that has no fingerprint nor country', async () => {
+        const order = {
+          paymentMethod: {
+            name: '9999',
+            type: PAYMENT_METHOD_TYPE.CREDITCARD,
+            service: PAYMENT_METHOD_SERVICE.STRIPE,
+            data: { expYear: 2030, expMonth: 1, brand: 'Visa' },
+          },
+        };
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.fulfilled;
+        expect(await SuspendedAsset.count({ where: { fingerprint: '9999-Visa-1-2030' } })).to.eq(0);
+      });
+
+      it('should throw for a card without fingerprint nor country that has many failed orders', async () => {
+        const data = { expYear: 2032, expMonth: 3, brand: 'Visa' };
+        const order = await createFailedOrders('7777', data);
+        await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith(
+          'Credit Card 7777-Visa-3-2032 failed fraud protection',
+        );
+      });
+
+      it('should not start the card identifier with a dash when the card has no name', async () => {
+        await SuspendedAsset.create({ type: AssetType.CREDIT_CARD, fingerprint: 'Visa-4-2033', reason: 'Test' });
+        const order = {
+          paymentMethod: {
+            type: PAYMENT_METHOD_TYPE.CREDITCARD,
+            service: PAYMENT_METHOD_SERVICE.STRIPE,
+            data: { expYear: 2033, expMonth: 4, brand: 'Visa' },
+          },
+        };
         await expect(orderFraudProtection({} as express.Request, order)).to.be.rejectedWith('CREDIT_CARD is suspended');
       });
     });

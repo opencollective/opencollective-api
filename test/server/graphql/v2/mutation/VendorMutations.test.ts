@@ -1,21 +1,31 @@
 import { expect } from 'chai';
+import config from 'config';
 import gql from 'fake-tag';
+import type { InferCreationAttributes } from 'sequelize';
 
+import ActivityTypes from '../../../../../server/constants/activities';
 import { CollectiveType } from '../../../../../server/constants/collectives';
+import OrderStatuses from '../../../../../server/constants/order-status';
+import PlatformConstants from '../../../../../server/constants/platform';
 import { UseVendorPolicyValue } from '../../../../../server/constants/policies';
 import MemberRoles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
+import { crypto } from '../../../../../server/lib/encryption';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models from '../../../../../server/models';
+import models, { Collective, Member, User } from '../../../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeConnectedAccount,
   fakeExpense,
   fakeHost,
   fakeMemberInvitation,
+  fakeOpenCollectiveS3URL,
+  fakeOrder,
   fakeOrganization,
+  fakePaymentMethod,
   fakePayoutMethod,
   fakePrivateHost,
   fakeTransaction,
@@ -40,11 +50,13 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
     },
   };
 
-  let hostAdminUser, host;
+  let hostAdminUser: User, host: Collective;
   beforeEach(async () => {
     hostAdminUser = await fakeUser();
     host = await fakeHost({ admin: hostAdminUser });
-    await host.createRequiredLegalDocument({ type: LEGAL_DOCUMENT_TYPE.US_TAX_FORM }); // For allowing tax form upload
+    await host.createRequiredLegalDocument({ type: LEGAL_DOCUMENT_TYPE.US_TAX_FORM } as unknown as Parameters<
+      Collective['createRequiredLegalDocument']
+    >[0]); // For allowing tax form upload
   });
 
   afterEach(async () => {
@@ -71,7 +83,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         vendor: vendorData,
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You need to be logged in to manage hosted accounts/);
+      expect(result.errors![0].message).to.match(/You need to be logged in to manage hosted accounts/);
     });
 
     it('must be fiscal-host admin', async () => {
@@ -85,7 +97,18 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         randomUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You're not authorized to create a vendor for this host/);
+      expect(result.errors![0].message).to.match(/You're not authorized to create a vendor for this host/);
+    });
+
+    it('must be a fiscal host', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser, hasMoneyManagement: false });
+      const result = await graphqlQueryV2(
+        createVendorMutation,
+        { host: { legacyId: organization.id }, vendor: { name: 'Zorg' } },
+        hostAdminUser,
+      );
+      expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
+      expect(await models.Collective.count({ where: { ParentCollectiveId: organization.id } })).to.eq(0);
     });
 
     it('must be connected to tax forms to upload a legal document', async () => {
@@ -100,7 +123,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Host does not require tax forms/);
+      expect(result.errors![0].message).to.match(/Host does not require tax forms/);
     });
 
     it('creates vendors as private when the fiscal host is private', async () => {
@@ -119,8 +142,8 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
       expect(vendor).to.exist;
-      expect(vendor.isPrivate).to.be.true;
-      expect(vendor.ParentCollectiveId).to.equal(privateHost.id);
+      expect(vendor!.isPrivate).to.be.true;
+      expect(vendor!.ParentCollectiveId).to.equal(privateHost.id);
     });
 
     it('creates a vendor account', async () => {
@@ -137,22 +160,41 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
       expect(vendor).to.exist;
-      expect(vendor.type).to.equal('VENDOR');
-      expect(vendor.ParentCollectiveId).to.equal(host.id);
-      expect(vendor.slug).to.include(`${host.id}-zorg`);
-      expect(vendor.name).to.equal('Zorg');
-      expect(vendor.legalName).to.equal('Zorg Inc');
-      expect(vendor.image).to.equal('https://zorg.com/logo.png');
-      expect(vendor.data.vendorInfo).to.deep.equal(vendorData.vendorInfo);
-      expect(vendor.settings.VAT).to.deep.equal({ number: vendorData.vendorInfo.taxId, type: 'OWN' });
+      expect(vendor!.type).to.equal('VENDOR');
+      expect(vendor!.ParentCollectiveId).to.equal(host.id);
+      expect(vendor!.slug).to.include(`${host.id}-zorg`);
+      expect(vendor!.name).to.equal('Zorg');
+      expect(vendor!.legalName).to.equal('Zorg Inc');
+      expect(vendor!.image).to.equal('https://zorg.com/logo.png');
+      expect(vendor!.data.vendorInfo).to.deep.equal(vendorData.vendorInfo);
+      expect(vendor!.settings.VAT).to.deep.equal({ number: vendorData.vendorInfo.taxId, type: 'OWN' });
 
-      const location = await vendor.getLocation();
+      const location = await vendor!.getLocation();
       expect(location.address).to.equal('Zorg Planet, 123');
+    });
+
+    it('rejects a tax form URL pointing to the tax forms bucket', async () => {
+      const victim = await fakeCollective();
+      const taxFormUrl = fakeOpenCollectiveS3URL({
+        bucket: config.taxForms.aws.s3.bucket,
+        key: `US_TAX_FORM/${new Date().getFullYear()}/Name-${victim.id}.pdf`,
+      });
+      const result = await graphqlQueryV2(
+        createVendorMutation,
+        {
+          host: { legacyId: host.id },
+          vendor: { ...vendorData, vendorInfo: { ...vendorData.vendorInfo, taxFormUrl } },
+        },
+        hostAdminUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.equal('Links to tax forms stored on the platform cannot be set manually');
+      expect(await models.Collective.count({ where: { type: 'VENDOR', ParentCollectiveId: host.id } })).to.eq(0);
     });
 
     it('accepts publicId in AccountReferenceInput for host', async () => {
       const publicId = `${EntityShortIdPrefix.Collective}_${host.id}`;
-      await host.update({ publicId });
+      await host.update({ publicId } as Parameters<Collective['update']>[0]);
 
       const result = await graphqlQueryV2(
         createVendorMutation,
@@ -167,7 +209,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
       expect(vendor).to.exist;
-      expect(vendor.ParentCollectiveId).to.equal(host.id);
+      expect(vendor!.ParentCollectiveId).to.equal(host.id);
     });
 
     it('creates a vendor account with an image', async () => {
@@ -188,8 +230,8 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
       expect(vendor).to.exist;
-      expect(vendor.image).to.match(/\/account-avatar\/.+\/camera.png/);
-      expect(vendor.backgroundImage).to.match(/\/account-banner\/.+\/camera.png/);
+      expect(vendor!.image).to.match(/\/account-avatar\/.+\/camera.png/);
+      expect(vendor!.backgroundImage).to.match(/\/account-banner\/.+\/camera.png/);
     });
 
     it('persists useVendorPolicy when provided', async () => {
@@ -205,7 +247,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(result.errors).to.not.exist;
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
-      expect(vendor.data.useVendorPolicy).to.equal('ALL_SUBMITTERS');
+      expect(vendor!.data.useVendorPolicy).to.equal('ALL_SUBMITTERS');
     });
 
     it('defaults useVendorPolicy to null (inherit from host) when not provided', async () => {
@@ -218,7 +260,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(result.errors).to.not.exist;
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
-      expect(vendor.data.useVendorPolicy).to.be.null;
+      expect(vendor!.data.useVendorPolicy).to.be.null;
     });
 
     it('persists canBeUsedWithAccountIds for "host-only" state ([host])', async () => {
@@ -234,7 +276,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(result.errors).to.not.exist;
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
-      expect(vendor.data.canBeUsedWithAccountIds).to.deep.equal([host.id]);
+      expect(vendor!.data.canBeUsedWithAccountIds).to.deep.equal([host.id]);
     });
 
     it('persists canBeUsedWithAccountIds for specific collectives', async () => {
@@ -256,7 +298,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(result.errors).to.not.exist;
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
-      expect(vendor.data.canBeUsedWithAccountIds).to.have.members([collectiveA.id, collectiveB.id]);
+      expect(vendor!.data.canBeUsedWithAccountIds).to.have.members([collectiveA.id, collectiveB.id]);
     });
 
     it('accepts the deprecated `visibleToAccounts` alias for backward compat', async () => {
@@ -274,7 +316,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(result.errors).to.not.exist;
 
       const vendor = await models.Collective.findByPk(result.data?.createVendor?.legacyId);
-      expect(vendor.data.canBeUsedWithAccountIds).to.deep.equal([collectiveA.id]);
+      expect(vendor!.data.canBeUsedWithAccountIds).to.deep.equal([collectiveA.id]);
     });
 
     it('blocks initial payout method when host requires 2FA for admins', async () => {
@@ -302,7 +344,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+      expect(result.errors![0].message).to.equal('Two factor authentication must be configured');
     });
   });
 
@@ -321,7 +363,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         vendor: { legacyId: vendor.id },
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You need to be logged in to manage hosted accounts/);
+      expect(result.errors![0].message).to.match(/You need to be logged in to manage hosted accounts/);
     });
 
     it('must be fiscal-host admin', async () => {
@@ -335,7 +377,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         otherUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You're not authorized to edit a vendor for this host/);
+      expect(result.errors![0].message).to.match(/You're not authorized to edit a vendor for this host/);
     });
 
     it('must be a vendor', async () => {
@@ -348,7 +390,32 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Account is not a vendor/);
+      expect(result.errors![0].message).to.match(/Account is not a vendor/);
+    });
+
+    it('rejects a tax form URL pointing to the tax forms bucket', async () => {
+      const vendor = await fakeCollective({
+        type: CollectiveType.VENDOR,
+        ParentCollectiveId: host.id,
+        name: 'Original name',
+        data: { vendorInfo: vendorData.vendorInfo },
+      });
+      const taxFormUrl = fakeOpenCollectiveS3URL({
+        bucket: config.taxForms.aws.s3.bucket,
+        key: `US_TAX_FORM/${new Date().getFullYear()}/Name-${vendor.id}.pdf`,
+      });
+      const result = await graphqlQueryV2(
+        editVendorMutation,
+        { vendor: { legacyId: vendor.id, name: 'New name', vendorInfo: { ...vendorData.vendorInfo, taxFormUrl } } },
+        hostAdminUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.equal('Links to tax forms stored on the platform cannot be set manually');
+
+      await vendor.reload();
+      expect(vendor.name).to.equal('Original name');
+      expect(vendor.data.vendorInfo!.taxFormUrl).to.equal(vendorData.vendorInfo.taxFormUrl);
+      expect(await models.LegalDocument.count({ where: { CollectiveId: vendor.id } })).to.eq(0);
     });
 
     it('edits a vendor account', async () => {
@@ -398,6 +465,35 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(location.address).to.equal('Zorg Avenue, 1');
     });
 
+    it('saves the tax ID in settings when only vendorInfo is provided', async () => {
+      const vendor = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: host.id, settings: {} });
+      const result = await graphqlQueryV2(
+        editVendorMutation,
+        { vendor: { legacyId: vendor.id, vendorInfo: { taxType: 'VAT', taxId: 'BE0411905847' } } },
+        hostAdminUser,
+      );
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+
+      await vendor.reload();
+      expect(vendor.settings.VAT).to.deep.equal({ number: 'BE0411905847', type: 'OWN' });
+      expect(vendor.data.vendorInfo).to.deep.include({ taxType: 'VAT', taxId: 'BE0411905847' });
+    });
+
+    it('keeps a free-text tax type in vendorInfo only, never as a settings key', async () => {
+      const vendor = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: host.id, settings: {} });
+      const result = await graphqlQueryV2(
+        editVendorMutation,
+        { vendor: { legacyId: vendor.id, vendorInfo: { taxType: 'budget', taxId: '123' } } },
+        hostAdminUser,
+      );
+      expect(result.errors).to.not.exist;
+
+      await vendor.reload();
+      expect(vendor.settings).to.not.have.property('budget');
+      expect(vendor.data.vendorInfo).to.deep.include({ taxType: 'budget', taxId: '123' });
+    });
+
     it('invalidates existing Payout Method and updates existing Expenses', async () => {
       const vendor = await fakeCollective({
         type: CollectiveType.VENDOR,
@@ -445,6 +541,46 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
 
       await models.PayoutMethod.destroy({ where: { CollectiveId: vendor.id }, force: true });
       await models.Expense.destroy({ where: { FromCollectiveId: vendor.id }, force: true });
+    });
+
+    it('updates the data (e.g. currency) of an existing payout method when its id is provided', async () => {
+      const vendor = await fakeCollective({
+        type: CollectiveType.VENDOR,
+        ParentCollectiveId: host.id,
+        data: { vendorInfo: vendorData.vendorInfo },
+      });
+      const existingPayoutMethod = await fakePayoutMethod({
+        CollectiveId: vendor.id,
+        type: PayoutMethodTypes.PAYPAL,
+        isSaved: true,
+        data: { email: 'zorg@zorg.com', currency: 'USD' },
+      });
+
+      const newVendorData = {
+        legacyId: vendor.id,
+        payoutMethod: {
+          id: existingPayoutMethod.publicId,
+          type: 'PAYPAL',
+          name: null,
+          data: { email: 'zorg@zorg.com', currency: 'AUD' },
+        },
+      };
+      const result = await graphqlQueryV2(
+        editVendorMutation,
+        {
+          vendor: newVendorData,
+        },
+        hostAdminUser,
+      );
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+
+      await existingPayoutMethod.reload();
+      expect(existingPayoutMethod.currency).to.equal('AUD');
+      expect((existingPayoutMethod.data as { currency: string }).currency).to.equal('AUD');
+      expect(existingPayoutMethod.isSaved).to.be.true;
+
+      await models.PayoutMethod.destroy({ where: { CollectiveId: vendor.id }, force: true });
     });
 
     it('blocks payout-method changes when host requires 2FA for admins', async () => {
@@ -501,7 +637,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         twoFactorHostAdmin,
       );
       expect(createBlocked.errors).to.exist;
-      expect(createBlocked.errors[0].message).to.equal('Two factor authentication must be configured');
+      expect(createBlocked.errors![0].message).to.equal('Two factor authentication must be configured');
 
       const editBlocked = await graphqlQueryV2(
         editPayoutMethodMutation,
@@ -516,7 +652,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         twoFactorHostAdmin,
       );
       expect(editBlocked.errors).to.exist;
-      expect(editBlocked.errors[0].message).to.equal('Two factor authentication must be configured');
+      expect(editBlocked.errors![0].message).to.equal('Two factor authentication must be configured');
 
       const editVendorResult = await graphqlQueryV2(
         editVendorMutation,
@@ -529,7 +665,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         twoFactorHostAdmin,
       );
       expect(editVendorResult.errors).to.exist;
-      expect(editVendorResult.errors[0].message).to.equal('Two factor authentication must be configured');
+      expect(editVendorResult.errors![0].message).to.equal('Two factor authentication must be configured');
 
       await existingPayoutMethod.reload();
       expect(existingPayoutMethod.isSaved).to.be.true;
@@ -580,7 +716,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Payout method does not belong to this vendor/);
+      expect(result.errors![0].message).to.match(/Payout method does not belong to this vendor/);
 
       // The pending expense should now use the other account's payout method
       await pendingExpense.reload();
@@ -635,7 +771,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Payout method does not belong to this vendor/);
+      expect(result.errors![0].message).to.match(/Payout method does not belong to this vendor/);
 
       await expenseA.reload();
       expect(expenseA.PayoutMethodId).to.equal(payoutMethodVendorA.id);
@@ -670,7 +806,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         sameHostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Payout method does not belong to this vendor/);
+      expect(result.errors![0].message).to.match(/Payout method does not belong to this vendor/);
 
       await models.PayoutMethod.destroy({
         where: { id: [vendorOnePm.id, vendorTwoPm.id] },
@@ -707,7 +843,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Payout method does not belong to this vendor/);
+      expect(result.errors![0].message).to.match(/Payout method does not belong to this vendor/);
 
       await victimPm.reload();
       expect(victimPm.CollectiveId).to.equal(victimUser.CollectiveId);
@@ -859,7 +995,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         vendor: { legacyId: vendor.id },
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You need to be logged in to manage hosted accounts/);
+      expect(result.errors![0].message).to.match(/You need to be logged in to manage hosted accounts/);
     });
 
     it('must be fiscal-host admin', async () => {
@@ -873,7 +1009,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         otherUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You're not authorized to delete this vendor/);
+      expect(result.errors![0].message).to.match(/You're not authorized to delete this vendor/);
     });
 
     it('must be a vendor', async () => {
@@ -886,7 +1022,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Account is not a vendor/);
+      expect(result.errors![0].message).to.match(/Account is not a vendor/);
     });
 
     it('must have no transactions associated to it', async () => {
@@ -900,7 +1036,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Cannot delete a vendor with transactions/);
+      expect(result.errors![0].message).to.match(/Cannot delete a vendor with transactions/);
     });
 
     it('deletes a vendor account', async () => {
@@ -932,6 +1068,28 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       }
     `;
 
+    let rootUser: User;
+    beforeEach(async () => {
+      rootUser = await fakeUser({ data: { isRoot: true } });
+      const platform =
+        (await models.Collective.findByPk(PlatformConstants.PlatformCollectiveId)) ||
+        (await fakeOrganization({ id: PlatformConstants.PlatformCollectiveId }));
+      await platform.addUserWithRole(rootUser, 'ADMIN');
+      await rootUser.populateRoles({ force: true });
+    });
+
+    const convert = (organization: Collective, targetHost: Collective | null, user: User) =>
+      graphqlQueryV2(
+        convertOrganizationToVendorMutation,
+        { organization: { legacyId: organization.id }, host: { legacyId: targetHost!.id } },
+        user,
+      );
+
+    const expectUnchanged = async (organization: Collective) => {
+      const reloaded = await models.Collective.findByPk(organization.id);
+      expect(reloaded!.type).to.equal(CollectiveType.ORGANIZATION);
+    };
+
     it('must be authenticated', async () => {
       const organization = await fakeOrganization();
       const result = await graphqlQueryV2(convertOrganizationToVendorMutation, {
@@ -939,7 +1097,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         host: { legacyId: host.id },
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You need to be logged in to manage hosted accounts/);
+      expect(result.errors![0].message).to.match(/You need to be logged in to manage hosted accounts/);
     });
 
     it('must be an admin of the host', async () => {
@@ -954,7 +1112,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         randomUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You're not authorized to convert this organization/);
+      expect(result.errors![0].message).to.match(/You're not authorized to convert this organization/);
     });
 
     it('must be an organization', async () => {
@@ -968,7 +1126,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Account is not an Organization/);
+      expect(result.errors![0].message).to.match(/Account is not an Organization/);
     });
 
     it('must not be hosted by another collective', async () => {
@@ -983,7 +1141,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Organization is hosted by another collective/);
+      expect(result.errors![0].message).to.match(/Organization is hosted by another collective/);
     });
 
     it('must not have transactions to a different fiscal host', async () => {
@@ -999,7 +1157,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(
+      expect(result.errors![0].message).to.match(
         /Cannot convert an organization with transactions to another fiscal-host/,
       );
     });
@@ -1012,7 +1170,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         MemberCollectiveId: hostAdminUser.CollectiveId,
         role: MemberRoles.ADMIN,
         CreatedByUserId: hostAdminUser.id,
-      });
+      } as InferCreationAttributes<Member>);
       const result = await graphqlQueryV2(
         convertOrganizationToVendorMutation,
         {
@@ -1022,7 +1180,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(
+      expect(result.errors![0].message).to.match(
         /Cannot convert an organization with admins that are not admins of the new host/,
       );
     });
@@ -1057,7 +1215,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         hostAdminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(
+      expect(result.errors![0].message).to.match(
         /Cannot convert an organization with admins that are not admins of the new host/,
       );
     });
@@ -1081,11 +1239,11 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
 
       // Confirm DB state
       const reloaded = await models.Collective.findByPk(organization.id);
-      expect(reloaded.type).to.equal(CollectiveType.VENDOR);
-      expect(reloaded.ParentCollectiveId).to.equal(host.id);
-      expect(reloaded.isActive).to.be.false;
+      expect(reloaded!.type).to.equal(CollectiveType.VENDOR);
+      expect(reloaded!.ParentCollectiveId).to.equal(host.id);
+      expect(reloaded!.isActive).to.be.false;
       // Original props stored in data
-      expect((reloaded.data?.originalOrganizationProps as Record<string, unknown>)?.type).to.equal(
+      expect((reloaded!.data?.originalOrganizationProps as Record<string, unknown>)?.type).to.equal(
         CollectiveType.ORGANIZATION,
       );
     });
@@ -1100,7 +1258,7 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         MemberCollectiveId: orgMember.CollectiveId,
         role: MemberRoles.MEMBER,
         CreatedByUserId: hostAdminUser.id,
-      });
+      } as InferCreationAttributes<Member>);
       // Create a pending member invitation for the organization
       await fakeMemberInvitation({
         CollectiveId: organization.id,
@@ -1125,22 +1283,106 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
       expect(remainingInvitations).to.have.length(0);
     });
 
-    it('allows conversion when all organization admins are also host admins', async () => {
+    it('requires the caller to be an admin of the organization', async () => {
       const sharedAdmin = await fakeUser();
-      // Make sharedAdmin an admin of the host
       await host.addUserWithRole(sharedAdmin, 'ADMIN');
       const organization = await fakeOrganization({ admin: sharedAdmin });
 
-      const result = await graphqlQueryV2(
-        convertOrganizationToVendorMutation,
-        {
-          organization: { legacyId: organization.id },
-          host: { legacyId: host.id },
-        },
-        hostAdminUser,
-      );
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors![0].message).to.match(/You're not authorized to convert this organization/);
+      await expectUnchanged(organization);
+    });
+
+    it('lets root convert without being an admin of the organization', async () => {
+      const sharedAdmin = await fakeUser();
+      await host.addUserWithRole(sharedAdmin, 'ADMIN');
+      await host.addUserWithRole(rootUser, 'ADMIN');
+      const organization = await fakeOrganization({ admin: sharedAdmin });
+
+      const result = await convert(organization, host, rootUser);
       expect(result.errors).to.not.exist;
-      expect(result.data?.convertOrganizationToVendor.type).to.equal('VENDOR');
+    });
+
+    it('refuses organizations without admins, even for root', async () => {
+      await host.addUserWithRole(rootUser, 'ADMIN');
+      const organization = await fakeOrganization({ CreatedByUserId: hostAdminUser.id });
+
+      for (const user of [hostAdminUser, rootUser]) {
+        const result = await convert(organization, host, user);
+        expect(result.errors![0].message).to.match(/without admins. Please contact support/);
+      }
+      await expectUnchanged(organization);
+    });
+
+    it('requires the host to be an organization with money management', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      const hosts = [
+        await fakeCollective({ admin: hostAdminUser }),
+        await fakeOrganization({ admin: hostAdminUser }),
+        await models.Collective.findByPk(hostAdminUser.CollectiveId),
+      ];
+
+      for (const invalidHost of hosts) {
+        const result = await convert(organization, invalidHost, hostAdminUser);
+        expect(result.errors![0].message).to.match(/must be an organization with money management/);
+      }
+      await expectUnchanged(organization);
+    });
+
+    it('refuses organizations with money management', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser, hasMoneyManagement: true });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors![0].message).to.match(/with money management or hosting/);
+    });
+
+    it('refuses organizations with saved payment methods', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      await fakePaymentMethod({ CollectiveId: organization.id, saved: true });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors![0].message).to.match(/saved payment methods/);
+      await expectUnchanged(organization);
+    });
+
+    it('refuses organizations with connected accounts', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      await fakeConnectedAccount({ CollectiveId: organization.id });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors![0].message).to.match(/connected accounts/);
+      await expectUnchanged(organization);
+    });
+
+    it('refuses organizations with active recurring contributions', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      await fakeOrder({ FromCollectiveId: organization.id, interval: 'month', status: OrderStatuses.ACTIVE });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors![0].message).to.match(/active recurring contributions/);
+      await expectUnchanged(organization);
+    });
+
+    it('asks for a 2FA token when the user has 2FA enabled', async () => {
+      const user = await fakeUser({ twoFactorAuthToken: crypto.encrypt('JBSWY3DPEHPK3PXP').toString() });
+      await host.addUserWithRole(user, 'ADMIN');
+      const organization = await fakeOrganization({ admin: user });
+      const result = await convert(organization, host, user);
+      expect(result.errors![0].extensions.code).to.equal('2FA_REQUIRED');
+      await expectUnchanged(organization);
+    });
+
+    it('records an activity and the removed admins', async () => {
+      const organization = await fakeOrganization({ admin: hostAdminUser });
+      const result = await convert(organization, host, hostAdminUser);
+      expect(result.errors).to.not.exist;
+
+      const activity = await models.Activity.findOne({
+        where: { type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR, FromCollectiveId: organization.id },
+      });
+      expect(activity!.CollectiveId).to.equal(host.id);
+      expect(activity!.UserId).to.equal(hostAdminUser.id);
+
+      const reloaded = await models.Collective.findByPk(organization.id);
+      expect(
+        (reloaded!.data.originalOrganizationProps as Record<string, unknown>)['adminMemberCollectiveIds'],
+      ).to.deep.equal([hostAdminUser.CollectiveId]);
     });
 
     it('allows conversion when the organization has no transactions', async () => {

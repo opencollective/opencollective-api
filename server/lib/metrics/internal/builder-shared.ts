@@ -43,13 +43,14 @@ function renderExpression(fn: SqlExpressionFn<keyof DatabaseWithViews>): Express
 
 export function renderDimension(dim: Dimension): Expression<unknown> {
   if ('column' in dim) {
-    return dim.kind === 'enum' ? sql`${sql.id(dim.column)}::text` : sql`${sql.id(dim.column)}`;
+    const asText = dim.kind === 'enum' || dim.kind === 'enumValues';
+    return asText ? sql`${sql.id(dim.column)}::text` : sql`${sql.id(dim.column)}`;
   }
-  return renderExpression(dim.expression);
+  return renderExpression(dim.expression as SqlExpressionFn<keyof DatabaseWithViews>);
 }
 
 export function renderAggregation(m: Measure): Expression<unknown> {
-  return renderExpression(m.aggregation);
+  return renderExpression(m.aggregation as SqlExpressionFn<keyof DatabaseWithViews>);
 }
 
 export function renderDirection(d: 'asc' | 'desc'): RawBuilder<unknown> {

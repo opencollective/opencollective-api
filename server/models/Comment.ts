@@ -1,9 +1,9 @@
 import { CreationOptional, ForeignKey, InferAttributes, InferCreationAttributes, NonAttribute, Op } from 'sequelize';
-import Temporal from 'sequelize-temporal';
 
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { buildSanitizerOptions, sanitizeHTML } from '../lib/sanitize-html';
 import sequelize, { DataTypes } from '../lib/sequelize';
+import Temporal from '../lib/sequelize-temporal';
 
 import Collective from './Collective';
 import Conversation from './Conversation';
@@ -68,8 +68,8 @@ class Comment extends ModelWithPublicId<
   declare public conversation?: NonAttribute<Conversation>;
   declare public commentUpdate?: NonAttribute<Update>;
 
-  // Returns the User model of the User that created this Update
-  getUser = function () {
+  // Returns the User model of the User that created this Comment
+  getUser = function (this: Comment) {
     return User.findByPk(this.CreatedByUserId);
   };
 

@@ -45,7 +45,7 @@ const postOnSlack = async (str: string) => {
   try {
     await slackLib.postMessageToOpenCollectiveSlack(str, OPEN_COLLECTIVE_SLACK_CHANNEL.ENGINEERING_ALERTS);
   } catch (error) {
-    reportErrorToSentry(error, { handler: HandlerType.CRON, extra: { str } });
+    reportErrorToSentry(error as Error, { handler: HandlerType.CRON, extra: { str } });
   }
 };
 

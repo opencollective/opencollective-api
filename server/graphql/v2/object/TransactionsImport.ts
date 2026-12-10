@@ -1,10 +1,13 @@
 import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLDateTime, GraphQLJSON, GraphQLNonEmptyString } from 'graphql-scalars';
+import type { WhereOptions } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import { buildSearchConditions } from '../../../lib/sql-search';
+import { getTransactionsImportRowLinkedIdSearchConditions } from '../../../lib/transactions-imports';
 import { Op, TransactionsImport } from '../../../models';
 import TransactionsImportRow from '../../../models/TransactionsImportRow';
+import { CostTier } from '../../cost/extensions';
 import { GraphQLTransactionsImportRowCollection } from '../collection/GraphQLTransactionsImportRow';
 import { GraphQLTransactionsImportRowStatus, TransactionsImportRowStatus } from '../enum/TransactionsImportRowStatus';
 import { GraphQLTransactionsImportType } from '../enum/TransactionsImportType';
@@ -19,7 +22,7 @@ import { GraphQLPlaidAccount } from './PlaidAccount';
 import { GraphQLTransactionsImportAccount } from './TransactionsImportAccount';
 import { GraphQLTransactionsImportAssignment } from './TransactionsImportAssignment';
 
-export const GraphQLTransactionsImport = new GraphQLObjectType({
+export const GraphQLTransactionsImport: GraphQLObjectType = new GraphQLObjectType({
   name: 'TransactionsImport',
   fields: () => ({
     id: {
@@ -94,6 +97,7 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
     },
     plaidAccounts: {
       type: new GraphQLList(GraphQLPlaidAccount),
+      extensions: { cost: { listSize: 20 } },
       description: 'List of available accounts for the import',
       deprecationReason: '2025-07-02: Please use the generic accounts field instead.',
       resolve: (importInstance: TransactionsImport) => importInstance.data?.plaid?.availableAccounts || null,
@@ -105,8 +109,14 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
     },
     institutionAccounts: {
       type: new GraphQLList(GraphQLTransactionsImportAccount),
+      extensions: { cost: { listSize: 20 } },
       description: 'List of available accounts for the import',
       resolve: async (importInstance: TransactionsImport) => {
+        const balanceAccountingCategories = importInstance.settings?.balanceAccountingCategories || {};
+        const commonFields = (accountId: string) => ({
+          CollectiveId: importInstance.CollectiveId,
+          BalanceAccountingCategoryId: balanceAccountingCategories[accountId],
+        });
         if (importInstance.type === 'PLAID') {
           return (
             importInstance.data?.plaid?.availableAccounts?.map(account => ({
@@ -115,12 +125,14 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
               subtype: account.subtype,
               type: account.type,
               mask: account.mask,
+              ...commonFields(account.accountId),
             })) || []
           );
         } else if (importInstance.type === 'GOCARDLESS') {
           return importInstance.data?.gocardless?.accountsMetadata?.map(account => ({
             id: account.id,
             name: account.name || 'Unknown Account',
+            ...commonFields(account.id),
           }));
         }
 
@@ -129,6 +141,7 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
     },
     assignments: {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLTransactionsImportAssignment))),
+      extensions: { cost: { listSize: 50 } },
       description:
         'Assignments for the import, as a map of account id to legacy collective IDs. The `__default__` key can be use to set the default assignment.',
       resolve: (importInstance: TransactionsImport, _, req) => {
@@ -175,8 +188,9 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
           searchTerm: string;
           accountId: string[];
         },
+        req,
       ) => {
-        const where: Parameters<typeof TransactionsImportRow.findAll>[0]['where'] = {
+        const where: { [Op.and]: WhereOptions[] } = {
           [Op.and]: [{ TransactionsImportId: importInstance.id }],
         };
 
@@ -187,10 +201,15 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
 
         // Search term
         if (args.searchTerm) {
+          const linkedIdConditions = await getTransactionsImportRowLinkedIdSearchConditions(
+            args.searchTerm,
+            req.loaders,
+          );
           where[Op.and].push({
-            [Op.or]: buildSearchConditions(args.searchTerm, {
-              textFields: ['description', 'sourceId'],
-            }),
+            [Op.or]: [
+              ...buildSearchConditions(args.searchTerm, { textFields: ['description', 'sourceId'] }),
+              ...linkedIdConditions,
+            ],
           });
         }
 
@@ -218,6 +237,8 @@ export const GraphQLTransactionsImport = new GraphQLObjectType({
       },
     },
     stats: {
+      // Batched by a loader
+      extensions: { cost: { weight: CostTier.Query } },
       type: new GraphQLNonNull(GraphQLTransactionsImportStats),
       resolve: async (importInstance, _, req: Express.Request) => {
         return req.loaders.TransactionsImport.stats.load(importInstance.id);

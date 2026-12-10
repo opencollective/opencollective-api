@@ -2,13 +2,19 @@ import type Express from 'express';
 import { GraphQLNonNull } from 'graphql';
 import { Order } from 'sequelize';
 
+import { assertCanSeeAccount } from '../../../../lib/private-accounts';
 import models from '../../../../models';
+import { canUseExportRequestsForAccount } from '../../../common/export-requests';
 import { checkRemoteUserCanUseExportRequests } from '../../../common/scope-check';
 import { Forbidden } from '../../../errors';
 import { GraphQLExportRequestCollection } from '../../collection/ExportRequestCollection';
 import { GraphQLExportRequestStatus } from '../../enum/ExportRequestStatus';
 import { GraphQLExportRequestType } from '../../enum/ExportRequestType';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../../input/AccountReferenceInput';
 import { CollectionArgs, CollectionReturnType } from '../../interface/Collection';
 
 const ExportRequestsCollectionQuery = {
@@ -28,12 +34,17 @@ const ExportRequestsCollectionQuery = {
       description: 'Filter by export request status',
     },
   },
-  async resolve(_: void, args, req: Express.Request): Promise<CollectionReturnType> {
+  async resolve(
+    _: void,
+    args: { limit: number; offset: number; account: AccountReferenceInput; type?: string; status?: string },
+    req: Express.Request,
+  ): Promise<CollectionReturnType> {
     checkRemoteUserCanUseExportRequests(req);
 
     // Fetch account and check permissions
     const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
-    if (!req.remoteUser.isAdminOfCollective(account)) {
+    await assertCanSeeAccount(req, account);
+    if (!canUseExportRequestsForAccount(req.remoteUser, account)) {
       throw new Forbidden('You do not have permission to view export requests for this account');
     }
 

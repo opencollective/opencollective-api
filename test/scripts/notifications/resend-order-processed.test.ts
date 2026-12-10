@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonStub } from 'sinon';
 
 import { main } from '../../../scripts/notifications/resend-order-processed';
 import ActivityTypes from '../../../server/constants/activities';
@@ -12,8 +12,8 @@ import { fakeCollective, fakeHost, fakeOrder, fakeTier, fakeTransaction, fakeUse
 import { resetTestDB } from '../../utils';
 
 describe('scripts/notifications/resend-order-processed', () => {
-  let sandbox;
-  let notifyCollectiveSpy;
+  let sandbox: SinonSandbox;
+  let notifyCollectiveSpy: SinonStub;
 
   before(async () => {
     await resetTestDB();
@@ -213,7 +213,7 @@ describe('scripts/notifications/resend-order-processed', () => {
       await main();
       expect.fail('Should have thrown an error');
     } catch (error) {
-      expect(error.message).to.include('Invalid ID');
+      expect((error as Error).message).to.include('Invalid ID');
     } finally {
       process.argv = originalArgv;
     }
@@ -227,7 +227,7 @@ describe('scripts/notifications/resend-order-processed', () => {
       await main();
       expect.fail('Should have thrown an error');
     } catch (error) {
-      expect(error.message).to.include('not found');
+      expect((error as Error).message).to.include('not found');
     } finally {
       process.argv = originalArgv;
     }

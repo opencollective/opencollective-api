@@ -9,31 +9,45 @@ import { get, isEmpty, isNil, omit, pick, set } from 'lodash';
 import activities from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import FEATURE from '../../../constants/feature';
+import INTERVALS from '../../../constants/intervals';
 import status from '../../../constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
 import roles from '../../../constants/roles';
 import { VAT_OPTIONS } from '../../../constants/vat';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { checkCaptcha } from '../../../lib/check-captcha';
+import { isValidLegalName } from '../../../lib/contributor-info';
+import { assertContributorInfoForOrder } from '../../../lib/contributor-info-order';
 import { roundCentsAmount } from '../../../lib/currency';
 import { getOrCreateGuestProfile } from '../../../lib/guest-accounts';
 import { mustUpdateLocation } from '../../../lib/location';
-import {
-  calcFee,
-  executeOrder,
-  isBalanceOnlyCollectiveType,
-  isPlatformTipEligible,
-  processOrder,
-} from '../../../lib/payments';
+import { applyPendingTierChangeAfterCharge } from '../../../lib/order-tier-change';
+import { executeOrder, isBalanceOnlyCollectiveType, isPlatformTipEligible, processOrder } from '../../../lib/payments';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates } from '../../../lib/recurring-contributions';
-import { checkGuestContribution, checkOrdersLimit, cleanOrdersLimit } from '../../../lib/security/limit';
+import {
+  checkGuestContribution,
+  checkManualOrdersLimit,
+  checkOrdersLimit,
+  cleanOrdersLimit,
+  getOrdersLimitKeys,
+} from '../../../lib/security/limit';
 import { orderFraudProtection } from '../../../lib/security/order';
 import { reportErrorToSentry } from '../../../lib/sentry';
+import {
+  mapErrorToType,
+  MetricEvent,
+  MetricFlow,
+  MetricProvider,
+  paymentServiceToMetricProvider,
+  recordPaymentOutcome,
+} from '../../../lib/sentry/metrics';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { canUseFeature } from '../../../lib/user-permissions';
 import { formatCurrency } from '../../../lib/utils';
 import models, { Op, Order } from '../../../models';
 import { checkReceiveFinancialContributions } from '../../common/features';
+import { assertOrderAmountMatchesTier, canAddFundsFromAccount } from '../../common/orders';
 import {
   BadRequest,
   FeatureNotAllowedForUser,
@@ -47,7 +61,21 @@ import { fetchManualPaymentProviderWithReference } from '../../v2/input/ManualPa
 const debug = debugLib('orders');
 
 const mustUpdateNames = (fromAccount, fromAccountInfo) => {
-  return (!fromAccount.name && fromAccountInfo?.name) || (!fromAccount.legalName && fromAccountInfo?.legalName);
+  return (
+    (!fromAccount.name && fromAccountInfo?.name) ||
+    (!fromAccount.legalName && fromAccountInfo?.legalName) ||
+    // Replace a legal name that is too short for tax reporting by a valid one
+    (!isValidLegalName(fromAccount.legalName) && isValidLegalName(fromAccountInfo?.legalName))
+  );
+};
+
+/**
+ * Whether the info sent with an order is saved on the contributing profile: always, unless it's a guest contribution
+ * for an existing account (we don't want to let guests update the profile of an existing account that they may not own)
+ */
+const canUpdateProfileInfo = (fromAccount, isGuest) => {
+  const isVerifiedProfile = !fromAccount.data?.isGuest;
+  return !isGuest || !isVerifiedProfile;
 };
 
 /**
@@ -59,17 +87,19 @@ const checkAndUpdateProfileInfo = async (order, fromAccount, isGuest) => {
   const accountUpdatePayload = {};
   const existingLocation = await fromAccount.getLocation();
   const location = fromAccountInfo?.location || guestInfo?.location || existingLocation;
+  // Same sources as the contributor info check (`assertContributorInfoForOrder`)
+  const nameInfo = {
+    name: fromAccountInfo?.name,
+    legalName: fromAccountInfo?.legalName || guestInfo?.legalName,
+  };
 
-  // Update account with new info, unless we're making a guest contribution for an existing account
-  // (we don't want to let guests update the profile of an existing account that they may not own)
-  const isVerifiedProfile = !fromAccount.data?.isGuest;
-  if (!isGuest || !isVerifiedProfile) {
+  if (canUpdateProfileInfo(fromAccount, isGuest)) {
     if (mustUpdateLocation(existingLocation, location)) {
       await fromAccount.setLocation(location);
     }
-    if (mustUpdateNames(fromAccount, fromAccountInfo)) {
-      accountUpdatePayload.name = fromAccountInfo.name || fromAccountInfo.name;
-      accountUpdatePayload.legalName = fromAccountInfo.legalName || fromAccountInfo.legalName;
+    if (mustUpdateNames(fromAccount, nameInfo)) {
+      accountUpdatePayload.name = nameInfo.name || fromAccount.name;
+      accountUpdatePayload.legalName = nameInfo.legalName || fromAccount.legalName;
     }
     if (!isEmpty(accountUpdatePayload)) {
       await fromAccount.update(accountUpdatePayload);
@@ -205,6 +235,39 @@ export const getOrderTaxInfoFromTaxInput = (tax, fromCollective, collective, hos
 //   tags: string[];
 // };
 
+/**
+ * Returns true if the payment method input resolves to the Host payment method (opencollective/host),
+ * loading it from the database when only a reference (id/uuid) is provided.
+ */
+const isHostPaymentMethodInput = async paymentMethodInput => {
+  let { service, type } = paymentMethodInput;
+  if ((!service || !type) && (paymentMethodInput.id || paymentMethodInput.uuid)) {
+    const where = paymentMethodInput.id ? { id: paymentMethodInput.id } : { uuid: paymentMethodInput.uuid };
+    const paymentMethod = await models.PaymentMethod.findOne({ where, attributes: ['service', 'type'] });
+    service = paymentMethod?.service;
+    type = paymentMethod?.type;
+  }
+
+  return service === PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE && type === PAYMENT_METHOD_TYPE.HOST;
+};
+
+/**
+ * Only people who can see an account can contribute to it. The one exception is the admin of a project or
+ * event sending its balance to the parent account (balance transfer).
+ */
+export const assertCanSeeOrderRecipient = async (req, collective, { fromCollective, isBalanceTransfer }) => {
+  const isBalanceTransferToParent =
+    Boolean(isBalanceTransfer) &&
+    Boolean(fromCollective) &&
+    [CollectiveType.PROJECT, CollectiveType.EVENT].includes(fromCollective.type) &&
+    fromCollective.ParentCollectiveId === collective.id &&
+    Boolean(req.remoteUser?.isAdminOfCollective(fromCollective));
+
+  if (!isBalanceTransferToParent) {
+    await assertCanSeeAccount(req, collective);
+  }
+};
+
 export async function createOrder(order, req) {
   debug('Beginning creation of order', order);
   const { loaders, ip: reqIp, mask: reqMask } = req;
@@ -224,6 +287,11 @@ export async function createOrder(order, req) {
   if (!collective) {
     throw new Error(`No collective found: ${order.collective.id || order.collective.website}`);
   }
+
+  await assertCanSeeOrderRecipient(req, collective, {
+    fromCollective: order.fromCollective?.id ? await loaders.Collective.byId.load(order.fromCollective.id) : null,
+    isBalanceTransfer: order.isBalanceTransfer,
+  });
 
   if (order.fromCollective && order.fromCollective.id === collective.id) {
     throw new Error('Orders cannot be created for a collective by that same collective.');
@@ -264,6 +332,12 @@ export async function createOrder(order, req) {
   }
 
   await checkOrdersLimit(order, reqIp, reqMask);
+  if (order.paymentMethod?.type === PAYMENT_METHOD_TYPE.MANUAL) {
+    await checkManualOrdersLimit(remoteUser, reqIp);
+  }
+  // Persisted on the order so the Stripe webhook can release them for Payment Intent orders, which are confirmed
+  // asynchronously (other payment methods are released by `cleanOrdersLimit` below, once the order is processed)
+  const ordersLimitKeys = getOrdersLimitKeys(order, reqIp, reqMask);
   await orderFraudProtection(req, order).catch(error => {
     reportErrorToSentry(error, { transactionName: 'orderFraudProtection', user: req.remoteUser });
     throw new ValidationFailed(
@@ -276,9 +350,17 @@ export async function createOrder(order, req) {
   let orderCreated, isGuest, guestToken;
   try {
     // ---- Set defaults ----
-    order.quantity = order.quantity || 1;
+    order.quantity = order.quantity ?? 1;
     order.taxAmount = order.taxAmount || 0;
     order.collective = collective;
+
+    if (!Number.isInteger(order.quantity) || order.quantity < 1) {
+      throw new ValidationFailed('Quantity must be at least 1');
+    }
+
+    if (order.platformTipAmount < 0) {
+      throw new ValidationFailed('Platform tip amount cannot be negative');
+    }
 
     let tier;
     if (order.tier) {
@@ -345,6 +427,7 @@ export async function createOrder(order, req) {
       } else if (remoteUser?.isAdminOfCollective(host)) {
         await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
       } else {
+        await assertCanSeeAccount(req, fromCollective);
         throw new Error(
           `You don't have sufficient permissions to create an order on behalf of the ${
             fromCollective.name
@@ -377,7 +460,13 @@ export async function createOrder(order, req) {
         }
       }
 
-      const guestInfoInput = { ...order.guestInfo, currency: order.currency };
+      // The legal name and location are saved by `checkAndUpdateProfileInfo`, once the contributor info check passed
+      const guestInfoInput = {
+        ...order.guestInfo,
+        legalName: undefined,
+        location: undefined,
+        currency: order.currency,
+      };
       const guestOptions = { throwIfAVerifiedAccountExists: !host.data?.isTrustedHost };
       const guestProfile = await getOrCreateGuestProfile(guestInfoInput, creationRequest, guestOptions);
       if (!canUseFeature(guestProfile.user, FEATURE.ORDER)) {
@@ -389,6 +478,33 @@ export async function createOrder(order, req) {
       isGuest = true;
       guestToken = crypto.randomBytes(48).toString('hex');
     }
+
+    // The host payment method ("Added Funds") bypasses balance checks and books funds on behalf of `fromCollective`.
+    // Make sure we enforce the same permissions as `addFunds` to prevent host admins from using it to debit
+    // accounts they don't own or host.
+    if (paymentRequired && order.paymentMethod && (await isHostPaymentMethodInput(order.paymentMethod))) {
+      if (!host || !canAddFundsFromAccount(fromCollective, host, req)) {
+        throw new Forbidden(
+          "You don't have the permission to add funds from accounts you don't own or host. Please contact support@opencollective.com if you want to enable this.",
+        );
+      }
+    }
+
+    // Enforce the host's contributor info requirements (same rules as the contribution flow), before updating the
+    // profile (a rejected order must not save invalid info) and before any charge
+    await assertContributorInfoForOrder({
+      host,
+      fromCollective,
+      amount: (order.totalAmount || 0) - (order.taxAmount || 0) - (order.platformTipAmount || 0),
+      currency,
+      interval: order.interval,
+      providedInfo: {
+        legalName: order.fromAccountInfo?.legalName || order.guestInfo?.legalName,
+        location: order.fromAccountInfo?.location || order.guestInfo?.location,
+      },
+      profileWillBeUpdated: canUpdateProfileInfo(fromCollective, isGuest),
+      isGuest,
+    });
 
     // Update the contributing profile with legal name / location
     await checkAndUpdateProfileInfo(order, fromCollective, isGuest);
@@ -422,29 +538,32 @@ export async function createOrder(order, req) {
     }
 
     const tipAmount = order.platformTipAmount || 0;
-    const expectedGrossUnitAmount = tier?.amountType === 'FIXED' ? tier.amount || 0 : order.amount;
     const netAmountForCollective = roundCentsAmount(order.totalAmount - order.taxAmount - tipAmount, currency);
-    const expectedAmountForCollective = roundCentsAmount(order.quantity * expectedGrossUnitAmount, currency); // order.amount is always set when called from GraphQL v2
-    const expectedTaxAmount = calcFee(expectedAmountForCollective, taxPercent, currency);
-
-    // Make sure net amount and tax amount are correct
-    if (netAmountForCollective !== expectedAmountForCollective || order.taxAmount !== expectedTaxAmount) {
-      const prettyTotalAmount = formatCurrency(order.totalAmount, currency, 2);
-      const prettyExpectedAmount = formatCurrency(expectedAmountForCollective, currency, 2);
-      const taxInfoStr = expectedTaxAmount ? ` + ${formatCurrency(expectedTaxAmount, currency, 2)} tax` : '';
-      throw new Error(
-        `This tier uses a fixed amount. Order total must be ${prettyExpectedAmount}${taxInfoStr}. You set: ${prettyTotalAmount}`,
-      );
+    // A new order must never credit the collective with a negative net amount, even if
+    // `quantity × unitAmount` happens to be self-consistent with a negative quantity.
+    if (netAmountForCollective < 0) {
+      throw new ValidationFailed(`Invalid net amount for collective: ${netAmountForCollective}`);
     }
 
-    // If using a tier, amount can never be less than the minimum amount
-    if (tier && tier.minimumAmount) {
-      const minAmount = tier.minimumAmount * order.quantity;
-      const minTotalAmount = taxPercent ? roundCentsAmount(minAmount * (1 + taxPercent / 100), currency) : minAmount;
-      if ((order.totalAmount || 0) < minTotalAmount) {
-        const prettyMinTotal = formatCurrency(minTotalAmount, currency);
-        throw new Error(`The amount you set is below minimum tier value, it should be at least ${prettyMinTotal}`);
-      }
+    // Make sure the net amount and tax amount are correct, and that the amount matches the tier if there's one
+    assertOrderAmountMatchesTier(tier, {
+      baseAmountInCents: netAmountForCollective,
+      unitAmountInCents: order.amount, // order.amount is always set when called from GraphQL v2
+      taxAmountInCents: order.taxAmount,
+      totalAmountInCents: order.totalAmount,
+      quantity: order.quantity,
+      currency,
+      taxPercentage: taxPercent,
+    });
+
+    // Tiers with a fixed interval only accept contributions with this interval (free contributions excepted)
+    if (
+      tier?.interval &&
+      tier.interval !== INTERVALS.FLEXIBLE &&
+      tier.interval !== order.interval &&
+      order.amount > 0
+    ) {
+      throw new ValidationFailed(`This tier only accepts contributions with a "${tier.interval}" interval`);
     }
 
     // Default status, will get updated after the order is processed
@@ -515,6 +634,7 @@ export async function createOrder(order, req) {
             }
           : {}),
         isManualContribution: isManualPayment,
+        ordersLimitKeys,
       },
       status: orderStatus,
     };
@@ -585,7 +705,7 @@ export async function createOrder(order, req) {
     const skipCleanOrdersLimitSlugs = config.limits.skipCleanOrdersLimitSlugs;
 
     if (!skipCleanOrdersLimitSlugs || !skipCleanOrdersLimitSlugs.includes(collective.slug)) {
-      cleanOrdersLimit(order, reqIp, reqMask);
+      await cleanOrdersLimit(order, reqIp, reqMask);
     }
 
     order = await models.Order.findByPk(orderCreated.id);
@@ -597,7 +717,26 @@ export async function createOrder(order, req) {
         if (error.stripeResponse) {
           orderCreated.status = status.REQUIRE_CLIENT_CONFIRMATION;
         } else {
+          const wasAlreadyFailed = orderCreated.status === status.ERROR;
           orderCreated.status = status.ERROR;
+
+          // Terminal failure of a synchronous payment attempt - only when a payment method was set,
+          // and only when the order transitions to ERROR here (errors that already landed the order
+          // in ERROR, e.g. the PayPal subscription setup, have been counted at their own site).
+          // `REQUIRE_CLIENT_CONFIRMATION` (3DS) is not terminal and is not counted. Internal flows
+          // (opencollective service) are out of scope.
+          if (!wasAlreadyFailed) {
+            const provider = paymentServiceToMetricProvider(orderCreated.paymentMethod?.service);
+            if (provider === MetricProvider.STRIPE || provider === MetricProvider.PAYPAL) {
+              recordPaymentOutcome({
+                provider,
+                flow: MetricFlow.CONTRIBUTION,
+                method: orderCreated.paymentMethod.type,
+                outcome: MetricEvent.FAILED,
+                errorType: mapErrorToType(error),
+              });
+            }
+          }
         }
         // This is not working
         // orderCreated.data.error = { message: error.message };
@@ -674,7 +813,7 @@ export async function confirmOrder(order, remoteUser, guestToken) {
       await executeOrder(remoteUser, order);
       // executeOrder is updating the order to PAID
     } else {
-      await processOrder(order);
+      const transaction = await processOrder(order);
 
       order.status = status.ACTIVE;
       order.data = omit(order.data, ['error', 'latestError', 'stripePaymentIntent', 'needsConfirmation']);
@@ -686,6 +825,7 @@ export async function confirmOrder(order, remoteUser, guestToken) {
 
       await order.Subscription.save();
       await order.save();
+      await applyPendingTierChangeAfterCharge(order, transaction);
     }
 
     return order;

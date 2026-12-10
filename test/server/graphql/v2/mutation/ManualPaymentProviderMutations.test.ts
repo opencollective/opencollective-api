@@ -4,9 +4,10 @@ import gql from 'fake-tag';
 import ActivityTypes from '../../../../../server/constants/activities';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models from '../../../../../server/models';
-import { ManualPaymentProviderTypes } from '../../../../../server/models/ManualPaymentProvider';
+import models, { Collective, User } from '../../../../../server/models';
+import ManualPaymentProvider, { ManualPaymentProviderTypes } from '../../../../../server/models/ManualPaymentProvider';
 import {
+  fakeAccountingCategory,
   fakeActiveHost,
   fakeCollective,
   fakeManualPaymentProvider,
@@ -28,6 +29,10 @@ const CREATE_MANUAL_PAYMENT_PROVIDER_MUTATION = gql`
       icon
       accountDetails
       isArchived
+      balanceAccountingCategory {
+        id
+        code
+      }
     }
   }
 `;
@@ -45,6 +50,10 @@ const UPDATE_MANUAL_PAYMENT_PROVIDER_MUTATION = gql`
       icon
       accountDetails
       isArchived
+      balanceAccountingCategory {
+        id
+        code
+      }
     }
   }
 `;
@@ -72,7 +81,7 @@ const REORDER_MANUAL_PAYMENT_PROVIDERS_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
-  let host, hostAdmin, randomUser;
+  let host: Collective, hostAdmin: User, randomUser: User;
 
   before(async () => {
     await resetTestDB();
@@ -93,7 +102,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('requires host admin permission', async () => {
@@ -111,7 +120,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('validates that account is a host', async () => {
@@ -133,7 +142,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Only hosts can have manual payment providers');
+      expect(result.errors![0].message).to.include('Only hosts can have manual payment providers');
     });
 
     it('creates a manual payment provider', async () => {
@@ -164,9 +173,9 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       expect(provider.isArchived).to.be.false;
 
       // Verify it was saved in the database
-      const savedProvider = await models.ManualPaymentProvider.findOne({
+      const savedProvider = (await models.ManualPaymentProvider.findOne({
         where: { CollectiveId: host.id, name: 'Wire Transfer' },
-      });
+      }))!;
       expect(savedProvider).to.exist;
       expect(savedProvider.type).to.equal('BANK_TRANSFER');
       expect(savedProvider.data).to.deep.equal({
@@ -174,14 +183,14 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       });
 
       // Verify MANUAL_PAYMENT_PROVIDER_CREATED activity was created
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           type: ActivityTypes.MANUAL_PAYMENT_PROVIDER_CREATED,
           CollectiveId: host.id,
           UserId: hostAdmin.id,
         },
         order: [['createdAt', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.HostCollectiveId).to.equal(host.id);
       expect(activity.data?.manualPaymentProvider).to.deep.include({
@@ -257,6 +266,73 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
     });
   });
 
+  describe('balanceAccountingCategory', () => {
+    it('can be set at creation and updated/unset later', async () => {
+      const balanceCategory = await fakeAccountingCategory({ CollectiveId: host.id, kind: 'BALANCE_ACCOUNT' });
+      const createResult = await graphqlQueryV2(
+        CREATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        {
+          host: { legacyId: host.id },
+          manualPaymentProvider: {
+            type: 'BANK_TRANSFER',
+            name: 'Chase Bank',
+            instructions: '<p>Wire us</p>',
+            balanceAccountingCategory: { id: idEncode(balanceCategory.id, 'accounting-category') },
+          },
+        },
+        hostAdmin,
+      );
+
+      createResult.errors && console.error(createResult.errors);
+      expect(createResult.errors).to.not.exist;
+      expect(createResult.data.createManualPaymentProvider.balanceAccountingCategory.code).to.eq(balanceCategory.code);
+
+      // Unset
+      const providerId = createResult.data.createManualPaymentProvider.id;
+      const unsetResult = await graphqlQueryV2(
+        UPDATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        { manualPaymentProvider: { id: providerId }, input: { balanceAccountingCategory: null } },
+        hostAdmin,
+      );
+      unsetResult.errors && console.error(unsetResult.errors);
+      expect(unsetResult.errors).to.not.exist;
+      expect(unsetResult.data.updateManualPaymentProvider.balanceAccountingCategory).to.be.null;
+
+      // Set again through update
+      const setResult = await graphqlQueryV2(
+        UPDATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        {
+          manualPaymentProvider: { id: providerId },
+          input: { balanceAccountingCategory: { id: idEncode(balanceCategory.id, 'accounting-category') } },
+        },
+        hostAdmin,
+      );
+      setResult.errors && console.error(setResult.errors);
+      expect(setResult.errors).to.not.exist;
+      expect(setResult.data.updateManualPaymentProvider.balanceAccountingCategory.code).to.eq(balanceCategory.code);
+    });
+
+    it('rejects categories that are not balance/clearing accounts', async () => {
+      const expenseCategory = await fakeAccountingCategory({ CollectiveId: host.id, kind: 'EXPENSE' });
+      const result = await graphqlQueryV2(
+        CREATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        {
+          host: { legacyId: host.id },
+          manualPaymentProvider: {
+            type: 'BANK_TRANSFER',
+            name: 'Chase Bank',
+            instructions: '<p>Wire us</p>',
+            balanceAccountingCategory: { id: idEncode(expenseCategory.id, 'accounting-category') },
+          },
+        },
+        hostAdmin,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.eq('This accounting category is not a balance or clearing account');
+    });
+  });
+
   describe('updateManualPaymentProvider', () => {
     let provider;
 
@@ -275,7 +351,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('requires host admin permission', async () => {
@@ -289,7 +365,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
     });
 
     it('cannot update an archived provider', async () => {
@@ -308,7 +384,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Cannot update an archived manual payment provider');
+      expect(result.errors![0].message).to.include('Cannot update an archived manual payment provider');
     });
 
     it('updates provider fields', async () => {
@@ -336,14 +412,14 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       expect(updated.accountDetails).to.deep.equal({ newField: 'newValue' });
 
       // Verify MANUAL_PAYMENT_PROVIDER_UPDATED activity was created
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           type: ActivityTypes.MANUAL_PAYMENT_PROVIDER_UPDATED,
           CollectiveId: host.id,
           UserId: hostAdmin.id,
         },
         order: [['createdAt', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.data).to.deep.equal({
         previousData: {
@@ -425,7 +501,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('requires host admin permission', async () => {
@@ -440,7 +516,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
     });
 
     it('deletes provider when no orders reference it', async () => {
@@ -462,14 +538,14 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       expect(deletedProvider).to.be.null;
 
       // Verify MANUAL_PAYMENT_PROVIDER_DELETED activity was created
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           type: ActivityTypes.MANUAL_PAYMENT_PROVIDER_DELETED,
           CollectiveId: host.id,
           UserId: hostAdmin.id,
         },
         order: [['createdAt', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.data?.manualPaymentProvider).to.deep.include({
         id: provider.id,
@@ -499,19 +575,19 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       expect(result.data.deleteManualPaymentProvider.isArchived).to.be.true;
 
       // Verify it was archived, not deleted
-      const archivedProvider = await models.ManualPaymentProvider.findByPk(provider.id);
+      const archivedProvider = (await models.ManualPaymentProvider.findByPk(provider.id))!;
       expect(archivedProvider).to.exist;
       expect(archivedProvider.archivedAt).to.not.be.null;
 
       // Verify MANUAL_PAYMENT_PROVIDER_ARCHIVED activity was created
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           type: ActivityTypes.MANUAL_PAYMENT_PROVIDER_ARCHIVED,
           CollectiveId: host.id,
           UserId: hostAdmin.id,
         },
         order: [['createdAt', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.data?.manualPaymentProvider).to.deep.include({
         id: provider.id,
@@ -522,7 +598,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
   });
 
   describe('reorderManualPaymentProviders', () => {
-    let provider1, provider2, provider3;
+    let provider1: ManualPaymentProvider, provider2: ManualPaymentProvider, provider3: ManualPaymentProvider;
 
     before(async () => {
       // Create providers in order
@@ -558,7 +634,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('requires host admin permission', async () => {
@@ -577,7 +653,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
     });
 
     it('reorders providers', async () => {
@@ -640,8 +716,8 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('ValidationFailed');
-      expect(result.errors[0].message).to.include('do not belong to the host');
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.include('do not belong to the host');
 
       await provider1.reload();
       await provider2.reload();

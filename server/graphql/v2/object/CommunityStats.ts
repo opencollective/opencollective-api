@@ -1,21 +1,23 @@
 import { GraphQLEnumType, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
-import { GraphQLDateTime } from 'graphql-scalars';
 import { compact, flatten, uniq, values } from 'lodash';
 import moment from 'moment';
 import type { Sequelize } from 'sequelize';
 import { QueryTypes } from 'sequelize';
 
 import ActivityTypes from '../../../constants/activities';
+import { getPendingContributorInfoRequest } from '../../../lib/contributor-info-notify';
 import { Activity, Op, sequelize } from '../../../models';
 import {
   AdminCommunityHostTransactionSummaryRow,
   AdminCommunityHostYearlyTransactionSummaryRow,
 } from '../../../types/kysely-views';
+import { CostTier } from '../../cost/extensions';
 import { GraphQLActivityCollection } from '../collection/ActivityCollection';
 import { GraphQLCommunityRelationType } from '../enum/CommunityRelationType';
 import { CollectionArgs } from '../interface/Collection';
 
 import { GraphQLAmount } from './Amount';
+import { GraphQLPendingContributorInfoRequest } from './PendingContributorInfoRequest';
 import { GraphQLTimeSeriesAmount } from './TimeSeriesAmount';
 
 const GraphQLCommunityTransactionType = new GraphQLEnumType({
@@ -82,6 +84,8 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
       },
       transactionSummary: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLCommunityTransactionSummary))),
+        // One per currency and kind
+        extensions: { cost: { weight: CostTier.Query, listSize: 20 } },
         async resolve(account, _, req) {
           const FromCollectiveId = account.id;
           const HostCollectiveId = account.dataValues.contextualHostCollectiveId;
@@ -121,6 +125,8 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
         },
       },
       transactionSummaryTimeSeries: {
+        // Reads a pre-aggregated view, one node per year
+        extensions: { cost: { weight: CostTier.Query, listSize: 15 } },
         type: new GraphQLNonNull(GraphQLTimeSeriesAmount),
         args: {
           type: {
@@ -163,13 +169,13 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
             }
           };
 
-          const rowsByYear = new Map(results.map(row => [row.year.toString(), row]));
+          const rowsByYear = new Map(results.map(row => [row.year!.toString(), row]));
 
           const currentYear = moment.utc().year();
           const nodes: { date: Date; amount: { value: number; currency: string }; count: number }[] = [];
 
           if (results.length > 0) {
-            const firstYear = results[0].year;
+            const firstYear = results[0].year!;
             for (let year = firstYear; year <= currentYear; year++) {
               const row = rowsByYear.get(year.toString());
               const { value, count } = getAmountAndCount(row || {}, args.type);
@@ -189,16 +195,16 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
           };
         },
       },
-      lastInteractionAt: {
-        type: GraphQLDateTime,
-        resolve(account) {
-          return account?.dataValues?.lastInteractionAt;
-        },
-      },
-      firstInteractionAt: {
-        type: GraphQLDateTime,
-        resolve(account) {
-          return account?.dataValues?.firstInteractionAt;
+      pendingContributorInfoRequest: {
+        type: GraphQLPendingContributorInfoRequest,
+        description: 'Legal name and address information requested by the host and not provided yet',
+        extensions: { cost: { weight: CostTier.Query } },
+        async resolve(account, _, req: Express.Request) {
+          const [host, profile] = await Promise.all([
+            req.loaders.Collective.byId.load(account.dataValues.contextualHostCollectiveId),
+            req.loaders.Collective.byId.load(account.id),
+          ]);
+          return host && profile ? getPendingContributorInfoRequest({ host, profile }) : null;
         },
       },
       activities: {
@@ -251,6 +257,9 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
                   ActivityTypes.SUBSCRIPTION_CANCELED,
                   ActivityTypes.SUBSCRIPTION_PAUSED,
                   ActivityTypes.SUBSCRIPTION_ACTIVATED,
+                  ActivityTypes.FISCAL_HOST_NOTE_SET,
+                  ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+                  ActivityTypes.CONTRIBUTOR_INFO_REQUESTED,
                 ],
               },
             ]),

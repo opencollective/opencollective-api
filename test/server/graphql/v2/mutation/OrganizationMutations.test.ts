@@ -2,19 +2,18 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import { generateSecret, generateSync } from 'otplib';
-import sinon from 'sinon';
+import sinon, { SinonSpy } from 'sinon';
 
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PlatformSubscriptionTiers } from '../../../../../server/constants/plans';
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
-import { createUser } from '../../../../../server/graphql/common/user';
 import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
 import { notify } from '../../../../../server/lib/notifications/email';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
-import models, { PlatformSubscription } from '../../../../../server/models';
+import models, { Collective, PlatformSubscription, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
 import { fakeCollective, fakePlatformSubscription, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
@@ -64,6 +63,12 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
           description: 'This is a test organization',
           website: 'https://test.org',
         },
+        inviteMembers: [
+          {
+            memberInfo: { name: randStr('Invitee'), email: randEmail() },
+            role: 'ADMIN',
+          },
+        ],
         roleDescription: 'President',
       };
 
@@ -71,7 +76,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.data.createOrganization).to.exist;
 
-      const createdOrg = await models.Collective.findByPk(result.data.createOrganization.legacyId);
+      const createdOrg = (await models.Collective.findByPk(result.data.createOrganization.legacyId))!;
       expect(createdOrg.name).to.equal(variables.organization.name);
       expect(createdOrg.slug).to.equal(variables.organization.slug);
       expect(createdOrg.description).to.equal(variables.organization.description);
@@ -79,12 +84,57 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
 
       const [admin] = await createdOrg.getMembers({ where: { role: 'ADMIN' } });
       expect(admin).to.exist;
-      expect(admin.MemberCollectiveId).to.equal(user.collective.id);
+      expect(admin.MemberCollectiveId).to.equal(user.collective!.id);
       expect(admin.description).to.equal(variables.roleDescription);
       expect(admin.role).to.equal('ADMIN');
+
+      const invitation = (await models.MemberInvitation.findOne({ where: { CollectiveId: createdOrg.id } }))!;
+      expect(invitation).to.exist;
+      expect(invitation.CreatedByUserId).to.equal(user.id);
     });
 
-    it('fails if user is not logged in and no individual is provided', async () => {
+    // oficonsortium/opencollective-security#457 (create mutations spread the input settings)
+    it('does not store internal flags passed in settings', async () => {
+      const user = await fakeUser();
+      const variables = {
+        organization: {
+          name: 'Test Organization',
+          slug: randStr('test-org-'),
+          description: 'This is a test organization',
+          settings: {
+            tos: 'https://example.com/tos',
+            isPlatformRevenueDirectlyCollected: false,
+            newPlatformTipsLedger: true,
+            budget: { version: 'v3' },
+          },
+        },
+      };
+
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.not.exist;
+      const createdOrg = (await models.Collective.findByPk(result.data.createOrganization.legacyId))!;
+      expect(createdOrg.settings.tos).to.eq('https://example.com/tos');
+      expect(createdOrg.settings).to.not.have.property('isPlatformRevenueDirectlyCollected');
+      expect(createdOrg.settings).to.not.have.property('newPlatformTipsLedger');
+      expect(createdOrg.settings).to.not.have.property('budget');
+      expect(createdOrg.data?.budgetVersion).to.be.undefined;
+      expect(createdOrg.data?.isPlatformRevenueDirectlyCollected).to.be.undefined;
+      expect(createdOrg.hasNewPlatformTipsLedger()).to.be.false;
+    });
+
+    it('returns a SLUG_USED error when the slug is used by a deleted account', async () => {
+      const user = await fakeUser();
+      const deletedAccount = await fakeCollective();
+      await deletedAccount.destroy();
+
+      const variables = { organization: { name: 'Test Organization', slug: deletedAccount.slug, description: 'Test' } };
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('SLUG_USED');
+      expect(result.errors![0].message).to.match(/is already taken/);
+    });
+
+    it('fails if user is not logged in', async () => {
       const variables = {
         organization: {
           name: 'Test Organization',
@@ -96,12 +146,12 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
 
       const result = await utils.graphqlQueryV2(createOrgMutation, variables);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
-        'You must provide an individual to create an organization without a logged-in user',
-      );
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].message).to.match(/You need to be logged in/);
+      expect(result.data.createOrganization).to.be.null;
     });
 
-    it('creates a new user and its organization', async () => {
+    it('fails if user is not logged in, even when an individual is provided', async () => {
       const variables = {
         individual: {
           name: randStr('New User'),
@@ -118,104 +168,64 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       };
 
       const result = await utils.graphqlQueryV2(createOrgMutation, variables);
-      result.errors && console.error(result.errors);
-      expect(result.data.createOrganization).to.exist;
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
+      expect(result.data.createOrganization).to.be.null;
 
-      const createdOrg = await models.Collective.findByPk(result.data.createOrganization.legacyId);
-      expect(createdOrg.name).to.equal(variables.organization.name);
-      expect(createdOrg.slug).to.equal(variables.organization.slug);
-      expect(createdOrg.description).to.equal(variables.organization.description);
-
-      const user = await models.User.findOne({
-        where: { email: variables.individual.email },
-        include: [{ model: models.Collective, as: 'collective' }],
-      });
-      expect(user).to.exist;
-      expect(user.collective.name).to.equal(variables.individual.name);
-      expect(user.collective.legalName).to.equal(variables.individual.legalName);
-
-      const [admin] = await createdOrg.getMembers({ where: { role: 'ADMIN' } });
-      expect(admin).to.exist;
-      expect(admin.MemberCollectiveId).to.equal(user.CollectiveId);
-      expect(admin.description).to.equal(variables.roleDescription);
-      expect(admin.role).to.equal('ADMIN');
+      const user = await models.User.findOne({ where: { email: variables.individual.email } });
+      expect(user).to.not.exist;
     });
 
-    it('avoids slug conflict when autogenerated user slug matches organization slug', async () => {
-      const orgSlug = randStr('economic-growth-');
-      const email = randEmail();
-
-      const { user, organization } = await createUser(
-        {
-          name: orgSlug.replace(/-/g, ' '),
-          email,
-          newsletterOptIn: false,
-          location: {},
-        },
-        {
-          organizationData: {
-            name: 'Economic Growth NZ Inc.',
-            slug: orgSlug,
-          },
-        },
-      );
-
-      expect(organization).to.exist;
-      expect(organization.slug).to.equal(orgSlug);
-
-      await user.collective.reload();
-      expect(user.collective.slug).to.not.equal(orgSlug);
-      expect(user.collective.slug).to.match(new RegExp(`^${orgSlug}-[a-zA-Z0-9]{8}$`));
-
-      const [admin] = await organization.getMembers({ where: { role: 'ADMIN' } });
-      expect(admin).to.exist;
-      expect(admin.MemberCollectiveId).to.equal(user.CollectiveId);
-    });
-
-    it('creates resends the activation email if the same user tries to create the same org again', async () => {
-      const sendEmailspy = sinon.spy(emailLib, 'send');
+    it('does not bind an existing user as organization creator or admin when unauthenticated (#268)', async () => {
+      const victim = await fakeUser();
+      const sendEmailSpy = sinon.spy(emailLib, 'send');
       const variables = {
         individual: {
-          name: randStr('New User'),
-          legalName: randStr('New User Legal'),
-          email: randEmail(),
+          name: randStr('Attacker'),
+          legalName: randStr('Attacker Legal'),
+          email: victim.email,
         },
         organization: {
-          name: 'New Organization',
-          slug: randStr('new-org-'),
-          description: 'This is a new organization',
-          website: 'https://new.org',
+          name: 'Attacker Organization',
+          slug: randStr('attacker-org-'),
+          description: 'This is an attacker organization',
+          website: 'https://attacker.org',
         },
+        inviteMembers: [
+          {
+            memberInfo: { name: randStr('Invitee'), email: randEmail() },
+            role: 'ADMIN',
+          },
+        ],
         roleDescription: 'Founder',
       };
 
-      let result = await utils.graphqlQueryV2(createOrgMutation, variables);
-      result.errors && console.error(result.errors);
-      expect(result.data.createOrganization).to.exist;
+      const countRows = async () => ({
+        collectives: await models.Collective.count(),
+        members: await models.Member.count(),
+        invitations: await models.MemberInvitation.count(),
+        activities: await models.Activity.count(),
+      });
 
-      const createdOrg = await models.Collective.findByPk(result.data.createOrganization.legacyId);
-      expect(createdOrg.name).to.equal(variables.organization.name);
-      expect(createdOrg.slug).to.equal(variables.organization.slug);
-      expect(createdOrg.description).to.equal(variables.organization.description);
+      try {
+        const before = await countRows();
+        const result = await utils.graphqlQueryV2(createOrgMutation, variables);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].message).to.match(/You need to be logged in/);
+        expect(await countRows()).to.deep.equal(before);
+        expect(sendEmailSpy.called).to.be.false;
 
-      const firstCall = sendEmailspy.getCall(0);
-      expect(firstCall).to.exist;
-      expect(firstCall.args[1]).to.equal(variables.individual.email);
-      expect(firstCall.args[2].loginLink).to.include(`next=/dashboard/${createdOrg.slug}`);
-
-      result = await utils.graphqlQueryV2(createOrgMutation, variables);
-      result.errors && console.error(result.errors);
-      const secondCall = sendEmailspy.getCall(1);
-      expect(secondCall).to.exist;
-      expect(secondCall.args[1]).to.equal(variables.individual.email);
-      expect(secondCall.args[2].loginLink).to.include(`next=/dashboard/${createdOrg.slug}`);
-
-      sendEmailspy.restore();
+        const createdOrg = await models.Collective.findOne({ where: { slug: variables.organization.slug } });
+        expect(createdOrg).to.not.exist;
+      } finally {
+        sendEmailSpy.restore();
+      }
     });
 
     describe('with money management at creation', () => {
       const defaultNewPricing = config.features.newPricing;
-      let notifyCollectiveSpy;
+      let notifyCollectiveSpy: SinonSpy;
 
       before(() => {
         config.features.newPricing = true;
@@ -254,7 +264,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         expect(result.errors).to.not.exist;
         expect(result.data.createOrganization).to.exist;
 
-        const createdOrg = await models.Collective.findByPk(result.data.createOrganization.legacyId);
+        const createdOrg = (await models.Collective.findByPk(result.data.createOrganization.legacyId))!;
         expect(createdOrg.hasMoneyManagement).to.be.true;
 
         const activatedMoneyManagementCalls = notifyCollectiveSpy
@@ -295,7 +305,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       }
     `;
 
-    let adminUser, orgWithAdmin, twoFAUser, orgFor2FA, secretFor2FA;
+    let adminUser: User, orgWithAdmin: Collective, twoFAUser: User, orgFor2FA: Collective, secretFor2FA: string;
 
     beforeEach(async () => {
       adminUser = await fakeUser();
@@ -323,7 +333,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         hasMoneyManagement: true,
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You need to be logged in/);
+      expect(result.errors![0].message).to.match(/You need to be logged in/);
     });
 
     it('requires admin privileges', async () => {
@@ -334,7 +344,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         randomUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You are authenticated but forbidden to perform this action/);
+      expect(result.errors![0].message).to.match(/You are authenticated but forbidden to perform this action/);
     });
 
     it('activates money management with 2FA', async () => {
@@ -348,7 +358,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
       expect(result.errors).to.not.exist;
       expect(result.data.editOrganizationMoneyManagementAndHosting.hasMoneyManagement).to.be.true;
-      const org = await models.Collective.findByPk(orgFor2FA.id);
+      const org = (await models.Collective.findByPk(orgFor2FA.id))!;
       expect(org.hasMoneyManagement).to.be.true;
       // Activity logged
       const activity = await models.Activity.findOne({
@@ -364,8 +374,8 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         twoFAUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Two-factor authentication required');
-      expect(result.errors[0].extensions.code).to.equal('2FA_REQUIRED');
+      expect(result.errors![0].message).to.equal('Two-factor authentication required');
+      expect(result.errors![0].extensions.code).to.equal('2FA_REQUIRED');
     });
 
     it('deactivates money management (only when hosting not active)', async () => {
@@ -388,7 +398,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
       expect(result.errors).to.not.exist;
       expect(result.data.editOrganizationMoneyManagementAndHosting.hasMoneyManagement).to.be.false;
-      const org = await models.Collective.findByPk(orgFor2FA.id);
+      const org = (await models.Collective.findByPk(orgFor2FA.id))!;
       expect(org.hasMoneyManagement).to.be.false;
       const activity = await models.Activity.findOne({
         where: { CollectiveId: org.id, type: 'deactivated.moneyManagement' },
@@ -407,7 +417,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
       expect(result.errors).to.not.exist;
       expect(result.data.editOrganizationMoneyManagementAndHosting.hasHosting).to.be.false;
-      const org = await models.Collective.findByPk(orgFor2FA.id);
+      const org = (await models.Collective.findByPk(orgFor2FA.id))!;
       expect(org.hasHosting).to.be.false;
     });
 
@@ -432,7 +442,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
       expect(result.errors).to.not.exist;
       expect(result.data.editOrganizationMoneyManagementAndHosting.hasHosting).to.be.true;
-      const org = await models.Collective.findByPk(orgFor2FA.id);
+      const org = (await models.Collective.findByPk(orgFor2FA.id))!;
       expect(org.hasHosting).to.be.true;
       const activity = await models.Activity.findOne({
         where: { CollectiveId: org.id, type: 'activated.hosting' },
@@ -467,7 +477,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         { [TwoFactorAuthenticationHeader]: `totp ${totp3}` },
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Can't deactive money management/);
+      expect(result.errors![0].message).to.match(/Can't deactive money management/);
     });
 
     it('fails to deactivate hosting while still hosting collectives', async () => {
@@ -499,7 +509,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         { [TwoFactorAuthenticationHeader]: `totp ${totp3}` },
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You can't deactivate hosting while still hosting/);
+      expect(result.errors![0].message).to.match(/You can't deactivate hosting while still hosting/);
     });
 
     describe('with new pricing enabled', () => {
@@ -521,7 +531,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         expect(result.errors).to.not.exist;
         expect(result.data.editOrganizationMoneyManagementAndHosting.hasMoneyManagement).to.be.true;
 
-        const subscription = await PlatformSubscription.getCurrentSubscription(orgWithAdmin.id);
+        const subscription = (await PlatformSubscription.getCurrentSubscription(orgWithAdmin.id))!;
         expect(subscription).to.exist;
         expect(subscription.plan.id).to.equal(PlatformSubscriptionTiers[0].id);
       });
@@ -560,7 +570,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
         expect(result.errors).to.not.exist;
         expect(result.data.editOrganizationMoneyManagementAndHosting.hasMoneyManagement).to.be.true;
 
-        const current = await PlatformSubscription.getCurrentSubscription(orgWithAdmin.id);
+        const current = (await PlatformSubscription.getCurrentSubscription(orgWithAdmin.id))!;
         expect(current).to.exist;
         expect(current.id).to.not.equal(previous.id);
         expect(current.plan.id).to.equal(PlatformSubscriptionTiers[0].id);
@@ -615,7 +625,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/You need to be logged in/);
+      expect(result.errors![0].message).to.match(/You need to be logged in/);
     });
 
     it('requires admin privileges', async () => {
@@ -630,7 +640,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/forbidden/);
+      expect(result.errors![0].message).to.match(/forbidden/);
     });
 
     it('successfully converts an organization to a collective', async () => {
@@ -653,13 +663,13 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       expect(organization.type).to.equal(CollectiveType.COLLECTIVE);
 
       // Check activity
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           UserId: user.id,
           type: 'organization.convertedToCollective',
           CollectiveId: organization.id,
         },
-      });
+      }))!;
 
       expect(activity).to.exist;
       expect(activity.data.collective).to.exist;
@@ -670,7 +680,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       const organization = await fakeCollective({ type: CollectiveType.ORGANIZATION, admin: adminUser });
       const rootUser = await fakeUser({ data: { isRoot: true } });
 
-      const platform = await models.Collective.findByPk(1);
+      const platform = (await models.Collective.findByPk(1))!;
       await models.Member.create({
         MemberCollectiveId: rootUser.CollectiveId,
         CollectiveId: platform.id,
@@ -702,7 +712,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Mutation only available to ORGANIZATION/);
+      expect(result.errors![0].message).to.match(/Mutation only available to ORGANIZATION/);
     });
 
     it('rejects conversion if organization has hosting activated', async () => {
@@ -724,7 +734,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Organization should not have Hosting activated/);
+      expect(result.errors![0].message).to.match(/Organization should not have Hosting activated/);
     });
 
     it('rejects conversion if organization has a non-zero balance', async () => {
@@ -778,7 +788,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Organization should have a zero balance/);
+      expect(result.errors![0].message).to.match(/Organization should have a zero balance/);
     });
 
     it('rejects conversion if organization has money management activated', async () => {
@@ -799,7 +809,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.match(/Organization should not have Money Management activated/);
+      expect(result.errors![0].message).to.match(/Organization should not have Money Management activated/);
     });
 
     it('enforces 2FA when enabled on account', async () => {
@@ -817,7 +827,7 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       );
 
       expect(resultWithout2FA.errors).to.exist;
-      expect(resultWithout2FA.errors[0].extensions.code).to.equal('2FA_REQUIRED');
+      expect(resultWithout2FA.errors![0].extensions.code).to.equal('2FA_REQUIRED');
 
       // Try with valid 2FA token
       const twoFactorAuthenticatorCode = generateSync({ secret });

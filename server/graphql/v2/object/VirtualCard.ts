@@ -1,5 +1,6 @@
 import { GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLDateTime, GraphQLJSONObject } from 'graphql-scalars';
+import { isNil } from 'lodash';
 
 import ExpenseStatus from '../../../constants/expense-status';
 import { VirtualCardLimitIntervals } from '../../../constants/virtual-cards';
@@ -7,6 +8,7 @@ import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/pe
 import { getSpendingLimitIntervalDates } from '../../../lib/stripe';
 import models, { Op, VirtualCard } from '../../../models';
 import { checkScope } from '../../common/scope-check';
+import { CostTier } from '../../cost/extensions';
 import { GraphQLCurrency } from '../enum';
 import { GraphQLVirtualCardLimitInterval } from '../enum/VirtualCardLimitInterval';
 import { GraphQLVirtualCardStatusEnum } from '../enum/VirtualCardStatus';
@@ -16,7 +18,10 @@ import { GraphQLHost } from './Host';
 import { GraphQLIndividual } from './Individual';
 import { GraphQLVirtualCardRequest } from './VirtualCardRequest';
 
-const canSeeVirtualCardPrivateInfo = async (req: Express.Request, virtualCard: VirtualCard): Promise<boolean> => {
+export const canSeeVirtualCardPrivateInfo = async (
+  req: Express.Request,
+  virtualCard: VirtualCard,
+): Promise<boolean> => {
   if (!virtualCard || !req.remoteUser || !checkScope(req, 'virtualCards')) {
     return false;
   } else if (req.remoteUser.isAdmin(virtualCard.HostCollectiveId)) {
@@ -27,7 +32,7 @@ const canSeeVirtualCardPrivateInfo = async (req: Express.Request, virtualCard: V
   }
 };
 
-export const GraphQLVirtualCard = new GraphQLObjectType({
+export const GraphQLVirtualCard: GraphQLObjectType = new GraphQLObjectType({
   name: 'VirtualCard',
   description: 'A Virtual Card used to pay expenses',
   fields: () => ({
@@ -148,9 +153,13 @@ export const GraphQLVirtualCard = new GraphQLObjectType({
     },
     remainingLimit: {
       type: GraphQLInt,
+      extensions: { cost: { weight: CostTier.Query } },
       async resolve(virtualCard, _, req) {
         if (await canSeeVirtualCardPrivateInfo(req, virtualCard)) {
           const { spendingLimitAmount, spendingLimitInterval } = virtualCard;
+          if (isNil(spendingLimitAmount)) {
+            return null;
+          }
 
           if (spendingLimitInterval === VirtualCardLimitIntervals.PER_AUTHORIZATION) {
             return spendingLimitAmount;

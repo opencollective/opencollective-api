@@ -16,13 +16,13 @@ import logger from '../../server/lib/logger';
 const DRY_RUN = process.env.DRY_RUN !== 'false';
 const OLDER_THAN = moment().subtract(20, 'months');
 
-const filterObjects = (objects: Awaited<ReturnType<typeof listFilesInS3>>) => {
-  return objects.filter(o => o.LastModified < OLDER_THAN.toDate());
+const filterObjects = (objects: NonNullable<Awaited<ReturnType<typeof listFilesInS3>>>) => {
+  return objects.filter(o => o.LastModified! < OLDER_THAN.toDate());
 };
 
 const main = async () => {
   logger.info('Listing files in trash folder');
-  const allObjects = await listFilesInS3(config.aws.s3.bucket, S3_TRASH_PREFIX);
+  const allObjects = (await listFilesInS3(config.aws.s3.bucket, S3_TRASH_PREFIX))!;
   const filteredObjects = filterObjects(allObjects);
   logger.info(
     `Found ${allObjects.length} files in trash folder, ${filteredObjects.length} older than ${OLDER_THAN.format()} to be deleted`,
@@ -31,7 +31,7 @@ const main = async () => {
   // Actually trash files
   if (!DRY_RUN) {
     const queue = new PQueue({ concurrency: 3 });
-    filteredObjects.forEach(o => queue.add(() => permanentlyDeleteFileFromS3(config.aws.s3.bucket, o.Key)));
+    filteredObjects.forEach(o => queue.add(() => permanentlyDeleteFileFromS3(config.aws.s3.bucket, o.Key!)));
 
     // Show progress
     let curFile = 0;
@@ -43,7 +43,7 @@ const main = async () => {
       }
     };
 
-    queue.on('active', logProgress);
+    queue.addEventListener('active', logProgress);
 
     // Process the queue
     await queue.onIdle();

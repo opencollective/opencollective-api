@@ -8,8 +8,16 @@ type Limit = {
   reset: number;
 };
 
+type ExpressLimiterLookupFunction = (
+  req: express.Request,
+  res: express.Response,
+  opts: ExpressLimiterOptions,
+  next: () => void,
+) => void;
+
 type ExpressLimiterOptions = {
-  lookup: any;
+  /** Either a dot-separated request path to the key (`remoteUser.id`), or a function resolving it dynamically */
+  lookup: string | string[] | ExpressLimiterLookupFunction;
   total?: number;
   expire?: number;
   onRateLimited?: (req: express.Request, res: express.Response, next: express.NextFunction) => void;
@@ -33,12 +41,14 @@ export default function expressLimiter(redisClient: RedisClientType) {
       // Make a local copy to avoid mutations
       const total = opts.total ?? 60;
       const expire = opts.expire ?? 1000 * 60;
-      const lookup = Array.isArray(opts.lookup) ? opts.lookup : [opts.lookup];
+      // By the time this middleware runs, `opts.lookup` has been resolved to a static key path (see below)
+      const staticLookup = opts.lookup as string | string[];
+      const lookup: string[] = Array.isArray(staticLookup) ? staticLookup : [staticLookup];
 
       const lookups = lookup
         .map(item => {
-          return `${item}:${item.split('.').reduce((prev, cur) => {
-            return prev[cur];
+          return `${item}:${item.split('.').reduce<unknown>((prev, cur) => {
+            return (prev as Record<string, unknown>)[cur];
           }, req)}`;
         })
         .join(':');
@@ -93,11 +103,16 @@ export default function expressLimiter(redisClient: RedisClientType) {
 
     if (typeof opts.lookup === 'function') {
       const callableLookup = opts.lookup;
-      middleware = function (middleware, req, res, next) {
+      middleware = async function (
+        middleware: (req: express.Request, res: express.Response, next: express.NextFunction) => Promise<unknown>,
+        req: express.Request,
+        res: express.Response,
+        next: express.NextFunction,
+      ) {
         return callableLookup(req, res, opts, () => {
           return middleware(req, res, next);
         });
-      }.bind(this, middleware);
+      }.bind(null, middleware);
     }
 
     return middleware;

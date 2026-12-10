@@ -4,6 +4,7 @@ import { get } from 'lodash';
 import validator from 'validator';
 
 import { BadRequest } from '../../graphql/errors';
+import type { Order } from '../../models';
 import cache from '../cache';
 import { md5, sleep } from '../utils';
 
@@ -15,13 +16,13 @@ const getOrdersLimit = (
   order: {
     collective: { id: number };
     fromCollective?: { id: number };
-    user: { email: string };
+    user?: { email: string };
     guestInfo?: unknown;
   },
-  reqIp: string,
-  reqMask: string,
+  reqIp: string | null | undefined,
+  reqMask: string | null | undefined,
 ) => {
-  const limits = [];
+  const limits: Array<{ key: string; value: number }> = [];
 
   const ordersLimits = config.limits.ordersPerHour;
   const collectiveId = get(order, 'collective.id');
@@ -87,11 +88,11 @@ export const checkOrdersLimit = async (
   order: {
     collective: { id: number };
     fromCollective?: { id: number };
-    user: { email: string };
+    user?: { email: string };
     guestInfo?: unknown;
   },
-  reqIp,
-  reqMask,
+  reqIp: string | null | undefined,
+  reqMask: string | null | undefined,
 ) => {
   if (['ci', 'test', 'e2e'].includes(config.env)) {
     return;
@@ -123,6 +124,40 @@ export const checkOrdersLimit = async (
   }
 };
 
+/** Keys consumed by `checkOrdersLimit`, persisted on Payment Intent orders so the webhook can release them */
+export const getOrdersLimitKeys = (...args: Parameters<typeof getOrdersLimit>): string[] => {
+  return getOrdersLimit(...args).map(limit => limit.key);
+};
+
+/**
+ * Manual contributions don't go through a payment processor, so they can be created in bulk for free.
+ * Unlike `checkOrdersLimit`, this one is never released on success: it throttles the volume itself.
+ */
+export const checkManualOrdersLimit = async (remoteUser: { id: number } | null, reqIp: string) => {
+  if (['ci', 'test', 'e2e'].includes(config.env)) {
+    return;
+  }
+
+  const ordersLimits = config.limits.manualOrdersPerHour;
+  const limits = [];
+  if (remoteUser) {
+    limits.push({ key: `manual_order_limit_on_user_${remoteUser.id}`, value: ordersLimits.perUser });
+  }
+  if (reqIp) {
+    limits.push({ key: `manual_order_limit_on_ip_${md5(reqIp)}`, value: ordersLimits.perIp });
+  }
+
+  for (const limit of limits) {
+    const count = (await cache.get(limit.key)) || 0;
+    debug(`${count} manual orders for limit '${limit.key}'`);
+    cache.set(limit.key, count + 1, ONE_HOUR_IN_SECONDS);
+    if (count >= limit.value) {
+      debug(`Manual orders limit reached for limit '${limit.key}'`);
+      throw new Error('Too many contributions in the last hour, please try again later.');
+    }
+  }
+};
+
 export const checkGuestContribution = async (
   order: {
     guestInfo?: {
@@ -139,7 +174,7 @@ export const checkGuestContribution = async (
       uuid?: string;
     };
   },
-  loaders,
+  loaders: Express.Request['loaders'],
 ) => {
   const { guestInfo } = order;
 
@@ -159,10 +194,19 @@ export const checkGuestContribution = async (
   }
 };
 
-export const cleanOrdersLimit = async (order, reqIp, reqMask) => {
+export const cleanOrdersLimit = async (
+  order: Parameters<typeof getOrdersLimit>[0],
+  reqIp: string | null | undefined,
+  reqMask: string | null | undefined,
+) => {
   const limits = getOrdersLimit(order, reqIp, reqMask);
+  await Promise.all(limits.map(limit => cache.delete(limit.key)));
+};
 
-  for (const limit of limits) {
-    cache.delete(limit.key);
+/** For orders confirmed asynchronously (Payment Intents): releases the keys persisted at creation time */
+export const cleanOrdersLimitForOrder = async (order: Order): Promise<void> => {
+  const keys = order.data?.ordersLimitKeys;
+  if (keys?.length && !config.limits.skipCleanOrdersLimitSlugs?.includes(order.collective?.slug)) {
+    await cache.delete(keys);
   }
 };

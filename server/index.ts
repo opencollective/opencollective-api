@@ -1,11 +1,10 @@
 import './env';
 import './lib/sentry/init';
-import './open-telemetry';
 
+import http from 'http';
 import { AddressInfo } from 'net';
 import os from 'os';
 
-import * as Sentry from '@sentry/node';
 import config from 'config';
 import express from 'express';
 
@@ -16,28 +15,29 @@ import { reportErrorToSentry } from './lib/sentry';
 import { updateCachedFidoMetadata } from './lib/two-factor-authentication/fido-metadata';
 import { parseToBoolean } from './lib/utils';
 import { startExportWorker } from './workers/exports';
-import { startSearchSyncWorker } from './workers/search-sync';
 import { sequelize } from './models';
 import routes from './routes';
 
-async function startExpressServer(workerId) {
-  const expressApp = express();
+type ExpressAppWithServer = express.Express & { __server__?: http.Server };
+
+async function startExpressServer(workerId: number) {
+  const expressApp: ExpressAppWithServer = express();
+  // Created here rather than with `expressApp.listen()` so Hyperwatch can handle WebSocket upgrades on it
+  const server = http.createServer(expressApp);
 
   await updateCachedFidoMetadata();
   const redisClient = await createRedisClient(RedisInstanceType.SESSION);
-  setupExpress(expressApp, redisClient);
+  setupExpress(expressApp, redisClient, server);
 
   /**
    * Routes.
    */
   await routes(expressApp);
 
-  Sentry.setupExpressErrorHandler(expressApp);
-
   /**
    * Start server
    */
-  const server = expressApp.listen(config.port, () => {
+  server.listen(config.port, () => {
     const host = os.hostname();
     logger.info(
       'Open Collective API listening at http://%s:%s in %s environment. Worker #%s',
@@ -53,31 +53,30 @@ async function startExpressServer(workerId) {
   });
 
   server.timeout = 25000; // sets timeout to 25 seconds
+  // The Heroku router keeps idle keep-alive connections to the dyno open for 90s. Node's default
+  // keepAliveTimeout is 5s, so Node closes a connection right as the router reuses it, which
+  // surfaces as H13/H18 errors on POST requests (the router can't retry those). Heroku recommends
+  // a dyno-side idle timeout of 90s or more so the router is the one closing connections.
+  server.keepAliveTimeout = 95000;
   expressApp['__server__'] = server;
 
   return expressApp;
 }
 
 // Start the express server
-let appPromise: Promise<express.Express> | undefined;
+let appPromise: Promise<ExpressAppWithServer> | undefined;
 if (parseToBoolean(config.services.server)) {
   appPromise = startExpressServer(1);
 }
 
-// Start the search sync job
-const pStopSearchSyncWorker = startSearchSyncWorker();
 const pStopExportWorker = startExportWorker();
 
 let isShuttingDown = false;
-const gracefullyShutdown = async signal => {
+const gracefullyShutdown = async (signal: string) => {
   if (!isShuttingDown) {
     logger.info(`Received ${signal}. Shutting down.`);
     isShuttingDown = true;
 
-    const stopSearchSyncWorker = await pStopSearchSyncWorker;
-    if (stopSearchSyncWorker) {
-      await stopSearchSyncWorker();
-    }
     const stopExportWorker = await pStopExportWorker;
     if (stopExportWorker) {
       await stopExportWorker();

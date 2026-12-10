@@ -1,6 +1,7 @@
 import config from 'config';
 import { get, result, toUpper } from 'lodash';
 import moment from 'moment';
+import assert from 'node:assert';
 import type { CreateOptions } from 'sequelize';
 import Stripe from 'stripe';
 
@@ -29,6 +30,15 @@ import { BasePaymentProviderService } from '../types';
 
 export const APPLICATION_FEE_INCOMPATIBLE_CURRENCIES = ['BRL'];
 
+/**
+ * Older API versions expose the charges of a PaymentIntent through a `charges` list, which is not part of the
+ * `PaymentIntent` type in the current version of the Stripe SDK. Prefer `latest_charge` whenever possible.
+ */
+export const getPaymentIntentCharge = (paymentIntent: Stripe.PaymentIntent): Stripe.Charge | undefined => {
+  const legacyCharges = (paymentIntent as Stripe.PaymentIntent & { charges?: Stripe.ApiList<Stripe.Charge> }).charges;
+  return legacyCharges?.data?.[0];
+};
+
 /** Refund a given transaction */
 export const refundTransaction: BasePaymentProviderService['refundTransaction'] = async (
   transaction: Transaction,
@@ -55,8 +65,21 @@ export const refundTransaction: BasePaymentProviderService['refundTransaction'] 
     { charge: chargeId, refund_application_fee: hasApplicationFees }, // eslint-disable-line camelcase
     { stripeAccount: hostStripeAccount.username },
   );
+  assert(refund, `Refund for charge ${chargeId} failed for host #${hostStripeAccount.CollectiveId}`);
+
+  // Record the refund reference on the original transaction (and its opposite ledger entry) so that
+  // a concurrent/duplicate refund request is blocked by the guard above while it's still pending on Stripe.
+  // We only add the `refund` key here, we don't touch the rest of the original transaction's data
+  // (e.g. `charge`, `balanceTransaction`), which must keep reflecting the original charge.
+  const oppositeTransaction = await transaction.getOppositeTransaction();
+  await Promise.all(
+    ([transaction, oppositeTransaction].filter(Boolean) as Transaction[]).map(t =>
+      t.update({ data: { ...t.data, refund } }),
+    ),
+  );
 
   const charge = await stripe.charges.retrieve(chargeId, { stripeAccount: hostStripeAccount.username });
+  assert(charge, `Charge ${chargeId} not found in Stripe for host #${hostStripeAccount.CollectiveId}`);
   const refundBalance = await stripe.balanceTransactions.retrieve(refund.balance_transaction as string, {
     stripeAccount: hostStripeAccount.username,
   });
@@ -69,7 +92,8 @@ export const refundTransaction: BasePaymentProviderService['refundTransaction'] 
     {
       ...transaction.data,
       refund,
-      balanceTransaction: refundBalance, // TODO: This is overwriting the original balanceTransaction with the refund balance transaction, which remove important info
+      // This is no longer replicated into the original set of transactions, but we keep it here for backward compatibility with existing transactions
+      balanceTransaction: refundBalance,
       charge,
       refundReason: reason,
     },
@@ -131,12 +155,12 @@ export const createChargeTransactions = async (
     order: Order;
   },
 ) => {
-  const host = await order.collective.getHostCollective();
-  const hostStripeAccount = await order.collective.getHostStripeAccount();
+  const host = await order.collective!.getHostCollective();
+  const hostStripeAccount = await order.collective!.getHostStripeAccount();
   const isPlatformRevenueDirectlyCollected =
     host && APPLICATION_FEE_INCOMPATIBLE_CURRENCIES.includes(toUpper(host.currency))
       ? false
-      : (host?.settings?.isPlatformRevenueDirectlyCollected ?? true);
+      : (host?.data?.isPlatformRevenueDirectlyCollected ?? true);
 
   const hostFeeSharePercent = await getHostFeeSharePercent(order);
   const isSharedRevenue = !!hostFeeSharePercent;
@@ -150,12 +174,20 @@ export const createChargeTransactions = async (
   if (!isSupportedCurrency(hostCurrency)) {
     reportMessageToSentry(`Stripe: Unsupported currency for order`, {
       severity: 'error',
-      extra: { currency: hostCurrency, balanceTransaction, order },
+      extra: { currency: hostCurrency, balanceTransactionId: balanceTransaction.id, orderId: order.id },
     });
   } else if (hostCurrency !== host.currency) {
+    // Only ids: the full order/host models carry personal data (IP address, Stripe payment intents with their
+    // client secrets...) that must not end up in Sentry (OC-API-8A7)
     reportMessageToSentry(`Stripe currency does not match host currency for order`, {
       severity: 'error',
-      extra: { currency: hostCurrency, hostCurrency: host.currency, balanceTransaction, host, order },
+      extra: {
+        currency: hostCurrency,
+        hostCurrency: host.currency,
+        balanceTransactionId: balanceTransaction.id,
+        hostId: host.id,
+        orderId: order.id,
+      },
     });
   }
 
@@ -238,10 +270,10 @@ export async function resolvePaymentMethodForOrder(
 
   const user = await order.getUser();
 
-  let paymentMethod = order.paymentMethod;
+  let paymentMethod = order.paymentMethod!;
   // a new card token to attach on the platform account
   if (!paymentMethod.customerId) {
-    paymentMethod = await attachCardToPlatformCustomer(paymentMethod, order.fromCollective, user);
+    paymentMethod = await attachCardToPlatformCustomer(paymentMethod, order.fromCollective!, user);
   }
 
   const isPlatformPaymentMethod =
@@ -271,8 +303,17 @@ export async function resolvePaymentMethodForOrder(
     const customer = await stripe.customers.retrieve(customerId, {
       stripeAccount: hostStripeAccount,
     });
+    if (customer.deleted) {
+      throw new Error(`Legacy Stripe customer ${customerId} was deleted on Stripe`);
+    }
 
-    const paymentMethodId = get(customer, 'default_source', get(customer, 'sources.data[0].id'));
+    // `default_source` is not expanded, so it's a string ID at runtime. It can also be null for
+    // legacy customers, in which case we fall back to the first source.
+    const paymentMethodId =
+      (get(customer, 'default_source') as string | null) || (get(customer, 'sources.data[0].id') as string);
+    if (!paymentMethodId) {
+      throw new Error(`No default source found on legacy Stripe customer ${customerId}`);
+    }
 
     return {
       id: paymentMethodId,
@@ -280,14 +321,14 @@ export async function resolvePaymentMethodForOrder(
     };
   }
 
-  const hostCustomer = await getOrCreateStripeCustomer(hostStripeAccount, order.fromCollective, user);
-  return await getOrCloneCardPaymentMethod(paymentMethod, order.fromCollective, hostStripeAccount, hostCustomer);
+  const hostCustomer = await getOrCreateStripeCustomer(hostStripeAccount, order.fromCollective!, user);
+  return await getOrCloneCardPaymentMethod(paymentMethod, order.fromCollective!, hostStripeAccount, hostCustomer);
 }
 
 export async function getOrCreateStripeCustomer(
   stripeAccount: string,
   collective: Collective,
-  user: User,
+  user: User | undefined,
 ): Promise<string> {
   let stripeCustomerConnectedAccount = await collective.getCustomerStripeAccount(stripeAccount);
   // customer was not yet created for this host, so create it
@@ -316,7 +357,7 @@ export async function getOrCreateStripeCustomer(
 export async function attachCardToPlatformCustomer(
   paymentMethod: PaymentMethod,
   collective: Collective,
-  user: User,
+  user: User | undefined,
 ): Promise<PaymentMethod> {
   const platformCustomer = await getOrCreateStripeCustomer(config.stripe.accountId, collective, user);
 
@@ -336,7 +377,7 @@ export async function attachCardToPlatformCustomer(
     data: {
       ...paymentMethod.data,
       stripePaymentMethodId: stripePaymentMethod.id,
-      fingerprint: stripePaymentMethod.card.fingerprint,
+      fingerprint: stripePaymentMethod.card!.fingerprint,
     },
   });
 }
@@ -414,20 +455,20 @@ export async function getOrCloneCardPaymentMethod(
 
 function formatPaymentMethodName(
   paymentMethod: Stripe.PaymentMethod,
-  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails,
+  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails | null,
 ) {
   switch (paymentMethod.type) {
     case PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT: {
-      return `${paymentMethod.us_bank_account.bank_name} ****${paymentMethod.us_bank_account.last4}`;
+      return `${paymentMethod.us_bank_account!.bank_name} ****${paymentMethod.us_bank_account!.last4}`;
     }
     case PAYMENT_METHOD_TYPE.SEPA_DEBIT: {
-      return `${paymentMethod.sepa_debit.bank_code} ****${paymentMethod.sepa_debit.last4}`;
+      return `${paymentMethod.sepa_debit!.bank_code} ****${paymentMethod.sepa_debit!.last4}`;
     }
     case 'card': {
-      return paymentMethod.card.last4;
+      return paymentMethod.card!.last4;
     }
     case PAYMENT_METHOD_TYPE.BACS_DEBIT: {
-      return `${paymentMethod.bacs_debit.sort_code} ****${paymentMethod.bacs_debit.last4}`;
+      return `${paymentMethod.bacs_debit!.sort_code} ****${paymentMethod.bacs_debit!.last4}`;
     }
     case PAYMENT_METHOD_TYPE.BANCONTACT: {
       return `${chargePaymentMethodDetails?.bancontact?.bank_code} ***${chargePaymentMethodDetails?.bancontact?.iban_last4}`;
@@ -442,17 +483,17 @@ function formatPaymentMethodName(
 
 function mapStripePaymentMethodExtraData(
   pm: Stripe.PaymentMethod,
-  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails,
-): object {
+  chargePaymentMethodDetails?: Stripe.Charge.PaymentMethodDetails | null,
+): object | undefined {
   if (pm.type === 'card') {
     return {
-      brand: pm.card.brand,
-      country: pm.card.country,
-      expYear: pm.card.exp_year,
-      expMonth: pm.card.exp_month,
-      funding: pm.card.funding,
-      fingerprint: pm.card.fingerprint,
-      wallet: pm.card.wallet,
+      brand: pm.card!.brand,
+      country: pm.card!.country,
+      expYear: pm.card!.exp_year,
+      expMonth: pm.card!.exp_month,
+      funding: pm.card!.funding,
+      fingerprint: pm.card!.fingerprint,
+      wallet: pm.card!.wallet,
     };
   }
 
@@ -476,8 +517,6 @@ const coercePaymentMethodType = (paymentMethodType: Stripe.PaymentMethod.Type): 
       return PAYMENT_METHOD_TYPE.BACS_DEBIT;
     case 'us_bank_account':
       return PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT;
-    case 'alipay':
-      return PAYMENT_METHOD_TYPE.ALIPAY;
     case 'bancontact':
       return PAYMENT_METHOD_TYPE.BANCONTACT;
     case 'link':
@@ -501,7 +540,7 @@ export async function createPaymentMethod(
   }: {
     stripePaymentMethod: Stripe.PaymentMethod;
     stripeAccount: string;
-    stripeCustomer: string;
+    stripeCustomer: string | undefined;
     attachedToCustomer?: boolean;
     originPaymentIntent?: Stripe.PaymentIntent;
     extraData?: object;
@@ -510,8 +549,7 @@ export async function createPaymentMethod(
   },
   createOptions?: CreateOptions,
 ): Promise<PaymentMethod> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const paymentIntentCharge: Stripe.Charge = (originPaymentIntent as any)?.charges?.data?.[0];
+  const paymentIntentCharge = originPaymentIntent ? getPaymentIntentCharge(originPaymentIntent) : undefined;
   const paymentMethodChargeDetails = paymentIntentCharge?.payment_method_details;
 
   const paymentMethodData: Record<string, unknown> = {
@@ -551,6 +589,10 @@ export async function createPaymentMethod(
 export async function createOrRetrievePaymentMethodFromSetupIntent(
   setupIntent: Stripe.SetupIntent,
 ): Promise<PaymentMethod> {
+  if (!setupIntent.payment_method) {
+    throw new Error(`Invalid setup intent status: ${setupIntent.status}`);
+  }
+
   const stripePaymentMethodId =
     typeof setupIntent.payment_method === 'string' ? setupIntent.payment_method : setupIntent.payment_method.id;
 
@@ -563,7 +605,9 @@ export async function createOrRetrievePaymentMethodFromSetupIntent(
   });
 
   if (existingPaymentMethod) {
-    if (existingPaymentMethod.type === PAYMENT_METHOD_TYPE.BANCONTACT) {
+    if (existingPaymentMethod.type !== PAYMENT_METHOD_TYPE.BANCONTACT) {
+      return existingPaymentMethod;
+    } else if (existingPaymentMethod.data?.generated_sepa_debit) {
       return await PaymentMethod.findOne({
         where: {
           data: {
@@ -572,14 +616,14 @@ export async function createOrRetrievePaymentMethodFromSetupIntent(
         },
       });
     }
-    return existingPaymentMethod;
+    // Bancontact setup not completed yet: no generated SEPA debit to look up, check the setup intent again below
   }
 
   if (['requires_payment_method', 'canceled'].includes(setupIntent.status)) {
     throw new Error(`Invalid setup intent status: ${setupIntent.status}`);
   }
 
-  const customerId = typeof setupIntent.customer === 'string' ? setupIntent.customer : setupIntent.customer.id;
+  const customerId = typeof setupIntent.customer === 'string' ? setupIntent.customer : setupIntent.customer!.id;
   if (!customerId) {
     throw new Error('Setup intent not attached to a customer');
   }
@@ -635,7 +679,11 @@ export async function createOrRetrievePaymentMethodFromSetupIntent(
       },
     });
 
-    const generatedSepaPaymentId = latestAttempt.payment_method_details.bancontact.generated_sepa_debit as string;
+    const generatedSepaPaymentId = latestAttempt.payment_method_details?.bancontact?.generated_sepa_debit as string;
+    if (!generatedSepaPaymentId) {
+      throw new Error(`Bancontact setup intent is not completed yet (status: ${setupIntent.status})`);
+    }
+
     const generatedPaymentMethod = await createOrRetrieveStripePaymentMethod(
       generatedSepaPaymentId,
       customerConnectedAccount,
@@ -703,8 +751,32 @@ async function createOrRetrieveStripePaymentMethod(
 
 export const UNKNOWN_ERROR_MSG = 'Something went wrong with the payment, please contact support@opencollective.com.';
 
-export function userFriendlyErrorMessage(error: { message: string }) {
-  const identifiedErrors = {
+/**
+ * Stripe error codes for US bank accounts (ACH) verified with microdeposits. The payer receives an email from
+ * Stripe with a link to confirm the deposits; if they don't do it within 10 days, Stripe cancels the payment.
+ * See https://docs.stripe.com/payments/ach-direct-debit/accept-a-payment#microdeposit-verification
+ */
+const MICRODEPOSIT_VERIFICATION_ERRORS: Record<string, string> = {
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_timeout:
+    'The payment was canceled because your bank account was not verified within 10 days. To verify a bank account with microdeposits, use the link Stripe sends by email after the deposits arrive. Please make a new contribution and verify your bank account.',
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_attempts_exceeded:
+    'The payment was canceled because the maximum number of attempts to verify your bank account was exceeded. Please make a new contribution or use a different payment method.',
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_amounts_mismatch:
+    'The amounts provided to verify your bank account do not match the deposits sent to it.',
+  // eslint-disable-next-line camelcase
+  payment_method_microdeposit_verification_descriptor_code_mismatch:
+    'The code provided to verify your bank account does not match the deposit sent to it.',
+};
+
+export function userFriendlyErrorMessage(error: { message: string; code?: string }) {
+  if (error.code && MICRODEPOSIT_VERIFICATION_ERRORS[error.code]) {
+    return MICRODEPOSIT_VERIFICATION_ERRORS[error.code];
+  }
+
+  const identifiedErrors: Record<string, string> = {
     // This object cannot be accessed right now because another API request or Stripe process is currently accessing it.
     // If you see this error intermittently, retry the request.
     // If you see this error frequently and are making multiple concurrent requests to a single object, make your requests serially or at a lower rate.
@@ -727,7 +799,7 @@ export function userFriendlyErrorMessage(error: { message: string }) {
     // eslint-disable-next-line camelcase
     card_error_authentication_required: 'There is an issue with your card, please contact support@opencollective.com.',
   };
-  const errorKey = Object.keys(identifiedErrors).find(errorMessage => error.message.includes(errorMessage));
+  const errorKey = Object.keys(identifiedErrors).find(errorMessage => error.message?.includes(errorMessage));
   if (errorKey) {
     return identifiedErrors[errorKey];
   }

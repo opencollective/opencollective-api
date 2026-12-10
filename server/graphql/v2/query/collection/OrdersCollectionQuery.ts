@@ -3,9 +3,18 @@ import assert from 'assert';
 import express from 'express';
 import { GraphQLBoolean, GraphQLEnumType, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
-import { Expression, ExpressionBuilder, expressionBuilder, OrderByModifiers, sql, SqlBool } from 'kysely';
+import {
+  Expression,
+  ExpressionBuilder,
+  expressionBuilder,
+  OrderByExpression,
+  OrderByModifiers,
+  type RawBuilder,
+  sql,
+  SqlBool,
+} from 'kysely';
 import { KyselifyModel } from 'kysely-sequelize';
-import { compact, isEmpty, isNil, uniq } from 'lodash';
+import { compact, isEmpty, isNil, isNumber, memoize, uniq } from 'lodash';
 import moment from 'moment';
 import { Includeable, WhereOptions } from 'sequelize';
 
@@ -13,15 +22,21 @@ import { CollectiveType } from '../../../../constants/collectives';
 import { SupportedCurrency } from '../../../../constants/currencies';
 import OrderStatuses from '../../../../constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../constants/paymentMethods';
-import { MemberRolesForPrivateAccounts } from '../../../../constants/roles';
+import MemberRoles, { MemberRolesForPrivateAccounts } from '../../../../constants/roles';
 import { TransactionKind } from '../../../../constants/transaction-kind';
 import { DatabaseWithViews, getKysely, kyselyToSequelizeModels } from '../../../../lib/kysely';
 import { EntityShortIdPrefix } from '../../../../lib/permalink/entity-map';
 import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
-import { buildKyselySearchConditions, buildSearchConditions, parseSearchTerm } from '../../../../lib/sql-search';
+import {
+  buildKyselySearchConditions,
+  buildSearchArms,
+  buildSearchConditions,
+  parseSearchTerm,
+} from '../../../../lib/sql-search';
 import models, { Collective, ManualPaymentProvider, Op, PaymentMethod, Tier, User } from '../../../../models';
-import { checkScope } from '../../../common/scope-check';
-import { Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../../errors';
+import { checkScope, enforceScope, isRemoteUserRoot } from '../../../common/scope-check';
+import { searchCollectionWeight } from '../../../cost/argument-costs';
+import { BadRequest, Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../../errors';
 import { GraphQLOrderCollection } from '../../collection/OrderCollection';
 import { GraphQLAccountOrdersFilter, GraphQLAccountOrdersFilterValues } from '../../enum/AccountOrdersFilter';
 import { GraphQLContributionFrequency } from '../../enum/ContributionFrequency';
@@ -52,7 +67,7 @@ import {
   GraphQLPaymentMethodReferenceInput,
 } from '../../input/PaymentMethodReferenceInput';
 import { getDatabaseIdFromTierReference, GraphQLTierReferenceInput } from '../../input/TierReferenceInput';
-import { CollectionArgs, CollectionReturnType } from '../../interface/Collection';
+import { CollectionArgs, collectionLimitArg, CollectionReturnType } from '../../interface/Collection';
 import { UncategorizedValue } from '../../object/AccountingCategory';
 
 /**
@@ -153,7 +168,7 @@ const getCollectivesCondition = (
 };
 
 export const OrdersCollectionArgs = {
-  limit: { ...CollectionArgs.limit, defaultValue: 100 },
+  limit: collectionLimitArg(100),
   offset: CollectionArgs.offset,
   accountingCategory: {
     type: new GraphQLList(GraphQLString),
@@ -260,6 +275,11 @@ export const OrdersCollectionArgs = {
     type: GraphQLString,
     description: 'The term to search',
   },
+  maxTotalCount: {
+    type: GraphQLInt,
+    description:
+      'If set, `totalCount` stops counting at this number: it is then a lower bound and `totalCountIsCapped` is true. Much faster than an exact total when there are many orders, e.g. to paginate with `offset + <a few pages>`.',
+  },
   tierSlug: {
     type: GraphQLString,
     deprecationReason: '2022-02-25: Should be replaced by a tier reference.',
@@ -340,6 +360,7 @@ interface OrdersCollectionArgsType {
   chargedDateFrom?: Date;
   chargedDateTo?: Date;
   searchTerm?: string;
+  maxTotalCount?: number;
   tierSlug?: string;
   tier?: Array<{ id?: string; legacyId?: number; slug?: string }>;
   onlySubscriptions?: boolean;
@@ -353,20 +374,54 @@ interface OrdersCollectionArgsType {
   createdBy?: AccountReferenceInput[];
 }
 
+/**
+ * `"approvedAt" IS NOT NULL` for the account of a contribution, written the way the `collectives__host_approved`
+ * statistics define it (see the migration that creates them): PostgreSQL only uses statistics on an expression for
+ * conditions that are written like it. Both forms select the same accounts.
+ *
+ * Without the statistics, the planner multiplies the share of accounts that have this host by the share of accounts
+ * that are approved, as if they were unrelated, when nearly all accounts are individuals with neither. It then expects
+ * about a hundred times fewer hosted accounts than a large host has, and reads all their contributions to sort them
+ * instead of reading the most recent contributions first.
+ */
+const isApproved = (join: 'collective' | 'fromCollective') =>
+  sql<SqlBool>`(${sql.ref(`${join}.approvedAt`)} IS NOT NULL) IS TRUE`;
+
 export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, req: express.Request) => {
-  if (args.limit > 1000 && !req.remoteUser?.isRoot()) {
-    throw new Error('Cannot fetch more than 1,000 orders at the same time, please adjust the limit');
+  enforceScope(req, 'orders');
+
+  if (args.limit > 1000 && !isRemoteUserRoot(req)) {
+    throw new BadRequest('Cannot fetch more than 1,000 orders at the same time, please adjust the limit');
   }
 
   if (args.searchTerm && args.searchTerm.trim().length < 3) {
-    throw new Error('Search term must be at least 3 characters long');
+    throw new BadRequest('Search term must be at least 3 characters long');
+  }
+
+  // A search with no account scope tests every public contribution: only logged-in users can run it
+  const hasAccountScope = [
+    args.account,
+    args.host,
+    args.paymentMethod,
+    args.manualPaymentProvider,
+    args.createdBy,
+    args.tier,
+  ].some(scope => !isEmpty(scope));
+  if (args.searchTerm?.trim() && !hasAccountScope && !req.remoteUser) {
+    throw new Unauthorized(
+      'You must be logged in to search contributions across all accounts. Pass `account` or `host` to search the contributions of specific accounts.',
+    );
+  }
+
+  if (!isNil(args.maxTotalCount) && args.maxTotalCount < 1) {
+    throw new ValidationFailed('maxTotalCount must be at least 1');
   }
 
   const fetchAccountParams = { loaders: req.loaders, throwIfMissing: true };
   const host = args.host && (await fetchAccountWithReference(args.host, fetchAccountParams));
-  let account: Collective,
-    oppositeAccount: Collective,
-    hostedAccounts: Collective[],
+  let account: Collective | undefined,
+    oppositeAccount: Collective | undefined,
+    hostedAccounts: Collective[] | undefined,
     hostContext: OrdersCollectionArgsType['hostContext'];
 
   // Use deprecated includeHostedAccounts argument
@@ -406,9 +461,22 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
 
   // No need to check `hostedAccounts`, becauser we already check host and there's a check above to make sure all `hostedAccounts`
   // do belong to the host.
-  const allAccounts = [host, account, oppositeAccount].filter(Boolean);
+  const allAccounts = [host, account, oppositeAccount].filter(Boolean) as Collective[];
   if (allAccounts.length > 0) {
     await assertCanSeeAllAccounts(req, allAccounts);
+  }
+
+  // Seeing a private host does not give access to the orders of all the accounts it hosts
+  if (
+    account?.isPrivate &&
+    account.hasMoneyManagement &&
+    (hostContext === 'ALL' || hostContext === 'HOSTED' || !isEmpty(hostedAccounts)) &&
+    !isRemoteUserRoot(req) &&
+    !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, account.id)
+  ) {
+    throw new Forbidden(
+      'You need to be an admin or an accountant of the host to list the orders of its hosted accounts',
+    );
   }
 
   // Resolve scope for oppositeAccountScope filtering.
@@ -433,10 +501,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
   let incognitoProfile: Collective | null = null;
   if (account && args.includeIncognito) {
     // Needs to be root or admin of the profile to see incognito orders
-    if (
-      (req.remoteUser?.isAdminOfCollective(account) && checkScope(req, 'incognito')) ||
-      (req.remoteUser?.isRoot() && checkScope(req, 'root'))
-    ) {
+    if ((req.remoteUser?.isAdminOfCollective(account) && checkScope(req, 'incognito')) || isRemoteUserRoot(req)) {
       incognitoProfile = await account.getIncognitoProfile();
     } else {
       // Is this desirable? Some current tests don't like it.
@@ -482,17 +547,17 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     }
   }
 
-  let tierIds: number[] | null = null;
-  if (args.tier?.length > 0) {
+  let tierIds: (number | null)[] | null = null;
+  if ((args.tier?.length as number) > 0) {
     tierIds = await Promise.all(
-      args.tier.map(input => getDatabaseIdFromTierReference(input, { loaders: req.loaders })),
+      args.tier!.map(input => getDatabaseIdFromTierReference(input, { loaders: req.loaders })),
     );
   }
 
   let createdByUsers: User[] = [];
   if (!isEmpty(args.createdBy)) {
-    assert(args.createdBy.length <= 1000, '"Created by" is limited to 1000 users');
-    const createdByAccounts = await fetchAccountsWithReferences(args.createdBy, fetchAccountParams);
+    assert(args.createdBy!.length <= 1000, '"Created by" is limited to 1000 users');
+    const createdByAccounts = await fetchAccountsWithReferences(args.createdBy!, fetchAccountParams);
     createdByUsers = await models.User.findAll({
       attributes: ['id'],
       where: { CollectiveId: { [Op.in]: uniq(createdByAccounts.map(a => a.id)) } },
@@ -503,13 +568,57 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     }
   }
 
+  // The user behind an incognito contribution (`Orders.CreatedByUserId`) must stay hidden. Mirroring `Order.createdByAccount`,
+  // it can only be revealed to root, the admins of the incognito profile (the contributor themselves) and the admins or
+  // accountants of the recipient's fiscal host. Filtering by creator (`createdBy`, `createdByUsers`) must apply the same rule.
+  const restrictIncognitoCreators = !isRemoteUserRoot(req);
+  const incognitoCreatorAccess = {
+    fromCollectiveIds: req.remoteUser ? Array.from(req.remoteUser.getCollectiveIdsForRoles([MemberRoles.ADMIN])) : [],
+    hostCollectiveIds: req.remoteUser
+      ? Array.from(req.remoteUser.getCollectiveIdsForRoles([MemberRoles.ADMIN, MemberRoles.ACCOUNTANT]))
+      : [],
+  };
+
   const isCollectiveAdmin = req.remoteUser?.isAdminOfCollective(account);
   const isHostAdmin = account?.hasMoneyManagement && isCollectiveAdmin;
   const parsedSearchTerm = parseSearchTerm(args.searchTerm);
   const isHostAdminEmailSearch = isHostAdmin && parsedSearchTerm.type === 'email';
   const hasSearchTerm = !!parsedSearchTerm.term;
 
-  const shouldApplyPrivateRecipientVisibilityFilter = !req.remoteUser?.isRoot() && !host;
+  // Fields searched on the contribution itself. Its accounts (and its author, for emails) are searched through joins
+  // by `buildKyselySearchConditions`, or resolved first by `buildSearchArms`.
+  const searchIdFields = ['Orders.id'];
+  const searchTextFields = [
+    'Orders.description',
+    ...(isCollectiveAdmin ? [sql`"Orders".data->>'ponumber'`, sql`"Orders".data#>>'{fromAccountInfo,name}'`] : []),
+  ];
+  const searchEmailFields = isCollectiveAdmin ? [sql<string>`lower("Orders".data#>>'{fromAccountInfo,email}')`] : [];
+  const searchStringArrayFields = ['Orders.tags'];
+  const searchStringArrayTransformFn = (str: string) => str.toLowerCase();
+
+  // On large hosts, searching through the joined accounts has to visit every contribution of the host. When the term
+  // is selective, look for the matching contributions first, then apply the other filters to them.
+  const searchArms = !hasSearchTerm
+    ? null
+    : await buildSearchArms(args.searchTerm!, {
+        table: 'Orders',
+        accountIdFields: ['Orders.CollectiveId', 'Orders.FromCollectiveId'],
+        userIdFields: isHostAdminEmailSearch ? ['Orders.CreatedByUserId'] : [],
+        idFields: searchIdFields,
+        textFields: searchTextFields,
+        emailFields: searchEmailFields.map(field => ({
+          field,
+          // Predicate of "Orders_data_fromAccountInfo_email_search_idx"
+          indexPredicate: sql<SqlBool>`COALESCE("Orders".data#>>'{fromAccountInfo,email}', '') <> ''`,
+        })),
+        stringArrayFields: searchStringArrayFields,
+        stringArrayTransformFn: searchStringArrayTransformFn,
+        publicIdFields: [{ field: 'Orders.publicId', prefix: EntityShortIdPrefix.Order }],
+      });
+
+  // Passing `host` only skips this filter for the admins and accountants of that host
+  const shouldApplyPrivateRecipientVisibilityFilter =
+    !isRemoteUserRoot(req) && !(host && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id));
   const kysely = getKysely();
   const query = kysely
     .with('filterByAccounts', db => {
@@ -517,13 +626,13 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         .selectFrom('Collectives')
         .select('id')
         .where('Collectives.deletedAt', 'is', null)
-        .$if(account && !isEmpty(hostedAccounts), qb => {
+        .$if((account && !isEmpty(hostedAccounts)) as boolean, qb => {
           return qb.where(({ or, eb }) => {
             const ors: Expression<SqlBool>[] = [];
-            ors.push(eb('id', 'in', uniq(hostedAccounts.map(h => h.id))));
+            ors.push(eb('id', 'in', uniq(hostedAccounts!.map(h => h.id))));
             if (args.includeChildrenAccounts) {
               ors.push(
-                eb('ParentCollectiveId', 'in', uniq(hostedAccounts.map(h => h.id))).and(
+                eb('ParentCollectiveId', 'in', uniq(hostedAccounts!.map(h => h.id))).and(
                   eb('type', '!=', CollectiveType.VENDOR),
                 ),
               );
@@ -532,9 +641,9 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
             if (
               !args.includeChildrenAccounts &&
               hostContext === 'INTERNAL' &&
-              hostedAccounts.some(h => h.id === account.id)
+              hostedAccounts!.some(h => h.id === account!.id)
             ) {
-              ors.push(eb('ParentCollectiveId', '=', account.id).and(eb('type', '!=', CollectiveType.VENDOR)));
+              ors.push(eb('ParentCollectiveId', '=', account!.id).and(eb('type', '!=', CollectiveType.VENDOR)));
             }
 
             return or(ors);
@@ -566,7 +675,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         return or(ors);
       });
     })
-    .$if(account && !isEmpty(hostedAccounts), qb => {
+    .$if((account && !isEmpty(hostedAccounts)) as boolean, qb => {
       return qb.where(({ or, eb }) => {
         const ors: Expression<SqlBool>[] = [];
         ors.push(eb('Orders.CollectiveId', 'in', eb.selectFrom('filterByAccounts').select('id')));
@@ -588,7 +697,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
               ),
             );
           }
-          if (args.accountingCategory.includes(UncategorizedValue)) {
+          if (args.accountingCategory!.includes(UncategorizedValue)) {
             ors.push(eb('Orders.AccountingCategoryId', 'is', null));
           }
           return or(ors);
@@ -597,13 +706,13 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     .$if(!!account && !!oppositeAccount, qb => {
       return qb.where(({ eb, or }) => {
         const ors: Expression<SqlBool>[] = [];
-        ors.push(eb('Orders.CollectiveId', '=', oppositeAccount.id));
-        ors.push(eb('Orders.FromCollectiveId', '=', oppositeAccount.id));
+        ors.push(eb('Orders.CollectiveId', '=', oppositeAccount!.id));
+        ors.push(eb('Orders.FromCollectiveId', '=', oppositeAccount!.id));
         return or(ors);
       });
     })
     .$if(!!host, qb => {
-      return qb.where('collective.HostCollectiveId', '=', host.id).where('collective.approvedAt', 'is not', null);
+      return qb.where('collective.HostCollectiveId', '=', host!.id).where(isApproved('collective'));
     })
     .$if(!!account, qb => {
       function accountConditionOrs(
@@ -617,33 +726,33 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
 
         switch (hostContext) {
           case 'ALL':
-            if (account.hasMoneyManagement) {
-              ors.push(eb(`${join}.HostCollectiveId`, '=', account.id).and(eb(`${join}.approvedAt`, 'is not', null)));
+            if (account!.hasMoneyManagement) {
+              ors.push(eb(`${join}.HostCollectiveId`, '=', account!.id).and(isApproved(join)));
             } else {
-              ors.push(eb(`${join}.id`, '=', account.id));
+              ors.push(eb(`${join}.id`, '=', account!.id));
             }
             break;
           case 'INTERNAL':
-            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account.id));
+            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account!.id));
             ors.push(
-              eb(`${join}.ParentCollectiveId`, '=', account.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
+              eb(`${join}.ParentCollectiveId`, '=', account!.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
             );
             break;
           case 'HOSTED':
             ors.push(
-              eb(`${join}.HostCollectiveId`, '=', account.id)
-                .and(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '!=', account.id))
-                .and(eb(`${join}.approvedAt`, 'is not', null))
+              eb(`${join}.HostCollectiveId`, '=', account!.id)
+                .and(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '!=', account!.id))
+                .and(isApproved(join))
                 .and(
-                  eb(`${join}.ParentCollectiveId`, '!=', account.id).or(eb(`${join}.ParentCollectiveId`, 'is', null)),
+                  eb(`${join}.ParentCollectiveId`, '!=', account!.id).or(eb(`${join}.ParentCollectiveId`, 'is', null)),
                 ),
             );
             break;
           default:
-            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account.id));
+            ors.push(eb(join === 'collective' ? 'Orders.CollectiveId' : 'Orders.FromCollectiveId', '=', account!.id));
             if (args.includeChildrenAccounts) {
               ors.push(
-                eb(`${join}.ParentCollectiveId`, '=', account.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
+                eb(`${join}.ParentCollectiveId`, '=', account!.id).and(eb(`${join}.type`, '!=', CollectiveType.VENDOR)),
               );
             }
 
@@ -670,29 +779,22 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         return or(ors);
       });
     })
-    .$if(isHostAdminEmailSearch && hasSearchTerm, qb =>
+    .$if(!!searchArms, qb => qb.where('Orders.id', 'in', searchArms))
+    .$if((isHostAdminEmailSearch && hasSearchTerm && !searchArms) as boolean, qb =>
       qb.leftJoin('Users', join =>
         join.onRef('Users.id', '=', 'Orders.CreatedByUserId').on('Users.deletedAt', 'is', null),
       ),
     )
-    .$if(hasSearchTerm, qb =>
-      buildKyselySearchConditions(args.searchTerm, {
-        idFields: ['Orders.id'],
+    .$if(hasSearchTerm && !searchArms, qb =>
+      buildKyselySearchConditions(args.searchTerm!, {
+        idFields: searchIdFields,
         slugFields: ['collective.slug', 'fromCollective.slug'],
-        textFields: [
-          'collective.name',
-          'fromCollective.name',
-          'Orders.description',
-          ...(isCollectiveAdmin
-            ? [sql`"Orders".data->>'ponumber'`, sql`"Orders".data#>>'{fromAccountInfo,name}'`]
-            : []),
-        ],
-        emailFields: [
-          isCollectiveAdmin && sql<string>`lower("Orders".data#>>'{fromAccountInfo,email}')`,
-          isHostAdminEmailSearch && 'Users.email',
-        ].filter(Boolean),
-        stringArrayFields: ['Orders.tags'],
-        stringArrayTransformFn: (str: string) => str.toLowerCase(),
+        textFields: ['collective.name', 'fromCollective.name', ...searchTextFields],
+        emailFields: [...searchEmailFields, isHostAdminEmailSearch && 'Users.email'].filter(Boolean) as (
+          string | RawBuilder<string>
+        )[],
+        stringArrayFields: searchStringArrayFields,
+        stringArrayTransformFn: searchStringArrayTransformFn,
         publicIdFields: [
           { field: 'Orders.publicId', prefix: EntityShortIdPrefix.Order },
           {
@@ -714,7 +816,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         const isWithinHost = (join: JoinAlias) =>
           eb(`${join}.HostCollectiveId`, 'is not', null)
             .and(eb(`${join}.HostCollectiveId`, '=', oppositeAccountScopeHostId))
-            .and(eb(`${join}.approvedAt`, 'is not', null));
+            .and(isApproved(join));
         const isOutsideHost = (join: JoinAlias) => not(isWithinHost(join));
 
         // Account-level scoping: "internal" means the account itself or a non-vendor child.
@@ -761,9 +863,10 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
           return qb.where('PaymentMethodId', 'is', null);
         })
         .$if(!hasOnlyManual, qb => {
-          const join = hasManual ? qb.leftJoin : qb.innerJoin;
-          return join
-            .call(qb, 'PaymentMethods', 'PaymentMethods.id', 'Orders.PaymentMethodId')
+          const joined = hasManual
+            ? qb.leftJoin('PaymentMethods', 'PaymentMethods.id', 'Orders.PaymentMethodId')
+            : qb.innerJoin('PaymentMethods', 'PaymentMethods.id', 'Orders.PaymentMethodId');
+          return joined
             .$if(!isEmpty(services), qb => {
               return qb.where('PaymentMethods.service', 'in', services as PAYMENT_METHOD_SERVICE[]);
             })
@@ -775,14 +878,14 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
             });
         });
     })
-    .$if(!!args.amount?.gte?.valueInCents || !!args.amount?.lte?.valueInCents, qb => {
-      if (args.amount.gte && args.amount.lte) {
-        assert(args.amount.gte.currency === args.amount.lte.currency, 'Amount range must have the same currency');
+    .$if(!!(args.amount?.gte || args.amount?.lte), qb => {
+      if (args.amount!.gte && args.amount!.lte) {
+        assert(args.amount!.gte.currency === args.amount!.lte.currency, 'Amount range must have the same currency');
       }
 
-      const currency = args.amount.gte?.currency || args.amount.lte?.currency;
-      const gte = args.amount.gte && getValueInCentsFromAmountInput(args.amount.gte);
-      const lte = args.amount.lte && getValueInCentsFromAmountInput(args.amount.lte);
+      const currency = args.amount!.gte?.currency || args.amount!.lte?.currency;
+      const gte = args.amount!.gte && getValueInCentsFromAmountInput(args.amount!.gte);
+      const lte = args.amount!.lte && getValueInCentsFromAmountInput(args.amount!.lte);
 
       return qb.where(({ eb }) => {
         const converted = eb
@@ -791,39 +894,32 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
           .then(eb.ref('Orders.totalAmount'))
           .else(
             eb.fn.coalesce(
-              eb
-                .selectFrom('CurrencyExchangeRates')
-                .select(sql<number>`rate * ${eb.ref('Orders.totalAmount')}`.as('totalAmount'))
-                .where('from', '=', eb.ref('Orders.currency'))
-                .where('to', '=', currency as SupportedCurrency)
-                .where('createdAt', '<=', eb.fn.coalesce(eb.ref('Orders.processedAt'), eb.ref('Orders.createdAt')))
-                .orderBy('CurrencyExchangeRates.createdAt', 'desc')
-                .limit(1),
+              sql<number>`fx_rate(${eb.ref('Orders.currency')}, ${currency}, COALESCE(${eb.ref('Orders.processedAt')}, ${eb.ref('Orders.createdAt')})) * ${eb.ref('Orders.totalAmount')}`,
               eb.ref('Orders.totalAmount'),
             ),
           )
           .end();
 
         if (gte === lte) {
-          return eb(converted, '=', gte);
+          return eb(converted, '=', gte!);
         }
-        if (gte && lte) {
+        if (isNumber(gte) && isNumber(lte)) {
           return sql`${converted} between ${gte} and ${lte}`;
         }
-        if (gte) {
+        if (isNumber(gte)) {
           return eb(converted, '>=', gte);
         }
 
-        return eb(converted, '<=', lte);
+        return eb(converted, '<=', lte!);
       });
     })
-    .$if(!(!!args.amount?.gte?.valueInCents || !!args.amount?.lte?.valueInCents), qb =>
+    .$if(!(args.amount?.gte || args.amount?.lte), qb =>
       qb
-        .$if(!!args.minAmount, qb => qb.where('totalAmount', '>=', args.minAmount))
-        .$if(!!args.maxAmount, qb => qb.where('totalAmount', '<=', args.maxAmount)),
+        .$if(!!args.minAmount, qb => qb.where('totalAmount', '>=', args.minAmount!))
+        .$if(!!args.maxAmount, qb => qb.where('totalAmount', '<=', args.maxAmount!)),
     )
-    .$if(!!args.dateFrom, qb => qb.where('Orders.createdAt', '>=', args.dateFrom))
-    .$if(!!args.dateTo, qb => qb.where('Orders.createdAt', '<=', args.dateTo))
+    .$if(!!args.dateFrom, qb => qb.where('Orders.createdAt', '>=', args.dateFrom!))
+    .$if(!!args.dateTo, qb => qb.where('Orders.createdAt', '<=', args.dateTo!))
     .$if(!!args.expectedDateFrom, qb => qb.where(sql`"Orders".data->>'expectedAt'"`, '>=', args.expectedDateFrom))
     .$if(!!args.expectedDateTo, qb => qb.where(sql`"Orders".data->>'expectedAt'"`, '<=', args.expectedDateTo))
 
@@ -845,45 +941,66 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         );
       }
 
+      const isChargedTransaction = ({ and, eb }: ExpressionBuilder<DatabaseWithViews, 'Transactions'>) => {
+        const ands: Expression<SqlBool>[] = [];
+        if (args.chargedDateFrom) {
+          ands.push(
+            eb(
+              eb.fn.coalesce(eb.ref('Transactions.clearedAt'), eb.ref('Transactions.createdAt')),
+              '>=',
+              args.chargedDateFrom,
+            ),
+          );
+        }
+        if (args.chargedDateTo) {
+          ands.push(
+            eb(
+              eb.fn.coalesce(eb.ref('Transactions.clearedAt'), eb.ref('Transactions.createdAt')),
+              '<=',
+              args.chargedDateTo,
+            ),
+          );
+        }
+
+        ands.push(eb('Transactions.deletedAt', 'is', null));
+        ands.push(eb('Transactions.type', '=', 'CREDIT'));
+        ands.push(eb('Transactions.isRefund', 'is', false));
+        ands.push(eb('Transactions.RefundTransactionId', 'is', null));
+        ands.push(eb('Transactions.kind', 'in', [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS]));
+
+        return and(ands);
+      };
+
+      // Orders scoped to a few accounts (an account's own contributions, or the ones between two accounts): check each
+      // order's transactions with a semi-join. Joining the list of all orders charged in the period would read every
+      // contribution of the platform for that period (24 s in production for 7 orders).
+      // Host-wide or unscoped queries keep the join, which is faster when most of the period's orders match.
+      const isScopedToAccounts =
+        !!account && !host && hostContext !== 'HOSTED' && !(hostContext === 'ALL' && account.hasMoneyManagement);
+      if (isScopedToAccounts) {
+        return qb.where(({ exists, selectFrom }) =>
+          exists(
+            selectFrom('Transactions')
+              .select(sql`1`.as('one'))
+              .whereRef('Transactions.OrderId', '=', 'Orders.id')
+              .where(isChargedTransaction),
+          ),
+        );
+      }
+
       return qb.innerJoin(
         expressionBuilder<DatabaseWithViews, 'Transactions'>()
           .selectFrom('Transactions')
           .distinctOn('Transactions.OrderId')
           .select('OrderId')
-          .where(({ and, eb }) => {
-            const ands: Expression<SqlBool>[] = [];
-            if (args.chargedDateFrom) {
-              ands.push(
-                eb(
-                  eb.fn.coalesce(eb.ref('Transactions.clearedAt'), eb.ref('Transactions.createdAt')),
-                  '>=',
-                  args.chargedDateFrom,
-                ),
-              );
-            }
-            if (args.chargedDateTo) {
-              ands.push(
-                eb(
-                  eb.fn.coalesce(eb.ref('Transactions.clearedAt'), eb.ref('Transactions.createdAt')),
-                  '<=',
-                  args.chargedDateTo,
-                ),
-              );
-            }
-
-            ands.push(eb('Transactions.deletedAt', 'is', null));
-            ands.push(eb('Transactions.type', '=', 'CREDIT'));
-            ands.push(eb('Transactions.kind', 'in', [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS]));
-
-            return and(ands);
-          })
+          .where(isChargedTransaction)
           .as('ChargedTransactions'),
         join => join.onRef('Orders.id', '=', 'ChargedTransactions.OrderId'),
       );
     })
 
     .$if(!isEmpty(args.status), qb => qb.where('status', 'in', args.status as OrderStatuses[]))
-    .$if(!isEmpty(args.status) && args.status.includes(OrderStatuses.PAUSED) && !isEmpty(args.pausedBy), qb =>
+    .$if(!isEmpty(args.status) && args.status!.includes(OrderStatuses.PAUSED) && !isEmpty(args.pausedBy), qb =>
       qb.where(sql`"Orders".data->>'pausedBy'`, 'in', args.pausedBy),
     )
     .$if(!isEmpty(tierIds), qb => {
@@ -892,7 +1009,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         .where('Tiers.id', 'in', tierIds)
         .where('Tiers.deletedAt', 'is', null);
     })
-    .$if(!!tier, qb => qb.where('TierId', '=', tier.id))
+    .$if(!!tier, qb => qb.where('TierId', '=', tier!.id))
     .leftJoin('Subscriptions', join =>
       join.onRef('Orders.SubscriptionId', '=', 'Subscriptions.id').on('Subscriptions.deletedAt', 'is', null),
     )
@@ -900,13 +1017,13 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
       return qb.where(({ eb, or }) => {
         const ors: Expression<SqlBool>[] = [];
 
-        if (args.frequency.includes('ONETIME')) {
+        if (args.frequency!.includes('ONETIME')) {
           ors.push(eb('SubscriptionId', 'is', null));
         }
 
         const intervals = compact([
-          args.frequency.includes('MONTHLY') && 'month',
-          args.frequency.includes('YEARLY') && 'year',
+          args.frequency!.includes('MONTHLY') && 'month',
+          args.frequency!.includes('YEARLY') && 'year',
         ]);
 
         if (intervals.length) {
@@ -916,7 +1033,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         return or(ors);
       });
     })
-    .$if(args.onlySubscriptions, qb => {
+    .$if(args.onlySubscriptions as boolean, qb => {
       return qb.where(({ eb, or }) => {
         const ors: Expression<SqlBool>[] = [];
 
@@ -926,7 +1043,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         return or(ors);
       });
     })
-    .$if(args.onlyActiveSubscriptions, qb => {
+    .$if(args.onlyActiveSubscriptions as boolean, qb => {
       return qb.where('Subscriptions.isActive', '=', true);
     })
     .$if(!!args.expectedFundsFilter, qb => {
@@ -947,7 +1064,35 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     .$if(!args.expectedFundsFilter && isEmpty(args.status), qb =>
       qb.where('Orders.status', '!=', OrderStatuses.PENDING),
     )
-    .$if(!isEmpty(createdByUsers), qb => qb.where('Orders.CreatedByUserId', 'in', uniq(createdByUsers.map(u => u.id))));
+    .$if(!isEmpty(createdByUsers), qb => qb.where('Orders.CreatedByUserId', 'in', uniq(createdByUsers.map(u => u.id))))
+    .$if(!isEmpty(createdByUsers) && restrictIncognitoCreators, qb =>
+      qb.where(({ eb, or }) => {
+        const ors: Expression<SqlBool>[] = [eb('fromCollective.isIncognito', '=', false)];
+        if (incognitoCreatorAccess.fromCollectiveIds.length) {
+          ors.push(eb('Orders.FromCollectiveId', 'in', incognitoCreatorAccess.fromCollectiveIds));
+        }
+        if (incognitoCreatorAccess.hostCollectiveIds.length) {
+          ors.push(eb('collective.HostCollectiveId', 'in', incognitoCreatorAccess.hostCollectiveIds));
+        }
+        return or(ors);
+      }),
+    );
+
+  // An exact total has to visit every matching order: seconds for a host with more than a million of them. With
+  // `maxTotalCount`, the count stops after that many orders (+ 1, to know whether there are more).
+  const maxTotalCount = args.maxTotalCount;
+  const countUpToMax = memoize(() =>
+    kysely
+      .selectFrom(
+        query
+          .select(sql<number>`1`.as('one'))
+          .limit(maxTotalCount! + 1)
+          .as('countedOrders'),
+      )
+      .select(kysely.fn.countAll<number>().as('totalCount'))
+      .executeTakeFirstOrThrow()
+      .then(result => Number(result.totalCount)),
+  );
 
   return {
     nodes: () =>
@@ -962,15 +1107,22 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
           ),
         )
         .$if(args.orderBy.field !== 'lastChargedAt', qb =>
-          qb.orderBy(args.orderBy.field as any, (args.orderBy.direction?.toLowerCase() as OrderByModifiers) ?? 'desc'),
+          qb.orderBy(
+            // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- `{}` is Kysely's "no select" output type here
+            args.orderBy.field as OrderByExpression<DatabaseWithViews, 'Orders', {}>,
+            (args.orderBy.direction?.toLowerCase() as OrderByModifiers) ?? 'desc',
+          ),
         )
         .execute()
         .then(kyselyToSequelizeModels(models.Order)),
     totalCount: () =>
-      query
-        .select(kysely.fn.countAll<number>().as('totalCount'))
-        .executeTakeFirstOrThrow()
-        .then(result => result?.totalCount ?? 0),
+      maxTotalCount
+        ? countUpToMax().then(count => Math.min(count, maxTotalCount))
+        : query
+            .select(kysely.fn.countAll<number>().as('totalCount'))
+            .executeTakeFirstOrThrow()
+            .then(result => result?.totalCount ?? 0),
+    totalCountIsCapped: () => (maxTotalCount ? countUpToMax().then(count => count > maxTotalCount) : false),
     limit: args.limit,
     offset: args.offset,
     createdByUsers: async (subArgs: { limit?: number; offset?: number; searchTerm?: string } = {}) => {
@@ -1009,26 +1161,59 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         collectiveConditions.push(accountConditions);
       }
 
-      if (fromCollectiveConditions.length) {
-        ordersInclude.push({
+      // Same visibility rule as `nodes` for orders to private accounts. It references both sides of the order, so like
+      // `incognitoCreatorsConditions` below, it must go in the top-level WHERE.
+      const privateRecipientConditions: WhereOptions[] = [];
+      if (shouldApplyPrivateRecipientVisibilityFilter) {
+        const privateRecipientOrs: WhereOptions[] = [{ '$user.orders.collective.isPrivate$': false }];
+        if (req.remoteUser) {
+          const directAccess = Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts));
+          privateRecipientOrs.push({
+            '$user.orders.FromCollectiveId$': { [Op.in]: [req.remoteUser.CollectiveId, ...directAccess] },
+          });
+          if (directAccess.length > 0) {
+            privateRecipientOrs.push(
+              { '$user.orders.CollectiveId$': { [Op.in]: directAccess } },
+              { '$user.orders.collective.ParentCollectiveId$': { [Op.in]: directAccess } },
+              { '$user.orders.collective.HostCollectiveId$': { [Op.in]: directAccess } },
+            );
+          }
+        }
+        privateRecipientConditions.push({ [Op.or]: privateRecipientOrs });
+      }
+
+      // Both accounts are always joined, as they're needed to hide the creators of incognito contributions
+      ordersInclude.push(
+        {
           association: 'fromCollective',
           required: true,
           attributes: [],
-          where: {
-            [Op.and]:
-              fromCollectiveConditions.length === 1 ? fromCollectiveConditions : { [Op.or]: fromCollectiveConditions },
-          },
-        });
-      }
-      if (collectiveConditions.length) {
-        ordersInclude.push({
+          ...(fromCollectiveConditions.length ? { where: { [Op.and]: fromCollectiveConditions } } : {}),
+        },
+        {
           association: 'collective',
           required: true,
           attributes: [],
-          where: {
-            [Op.and]: collectiveConditions.length === 1 ? collectiveConditions : { [Op.or]: collectiveConditions },
-          },
-        });
+          ...(collectiveConditions.length ? { where: { [Op.and]: collectiveConditions } } : {}),
+        },
+      );
+
+      // Hide the creators of incognito contributions. These conditions reference the nested joins, so they must
+      // go in the top-level WHERE (include `where`s are rendered in the JOIN ON clauses, before the nested joins).
+      const incognitoCreatorsConditions: WhereOptions[] = [];
+      if (restrictIncognitoCreators) {
+        const incognitoOrs: WhereOptions[] = [{ '$user.orders.fromCollective.isIncognito$': false }];
+        if (incognitoCreatorAccess.fromCollectiveIds.length) {
+          incognitoOrs.push({
+            '$user.orders.FromCollectiveId$': { [Op.in]: incognitoCreatorAccess.fromCollectiveIds },
+          });
+        }
+        if (incognitoCreatorAccess.hostCollectiveIds.length) {
+          incognitoOrs.push({
+            '$user.orders.collective.HostCollectiveId$': { [Op.in]: incognitoCreatorAccess.hostCollectiveIds },
+          });
+        }
+        incognitoCreatorsConditions.push({ [Op.or]: incognitoOrs });
       }
 
       const ordersWhere: WhereOptions = {};
@@ -1055,6 +1240,9 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         where: {
           deletedAt: null,
           ...(searchConditions.length ? { [Op.or]: searchConditions } : {}),
+          ...(incognitoCreatorsConditions.length || privateRecipientConditions.length
+            ? { [Op.and]: [...incognitoCreatorsConditions, ...privateRecipientConditions] }
+            : {}),
         },
         include: [
           {
@@ -1097,6 +1285,7 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
 // Using a generator to avoid circular dependencies (OrderCollection -> Order -> PaymentMethod -> OrderCollection -> ...)
 const getOrdersCollectionQuery = () => ({
   type: new GraphQLNonNull(GraphQLOrderCollection),
+  extensions: { cost: { weight: searchCollectionWeight } },
   args: {
     account: {
       type: GraphQLAccountReferenceInput,
@@ -1104,7 +1293,7 @@ const getOrdersCollectionQuery = () => ({
     },
     ...OrdersCollectionArgs,
   },
-  async resolve(_: void, args, req: express.Request): Promise<CollectionReturnType> {
+  async resolve(_: void, args: OrdersCollectionArgsType, req: express.Request): Promise<CollectionReturnType> {
     return OrdersCollectionResolver(args as OrdersCollectionArgsType, req);
   },
 });

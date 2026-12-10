@@ -10,8 +10,16 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
+import { sql, type SqlBool } from 'kysely';
 import { isEmpty, isNil, sum, uniq } from 'lodash';
-import { OrderItem, QueryTypes, Sequelize, Utils as SequelizeUtils, WhereOptions } from 'sequelize';
+import {
+  type IncludeOptions,
+  OrderItem,
+  QueryTypes,
+  Sequelize,
+  Utils as SequelizeUtils,
+  WhereOptions,
+} from 'sequelize';
 
 import { expenseStatus, roles } from '../../../../constants';
 import ActivityTypes from '../../../../constants/activities';
@@ -20,15 +28,24 @@ import { SupportedCurrency } from '../../../../constants/currencies';
 import { MemberRolesForPrivateAccounts } from '../../../../constants/roles';
 import { getBalancesWithVersionPerCollective } from '../../../../lib/budget';
 import { loadFxRatesMap } from '../../../../lib/currency';
+import { compileToInlineSQL } from '../../../../lib/kysely';
 import { EntityShortIdPrefix } from '../../../../lib/permalink/entity-map';
 import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
-import { buildSearchConditions, getSearchTermSQLConditions } from '../../../../lib/sql-search';
+import {
+  buildSearchArms,
+  buildSearchConditions,
+  getSearchTermSQLConditions,
+  parseSearchTerm,
+  type SearchArmsQuery,
+} from '../../../../lib/sql-search';
 import { expenseMightBeSubjectToTaxForm } from '../../../../lib/tax-forms';
-import { AccountingCategory, Activity, Collective, Op, sequelize } from '../../../../models';
+import { AccountingCategory, Collective, Op, sequelize } from '../../../../models';
 import Expense, { ExpenseType } from '../../../../models/Expense';
 import { PayoutMethodTypes } from '../../../../models/PayoutMethod';
 import { validateExpenseCustomData } from '../../../common/expenses';
-import { Forbidden, NotFound, Unauthorized } from '../../../errors';
+import { isRemoteUserRoot } from '../../../common/scope-check';
+import { searchCollectionWeight } from '../../../cost/argument-costs';
+import { BadRequest, Forbidden, NotFound, Unauthorized } from '../../../errors';
 import { GraphQLExpenseCollection } from '../../collection/ExpenseCollection';
 import { GraphQLActivityType } from '../../enum/ActivityType';
 import GraphQLExpenseKYCStatusFilter from '../../enum/ExpenseKYCStatusFilter';
@@ -38,6 +55,7 @@ import GraphQLHostContext from '../../enum/HostContext';
 import { GraphQLLastCommentBy } from '../../enum/LastCommentByType';
 import { GraphQLPayoutMethodType } from '../../enum/PayoutMethodType';
 import {
+  type AccountReferenceInput,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
   GraphQLAccountReferenceInput,
@@ -56,7 +74,28 @@ import { GraphQLVirtualCardReferenceInput } from '../../input/VirtualCardReferen
 import { CollectionArgs, CollectionReturnType } from '../../interface/Collection';
 import { UncategorizedValue } from '../../object/AccountingCategory';
 
-const updateFilterConditionsForReadyToPay = async (where, include, host, loaders): Promise<void> => {
+type ExpensesWhere = {
+  [Op.and]: WhereOptions[];
+  [Op.or]?: ReturnType<typeof buildSearchConditions>;
+  status?: string | string[] | { [Op.notIn]: string[] };
+  onHold?: boolean;
+  FromCollectiveId?: number[];
+  CollectiveId?: number[];
+  UserId?: number;
+  type?: string | { [Op.in]: string[] };
+  tags?: { [Op.contains]: string[] } | { [Op.is]: null };
+  createdAt?: { [Op.gte]?: Date; [Op.lte]?: Date };
+  amount?: { [Op.gte]?: number; [Op.lte]?: number };
+  PayoutMethodId?: number;
+  data?: { [Op.contains]: { customData: unknown } };
+};
+
+const updateFilterConditionsForReadyToPay = async (
+  where: ExpensesWhere,
+  include: IncludeOptions[],
+  host: Collective | undefined,
+  loaders: express.Request['loaders'],
+): Promise<void> => {
   where['status'] = expenseStatus.APPROVED;
   where['onHold'] = false;
 
@@ -102,7 +141,7 @@ const updateFilterConditionsForReadyToPay = async (where, include, host, loaders
   }
 
   // Tiny optimization: don't compute the balance for expenses that are pending tax forms
-  const hasPendingTaxForm = expense => !expensesIdsPendingTaxForms.has(expense.id);
+  const hasPendingTaxForm = (expense: Expense) => !expensesIdsPendingTaxForms.has(expense.id);
   const expensesWithoutPendingTaxForm = expensesIdsPendingTaxForms.size ? expenses.filter(hasPendingTaxForm) : expenses;
   if (!isEmpty(expensesWithoutPendingTaxForm)) {
     // Check the balances for these collectives. The following will emit an SQL like:
@@ -176,7 +215,7 @@ const getHostContextConditions = (
   side: 'collective' | 'fromCollective',
   fiscalHost: Collective,
   hostContext: string,
-): object | undefined => {
+): WhereOptions | undefined => {
   if (hostContext === 'INTERNAL') {
     return {
       [Op.or]: [{ [`$${side}.id$`]: fiscalHost.id }, { [`$${side}.ParentCollectiveId$`]: fiscalHost.id }],
@@ -197,7 +236,7 @@ const getHostContextConditions = (
 const buildExpenseCanCommentRoleSqlLiteral = (req: express.Request): ReturnType<typeof sequelize.literal> | null => {
   if (!req.remoteUser) {
     return sequelize.literal('FALSE'); // This will return an empty result set for all expenses
-  } else if (req.remoteUser.isRoot()) {
+  } else if (isRemoteUserRoot(req)) {
     return null; // No restrictions for root users
   }
 
@@ -232,14 +271,92 @@ const buildExpenseCanCommentRoleSqlLiteral = (req: express.Request): ReturnType<
   const sql = `(
     ${buildIsAdminOfCollectiveSql('collective')}
     OR ${buildHostAdminRoleSql()}
-    OR (
-      ("Expense"."UserId" = :userId AND "fromCollective"."type" != 'VENDOR')
-      OR ${buildIsAdminOfCollectiveSql('fromCollective')}
-    )
+    OR "Expense"."UserId" = :userId
+    OR ${buildIsAdminOfCollectiveSql('fromCollective')}
   )`;
 
   return sequelize.literal(
     SequelizeUtils.formatNamedParameters(sql, replacements as { [key: string]: string | number | boolean }, 'postgres'),
+  );
+};
+
+let hasSeenPrivateAccounts = false;
+
+/**
+ * Whether there are private accounts on the platform. Without any, the condition on private payees is left out of the
+ * queries: the planner assumes that it removes half of the expenses, which changes the plan of some lists (measured on
+ * a host with 500k expenses: 33 ms to 42 ms for its pending expenses, 36 ms to 90 ms to count the pending expenses of
+ * the platform). Looking for a private account is a single index probe. Once there is one we stop looking: assuming
+ * that there are private accounts is always safe.
+ */
+const hasPrivateAccounts = async (): Promise<boolean> => {
+  if (!hasSeenPrivateAccounts) {
+    const [result] = await sequelize.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM "Collectives" WHERE "isPrivate" = TRUE AND "deletedAt" IS NULL) AS "exists"`,
+      { type: QueryTypes.SELECT },
+    );
+    hasSeenPrivateAccounts = result.exists;
+  }
+
+  return hasSeenPrivateAccounts;
+};
+
+/** The rules on private accounts that apply to a query, for `payees` to list the payees of the same expenses */
+type PrivateAccountsFilters = {
+  /** Expenses paid by a private account are only listed to the viewers who have access to it, or who submitted them */
+  payers: boolean;
+  /** With `payers`: whether all the expenses received by the accounts of the query are listed */
+  includeReceivedSide: boolean;
+  /** Expenses with a private payee are only listed to the viewers who have access to the payee or to the paying account */
+  payees: boolean;
+  /** The profile of the viewer and the accounts they are an admin or accountant of */
+  viewerAccountIds: number[];
+  /** The accounts the viewer is an admin or accountant of */
+  directAccess: number[];
+};
+
+/**
+ * SQL condition to only list the expenses with a private payee to the viewers who have access to the payee (it is their
+ * own profile, or they are an admin or accountant of the payee, its host or its parent) or to the paying account (admin
+ * or accountant of the collective, its parent or its host).
+ *
+ * Very few accounts are private. Looking them up once per query (with the "collectives_is_private" index) costs less
+ * than joining the payee of every expense: on a collective with 28k expenses, counting takes the same time with this
+ * condition and twice as long with the join.
+ *
+ * @param expense - alias of the expenses table in the query
+ * @param collective - alias of the paying account, when the query joins it
+ * @param scopedAccountIds - the paying accounts of the query, when it is on specific accounts and does not join them
+ */
+const getPrivatePayeesSqlCondition = (
+  { viewerAccountIds, directAccess }: PrivateAccountsFilters,
+  { expense, collective, scopedAccountIds }: { expense: string; collective?: string; scopedAccountIds?: number[] },
+): string => {
+  const viewerHasAccess = `"id" IN (:viewerAccountIds) OR "HostCollectiveId" IN (:viewerAccountIds) OR "ParentCollectiveId" IN (:viewerAccountIds)`;
+  const orConditions = [
+    `${expense}."FromCollectiveId" NOT IN (
+      SELECT "id" FROM "Collectives" WHERE "isPrivate" = TRUE AND "deletedAt" IS NULL
+      ${viewerAccountIds.length > 0 ? `AND (${viewerHasAccess}) IS NOT TRUE` : ''}
+    )`,
+  ];
+
+  const payerAccess = `"id" IN (:directAccess) OR "ParentCollectiveId" IN (:directAccess) OR "HostCollectiveId" IN (:directAccess)`;
+  if (directAccess.length > 0 && collective) {
+    orConditions.push(
+      `${expense}."CollectiveId" IN (:directAccess)`,
+      `${collective}."ParentCollectiveId" IN (:directAccess)`,
+      `${collective}."HostCollectiveId" IN (:directAccess)`,
+    );
+  } else if (directAccess.length > 0 && scopedAccountIds?.length) {
+    orConditions.push(
+      `${expense}."CollectiveId" IN (SELECT "id" FROM "Collectives" WHERE "id" IN (:scopedAccountIds) AND (${payerAccess}))`,
+    );
+  }
+
+  return SequelizeUtils.formatNamedParameters(
+    `(${orConditions.join(' OR ')})`.replace(/\s+/g, ' '),
+    { viewerAccountIds, directAccess, scopedAccountIds } as unknown as { [key: string]: string | number | boolean },
+    'postgres',
   );
 };
 
@@ -403,9 +520,105 @@ export const ExpensesCollectionQueryArgs = {
   },
 };
 
+/**
+ * A search uses the search arms (see `buildSearchArms`) when it is in all the expenses of a host that paid at least
+ * this number of expenses. Measured with a rare term on hosts of 2.6k, 6k, 11k, 20k, 43k and 297k expenses: the
+ * regular conditions take 0.24 s, 0.30 s, 0.48 s, 0.56 s, 0.75 s and 3.1 s, against 0.01 s to 0.12 s for the search
+ * arms. Below this size, a search costs about the same as the page without a search (0.23 s to 0.25 s).
+ */
+const SEARCH_ARMS_MIN_HOST_EXPENSES = 5_000;
+
+/**
+ * Arguments with which a search still covers all the expenses of a host, or all the ones it paid. Any other argument
+ * is a filter: the regular conditions then only have to visit a part of the expenses of the host.
+ */
+const HOST_WIDE_SEARCH_ARGS = new Set([
+  'host',
+  'hostContext',
+  'searchTerm',
+  'status',
+  'orderBy',
+  'limit',
+  'offset',
+  'includeChildrenExpenses',
+]);
+
+const isHostWideSearch = (args: Record<string, unknown>): boolean => {
+  const isSet = (value: unknown) => value !== undefined && !(Array.isArray(value) && !value.length);
+  const status = args.status as string[] | null | undefined;
+  return (
+    Object.entries(args).every(([name, value]) => HOST_WIDE_SEARCH_ARGS.has(name) || !isSet(value)) &&
+    args.hostContext !== 'INTERNAL' &&
+    (!status?.length || status.includes(expenseStatus.PAID))
+  );
+};
+
+/**
+ * Index-friendly version of the search conditions of `ExpensesCollectionQueryResolver` (see `buildSearchArms`), for a
+ * search in all the expenses of a large host. Returns `null` when the regular conditions should be used:
+ * - with another filter, or on a host that paid few expenses: the regular conditions only visit the expenses that
+ *   pass the other filters, where the search arms first look for the matches of the term in all the expenses of the
+ *   platform. Measured on a host with 297k expenses, for a name that matches 6,400 accounts: 0.19 s with the regular
+ *   conditions and 0.38 s with the search arms among its 7.8k pending expenses, 0.72 s and 0.41 s among all of them.
+ * - for a public ID: the regular conditions also match it as text (description, names, tags), where the search arms
+ *   only match it exactly.
+ */
+const buildExpensesSearchArms = async (
+  args: Record<string, unknown> & { searchTerm?: string },
+  { host, isHostAdmin }: { host?: Collective; isHostAdmin: boolean },
+): Promise<SearchArmsQuery | null> => {
+  if (!host || !isHostWideSearch(args) || parseSearchTerm(args.searchTerm!).type === 'publicId') {
+    return null;
+  }
+
+  return buildSearchArms(args.searchTerm!, {
+    table: 'Expenses',
+    // The expenses paid by the host, the only ones that reference it: they are counted with `expenses__host_paid_at`,
+    // hence the condition on the status, which is the predicate of this index.
+    minScope: {
+      conditions: [
+        sql<SqlBool>`"Expenses"."HostCollectiveId" = ${host.id}`,
+        sql<SqlBool>`"Expenses"."status" NOT IN ('DRAFT', 'SPAM')`,
+      ],
+      rows: SEARCH_ARMS_MIN_HOST_EXPENSES,
+    },
+    // No `scope`: the arms have no index to use on the host of an expense (unpaid expenses don't reference it), and
+    // the limit on the number of matches then applies to all the rows that the arms read.
+    accountIdFields: ['Expenses.FromCollectiveId', 'Expenses.CollectiveId'],
+    userAccountIdFields: ['Expenses.UserId'],
+    userIdFields: isHostAdmin ? ['Expenses.UserId'] : [],
+    idFields: ['Expenses.id'],
+    textFields: ['Expenses.description'],
+    dataFields: [
+      sql`("Expenses"."data"#>>'{transactionId}')`,
+      sql`("Expenses"."data"#>>'{transfer,id}')`,
+      sql`("Expenses"."data"#>>'{transaction_id}')`,
+      sql`("Expenses"."data"#>>'{batchGroup,id}')`,
+      'Expenses.reference',
+    ],
+    amountFields: ['Expenses.amount'],
+    stringArrayFields: ['Expenses.tags'],
+    stringArrayTransformFn: (str: string) => str.toLowerCase(), // expense tags are stored lowercase
+  });
+};
+
+type ExpensesAccountsArgs = {
+  account?: AccountReferenceInput;
+  accounts?: AccountReferenceInput[];
+  fromAccount?: AccountReferenceInput;
+  fromAccounts?: AccountReferenceInput[];
+  host?: AccountReferenceInput;
+  fromHost?: AccountReferenceInput;
+  createdByAccount?: AccountReferenceInput;
+  paidByAccount?: AccountReferenceInput;
+  approvedByAccount?: AccountReferenceInput;
+  rejectedByAccount?: AccountReferenceInput;
+  invitedByAccount?: AccountReferenceInput;
+};
+
 const loadAllAccountsFromArgs = async (
-  args,
-  req,
+  args: ExpensesAccountsArgs & Record<string, unknown>,
+  req: express.Request,
 ): Promise<{
   fromAccounts: Collective[];
   accounts: Collective[];
@@ -482,11 +695,12 @@ const loadAllAccountsFromArgs = async (
 
 export const ExpensesCollectionQueryResolver = async (
   _: void,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- GraphQL resolver args bag, shaped by graphql-js at runtime
   args: Record<string, any> & { amount?: AmountRangeInputType },
   req: express.Request,
-): Promise<CollectionReturnType & { totalAmount?: any; payees?: any }> => {
-  const where = { [Op.and]: [] };
-  const include = [];
+): Promise<CollectionReturnType & { totalAmount?: unknown; payees?: unknown }> => {
+  const where: ExpensesWhere = { [Op.and]: [] };
+  const include: IncludeOptions[] = [];
 
   const ensureInclude = (association: string, options: { required?: boolean } = {}) => {
     const existing = include.find(item => item.association === association);
@@ -500,8 +714,24 @@ export const ExpensesCollectionQueryResolver = async (
   };
 
   // Check arguments
-  if (args.limit > 1000 && !req.remoteUser?.isRoot()) {
-    throw new Error('Cannot fetch more than 1,000 expenses at the same time, please adjust the limit');
+  if (args.limit > 1000 && !isRemoteUserRoot(req)) {
+    throw new BadRequest('Cannot fetch more than 1,000 expenses at the same time, please adjust the limit');
+  }
+
+  // A search with no account scope tests every public expense: only logged-in users can run it
+  const hasAccountScope = [
+    args.account,
+    args.accounts,
+    args.fromAccount,
+    args.fromAccounts,
+    args.host,
+    args.fromHost,
+    args.createdByAccount,
+  ].some(scope => !isEmpty(scope));
+  if (args.searchTerm?.trim() && !hasAccountScope && !req.remoteUser) {
+    throw new Unauthorized(
+      'You must be logged in to search expenses across all accounts. Pass `account` or `host` to search the expenses of specific accounts.',
+    );
   }
 
   // Load accounts
@@ -518,7 +748,7 @@ export const ExpensesCollectionQueryResolver = async (
   } = await loadAllAccountsFromArgs(args, req);
 
   // Block access when explicitly filtering by a private account the viewer cannot see
-  await assertCanSeeAllAccounts(req, [...accounts, ...fromAccounts, host, fromHost].filter(Boolean));
+  await assertCanSeeAllAccounts(req, [...accounts, ...fromAccounts, host, fromHost].filter(Boolean) as Collective[]);
 
   if (fromAccounts.length > 0) {
     if (fromHost) {
@@ -532,6 +762,7 @@ export const ExpensesCollectionQueryResolver = async (
     where['FromCollectiveId'] = uniq(fromAccountIds);
   }
 
+  let scopedAccountIds: number[] | undefined;
   if (accounts.length > 0) {
     if (host) {
       assertCollectivesMatchFiscalHostFilter(accounts, host, args.hostContext);
@@ -544,7 +775,13 @@ export const ExpensesCollectionQueryResolver = async (
       );
       accountIds.push(...childIds.flat());
     }
-    where['CollectiveId'] = uniq(accountIds);
+    scopedAccountIds = uniq(accountIds);
+    if (args.includeSubmittedByAccount) {
+      // Internal flag set by `Account.expenses` when no direction is given: match expenses received OR submitted
+      where[Op.and].push({ [Op.or]: [{ CollectiveId: scopedAccountIds }, { FromCollectiveId: scopedAccountIds }] });
+    } else {
+      where['CollectiveId'] = scopedAccountIds;
+    }
   }
 
   if (host) {
@@ -588,12 +825,50 @@ export const ExpensesCollectionQueryResolver = async (
     }
   }
 
-  // Restrict expenses whose payer collective is private unless the viewer may see that account (or submitted the expense).
-  // When `accounts` / `account` / `host` is set, visibility was already enforced via assertCanSeeAllAccounts on those collectives.
-  if (!req.remoteUser?.isRoot() && accounts.length === 0 && !host) {
+  // Whether the viewer is an admin or accountant of the given account, its parent or its host
+  const hasPrivateAccountRole = (account: Collective): boolean =>
+    [account.id, account.ParentCollectiveId, account.HostCollectiveId].some(
+      id => id && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, id),
+    );
+  const isHostAdminOrAccountant = Boolean(host && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id));
+  // Seeing a private account (e.g. the host of an account one administers) does not give access to its expenses
+  const hasPrivateAccountWithoutRole = accounts.some(account => account.isPrivate && !hasPrivateAccountRole(account));
+
+  const viewerDirectAccess = req.remoteUser
+    ? Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts))
+    : [];
+  const privateAccountsFilters: PrivateAccountsFilters = {
+    // Restrict expenses whose payer collective is private unless the viewer may see that account (or submitted the expense).
+    // When `accounts` / `account` is set, visibility was already enforced via assertCanSeeAllAccounts on those collectives.
+    // Passing `host` only skips this filter for the admins and accountants of that host.
+    // With `includeSubmittedByAccount`, only the received side was checked: submitted expenses still go through this filter,
+    // even when `host` is set.
+    payers:
+      !isRemoteUserRoot(req) &&
+      (args.includeSubmittedByAccount ||
+        (accounts.length === 0 && !isHostAdminOrAccountant) ||
+        hasPrivateAccountWithoutRole),
+    includeReceivedSide: Boolean(args.includeSubmittedByAccount && !hasPrivateAccountWithoutRole),
+    // Restrict expenses whose payee is private unless the viewer has access to the payee or to the paying account.
+    // Admins and accountants of the host, or of all the accounts of the query, have access to every paying account:
+    // the filter is skipped for them.
+    payees:
+      !isRemoteUserRoot(req) &&
+      !isHostAdminOrAccountant &&
+      !(accounts.length > 0 && accounts.every(hasPrivateAccountRole)) &&
+      (await hasPrivateAccounts()),
+    viewerAccountIds: req.remoteUser ? uniq([req.remoteUser.CollectiveId, ...viewerDirectAccess]) : [],
+    directAccess: viewerDirectAccess,
+  };
+
+  if (privateAccountsFilters.payers) {
     ensureInclude('collective', { required: true });
 
     const orConditions: WhereOptions[] = [{ '$collective.isPrivate$': false }];
+    if (privateAccountsFilters.includeReceivedSide) {
+      // Received side (account and its children when `includeChildrenExpenses` is set), same as `direction: RECEIVED`
+      orConditions.push({ CollectiveId: scopedAccountIds });
+    }
 
     if (req.remoteUser) {
       const directAccess = Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts));
@@ -614,6 +889,18 @@ export const ExpensesCollectionQueryResolver = async (
     where[Op.and].push({ [Op.or]: orConditions });
   }
 
+  if (privateAccountsFilters.payees) {
+    where[Op.and].push(
+      sequelize.literal(
+        getPrivatePayeesSqlCondition(privateAccountsFilters, {
+          expense: '"Expense"',
+          collective: include.some(item => item.association === 'collective') ? '"collective"' : undefined,
+          scopedAccountIds,
+        }),
+      ),
+    );
+  }
+
   if (createdByAccount) {
     if (createdByAccount.type !== CollectiveType.USER) {
       throw new Error('createdByAccount only accepts individual accounts');
@@ -623,7 +910,7 @@ export const ExpensesCollectionQueryResolver = async (
 
     const user = await req.loaders.User.byCollectiveId.load(createdByAccount.id);
     if (!user) {
-      throw new Error('User not found');
+      return { nodes: [], offset: 0, limit: 0, totalCount: 0 }; // Profiles without a user (e.g. guest contributors) can't create expenses
     }
 
     where['UserId'] = user.id;
@@ -689,7 +976,16 @@ export const ExpensesCollectionQueryResolver = async (
     ],
   });
 
-  if (searchTermConditions.length) {
+  // These conditions are a single `OR` across the expense, its payee, its collective and its submitter, which no index
+  // can serve: every expense of the host has to be joined to them and tested. When the search arms apply, the matching
+  // expenses are looked up first, and the other conditions of the query apply to them.
+  const searchArms = searchTermConditions.length
+    ? await buildExpensesSearchArms(args, { host, isHostAdmin: Boolean(isHostAdmin) })
+    : null;
+
+  if (searchArms) {
+    where[Op.and].push(sequelize.literal(`"Expense"."id" IN (${compileToInlineSQL(searchArms)})`));
+  } else if (searchTermConditions.length) {
     where[Op.or] = searchTermConditions;
     ensureInclude('fromCollective');
     ensureInclude('collective');
@@ -698,7 +994,10 @@ export const ExpensesCollectionQueryResolver = async (
 
   if (!isEmpty(args.virtualCards)) {
     where[Op.and].push({
-      [Op.or]: [{ type: { [Op.ne]: ExpenseType.CHARGE } }, { VirtualCardId: uniq(args.virtualCards.map(vc => vc.id)) }],
+      [Op.or]: [
+        { type: { [Op.ne]: ExpenseType.CHARGE } },
+        { VirtualCardId: uniq(args.virtualCards.map((vc: { id?: string }) => vc.id)) },
+      ],
     });
   }
 
@@ -751,12 +1050,19 @@ export const ExpensesCollectionQueryResolver = async (
   /*
    * Please notice that updateFilterConditionsForReadyToPay will query the DB with existing conditionals,
    * for performance reasons, we should make sure that complex conditionals are added after this function is called.
+   *
+   * DRAFT expenses are unlisted by default, not access-controlled: hiding them from listings keeps them
+   * out of sight, but they are not private objects. What is private is the sensitive data they hold
+   * (payout method details, emails, invoices, tax IDs), and those fields have their own permission checks.
+   * Do not treat this collection filter as a privacy boundary.
    */
   if (args.status && args.status.length > 0) {
     if (args.status.includes('ON_HOLD') && args.status.length === 1) {
       where['onHold'] = true;
     } else if (args.status.includes('READY_TO_PAY')) {
-      assert(args.status.length === 1, 'READY_TO_PAY cannot be combined with other statuses');
+      if (args.status.length !== 1) {
+        throw new BadRequest('READY_TO_PAY cannot be combined with other statuses');
+      }
       await updateFilterConditionsForReadyToPay(where, include, host, req.loaders);
     } else {
       where['status'] = args.status;
@@ -766,9 +1072,9 @@ export const ExpensesCollectionQueryResolver = async (
     }
   } else {
     if (req.remoteUser) {
-      const userClause: any[] = [{ status: { [Op.notIn]: [expenseStatus.DRAFT, expenseStatus.SPAM] } }];
+      const userClause: WhereOptions[] = [{ status: { [Op.notIn]: [expenseStatus.DRAFT, expenseStatus.SPAM] } }];
 
-      if (accounts.every(account => req.remoteUser.isAdminOfCollectiveOrHost(account))) {
+      if (accounts.every(account => req.remoteUser!.isAdminOfCollectiveOrHost(account))) {
         userClause.push({ status: expenseStatus.DRAFT });
       } else {
         userClause.push({ status: expenseStatus.DRAFT, UserId: req.remoteUser.id });
@@ -798,6 +1104,7 @@ export const ExpensesCollectionQueryResolver = async (
       assert(args.amount.gte.currency === args.amount.lte.currency, 'Amount range must have the same currency');
     }
     const currency = args.amount.gte?.currency || args.amount.lte?.currency;
+    assert(currency, 'A currency must be provided when filtering by amount');
     const gte = args.amount.gte && getValueInCentsFromAmountInput(args.amount.gte);
     const lte = args.amount.lte && getValueInCentsFromAmountInput(args.amount.lte);
     const operator =
@@ -822,16 +1129,8 @@ export const ExpensesCollectionQueryResolver = async (
               WHEN "Expense"."data" #>> '{quote,sourceCurrency}' = "Expense"."currency"
                 AND "Expense"."data" #>> '{quote,targetCurrency}' = :currency
                 THEN ("Expense"."data" #> '{quote,rate}')::NUMERIC
-              ELSE COALESCE(
-                (SELECT rate FROM "CurrencyExchangeRates"
-                  WHERE "from" = "Expense"."currency"
-                  AND "to" = :currency
-                  -- Most recent rate that is older than the expense, thanks to the combination of "<=" + ORDER BY DESC + LIMIT 1
-                  AND "createdAt" <= COALESCE("Expense"."incurredAt", "Expense"."createdAt")
-                  ORDER BY "createdAt" DESC
-                  LIMIT 1),
-                1
-              )
+              -- Most recent rate that is older than the expense
+              ELSE COALESCE(fx_rate("Expense"."currency", :currency, COALESCE("Expense"."incurredAt", "Expense"."createdAt")), 1)
             END * "Expense"."amount"
           `,
             { currency },
@@ -885,7 +1184,7 @@ export const ExpensesCollectionQueryResolver = async (
     } as const;
 
     for (const filter of args.lastCommentBy) {
-      const condition = roleConditions[filter];
+      const condition = roleConditions[filter as keyof typeof roleConditions];
       if (condition) {
         conditions.push(sequelize.literal(`${lastCommentRoleSubquery} ${condition}`));
       }
@@ -905,8 +1204,8 @@ export const ExpensesCollectionQueryResolver = async (
     } else if (
       (host && !req.remoteUser.isAdminOfCollectiveOrHost(host)) ||
       (fromHost && !req.remoteUser.isAdminOfCollectiveOrHost(fromHost)) ||
-      (fromAccounts.length && !fromAccounts.every(account => req.remoteUser.isAdminOfCollectiveOrHost(account))) ||
-      (accounts.length && !accounts.every(account => req.remoteUser.isAdminOfCollectiveOrHost(account)))
+      (fromAccounts.length && !fromAccounts.every(account => req.remoteUser!.isAdminOfCollectiveOrHost(account))) ||
+      (accounts.length && !accounts.every(account => req.remoteUser!.isAdminOfCollectiveOrHost(account)))
     ) {
       throw new Unauthorized(
         'You need to be an admin of the fromAccount, account, host or fromHost to filter by customData',
@@ -926,14 +1225,16 @@ export const ExpensesCollectionQueryResolver = async (
   }
 
   if (args.activity) {
-    const activitiesConditions: WhereOptions<Activity> = {};
+    // Use EXISTS rather than joining the hasMany `activities` association: a join returns one row per
+    // matching activity, which inflates totalCount/totalAmount and breaks pagination.
+    const activitiesConditions = ['"act"."ExpenseId" = "Expense"."id"'];
     if (args.activity.individual) {
       const account = await fetchAccountWithReference(args.activity.individual, { throwIfMissing: true });
       const user = await req.loaders.User.byCollectiveId.load(account.id);
       if (!user) {
         throw new NotFound('User not found');
       }
-      activitiesConditions.UserId = user.id;
+      activitiesConditions.push(`"act"."UserId" = ${sequelize.escape(user.id)}`);
     }
     if (args.activity.type && args.activity.type.length > 0) {
       const allowedActivityTypes = new Set([
@@ -960,20 +1261,26 @@ export const ExpensesCollectionQueryResolver = async (
         ActivityTypes.COLLECTIVE_EXPENSE_MISSING_RECEIPT,
       ]);
 
-      const invalidActivityTypes = args.activity.type.filter(type => !allowedActivityTypes.has(type));
+      const invalidActivityTypes = args.activity.type.filter((type: ActivityTypes) => !allowedActivityTypes.has(type));
       if (invalidActivityTypes.length > 0) {
         throw new Forbidden(`Invalid activity type: ${invalidActivityTypes.join(', ')}`);
       }
 
-      activitiesConditions.type = { [Op.in]: args.activity.type };
+      activitiesConditions.push(
+        `"act"."type" IN (${args.activity.type.map((type: ActivityTypes) => sequelize.escape(type)).join(', ')})`,
+      );
     }
 
-    include.push({ association: 'activities', required: true, attributes: [], where: activitiesConditions });
+    where[Op.and].push(
+      sequelize.literal(`EXISTS (SELECT 1 FROM "Activities" AS "act" WHERE ${activitiesConditions.join(' AND ')})`),
+    );
   }
 
   const kycStatusFilter: 'VERIFIED' | 'PENDING' | undefined = args.kycStatus;
 
   const escapedHostId = sequelize.escape(host?.id ?? 0);
+  // READY_TO_PAY keeps per-row checks: `NOT IN (pendingKycPayeeIds)` builds the whole payee set even when the
+  // host scope leaves few expenses (+30 ms on a host's INTERNAL tab), while these cost nothing then.
   // Non-correlated: computes the set of collective IDs with pending-only KYC from this host once,
   // then Postgres hashes it and does O(1) probes per expense row. This avoids the correlated
   // EXISTS that previously ran one index seek per expense (67K+ loops in production plans).
@@ -990,13 +1297,6 @@ export const ExpensesCollectionQueryResolver = async (
           AND ver."status" = 'VERIFIED'
           AND ver."deletedAt" IS NULL
       )
-  )`;
-  const individualVerifiedIn = `"Expense"."FromCollectiveId" IN (
-    SELECT kyc."CollectiveId"
-    FROM "KYCVerifications" kyc
-    WHERE kyc."RequestedByCollectiveId" = ${escapedHostId}
-      AND kyc."status" = 'VERIFIED'
-      AND kyc."deletedAt" IS NULL
   )`;
   const adminPendingExists = `EXISTS (
     SELECT 1
@@ -1017,18 +1317,59 @@ export const ExpensesCollectionQueryResolver = async (
           AND ver."deletedAt" IS NULL
       )
   )`;
-  const adminVerifiedExists = `EXISTS (
-    SELECT 1
+  // Payee accounts whose KYC with this host is pending (and not also verified), or verified: individuals
+  // directly, organizations through one of their admins. Sets of account ids that Postgres resolves once.
+  const pendingKycPayeeIds = `
+    SELECT pend."CollectiveId"
+    FROM "KYCVerifications" pend
+    WHERE pend."RequestedByCollectiveId" = ${escapedHostId}
+      AND pend."status" = 'PENDING'
+      AND pend."deletedAt" IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM "KYCVerifications" ver
+        WHERE ver."CollectiveId" = pend."CollectiveId"
+          AND ver."RequestedByCollectiveId" = ${escapedHostId}
+          AND ver."status" = 'VERIFIED'
+          AND ver."deletedAt" IS NULL
+      )
+    UNION
+    SELECT m."CollectiveId"
+    FROM "Members" m
+    INNER JOIN "KYCVerifications" pend
+      ON pend."CollectiveId" = m."MemberCollectiveId"
+     AND pend."RequestedByCollectiveId" = ${escapedHostId}
+     AND pend."status" = 'PENDING'
+     AND pend."deletedAt" IS NULL
+    WHERE m."role" = 'ADMIN'
+      AND m."deletedAt" IS NULL
+      AND m."CollectiveId" IS NOT NULL -- keeps the set safe to use with NOT IN
+      AND NOT EXISTS (
+        SELECT 1 FROM "KYCVerifications" ver
+        WHERE ver."CollectiveId" = m."MemberCollectiveId"
+          AND ver."RequestedByCollectiveId" = ${escapedHostId}
+          AND ver."status" = 'VERIFIED'
+          AND ver."deletedAt" IS NULL
+      )
+  `;
+
+  const verifiedKycPayeeIds = `
+    SELECT kyc."CollectiveId"
+    FROM "KYCVerifications" kyc
+    WHERE kyc."RequestedByCollectiveId" = ${escapedHostId}
+      AND kyc."status" = 'VERIFIED'
+      AND kyc."deletedAt" IS NULL
+    UNION
+    SELECT m."CollectiveId"
     FROM "Members" m
     INNER JOIN "KYCVerifications" kyc
       ON kyc."CollectiveId" = m."MemberCollectiveId"
      AND kyc."RequestedByCollectiveId" = ${escapedHostId}
      AND kyc."status" = 'VERIFIED'
      AND kyc."deletedAt" IS NULL
-    WHERE m."CollectiveId" = "Expense"."FromCollectiveId"
-      AND m."role" = 'ADMIN'
+    WHERE m."role" = 'ADMIN'
       AND m."deletedAt" IS NULL
-  )`;
+      AND m."CollectiveId" IS NOT NULL
+  `;
 
   if (isHostAdmin && args.status?.includes('READY_TO_PAY')) {
     where[Op.and].push(sequelize.literal(`NOT (${individualPendingIn}) AND NOT ${adminPendingExists}`));
@@ -1036,18 +1377,25 @@ export const ExpensesCollectionQueryResolver = async (
     // ON_HOLD is a pseudo-filter (onHold flag and/or KYC pending), not a DB status. Only apply this
     // when it is the sole status; if combined with real statuses (e.g. Unreplied list), ANDing this
     // OR would hide every row that is not on hold / KYC pending.
+    //
+    // The matching expenses are resolved first (on hold, or submitted by a payee with pending KYC) and
+    // applied as an id list. Written as `onHold OR <KYC>` on the main query, the OR could not use an
+    // index and Postgres read every expense of the host to evaluate it (1.7s p50 for the dashboard
+    // counter of large hosts).
     delete where['onHold'];
-    where[Op.and].push({
-      [Op.or]: [{ onHold: true }, sequelize.literal(`(${individualPendingIn}) OR ${adminPendingExists}`)],
-    });
+    where[Op.and].push(
+      sequelize.literal(`"Expense"."id" IN (
+        SELECT e."id" FROM "Expenses" e WHERE e."onHold" = TRUE AND e."deletedAt" IS NULL
+        UNION
+        SELECT e."id" FROM "Expenses" e WHERE e."deletedAt" IS NULL AND e."FromCollectiveId" IN (${pendingKycPayeeIds})
+      )`),
+    );
   }
 
   if (isHostAdmin && kycStatusFilter) {
-    const literal =
-      kycStatusFilter === 'PENDING'
-        ? `(${individualPendingIn}) OR ${adminPendingExists}`
-        : `(${individualVerifiedIn}) OR ${adminVerifiedExists}`;
-    where[Op.and].push(sequelize.literal(literal));
+    // A single condition: the literal is ANDed with the other conditions without parentheses
+    const payeeIds = kycStatusFilter === 'PENDING' ? pendingKycPayeeIds : verifiedKycPayeeIds;
+    where[Op.and].push(sequelize.literal(`"Expense"."FromCollectiveId" IN (${payeeIds})`));
   }
 
   let order: OrderItem[];
@@ -1113,7 +1461,15 @@ export const ExpensesCollectionQueryResolver = async (
     offset: args.offset,
     payees: (subArgs: { limit?: number; offset?: number; searchTerm?: string } = {}) =>
       fetchExpensesPayees(
-        { args, host, fromHost, collectiveIds: where['CollectiveId'] as number[] | undefined },
+        {
+          args,
+          host,
+          fromHost,
+          collectiveIds: scopedAccountIds,
+          fromCollectiveIds: where.FromCollectiveId,
+          createdByUserId: where.UserId,
+          privateAccountsFilters,
+        },
         subArgs,
       ),
   };
@@ -1125,11 +1481,17 @@ const fetchExpensesPayees = async (
     host,
     fromHost,
     collectiveIds,
+    fromCollectiveIds,
+    createdByUserId,
+    privateAccountsFilters,
   }: {
     args: Record<string, unknown>;
-    host: Collective | null;
-    fromHost: Collective | null;
+    host: Collective | undefined;
+    fromHost: Collective | undefined;
     collectiveIds: number[] | undefined;
+    fromCollectiveIds: number[] | undefined;
+    createdByUserId: number | undefined;
+    privateAccountsFilters: PrivateAccountsFilters;
   },
   subArgs: { limit?: number; offset?: number; searchTerm?: string } = {},
 ) => {
@@ -1142,9 +1504,50 @@ const fetchExpensesPayees = async (
   const expenseConditions: string[] = ['e."FromCollectiveId" = "Collective"."id"', 'e."deletedAt" IS NULL'];
   let collectiveJoin = '';
 
+  // Submitter filter (`createdByAccount`)
+  if (createdByUserId) {
+    expenseConditions.push('e."UserId" = :createdByUserId');
+    replacements.createdByUserId = createdByUserId;
+  }
+
+  // Same rules as the main query on private accounts
+  const { viewerAccountIds, directAccess } = privateAccountsFilters;
+  if (privateAccountsFilters.payers || (privateAccountsFilters.payees && directAccess.length > 0)) {
+    collectiveJoin = 'INNER JOIN "Collectives" AS ec ON ec."id" = e."CollectiveId"';
+  }
+
+  if (privateAccountsFilters.payers) {
+    const orConditions = ['ec."isPrivate" = FALSE'];
+    if (privateAccountsFilters.includeReceivedSide) {
+      orConditions.push('e."CollectiveId" IN (:collectiveIds)');
+    }
+    if (viewerAccountIds.length > 0) {
+      orConditions.push('e."FromCollectiveId" IN (:viewerAccountIds)');
+      replacements.viewerAccountIds = viewerAccountIds;
+    }
+    if (directAccess.length > 0) {
+      orConditions.push(
+        'e."CollectiveId" IN (:directAccess)',
+        'ec."ParentCollectiveId" IN (:directAccess)',
+        'ec."HostCollectiveId" IN (:directAccess)',
+      );
+      replacements.directAccess = directAccess;
+    }
+    expenseConditions.push(`(${orConditions.join(' OR ')})`);
+  }
+
+  if (privateAccountsFilters.payees) {
+    expenseConditions.push(getPrivatePayeesSqlCondition(privateAccountsFilters, { expense: 'e', collective: 'ec' }));
+  }
+
   // Account filter (collectiveIds already includes children when includeChildrenExpenses is set)
-  if (collectiveIds?.length > 0) {
-    expenseConditions.push('e."CollectiveId" IN (:collectiveIds)');
+  if ((collectiveIds?.length as number) > 0) {
+    if (args.includeSubmittedByAccount) {
+      // Same received-or-submitted scope as the main query
+      expenseConditions.push('(e."CollectiveId" IN (:collectiveIds) OR e."FromCollectiveId" IN (:collectiveIds))');
+    } else {
+      expenseConditions.push('e."CollectiveId" IN (:collectiveIds)');
+    }
     replacements.collectiveIds = collectiveIds;
   }
 
@@ -1193,14 +1596,14 @@ const fetchExpensesPayees = async (
 
   // Status filter (simplified to use "APPROVED" for "READY_TO_PAY")
   const statuses = (args.status as string[] | undefined)?.map(s => (s === 'READY_TO_PAY' ? 'APPROVED' : s));
-  if (statuses?.length > 0) {
-    if (statuses.includes('ON_HOLD') && statuses.length === 1) {
+  if ((statuses?.length as number) > 0) {
+    if (statuses!.includes('ON_HOLD') && statuses!.length === 1) {
       expenseConditions.push('e."onHold" = :onHold');
       replacements.onHold = true;
     } else {
       expenseConditions.push('e."status" IN (:statuses)');
       replacements.statuses = [...new Set(statuses)];
-      if (!statuses.includes('ON_HOLD')) {
+      if (!statuses!.includes('ON_HOLD')) {
         expenseConditions.push('e."onHold" = :onHold');
         replacements.onHold = false;
       }
@@ -1228,6 +1631,12 @@ const fetchExpensesPayees = async (
 
   // --- Main WHERE on Collectives ---
   let whereConditions = '"Collective"."deletedAt" IS NULL';
+
+  // Payee filter (`fromAccount` / `fromAccounts`, with their children when includeChildrenExpenses is set)
+  if ((fromCollectiveIds?.length as number) > 0) {
+    whereConditions += ' AND "Collective"."id" IN (:fromCollectiveIds)';
+    replacements.fromCollectiveIds = fromCollectiveIds;
+  }
 
   // Search term (full-text search on Collective)
   const searchTermConditions = getSearchTermSQLConditions(searchTerm, '"Collective"');
@@ -1268,6 +1677,7 @@ const fetchExpensesPayees = async (
 
 const ExpensesCollectionQuery = {
   type: new GraphQLNonNull(GraphQLExpenseCollection),
+  extensions: { cost: { weight: searchCollectionWeight } },
   args: ExpensesCollectionQueryArgs,
   resolve: ExpensesCollectionQueryResolver,
 };

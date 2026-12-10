@@ -3,13 +3,14 @@ import {
   Client,
   InvalidClientError,
   InvalidGrantError,
+  InvalidScopeError,
   InvalidTokenError,
   Token,
 } from '@node-oauth/oauth2-server';
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import { stub } from 'sinon';
+import { SinonStub, stub } from 'sinon';
 
 import { activities } from '../../../../server/constants';
 import OAuthModel, {
@@ -31,7 +32,7 @@ import { resetTestDB } from '../../../utils';
  * see the integration tests in `test/server/routes/oauth.test.ts`.
  */
 describe('server/lib/oauth/model', () => {
-  let configStub;
+  let configStub: null | SinonStub;
 
   before(async () => {
     await resetTestDB();
@@ -122,6 +123,11 @@ describe('server/lib/oauth/model', () => {
     it('throws if the client does not exist', async () => {
       await expect(OAuthModel.getClient('not-a-client', 'not-a-secret')).to.be.rejectedWith(InvalidClientError);
     });
+
+    it('throws if the client secret does not match', async () => {
+      const application = await fakeApplication();
+      await expect(OAuthModel.getClient(application.clientId, 'wrong-secret')).to.be.rejectedWith(InvalidClientError);
+    });
   });
 
   describe('saveToken', () => {
@@ -152,6 +158,31 @@ describe('server/lib/oauth/model', () => {
       expect(tokenFromDb.refreshTokenExpiresAt.toISOString()).to.eq(token.refreshTokenExpiresAt.toISOString());
       expect(tokenFromDb.ApplicationId).to.eq(application.id);
       expect(tokenFromDb.UserId).to.eq(user.id);
+    });
+  });
+
+  describe('validateScope', () => {
+    it('accepts no scopes and normalizes supported string and array formats', async () => {
+      expect(await OAuthModel.validateScope(null, null, undefined)).to.deep.eq([]);
+      expect(await OAuthModel.validateScope(null, null, 'email,account email%20orders')).to.deep.eq([
+        'email',
+        'account',
+        'orders',
+      ]);
+      expect(await OAuthModel.validateScope(null, null, ['email,account', ' email%20orders', ''])).to.deep.eq([
+        'email',
+        'account',
+        'orders',
+      ]);
+    });
+
+    it('rejects unknown scopes, including requests that also contain a supported scope', async () => {
+      await expect(OAuthModel.validateScope(null, null, 'unknown')).to.be.rejectedWith(InvalidScopeError);
+      await expect(OAuthModel.validateScope(null, null, ['email', 'unknown'])).to.be.rejectedWith(InvalidScopeError);
+    });
+
+    it('reports malformed URI encoding as an OAuth scope error', async () => {
+      await expect(OAuthModel.validateScope(null, null, 'email%ZZ')).to.be.rejectedWith(InvalidScopeError);
     });
   });
 
@@ -220,7 +251,7 @@ describe('server/lib/oauth/model', () => {
       expect(activity.data.application.id).to.eq(application.id);
       expect(activity.data.application.name).to.eq(application.name);
       expect(activity.data.application.description).to.eq(application.description);
-      expect(activity.data.scope).deep.to.eq(['email']);
+      expect(activity.data.scope).to.deep.eq(['email']);
     });
 
     it('create the DB entry with PKCE properties', async () => {

@@ -1,5 +1,5 @@
 import config from 'config';
-import { truncate, uniq } from 'lodash';
+import { truncate, unescape, uniq } from 'lodash';
 import LibSanitize from 'sanitize-html';
 
 import { isValidUploadedImage } from './images';
@@ -26,12 +26,9 @@ interface AllowedContentType {
   tables?: boolean;
 }
 
-interface SanitizeOptions {
-  allowedTags: string[];
-  allowedAttributes: Record<string, unknown>;
-  allowedIframeHostnames: string[];
-  transformTags: Record<string, unknown>;
-}
+type SanitizeOptions = Required<
+  Pick<LibSanitize.IOptions, 'allowedTags' | 'allowedAttributes' | 'allowedIframeHostnames' | 'transformTags'>
+>;
 
 export const parseServiceLink = (videoLink: string) => {
   const youtubeId = parseYouTubeVideoId(videoLink);
@@ -49,11 +46,11 @@ export const parseServiceLink = (videoLink: string) => {
 
 export const YOUTUBE_IFRAME_REFERRER_POLICY = 'strict-origin-when-cross-origin';
 
-const transformIframe = (_, attribs) => {
+const transformIframe: LibSanitize.Transformer = (_, attribs) => {
   const { service } = parseServiceLink(attribs.src);
 
   if (!service) {
-    return {}; // Strip unsupported iframes
+    return {} as LibSanitize.Tag; // Strip unsupported iframes (sanitize-html drops tags without a `tagName`)
   } else if (service === 'youtube') {
     return {
       tagName: 'iframe',
@@ -68,10 +65,10 @@ const transformIframe = (_, attribs) => {
 };
 
 export const buildSanitizerOptions = (allowedContent: AllowedContentType = {}): SanitizeOptions => {
-  const allowedTags = []; // Nothing allowed by default
-  const allowedAttributes = { '*': ['dir'] }; // Always allow dir attribute to support RTL languages
-  const allowedIframeHostnames = [];
-  const transformTags = {
+  const allowedTags: string[] = []; // Nothing allowed by default
+  const allowedAttributes: Record<string, LibSanitize.AllowedAttribute[]> = { '*': ['dir'] }; // Always allow dir attribute to support RTL languages
+  const allowedIframeHostnames: string[] = [];
+  const transformTags: Record<string, string | LibSanitize.Transformer> = {
     a: function (_, attribs) {
       return {
         tagName: 'a',
@@ -112,7 +109,7 @@ export const buildSanitizerOptions = (allowedContent: AllowedContentType = {}): 
         if (isValidUploadedImage(attribs.src, { ignoreInNonProductionEnv: false })) {
           return { tagName, attribs };
         } else {
-          return {};
+          return {} as LibSanitize.Tag; // Strip the image
         }
       };
     }
@@ -214,20 +211,36 @@ export function sanitizeHTML(content: string, options: SanitizeOptions = optsStr
 }
 
 /**
- * Will remove all HTML content from the string.
+ * Will remove all HTML content from the string, keeping HTML-escaped text.
+ * Use `sanitizeHostApplicationData`/`sanitizeHostApplicationMessage` for plain-text host data.
  */
 export const stripHTML = (content: string): string => sanitizeHTML(content, optsStripAll);
 
 /**
- * A safer version of `stripHTML` that returns an empty string if the input contains invalid HTML.
+ * Recursively strips the HTML from all the string values of a JSON-like structure (e.g. the
+ * `customData` of a host application). Non-string values are preserved as-is and unknown keys are
+ * kept: this is a sanitizer, not a schema whitelist.
  */
-export const stripHTMLOrEmpty = (content: string): string => {
-  try {
-    return sanitizeHTML(content, optsStripAll);
-  } catch {
-    return '';
+export function sanitizeHostApplicationData<T>(data: T): T {
+  if (typeof data === 'string') {
+    return unescape(stripHTML(data)) as T;
+  } else if (Array.isArray(data)) {
+    return data.map(item => sanitizeHostApplicationData(item)) as T;
+  } else if (data && typeof data === 'object') {
+    return Object.fromEntries(
+      Object.entries(data).map(([key, value]) => [key, sanitizeHostApplicationData(value)]),
+    ) as T;
+  } else {
+    return data;
   }
-};
+}
+
+/**
+ * Strips the HTML from a host application message and trims it. Returns null/undefined as-is.
+ */
+export function sanitizeHostApplicationMessage<T extends string | null | undefined>(message: T): T {
+  return (message ? unescape(stripHTML(message)).trim() : message) as T;
+}
 
 /**
  * An helper to generate a summary for an HTML content. A summary is defined as a single
@@ -324,13 +337,11 @@ const isTrustedLinkUrl = (url: string): boolean => {
     /^(.+\.)?xwiki\.com$/,
     /^(.+\.)?platform6\.coop$/,
     /^(.+\.)?ferrous-systems\.com$/,
-    /^(.+\.)?compassionate-revolution\.net$/,
     /^(.+\.)?e-nable\.org$/,
     /^(.+\.)?womenwhocode\.com$/,
     /^(.+\.)?codeforscience\.org$/,
     /^(.+\.)?allforclimate\.earth$/,
     /^(.+\.)?permaculture\.org\.uk$/,
-    /^(.+\.)?fission\.codes$/,
     /^(.+\.)?schumacherinstitute\.org\.uk$/,
     /^(.+\.)?numfocus\.org$/,
     /^(.+\.)?piratpartiet\.se$/,

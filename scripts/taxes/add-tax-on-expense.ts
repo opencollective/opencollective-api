@@ -5,6 +5,7 @@ import { sum } from 'lodash';
 
 import models, { sequelize } from '../../server/models';
 import { ExpenseTaxDefinition } from '../../server/models/Expense';
+import type Transaction from '../../server/models/Transaction';
 
 const program = new Command()
   .description('Helper to add a tax on an existing expense')
@@ -13,8 +14,8 @@ const program = new Command()
   .option('--force', 'Override existing taxes')
   .parse();
 
-const getGrossAmount = (amount, taxRate) => Math.round(amount / (1 + taxRate));
-const getTaxAmount = (amount, taxRate) => Math.round(amount - getGrossAmount(amount, taxRate));
+const getGrossAmount = (amount: number, taxRate: number) => Math.round(amount / (1 + taxRate));
+const getTaxAmount = (amount: number, taxRate: number) => Math.round(amount - getGrossAmount(amount, taxRate));
 
 const main = async () => {
   const taxId = program.args[0];
@@ -35,7 +36,7 @@ const main = async () => {
     throw new Error(`Expense ${expenseId} already has taxes`);
   }
 
-  let transactions = [];
+  let transactions: Transaction[] = [];
   if (expense.status === 'PAID') {
     transactions = await expense.getTransactions();
     if (transactions.length !== 2) {
@@ -45,7 +46,7 @@ const main = async () => {
 
   const tax = { type: 'GST', id: 'GST', rate: 0.15, percentage: 15 } as ExpenseTaxDefinition;
   const taxAmountFromExpense = getTaxAmount(expense.amount, tax.rate);
-  const taxAmountFromItems = sum(expense.items.map(i => getTaxAmount(i.amount, tax.rate)));
+  const taxAmountFromItems = sum(expense.items!.map(i => getTaxAmount(i.amount, tax.rate)));
   if (taxAmountFromExpense !== taxAmountFromItems) {
     throw new Error(
       `Expense ${expenseId} has different tax amounts from items (${taxAmountFromExpense} vs ${taxAmountFromItems})`,
@@ -61,7 +62,7 @@ const main = async () => {
 
       // Update items
       await Promise.all(
-        expense.items.map(item => item.update({ amount: getGrossAmount(item.amount, tax.rate) }, { transaction })),
+        expense.items!.map(item => item.update({ amount: getGrossAmount(item.amount, tax.rate) }, { transaction })),
       );
 
       // Update transactions

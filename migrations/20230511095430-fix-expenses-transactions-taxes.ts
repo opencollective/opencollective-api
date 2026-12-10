@@ -2,12 +2,17 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     const buildQuery = ({
       type,
       newAmount = '"amount"',
       newNetAmountInCollectiveCurrency = '"netAmountInCollectiveCurrency"',
       newAmountInHostCurrency = '"amountInHostCurrency"',
+    }: {
+      type: 'CREDIT' | 'DEBIT';
+      newAmount?: string;
+      newNetAmountInCollectiveCurrency?: string;
+      newAmountInHostCurrency?: string;
     }) => `
       UPDATE "Transactions"
       SET
@@ -44,7 +49,7 @@ module.exports = {
     );
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       UPDATE "Transactions"
       SET

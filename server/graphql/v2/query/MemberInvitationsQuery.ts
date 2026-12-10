@@ -1,10 +1,15 @@
+import type express from 'express';
 import { GraphQLList } from 'graphql';
 
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import models, { Collective, Op, User } from '../../../models';
 import { ValidationFailed } from '../../errors';
 import { GraphQLMemberRole } from '../enum/MemberRole';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLMemberInvitation } from '../object/MemberInvitation';
 
 /**
@@ -28,6 +33,7 @@ const canViewMemberInvitationsForAccount = (account: Collective, remoteUser: Use
 
 const MemberInvitationsQuery = {
   type: new GraphQLList(GraphQLMemberInvitation),
+  extensions: { cost: { listSize: 50 } },
   description: 'Returns the pending invitations, or null if not allowed.',
   args: {
     memberAccount: {
@@ -45,7 +51,11 @@ const MemberInvitationsQuery = {
       description: 'An array of Member roles to filter for',
     },
   },
-  async resolve(collective, args, req) {
+  async resolve(
+    collective: Collective | void,
+    args: { account?: AccountReferenceInput; memberAccount?: AccountReferenceInput; role?: string[] },
+    req: express.Request,
+  ) {
     const { remoteUser } = req;
     if (!remoteUser) {
       return null;
@@ -76,7 +86,7 @@ const MemberInvitationsQuery = {
       return null;
     }
 
-    const where = {};
+    const where: Record<string, unknown> = {};
     if (account?.id) {
       where['CollectiveId'] = account.id;
     }

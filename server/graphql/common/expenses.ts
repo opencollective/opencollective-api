@@ -1,6 +1,7 @@
 import assert from 'assert';
 
 import * as LibTaxes from '@opencollective/taxes';
+import { Mutex } from 'async-mutex';
 import config from 'config';
 import type express from 'express';
 import {
@@ -25,6 +26,7 @@ import {
   uniq,
 } from 'lodash';
 import moment from 'moment';
+import type { Transaction as SequelizeTransaction } from 'sequelize';
 import { v4 as uuid } from 'uuid';
 
 import { activities, expenseStatus, roles } from '../../constants';
@@ -40,6 +42,10 @@ import { EXPENSE_PERMISSION_ERROR_CODES } from '../../constants/permissions';
 import PlatformConstants from '../../constants/platform';
 import POLICIES from '../../constants/policies';
 import { TransactionKind } from '../../constants/transaction-kind';
+import {
+  applyBalanceAccountingCategoryFromConnectedAccount,
+  getBalanceAccountingCategoryIdForImportRow,
+} from '../../lib/accounting/categorization/balance-accounts';
 import { checkFeatureAccess, hasFeature } from '../../lib/allowed-features';
 import cache from '../../lib/cache';
 import {
@@ -52,13 +58,17 @@ import {
 } from '../../lib/currency';
 import { simulateDBEntriesDiff } from '../../lib/data';
 import { getExpenseUrl } from '../../lib/email-urls';
+import { getApprovedHost, getExpenseHost } from '../../lib/expenses';
 import { formatAddress } from '../../lib/format-address';
 import { handleExpensePayoutMethodChange } from '../../lib/kyc/expenses/kyc-expenses-check';
 import logger from '../../lib/logger';
 import { fetchExpenseCategoryPredictions } from '../../lib/ml-service';
+import { lockUntilResolved } from '../../lib/mutex';
+import { areNamesMatching } from '../../lib/name-matching';
 import { createRefundTransaction } from '../../lib/payments';
+import { isBlockedForUnpaidPlatformBilling } from '../../lib/platform-subscriptions';
 import { getPolicy } from '../../lib/policies';
-import { canSeeAllPrivateAccounts } from '../../lib/private-accounts';
+import { assertCanSeeAccount, canSeeAllPrivateAccounts } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
 import { notifyTeamAboutSpamExpense } from '../../lib/spam';
 import { deepJSONBSet } from '../../lib/sql';
@@ -78,19 +88,13 @@ import Expense, {
   ExpenseType,
 } from '../../models/Expense';
 import ExpenseAttachedFile from '../../models/ExpenseAttachedFile';
-import ExpenseItem, { sanitizeExpenseItemDescription } from '../../models/ExpenseItem';
-import { PayoutMethodTypes } from '../../models/PayoutMethod';
+import ExpenseItem, { ExpenseItemsDiff, sanitizeExpenseItemDescription } from '../../models/ExpenseItem';
+import PayoutMethod, { PayoutMethodTypes } from '../../models/PayoutMethod';
 import User from '../../models/User';
 import paymentProviders from '../../paymentProviders';
 import { estimatePaypalPayoutFeeInExpenseCurrency } from '../../paymentProviders/paypal/payouts';
 import { Location } from '../../types/Location';
-import {
-  Quote as WiseQuote,
-  QuoteV2 as WiseQuoteV2,
-  QuoteV3 as WiseQuoteV3,
-  RecipientAccount as BankAccountPayoutMethodData,
-  Transfer as WiseTransfer,
-} from '../../types/transferwise';
+import { RecipientAccount as BankAccountPayoutMethodData } from '../../types/transferwise';
 import { createUser } from '../common/user';
 import {
   BadRequest,
@@ -101,50 +105,95 @@ import {
   Unauthorized,
   ValidationFailed,
 } from '../errors';
+import collectiveLoaders from '../loaders/collective';
 import { CurrencyExchangeRateSourceTypeEnum } from '../v2/enum/CurrencyExchangeRateSourceType';
+import { fetchAccountingCategoryWithReference } from '../v2/input/AccountingCategoryInput';
 import { fetchAccountWithReference } from '../v2/input/AccountReferenceInput';
 import { AmountInputType, getValueInCentsFromAmountInput } from '../v2/input/AmountInput';
 import { GraphQLCurrencyExchangeRateInputType } from '../v2/input/CurrencyExchangeRateInput';
 
+import { checkIsValidBalanceAccountingCategory } from './balance-accounting-categories';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from './context-permissions';
-import { checkScope } from './scope-check';
+import { checkRemoteUserCanRoot, checkScope } from './scope-check';
+import { canSeeTransactionsImportRow } from './transactions-import';
 import { hasProtectedUrlPermission } from './uploaded-file';
 
+/**
+ * Returns the fiscal host that manages this expense.
+ *
+ * `Expenses.HostCollectiveId` is the source of truth once set: when an account moves to another host, the new
+ * host must not see the expenses managed by the previous one. It's only written when an expense gets paid
+ * though, so we otherwise look at the account's own host and, for accounts with a parent and for archived
+ * accounts (`changeHost(null)` wipes the host reference), at its parent's host. Both are only used once
+ * approved, so that accounts still applying for fiscal sponsorship don't grant host permissions.
+ */
 const loadHostForExpense = async (req: express.Request, expense: Expense): Promise<Collective | null> => {
+  const loadCollectiveById = (id: number): Promise<Collective | null> =>
+    req.loaders ? req.loaders.Collective.byId.load(id) : Collective.findByPk(id);
+
   if (expense.host) {
     return expense.host;
-  } else if (expense.HostCollectiveId) {
-    expense.host = await req.loaders.Collective.byId.load(expense.HostCollectiveId);
-    return expense.host;
-  } else if (expense.collective?.host) {
-    return expense.collective.host;
-  } else if (expense.collective) {
-    if (expense.collective.HostCollectiveId) {
-      expense.collective.host = await req.loaders.Collective.byId.load(expense.collective.HostCollectiveId);
-      return expense.collective.host;
-    }
-  } else {
-    expense.collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
-    if (expense.collective && expense.collective.HostCollectiveId) {
-      expense.collective.host = await req.loaders.Collective.byId.load(expense.collective.HostCollectiveId);
-      return expense.collective.host;
+  }
+
+  // The account is required to detect stale host references and to fall back on the parent
+  if (!expense.collective) {
+    expense.collective = await loadCollectiveById(expense.CollectiveId);
+    if (!expense.collective) {
+      return null;
     }
   }
 
-  return null;
+  expense.host = await getExpenseHost(expense, {
+    getCollectiveById: loadCollectiveById,
+    isApproved: id => req.loaders.Collective.isApproved.load(id),
+  });
+
+  return expense.host;
+};
+
+/**
+ * Whether the host that paid the expense is still the approved host of its account. Without a recorded host,
+ * `loadHostForExpense` already resolves the current host.
+ */
+const isPaidByCurrentHost = async (req: express.Request, expense: Expense): Promise<boolean> => {
+  if (!expense.HostCollectiveId) {
+    return true;
+  }
+
+  const loadCollectiveById = (id: number): Promise<Collective | null> =>
+    req.loaders ? req.loaders.Collective.byId.load(id) : Collective.findByPk(id);
+
+  expense.collective = expense.collective || (await loadCollectiveById(expense.CollectiveId));
+  if (!expense.collective) {
+    return false;
+  }
+
+  const isApprovedLoader = req.loaders ? req.loaders.Collective.isApproved : collectiveLoaders.isApproved();
+  const currentHost = await getApprovedHost(expense.collective, {
+    getCollectiveById: loadCollectiveById,
+    isApproved: id => isApprovedLoader.load(id),
+  });
+
+  return currentHost?.id === expense.HostCollectiveId;
 };
 
 const isOwner = async (req: express.Request, expense: Expense): Promise<boolean> => {
   expense.fromCollective = expense.fromCollective || (await req.loaders.Collective.byId.load(expense.FromCollectiveId));
-  if (!req.remoteUser) {
+  if (!req.remoteUser || !expense.fromCollective) {
     return false;
   } else if (req.remoteUser.id === expense.UserId && expense.fromCollective.type !== CollectiveType.VENDOR) {
     return true;
-  } else if (!expense.fromCollective) {
-    return false;
   }
 
   return req.remoteUser.isAdminOfCollective(expense.fromCollective);
+};
+
+/**
+ * Whether the remote user submitted the expense. Unlike `isOwner`, this is true even when the payee is a vendor,
+ * so it must only be used for permissions that don't touch the payee's data (e.g. comments).
+ */
+const isSubmitter = async (req: express.Request, expense: Expense): Promise<boolean> => {
+  return Boolean(req.remoteUser) && req.remoteUser!.id === expense.UserId;
 };
 
 const isOwnerAccountant = async (req: express.Request, expense: Expense): Promise<boolean> => {
@@ -155,7 +204,7 @@ const isOwnerAccountant = async (req: express.Request, expense: Expense): Promis
   return req.remoteUser.hasRole(roles.ACCOUNTANT, expense.FromCollectiveId);
 };
 
-const isDraftPayee = async (req: express.Request, expense: Expense): Promise<boolean> => {
+export const isDraftPayee = async (req: express.Request, expense: Expense): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -189,24 +238,8 @@ const isHostAccountant = async (req: express.Request, expense: Expense): Promise
     return false;
   }
 
-  if (!expense.collective) {
-    expense.collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
-    if (!expense.collective) {
-      return false;
-    }
-  }
-
-  // Address the exceptional case where the expense host id would be stale after a collective rehost
-  const hasStaleExpenseHostId =
-    expense.HostCollectiveId &&
-    expense.HostCollectiveId !== expense.collective.HostCollectiveId &&
-    expense.status !== expenseStatus.PAID;
-
-  if (expense.HostCollectiveId && !hasStaleExpenseHostId) {
-    return req.remoteUser.hasRole(roles.ACCOUNTANT, expense.HostCollectiveId);
-  }
-
-  return req.remoteUser.hasRole(roles.ACCOUNTANT, expense.collective.HostCollectiveId);
+  const host = await loadHostForExpense(req, expense);
+  return host ? req.remoteUser.hasRole(roles.ACCOUNTANT, host.id) : false;
 };
 
 const isCollectiveOrHostAccountant = async (req: express.Request, expense: Expense): Promise<boolean> => {
@@ -236,6 +269,17 @@ const isPlatformAdmin = async (req: express.Request): Promise<boolean> => {
   return req.remoteUser.isAdminOfPlatform();
 };
 
+/** Platform invoices (subscription bills, host settlements). The billed host must not mutate amounts. */
+const isPlatformGeneratedExpense = (expense: Expense): boolean => {
+  return [ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expense.type);
+};
+
+const isPlatformGeneratedExpenseEditableStatus = (status: ExpenseStatus | string): boolean => {
+  return [ExpenseStatus.PENDING, ExpenseStatus.APPROVED, ExpenseStatus.INCOMPLETE, ExpenseStatus.DRAFT].includes(
+    status as ExpenseStatus,
+  );
+};
+
 const isCollectiveAdmin = async (req: express.Request, expense: Expense): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
@@ -253,31 +297,19 @@ export const isHostAdmin = async (req: express.Request, expense: Expense): Promi
     return false;
   }
 
-  if (!expense.collective) {
-    expense.collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
-    if (!expense.collective) {
-      return false;
-    }
-  }
-
-  // Address the exceptional case where the expense host id would be stale after a collective rehost
-  const hasStaleExpenseHostId =
-    expense.HostCollectiveId &&
-    expense.HostCollectiveId !== expense.collective.HostCollectiveId &&
-    expense.status !== expenseStatus.PAID;
-
-  if (expense.HostCollectiveId && !hasStaleExpenseHostId) {
-    return req.remoteUser.isAdmin(expense.HostCollectiveId);
-  }
-
-  return req.remoteUser.isAdmin(expense.collective.HostCollectiveId) && expense.collective.isActive;
+  const host = await loadHostForExpense(req, expense);
+  return host ? req.remoteUser.isAdmin(host.id) : false;
 };
 
 const isAdminOrAccountantOfHostWhoPaidExpense = async (req: express.Request, expense: Expense): Promise<boolean> => {
-  if (!req.remoteUser) {
+  if (!req.remoteUser || !expense.HostCollectiveId) {
     return false;
   }
-  return expense.HostCollectiveId && req.remoteUser.isAdmin(expense.HostCollectiveId);
+
+  return (
+    req.remoteUser.isAdmin(expense.HostCollectiveId) ||
+    req.remoteUser.hasRole(roles.ACCOUNTANT, expense.HostCollectiveId)
+  );
 };
 
 const isAdminOfCollectiveWithPermissivePayoutMethodPermissions = async (
@@ -302,7 +334,21 @@ const isAdminOfCollectiveWithPermissivePayoutMethodPermissions = async (
     { loaders: req.loaders },
   );
 
-  return Boolean(loosePermissionsPolicy);
+  if (!loosePermissionsPolicy) {
+    return false;
+  }
+
+  // The policy is set by the host that approved the account (or its parent, where the policy is read from): it
+  // only applies to expenses managed by that host.
+  const policyAccount = expense.collective.ParentCollectiveId
+    ? await req.loaders.Collective.byId.load(expense.collective.ParentCollectiveId)
+    : expense.collective;
+  if (!policyAccount?.HostCollectiveId || !(await req.loaders.Collective.isApproved.load(policyAccount.id))) {
+    return false;
+  }
+
+  const host = await loadHostForExpense(req, expense);
+  return Boolean(host && host.id === policyAccount.HostCollectiveId);
 };
 
 const isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated = async (
@@ -321,7 +367,7 @@ const isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated = async (
 export type ExpensePermissionEvaluator = (
   req: express.Request,
   expense: Expense,
-  options?: { throw?: boolean },
+  options?: { throw?: boolean; payoutMethodId?: number },
 ) => Promise<boolean>;
 
 /**
@@ -392,6 +438,25 @@ export const canSeeExpenseAttachments: ExpensePermissionEvaluator = async (req, 
 };
 
 /**
+ * Whether the remote user manages the expense on the side of the account that pays it: the admins and accountants of
+ * this account, of its parent and of its fiscal host. They review and pay the expense, so they can open it and see
+ * who the payee is even when the payee is a private account they have no other access to.
+ */
+export const isManagedByRemoteUser = async (req: express.Request, expense: Expense): Promise<boolean> => {
+  if (!req.remoteUser) {
+    return false;
+  }
+
+  for (const hasRole of [isCollectiveAdmin, isCollectiveOrHostAccountant, isHostAdmin]) {
+    if (await hasRole(req, expense)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/**
  * Throws when the expense's account is private and the viewer cannot access it, unless they have an
  * expense-level role (submitter, host, draft invitee, etc.).
  */
@@ -406,6 +471,8 @@ export async function assertExpenseAccessibleForPrivateCollective(
     return;
   } else if (await canSeeAllPrivateAccounts(req, collectives)) {
     return;
+  } else if (await isManagedByRemoteUser(req, expense)) {
+    return;
   } else if (
     expense.status === expenseStatus.DRAFT &&
     options.draftKey &&
@@ -418,10 +485,19 @@ export async function assertExpenseAccessibleForPrivateCollective(
 }
 
 /** Checks if the user can see expense's payout method private details (account number, PayPal email, ...etc) */
-export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator = async (req, expense) => {
+export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator = async (
+  req,
+  expense,
+  options: { throw?: boolean; payoutMethodId?: number } = {},
+) => {
   if (!validateExpenseScope(req)) {
     return false;
-  } else if (getContextPermission(req, PERMISSION_TYPE.SEE_PAYOUT_METHOD_DETAILS, expense.PayoutMethodId)) {
+  }
+
+  // Authorize against the given payout method, so historical snapshots embedded in
+  // activities are each evaluated by their own method identity (see #8702).
+  const payoutMethodId = options.payoutMethodId ?? expense.PayoutMethodId;
+  if (payoutMethodId && getContextPermission(req, PERMISSION_TYPE.SEE_PAYOUT_METHOD_DETAILS, payoutMethodId)) {
     return true;
   }
 
@@ -436,8 +512,8 @@ export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator
   ];
 
   // Submitter can see own information until the expense is paid
-  if (expense.status === expenseStatus.PAID && expense.PayoutMethodId) {
-    const payoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
+  if (expense.status === expenseStatus.PAID && payoutMethodId) {
+    const payoutMethod = await req.loaders.PayoutMethod.byId.load(payoutMethodId);
     if (payoutMethod && !payoutMethod.isSaved) {
       allowedRoles = allowedRoles.filter(role => role !== isOwner && role !== isOwnerAccountant);
     }
@@ -576,10 +652,13 @@ export const canSeeExpenseDraftPrivateDetails: ExpensePermissionEvaluator = asyn
 };
 
 export const canSeeExpenseTransactionImportRow: ExpensePermissionEvaluator = async (req: express.Request, expense) => {
-  if (!validateExpenseScope(req)) {
+  if (!validateExpenseScope(req) || !req.remoteUser) {
     return false;
   } else {
-    return isHostAdmin(req, expense);
+    // Mirrors canSeeOrderTransactionImportRow: only admins and accountants of the account that owns
+    // the transactions import can see the linked row, regardless of the expense's current host.
+    const row = await req.loaders.TransactionsImportRow.byExpenseId.load(expense.id);
+    return canSeeTransactionsImportRow(req, row);
   }
 };
 
@@ -605,7 +684,8 @@ export const canVerifyDraftExpense: ExpensePermissionEvaluator = async (req, exp
 // Write permissions
 
 /**
- * Only the author or an admin of the collective or collective.host can edit an expense when it hasn't been paid yet
+ * Only the author or an admin of the collective or collective.host can edit an expense when it hasn't been paid yet.
+ * @deprecated Use the granular permissions instead.
  */
 export const canEditExpense: ExpensePermissionEvaluator = async (
   req: express.Request,
@@ -621,8 +701,6 @@ export const canEditExpense: ExpensePermissionEvaluator = async (
   // Host and expense owner can attach receipts to paid charge expenses
   if (expense.type === ExpenseType.CHARGE && ['PAID', 'PROCESSING'].includes(expense.status)) {
     return remoteUserMeetsOneCondition(req, expense, [isOwner, isHostAdmin, isCollectiveAdmin], options);
-  } else if (expense.status === 'DRAFT') {
-    return remoteUserMeetsOneCondition(req, expense, [isOwner, isHostAdmin, isDraftPayee], options);
   } else if (nonEditableStatuses.includes(expense.status)) {
     if (options?.throw) {
       throw new Forbidden('Can not edit expense in current status', EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_STATUS);
@@ -633,6 +711,10 @@ export const canEditExpense: ExpensePermissionEvaluator = async (
       throw new Forbidden('User cannot edit expenses', EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_USER_FEATURE);
     }
     return false;
+  } else if (isPlatformGeneratedExpense(expense)) {
+    return remoteUserMeetsOneCondition(req, expense, [isPlatformAdmin], options);
+  } else if (expense.status === 'DRAFT') {
+    return remoteUserMeetsOneCondition(req, expense, [isOwner, isHostAdmin, isDraftPayee], options);
   } else {
     return remoteUserMeetsOneCondition(req, expense, [isOwner, isHostAdmin, isCollectiveAdmin], options);
   }
@@ -646,6 +728,14 @@ export const canEditTitle: ExpensePermissionEvaluator = async (req, expense, opt
       throw new Forbidden('User cannot use expenses', EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_USER_FEATURE);
     }
     return false;
+  } else if (isPlatformGeneratedExpense(expense)) {
+    if (!isPlatformGeneratedExpenseEditableStatus(expense.status)) {
+      if (options?.throw) {
+        throw new Forbidden('Can not edit title in current status', EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_STATUS);
+      }
+      return false;
+    }
+    return remoteUserMeetsOneCondition(req, expense, [isPlatformAdmin], options);
   } else if (expense.status === ExpenseStatus.DRAFT) {
     return remoteUserMeetsOneCondition(req, expense, [isOwner, isCollectiveAdmin], options);
   } else if (expense.status === ExpenseStatus.PENDING) {
@@ -745,7 +835,9 @@ export const canEditPayee: ExpensePermissionEvaluator = async (req, expense, opt
       return false;
     }
     return remoteUserMeetsOneCondition(req, expense, [isOwner], options);
-  } else if (expense.status === ExpenseStatus.PENDING || expense.status === ExpenseStatus.APPROVED) {
+  } else if (
+    [ExpenseStatus.PENDING, ExpenseStatus.APPROVED, ExpenseStatus.INCOMPLETE].includes(expense.status as ExpenseStatus)
+  ) {
     return remoteUserMeetsOneCondition(req, expense, [isOwner], options);
   }
 
@@ -782,6 +874,10 @@ export const canEditPayoutMethod: ExpensePermissionEvaluator = async (req, expen
   return false;
 };
 
+/**
+ * Whether the current user can edit expense items (and thus the amount).
+ * Platform-generated invoices (PLATFORM_BILLING, SETTLEMENT) can only be edited by platform admins.
+ */
 export const canEditItems: ExpensePermissionEvaluator = async (req, expense, options) => {
   if (!validateExpenseScope(req, options)) {
     return false;
@@ -790,6 +886,17 @@ export const canEditItems: ExpensePermissionEvaluator = async (req, expense, opt
       throw new Forbidden('User cannot use expenses', EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_USER_FEATURE);
     }
     return false;
+  } else if (isPlatformGeneratedExpense(expense)) {
+    if (!isPlatformGeneratedExpenseEditableStatus(expense.status)) {
+      if (options?.throw) {
+        throw new Forbidden(
+          'Can not edit expense items in current status',
+          EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_STATUS,
+        );
+      }
+      return false;
+    }
+    return remoteUserMeetsOneCondition(req, expense, [isPlatformAdmin], options);
   } else if (expense.status === ExpenseStatus.DRAFT) {
     return remoteUserMeetsOneCondition(req, expense, [isOwner, isCollectiveAdmin], options);
   } else if (expense.status === ExpenseStatus.PENDING) {
@@ -892,7 +999,8 @@ export const canDeleteExpense: ExpensePermissionEvaluator = async (
     return false;
   } else if (
     ['DRAFT', 'PENDING', 'INVITE_DECLINED'].includes(expense.status) &&
-    (await remoteUserMeetsOneCondition(req, expense, [isOwner], options))
+    // Don't forward `options`: non-owners must fall through to the admin checks below instead of throwing here
+    (await remoteUserMeetsOneCondition(req, expense, [isOwner]))
   ) {
     return true;
   } else if (!['REJECTED', 'SPAM', 'DRAFT', 'CANCELED'].includes(expense.status)) {
@@ -957,12 +1065,41 @@ export const canMarkAsPaid: ExpensePermissionEvaluator = async (
     }
     return false;
   } else {
+    const host = await loadHostForExpense(req, expense);
+    if (
+      isBlockedForUnpaidPlatformBilling(host) &&
+      ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expense.type)
+    ) {
+      if (options?.throw) {
+        throw new Forbidden('Host cannot pay expenses', EXPENSE_PERMISSION_ERROR_CODES.MINIMAL_CONDITION_NOT_MET);
+      }
+      return false;
+    }
     return remoteUserMeetsOneCondition(req, expense, [isHostAdmin], options);
   }
 };
 
 /**
- * Returns true if expense can be approved by user
+ * Events and projects inherit their admins from their parent (see `User.isAdminOfCollective`),
+ * so their admins are counted together with the parent's.
+ */
+const countAdminsOfAccount = async (req: express.Request, account: Collective): Promise<number> => {
+  const isChildAccount = [CollectiveType.EVENT, CollectiveType.PROJECT].includes(account.type as CollectiveType);
+  if (!isChildAccount || !account.ParentCollectiveId) {
+    return req.loaders.Member.countAdminMembersOfCollective.load(account.id);
+  }
+
+  const [childAdminIds, parentAdminIds] = await Promise.all([
+    req.loaders.Member.adminMemberCollectiveIdsOfCollective.load(account.id),
+    req.loaders.Member.adminMemberCollectiveIdsOfCollective.load(account.ParentCollectiveId),
+  ]);
+  return new Set([...childAdminIds, ...parentAdminIds]).size;
+};
+
+/**
+ * Returns true if expense can be approved by user.
+ * SETTLEMENT expenses are created by the platform but approved by the billed fiscal host (or a platform admin).
+ * PLATFORM_BILLING can only be approved by platform admins.
  */
 export const canApprove: ExpensePermissionEvaluator = async (
   req: express.Request,
@@ -993,38 +1130,92 @@ export const canApprove: ExpensePermissionEvaluator = async (
       throw new Forbidden('User cannot approve expenses', EXPENSE_PERMISSION_ERROR_CODES.UNSUPPORTED_USER_FEATURE);
     }
     return false;
+  } else if (isPlatformGeneratedExpense(expense)) {
+    const approvers = expense.type === ExpenseType.SETTLEMENT ? [isHostAdmin, isPlatformAdmin] : [isPlatformAdmin];
+    return remoteUserMeetsOneCondition(req, expense, approvers, options);
   } else {
     expense.collective = expense.collective || (await req.loaders.Collective.byId.load(expense.CollectiveId));
 
+    if (!expense.collective.isActive) {
+      if (options?.throw) {
+        throw new Forbidden(
+          'Cannot approve an expense for an archived account',
+          EXPENSE_PERMISSION_ERROR_CODES.MINIMAL_CONDITION_NOT_MET,
+        );
+      }
+      return false;
+    }
+
+    let collectiveIsHost = false;
     if (expense.collective.HostCollectiveId && expense.collective.approvedAt) {
       expense.collective.host =
         expense.collective.host || (await req.loaders.Collective.byId.load(expense.collective.HostCollectiveId));
+      collectiveIsHost = expense.collective.id === expense.collective.host?.id;
     }
 
     const currency = expense.collective.host?.currency || expense.collective.currency;
+    const requesterIsHostAdmin = await isHostAdmin(req, expense);
+    const userIsCollectiveAdmin = await isCollectiveAdmin(req, expense);
     const hostPolicy = await getPolicy(expense.collective.host, POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE);
     const collectivePolicy = await getPolicy(expense.collective, POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE);
+    const numberOfAdmins = await countAdminsOfAccount(req, expense.collective);
+    const isExpenseAuthor = req.remoteUser!.id === expense.UserId;
 
-    let policy = collectivePolicy;
-    if (hostPolicy.enabled && hostPolicy.appliesToHostedCollectives) {
-      policy = hostPolicy;
+    const hostPolicyApplies =
+      hostPolicy!.enabled &&
+      (collectiveIsHost ||
+        (hostPolicy!.appliesToHostedCollectives &&
+          (numberOfAdmins > 1 || hostPolicy!.appliesToSingleAdminCollectives)));
+    const collectivePolicyApplies =
+      collectivePolicy!.enabled && (!hostPolicyApplies || hostPolicy!.amountInCents >= collectivePolicy!.amountInCents);
 
-      if (!hostPolicy.appliesToSingleAdminCollectives) {
-        const collectiveAdminCount = await req.loaders.Member.countAdminMembersOfCollective.load(expense.collective.id);
-        if (collectiveAdminCount === 1) {
-          policy = collectivePolicy;
-        }
+    let usedPolicy;
+    if (requesterIsHostAdmin) {
+      // Edge-case: Users who are admins of both the host and a collective that has a single admin are subject to collective policy.
+      if (
+        userIsCollectiveAdmin &&
+        numberOfAdmins === 1 &&
+        collectivePolicy?.enabled &&
+        !hostPolicy?.appliesToSingleAdminCollectives
+      ) {
+        usedPolicy = collectivePolicy;
+      } else {
+        usedPolicy = hostPolicyApplies && hostPolicy;
       }
+    } else {
+      usedPolicy = (collectivePolicyApplies && collectivePolicy) || (hostPolicyApplies && hostPolicy);
     }
 
-    if (policy.enabled && expense.amount >= policy.amountInCents && req.remoteUser.id === expense.UserId) {
+    let authorCannotApprove = false;
+    if (usedPolicy && isExpenseAuthor) {
+      // The policy limit is expressed in the host (or collective) currency
+      let amountInPolicyCurrency = expense.amount;
+      if (expense.currency && expense.currency !== currency) {
+        try {
+          amountInPolicyCurrency = await req.loaders.CurrencyExchangeRate.convert.load({
+            amount: expense.amount,
+            fromCurrency: expense.currency as SupportedCurrency,
+            toCurrency: currency as SupportedCurrency,
+          });
+        } catch (e) {
+          reportErrorToSentry(e as Error, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES });
+          amountInPolicyCurrency = NaN;
+        }
+      }
+
+      // Treat a failed conversion as above the limit
+      authorCannotApprove =
+        !Number.isFinite(amountInPolicyCurrency) || amountInPolicyCurrency >= usedPolicy.amountInCents;
+    }
+
+    if (authorCannotApprove) {
       if (options?.throw) {
         throw new Forbidden(
           'User cannot approve their own expenses',
           EXPENSE_PERMISSION_ERROR_CODES.AUTHOR_CANNOT_APPROVE,
           {
             reasonDetails: {
-              amount: policy.amountInCents / 100,
+              amount: (usedPolicy as Exclude<typeof usedPolicy, false | undefined>).amountInCents / 100,
               currency,
             },
           },
@@ -1258,7 +1449,7 @@ export const canMarkAsIncomplete: ExpensePermissionEvaluator = async (
 export const canEditExpenseAccountingCategory = async (
   req: express.Request,
   expense: Expense,
-  options = { throw: false },
+  options: { throw?: boolean } = { throw: false },
 ): Promise<boolean> => {
   if (!validateExpenseScope(req, options)) {
     return false;
@@ -1286,8 +1477,8 @@ export const canEditExpenseAccountingCategory = async (
     if (
       expense.HostCollectiveId &&
       expense.collective.HostCollectiveId !== expense.HostCollectiveId &&
-      req.remoteUser.isAdmin(expense.collective.HostCollectiveId) && // Admin of the current host
-      !req.remoteUser.isAdmin(expense.HostCollectiveId) // but not the original host
+      req.remoteUser!.isAdmin(expense.collective.HostCollectiveId) && // Admin of the current host
+      !req.remoteUser!.isAdmin(expense.HostCollectiveId) // but not the original host
     ) {
       if (options?.throw) {
         throw new Forbidden(
@@ -1357,7 +1548,7 @@ export const canMarkAsUnpaid: ExpensePermissionEvaluator = async (
     // Allow host admins to mark manually created virtual card charges as unpaid
     if (isManuallyCreatedCharge(expense)) {
       // Continue with normal flow - host admins will be checked below
-    } else if (!req.remoteUser?.isRoot()) {
+    } else if (!(req.remoteUser?.isRoot() && checkScope(req, 'root'))) {
       if (options?.throw) {
         throw new Forbidden(
           'Can not mark this type of expense as unpaid',
@@ -1380,7 +1571,22 @@ export const canMarkAsUnpaid: ExpensePermissionEvaluator = async (
     return remoteUserMeetsOneCondition(req, expense, [isPlatformAdmin], options);
   }
 
-  return remoteUserMeetsOneCondition(req, expense, [isHostAdmin], options);
+  if (!(await remoteUserMeetsOneCondition(req, expense, [isHostAdmin], options))) {
+    return false;
+  }
+
+  // Marking as unpaid refunds the account: only its current host can do it for the expenses it paid
+  if (!(await isPaidByCurrentHost(req, expense)) && !(req.remoteUser?.isRoot() && checkScope(req, 'root'))) {
+    if (options?.throw) {
+      throw new Forbidden(
+        'Only the current host of the account can mark this expense as unpaid',
+        EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+      );
+    }
+    return false;
+  }
+
+  return true;
 };
 
 /**
@@ -1402,7 +1608,7 @@ export const canComment: ExpensePermissionEvaluator = async (
     return remoteUserMeetsOneCondition(
       req,
       expense,
-      [isCollectiveAdmin, isHostAdmin, isOwner, isOwnerAccountant, isCollectiveOrHostAccountant],
+      [isCollectiveAdmin, isHostAdmin, isOwner, isSubmitter, isOwnerAccountant, isCollectiveOrHostAccountant],
       options,
     );
   }
@@ -1496,6 +1702,83 @@ export const canSeeExpenseOnHoldFlag = async (req: express.Request, expense: Exp
 
 // ---- Expense actions ----
 
+const assertExpenseStatusUnchanged = (
+  currentExpense: Expense | null,
+  expectedStatus: Expense['status'],
+  { ownsSoftLock = false } = {},
+): void => {
+  if (!currentExpense) {
+    throw new NotFound('Expense not found');
+  } else if (currentExpense.data?.isLocked && !ownsSoftLock) {
+    throw new ValidationFailed('This expense is currently being processed, please try again later');
+  } else if (currentExpense.status !== expectedStatus) {
+    throw new ValidationFailed(
+      `The status of this expense changed (${currentExpense.status}) while processing the request, please refresh and try again`,
+    );
+  }
+};
+
+/**
+ * For transitions that call a payment provider before writing the new status (scheduling, unscheduling): hold the
+ * processing soft lock (see `lockExpense`) for the whole operation, so that no other status transition or payment can
+ * change the expense while the provider side effects (Wise transfer or batch cancellation, PayPal 2FA rolling limit)
+ * are made, and check that the expense did not change since it was loaded before making them.
+ */
+const withExpenseLockedForProviderCall = async <T>(expense: Expense, callback: () => Promise<T>): Promise<T> => {
+  const expectedStatus = expense.status;
+  const result = await lockExpense(expense.id, async () => {
+    // Reload so that `expense.data` includes the `isLocked` flag: payment providers write `{ ...expense.data, ... }`
+    // from this instance, which would otherwise release the lock while they are still running.
+    await expense.reload();
+    assertExpenseStatusUnchanged(expense, expectedStatus, { ownsSoftLock: true });
+    return callback();
+  });
+
+  // `lockExpense` released the lock through another instance
+  await expense.reload();
+  return result;
+};
+
+/**
+ * Updates an expense's status while holding a row lock, making sure that neither the status nor the
+ * processing soft lock (see `lockExpense`) changed since `expense` was loaded. Without this, a status
+ * transition computed from a stale snapshot (e.g. `APPROVED -> PENDING`) could overwrite a concurrent
+ * payment (`PAID`), allowing the expense to be approved and paid a second time.
+ *
+ * If a concurrent request already moved the expense to the target status (double click, client retry), nothing is
+ * written and `updated` is `false`, so that callers don't record the transition twice.
+ */
+const updateExpenseStatusWithLock = async (
+  expense: Expense,
+  values: Parameters<Expense['update']>[0] & { status: Expense['status'] },
+  {
+    // Pass this explicitly when `expense` may have been reloaded since the permission checks (e.g. by a payment
+    // provider), otherwise a status changed concurrently in the meantime would be silently accepted.
+    expectedStatus = expense.status,
+    // Set when called from `withExpenseLockedForProviderCall`, which holds the processing soft lock itself
+    ownsSoftLock = false,
+    // Keys to add to `data`, merged into the row read under the lock rather than into `expense.data`, which may be
+    // stale: another request can change `data` while a payment provider is called
+    mergeData = undefined,
+  }: { expectedStatus?: Expense['status']; ownsSoftLock?: boolean; mergeData?: Record<string, unknown> } = {},
+): Promise<{ expense: Expense; updated: boolean }> => {
+  return sequelize.transaction(async transaction => {
+    const lockedExpense = await models.Expense.findByPk(expense.id, { lock: true, transaction });
+    if (
+      lockedExpense &&
+      (!lockedExpense.data?.isLocked || ownsSoftLock) &&
+      expectedStatus !== values.status &&
+      lockedExpense.status === values.status
+    ) {
+      return { expense: lockedExpense, updated: false };
+    }
+
+    assertExpenseStatusUnchanged(lockedExpense, expectedStatus, { ownsSoftLock });
+    const valuesToWrite = mergeData ? { ...values, data: { ...lockedExpense!.data, ...mergeData } } : values;
+    return { expense: await expense.update(valuesToWrite, { transaction }), updated: true };
+  });
+};
+
 export const approveExpense = async (req: express.Request, expense: Expense): Promise<Expense> => {
   if (expense.status === 'APPROVED') {
     return expense;
@@ -1503,8 +1786,13 @@ export const approveExpense = async (req: express.Request, expense: Expense): Pr
     throw new Forbidden();
   }
 
-  const updatedExpense = await expense.update({ status: 'APPROVED', lastEditedById: req.remoteUser.id });
-  await expense.createActivity(activities.COLLECTIVE_EXPENSE_APPROVED, req.remoteUser);
+  const { expense: updatedExpense, updated } = await updateExpenseStatusWithLock(expense, {
+    status: 'APPROVED',
+    lastEditedById: req.remoteUser!.id,
+  });
+  if (updated) {
+    await expense.createActivity(activities.COLLECTIVE_EXPENSE_APPROVED, req.remoteUser);
+  }
   return updatedExpense;
 };
 
@@ -1515,8 +1803,13 @@ export const unapproveExpense = async (req: express.Request, expense: Expense): 
     throw new Forbidden();
   }
 
-  const updatedExpense = await expense.update({ status: 'PENDING', lastEditedById: req.remoteUser.id });
-  await expense.createActivity(activities.COLLECTIVE_EXPENSE_UNAPPROVED, req.remoteUser);
+  const { expense: updatedExpense, updated } = await updateExpenseStatusWithLock(expense, {
+    status: 'PENDING',
+    lastEditedById: req.remoteUser!.id,
+  });
+  if (updated) {
+    await expense.createActivity(activities.COLLECTIVE_EXPENSE_UNAPPROVED, req.remoteUser);
+  }
   return updatedExpense;
 };
 
@@ -1527,8 +1820,13 @@ export const requestExpenseReApproval = async (req: express.Request, expense: Ex
     throw new Forbidden();
   }
 
-  const updatedExpense = await expense.update({ status: 'PENDING', lastEditedById: req.remoteUser.id });
-  await expense.createActivity(activities.COLLECTIVE_EXPENSE_RE_APPROVAL_REQUESTED, req.remoteUser);
+  const { expense: updatedExpense, updated } = await updateExpenseStatusWithLock(expense, {
+    status: 'PENDING',
+    lastEditedById: req.remoteUser!.id,
+  });
+  if (updated) {
+    await expense.createActivity(activities.COLLECTIVE_EXPENSE_RE_APPROVAL_REQUESTED, req.remoteUser);
+  }
   return updatedExpense;
 };
 
@@ -1539,12 +1837,14 @@ export const markExpenseAsIncomplete = async (req: express.Request, expense: Exp
     throw new Forbidden();
   }
 
-  const updatedExpense = await expense.update({
+  const { expense: updatedExpense, updated } = await updateExpenseStatusWithLock(expense, {
     status: 'INCOMPLETE',
-    lastEditedById: req.remoteUser.id,
+    lastEditedById: req.remoteUser!.id,
     onHold: false,
   });
-  await expense.createActivity(activities.COLLECTIVE_EXPENSE_MARKED_AS_INCOMPLETE, req.remoteUser);
+  if (updated) {
+    await expense.createActivity(activities.COLLECTIVE_EXPENSE_MARKED_AS_INCOMPLETE, req.remoteUser);
+  }
   return updatedExpense;
 };
 
@@ -1555,8 +1855,14 @@ export const rejectExpense = async (req: express.Request, expense: Expense): Pro
     throw new Forbidden();
   }
 
-  const updatedExpense = await expense.update({ status: 'REJECTED', lastEditedById: req.remoteUser.id });
-  await expense.createActivity(activities.COLLECTIVE_EXPENSE_REJECTED, req.remoteUser);
+  const { expense: updatedExpense, updated } = await updateExpenseStatusWithLock(expense, {
+    status: 'REJECTED',
+    lastEditedById: req.remoteUser!.id,
+    onHold: false,
+  });
+  if (updated) {
+    await expense.createActivity(activities.COLLECTIVE_EXPENSE_REJECTED, req.remoteUser);
+  }
   return updatedExpense;
 };
 
@@ -1599,11 +1905,21 @@ export const markExpenseAsSpam = async (req: express.Request, expense: Expense):
     throw new Forbidden();
   }
 
-  const updatedExpense = await expense.update({ status: 'SPAM', lastEditedById: req.remoteUser.id });
+  const { expense: updatedExpense, updated } = await updateExpenseStatusWithLock(expense, {
+    status: 'SPAM',
+    lastEditedById: req.remoteUser!.id,
+    onHold: false,
+  });
+  if (!updated) {
+    return updatedExpense;
+  }
 
   // Limit the user so they can't submit expenses in the future
+  // This is intentional moderation behavior: USE_EXPENSES is limited platform-wide for the submitter
+  // until Open Collective staff review and undo it. The frontend confirmation modal warns the admin
+  // about this effect and a Slack abuse notification is emitted; it is not an accidental side effect.
   const submittedByUser = await updatedExpense.getSubmitterUser();
-  await submittedByUser.limitFeature(FEATURE.USE_EXPENSES, `Expense #${expense.id} marked as SPAM`);
+  await submittedByUser!.limitFeature(FEATURE.USE_EXPENSES, `Expense #${expense.id} marked as SPAM`);
 
   // Cancel recurring expense
   const recurringExpense = await expense.getRecurringExpense();
@@ -1624,8 +1940,66 @@ const ROLLING_LIMIT_CACHE_VALIDITY = 3600; // 1h in secs for cache to expire
 
 const getExpensePayout2FALimitCacheKey = (userId: number, hostId: number) => `${userId}_2fa_payment_limit_${hostId}`;
 
-async function validateExpensePayout2FALimit(req, host, expense) {
-  const expensePaidAmountKey = getExpensePayout2FALimitCacheKey(req.remoteUser.id, host.id);
+/** A payout that was added to a count of the amount paid, and what it must take back if it does not go through */
+type ExpensePayout2FALimitCount = { countKey: string; amount: number };
+
+/** The amount leaving the host's account in one payout: an expense, or the total of a batch of expenses */
+type PayoutAmount = { amount: number; currency: SupportedCurrency };
+
+/** Locks for the checks of the rolling limit running on this server, by cache key of the admin and host */
+const expensePayout2FALimitLocks = new Map<string, Mutex>();
+
+/**
+ * Hosts can require 2FA for payouts. A 2FA token opens a session: the admin can then pay without a token until the
+ * payouts add up to more than the host's rolling limit, at which point a new token is required and the count
+ * restarts.
+ *
+ * The amount paid is remembered in the cache, per admin and host, for an hour like the session:
+ * - The count has a key of its own, which changes each time a token restarts it. The cache key of the admin and
+ *   host holds the key of the current count.
+ * - Payouts can be made at the same time, so a payout never writes a total it computed from a value read earlier:
+ *   it adds its amount first, atomically, and is checked against the total that comes back.
+ * - A payout only adds to a count that exists. Without one (first payout, expired, not valid) a token is required.
+ * - A payout takes its amount back if it is refused here, or if the payment fails later on. It takes it back from
+ *   the count it was added to: a payout that fails after a new token restarted the count leaves the new one alone.
+ * - Only one payout of an admin on a host is checked at a time, here and across servers. A payout is then counted
+ *   in the count that goes with the 2FA session that authorizes it, and two tokens presented at the same time
+ *   restart the count one after the other.
+ *
+ * @returns what was counted for this payout, to pass to `releaseExpensePayout2FALimit` if the payment fails
+ */
+async function validateExpensePayout2FALimit(
+  req: express.Request,
+  host: Collective,
+  payout: PayoutAmount,
+): Promise<ExpensePayout2FALimitCount | null> {
+  const lockKey = getExpensePayout2FALimitCacheKey(req.remoteUser!.id, host.id);
+  const expenseAmountInHostCurrency = Number(await convertToCurrency(payout.amount, payout.currency, host.currency));
+
+  // The mutex orders the checks of this server without polling. The Redis lock coordinates them across servers:
+  // it expires by itself if a server dies while holding it, well after the time a check can take.
+  const mutex = expensePayout2FALimitLocks.get(lockKey) || new Mutex();
+  expensePayout2FALimitLocks.set(lockKey, mutex);
+  try {
+    return await mutex.runExclusive(() =>
+      lockUntilResolved(lockKey, () => checkExpensePayout2FALimit(req, host, payout, expenseAmountInHostCurrency), {
+        unlockTimeoutMs: 60 * 1000,
+      }),
+    );
+  } finally {
+    if (!mutex.isLocked()) {
+      expensePayout2FALimitLocks.delete(lockKey);
+    }
+  }
+}
+
+async function checkExpensePayout2FALimit(
+  req: express.Request,
+  host: Collective,
+  payout: PayoutAmount,
+  expenseAmountInHostCurrency: number,
+): Promise<ExpensePayout2FALimitCount | null> {
+  const expensePaidAmountKey = getExpensePayout2FALimitCacheKey(req.remoteUser!.id, host.id);
   const hostPayoutTwoFactorAuthenticationRollingLimit = Number(
     get(host, 'settings.payoutsTwoFactorAuth.rollingLimit', 10_000_00),
   );
@@ -1633,47 +2007,107 @@ async function validateExpensePayout2FALimit(req, host, expense) {
   const twoFactorSession =
     req.jwtPayload?.sessionId || (req.personalToken?.id && `personalToken_${req.personalToken.id}`);
 
-  const currentPaidExpenseAmountCache = await cache.get(expensePaidAmountKey);
-  const currentPaidExpenseAmount = Number(currentPaidExpenseAmountCache) || 0;
-  const expenseAmountInHostCurrency = Number(await convertToCurrency(expense.amount, expense.currency, host.currency));
-
-  // requires a 2FA token to be present if there is no value in the cache (first payout by user)
-  // or the this payout would put the user over the rolling limit.
-  const use2FAToken =
-    isNil(currentPaidExpenseAmountCache) ||
-    currentPaidExpenseAmount + expenseAmountInHostCurrency > hostPayoutTwoFactorAuthenticationRollingLimit;
-
-  if (!(await twoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser))) {
-    throw new Error('Host has two-factor authentication enabled for large payouts.');
+  // Add this payout to the current count, if there is one. Anything else than the key of a count is ignored, which
+  // includes the amounts that used to be stored under this key.
+  let counted: ExpensePayout2FALimitCount | null = null;
+  let newPaidExpenseAmount: number | undefined;
+  const countKey = await cache.get(expensePaidAmountKey);
+  if (typeof countKey === 'string' && countKey.startsWith(`${expensePaidAmountKey}:`)) {
+    newPaidExpenseAmount = await cache.incrementIfExists(countKey, expenseAmountInHostCurrency);
+    if (!isNil(newPaidExpenseAmount)) {
+      counted = { countKey, amount: expenseAmountInHostCurrency };
+    }
   }
 
-  await twoFactorAuthLib.validateRequest(req, {
-    requireTwoFactorAuthEnabled: true, // requires user to have 2FA configured
-    alwaysAskForToken: use2FAToken,
-    sessionDuration: ROLLING_LIMIT_CACHE_VALIDITY, // duration of a auth session after a token is presented
-    sessionKey: `2fa_expense_payout_${host.id}_${twoFactorSession}`, // key of the 2fa session where the 2fa will be valid for the duration
-    FromCollectiveId: host.id,
-    customData: {
-      rollingLimit: {
-        expenseAmount: expense.amount,
-        expenseCurrency: expense.currency,
-        expenseAmountInHostCurrency,
-        currentPaidExpenseAmount,
-        hostPayoutTwoFactorAuthenticationRollingLimit,
+  // Requires a 2FA token to be present if there is no count (first payout by user, expired session) or if this
+  // payout puts the user over the rolling limit. This is also the answer when the two cannot be compared, as with
+  // a limit that is not a number.
+  const use2FAToken = !counted || !(newPaidExpenseAmount! <= hostPayoutTwoFactorAuthenticationRollingLimit);
+
+  try {
+    if (!(await twoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser!))) {
+      throw new Forbidden('Host has two-factor authentication enabled for large payouts.');
+    }
+
+    await twoFactorAuthLib.validateRequest(req, {
+      requireTwoFactorAuthEnabled: true, // requires user to have 2FA configured
+      alwaysAskForToken: use2FAToken,
+      sessionDuration: ROLLING_LIMIT_CACHE_VALIDITY, // duration of a auth session after a token is presented
+      sessionKey: `2fa_expense_payout_${host.id}_${twoFactorSession}`, // key of the 2fa session where the 2fa will be valid for the duration
+      FromCollectiveId: host.id,
+      customData: {
+        rollingLimit: {
+          expenseAmount: payout.amount,
+          expenseCurrency: payout.currency,
+          expenseAmountInHostCurrency,
+          currentPaidExpenseAmount: counted ? newPaidExpenseAmount! - expenseAmountInHostCurrency : 0,
+          hostPayoutTwoFactorAuthenticationRollingLimit,
+        },
       },
-    },
-  });
+    });
+  } catch (error) {
+    // The payout is refused: it must not weigh on the next ones
+    await releaseExpensePayout2FALimit(req, counted);
+    throw error;
+  }
 
   if (use2FAToken) {
-    // if a 2fa token was used, reset rolling limit
-    cache.set(expensePaidAmountKey, 0, ROLLING_LIMIT_CACHE_VALIDITY);
-  } else {
-    cache.set(
-      expensePaidAmountKey,
-      currentPaidExpenseAmount + expenseAmountInHostCurrency,
-      ROLLING_LIMIT_CACHE_VALIDITY,
-    );
+    // A 2FA token was used: the count restarts, under a new key. The count is stored before the key that points to
+    // it, so that it never expires after it.
+    const newCountKey = `${expensePaidAmountKey}:${uuid()}`;
+    await cache.set(newCountKey, 0, ROLLING_LIMIT_CACHE_VALIDITY);
+    await cache.set(expensePaidAmountKey, newCountKey, ROLLING_LIMIT_CACHE_VALIDITY);
+    return null;
   }
+
+  return counted;
+}
+
+/**
+ * Takes back what `validateExpensePayout2FALimit` counted for a payout that did not go through. The count it was
+ * added to can only go down by what that same payout added to it, and never below zero.
+ */
+async function releaseExpensePayout2FALimit(
+  req: express.Request,
+  counted: ExpensePayout2FALimitCount | null,
+): Promise<void> {
+  if (!counted) {
+    return;
+  }
+
+  try {
+    await cache.decrement(counted.countKey, counted.amount);
+  } catch (e) {
+    // The amount stays counted, which only means that a 2FA token will be required sooner
+    reportErrorToSentry(e as Error, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES });
+  }
+}
+
+/**
+ * The 2FA check for every step that sends money out of the host's account: paying an expense, scheduling a PayPal
+ * payout (the hourly cron pays it without anyone else involved) and paying a Wise batch.
+ *
+ * - Automated payouts (PayPal, Wise) use the host's rolling limit when it has `payoutsTwoFactorAuth` turned on: a
+ *   fresh token is asked for once the amount paid in the 2FA session goes over the limit.
+ * - Otherwise, the host's `REQUIRE_2FA_FOR_ADMINS` policy applies. `onlyAskOnLogin` is intentional: the second factor
+ *   was already checked at sign-in.
+ *
+ * Keep all payout steps on this helper, so they don't drift apart.
+ *
+ * @returns what was counted towards the rolling limit, to pass to `releaseExpensePayout2FALimit` if the payment fails
+ */
+export async function enforcePayout2FA(
+  req: express.Request,
+  host: Collective,
+  payout: PayoutAmount,
+  { isAutomatedPayout }: { isAutomatedPayout: boolean },
+): Promise<ExpensePayout2FALimitCount | null> {
+  if (isAutomatedPayout && get(host, 'settings.payoutsTwoFactorAuth.enabled', false)) {
+    return validateExpensePayout2FALimit(req, host, payout);
+  }
+
+  await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
+  return null;
 }
 
 export const validateExpenseCustomData = (value: Record<string, unknown> | null): void => {
@@ -1693,6 +2127,24 @@ export const validateExpenseCustomData = (value: Record<string, unknown> | null)
   }
 };
 
+/**
+ * Expenses to a payee hosted by another fiscal host are paid to a payout method of the payee's host.
+ * Payees without a host (or with only a pending host application) and payees on the same host are not affected.
+ */
+const checkPayoutMethodForPayeeOnAnotherHost = async (
+  req: express.Request,
+  host: Collective,
+  payee: Collective | null | undefined,
+  payoutMethod: PayoutMethod | null | undefined,
+): Promise<void> => {
+  const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
+  if (payeeHost && payeeHost.id !== host.id && payoutMethod?.CollectiveId !== payeeHost.id) {
+    throw new ValidationFailed(
+      'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
+    );
+  }
+};
+
 export const scheduleExpenseForPayment = async (
   req: express.Request,
   expense: Expense,
@@ -1704,44 +2156,70 @@ export const scheduleExpenseForPayment = async (
     throw new Forbidden("You're authenticated but you can't schedule this expense for payment");
   }
 
-  const host = expense.collective.host || (await expense.collective.getHostCollective({ loaders: req.loaders }));
-  if (expense.currency !== expense.collective.currency && !hasMultiCurrency(expense.collective, host)) {
-    throw new Forbidden('Multi-currency expenses are not enabled for this collective');
-  }
-
-  // Update the feesPayer right away because the rest of the process (i.e create transactions) depends on this
-  if (options.feesPayer && options.feesPayer !== expense.feesPayer) {
-    await expense.update({ feesPayer: options.feesPayer });
-  }
-
-  expense.PayoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
-  await checkHasBalanceToPayExpense(host, expense, expense.PayoutMethod);
-  if (expense.PayoutMethod.type === PayoutMethodTypes.PAYPAL) {
-    const hostHasPayoutTwoFactorAuthenticationEnabled = get(host, 'settings.payoutsTwoFactorAuth.enabled', false);
-
-    if (hostHasPayoutTwoFactorAuthenticationEnabled) {
-      await validateExpensePayout2FALimit(req, host, expense);
+  // The Wise provider reloads `expense`, so keep the status the permission checks above were made against
+  const statusBeforeScheduling = expense.status;
+  return withExpenseLockedForProviderCall(expense, async () => {
+    const host = expense.collective!.host || (await expense.collective!.getHostCollective({ loaders: req.loaders }))!;
+    if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
+      throw new Forbidden('Multi-currency expenses are not enabled for this collective');
     }
-  }
 
-  // If Wise, add expense to a new batch group
-  if (expense.PayoutMethod.type === PayoutMethodTypes.BANK_ACCOUNT) {
-    await checkFeatureAccess(host, FEATURE.TRANSFERWISE, { loaders: req.loaders });
-    await paymentProviders.transferwise.scheduleExpenseForPayment(expense, options.transferDetails, req.remoteUser);
-  }
-  // If PayPal, check if host is connected to PayPal
-  else if (expense.PayoutMethod.type === PayoutMethodTypes.PAYPAL) {
-    await checkFeatureAccess(host, FEATURE.PAYPAL_PAYOUTS, { loaders: req.loaders });
-    await host.getAccountForPaymentProvider(Service.PAYPAL);
-  }
+    // Update the feesPayer right away because the rest of the process (i.e create transactions) depends on this
+    if (options.feesPayer && options.feesPayer !== expense.feesPayer) {
+      await expense.update({ feesPayer: options.feesPayer });
+    }
 
-  const updatedExpense = await expense.update({
-    status: 'SCHEDULED_FOR_PAYMENT',
-    lastEditedById: req.remoteUser.id,
-    onHold: false,
+    expense.PayoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
+    await checkHasBalanceToPayExpense(host, expense, expense.PayoutMethod);
+    const payee = expense.fromCollective || (await req.loaders.Collective.byId.load(expense.FromCollectiveId));
+    await checkPayoutMethodForPayeeOnAnotherHost(req, host, payee, expense.PayoutMethod);
+    // Scheduling a PayPal payout is what authorizes it: the hourly cron pays it without anyone else involved. A Wise
+    // payout only moves money when the batch is paid, which counts it towards the rolling limit at that point.
+    const countedTowards2FARollingLimit = await enforcePayout2FA(req, host, expense, {
+      isAutomatedPayout: expense.PayoutMethod.type === PayoutMethodTypes.PAYPAL,
+    });
+
+    let result: Awaited<ReturnType<typeof updateExpenseStatusWithLock>>;
+    try {
+      // If Wise, add expense to a new batch group
+      if (expense.PayoutMethod.type === PayoutMethodTypes.BANK_ACCOUNT) {
+        await checkFeatureAccess(host, FEATURE.TRANSFERWISE, { loaders: req.loaders });
+        await paymentProviders.transferwise.scheduleExpenseForPayment(expense, options.transferDetails, req.remoteUser);
+      }
+      // If PayPal, check if host is connected to PayPal
+      else if (expense.PayoutMethod.type === PayoutMethodTypes.PAYPAL) {
+        await checkFeatureAccess(host, FEATURE.PAYPAL_PAYOUTS, { loaders: req.loaders });
+        await host!.getAccountForPaymentProvider(Service.PAYPAL);
+      }
+
+      result = await updateExpenseStatusWithLock(
+        expense,
+        {
+          status: 'SCHEDULED_FOR_PAYMENT',
+          lastEditedById: req.remoteUser!.id,
+          onHold: false,
+        },
+        {
+          expectedStatus: statusBeforeScheduling,
+          ownsSoftLock: true,
+          // Recorded in the same write as the status: the PayPal payout cron checks that this admin can still pay
+          mergeData: { scheduledForPaymentByUserId: req.remoteUser!.id },
+        },
+      );
+    } catch (error) {
+      // Nothing was scheduled: the amount does not count towards the rolling limit
+      await releaseExpensePayout2FALimit(req, countedTowards2FARollingLimit);
+      throw error;
+    }
+
+    if (result.updated) {
+      await expense.createActivity(activities.COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT, req.remoteUser);
+    } else {
+      // The status changed in the meantime: this request did not schedule anything
+      await releaseExpensePayout2FALimit(req, countedTowards2FARollingLimit);
+    }
+    return result.expense;
   });
-  await expense.createActivity(activities.COLLECTIVE_EXPENSE_SCHEDULED_FOR_PAYMENT, req.remoteUser);
-  return updatedExpense;
 };
 
 export const unscheduleExpensePayment = async (req: express.Request, expense: Expense): Promise<Expense> => {
@@ -1749,26 +2227,40 @@ export const unscheduleExpensePayment = async (req: express.Request, expense: Ex
     throw new BadRequest("Expense is not scheduled for payment or you don't have authorization to unschedule it");
   }
 
-  // If Wise, add expense to a new batch group
-  const payoutMethod = await expense.getPayoutMethod();
-  if (payoutMethod.type === PayoutMethodTypes.BANK_ACCOUNT) {
-    const host = await loadHostForExpense(req, expense);
-    await checkFeatureAccess(host, FEATURE.TRANSFERWISE, { loaders: req.loaders });
-    await paymentProviders.transferwise.unscheduleExpenseForPayment(expense);
-  }
+  return withExpenseLockedForProviderCall(expense, async () => {
+    // If Wise, add expense to a new batch group
+    let expectedStatus = expense.status;
+    const payoutMethod = await expense.getPayoutMethod();
+    if (payoutMethod.type === PayoutMethodTypes.BANK_ACCOUNT) {
+      const host = await loadHostForExpense(req, expense);
+      await checkFeatureAccess(host, FEATURE.TRANSFERWISE, { loaders: req.loaders });
+      await paymentProviders.transferwise.unscheduleExpenseForPayment(expense);
+      // The Wise provider moves every expense of the canceled batch (including this one) back to APPROVED
+      // through other instances: refresh ours, and expect the status the provider committed.
+      await expense.reload();
+      expectedStatus = ExpenseStatus.APPROVED;
+    }
 
-  const updatedExpense = await expense.update({
-    status: 'APPROVED',
-    lastEditedById: req.remoteUser.id,
+    const { expense: updatedExpense, updated } = await updateExpenseStatusWithLock(
+      expense,
+      { status: 'APPROVED', lastEditedById: req.remoteUser!.id },
+      { expectedStatus, ownsSoftLock: true },
+    );
+
+    if (updated) {
+      await expense.createActivity(activities.COLLECTIVE_EXPENSE_UNSCHEDULED_FOR_PAYMENT, req.remoteUser);
+    }
+
+    return updatedExpense;
   });
-
-  await expense.createActivity(activities.COLLECTIVE_EXPENSE_UNSCHEDULED_FOR_PAYMENT, req.remoteUser);
-
-  return updatedExpense;
 };
 
 /** Check expense's items values, throw if something's wrong */
-const checkExpenseItems = (expenseType, items: ExpenseItem[] | Record<string, unknown>[], taxes) => {
+const checkExpenseItems = (
+  expenseType: ExpenseType,
+  items: ExpenseItem[] | Record<string, unknown>[],
+  taxes: ExpenseTaxDefinition[],
+) => {
   // Check the number of items
   if (!items || items.length === 0) {
     throw new ValidationFailed('Your expense needs to have at least one item');
@@ -1838,7 +2330,7 @@ export const checkExpenseType = async (
 
   // Check flag in settings in the priority order of collective > parent > host
   const accounts = { account, parent, host };
-  for (const level of ['account', 'parent', 'host']) {
+  for (const level of ['account', 'parent', 'host'] as const) {
     const account = accounts[level];
     const value = account?.settings?.expenseTypes?.[newType];
     if (isBoolean(value)) {
@@ -1863,21 +2355,23 @@ export const checkExpenseType = async (
 };
 
 export const getPayoutMethodFromExpenseData = async (
-  expenseData,
-  remoteUser,
-  fromCollective,
-  toCollective,
-  dbTransaction?,
+  expenseData: Pick<ExpenseData, 'payoutMethod'>,
+  remoteUser: User,
+  fromCollective: Collective,
+  toCollective: Collective,
+  dbTransaction?: SequelizeTransaction | null,
 ) => {
   if (expenseData.payoutMethod) {
     if (expenseData.payoutMethod.id) {
-      const pm = await models.PayoutMethod.findByPk(expenseData.payoutMethod.id);
+      const pm = await models.PayoutMethod.findByPk(expenseData.payoutMethod.id as number);
       if (!pm) {
         throw new Error('This payout method does not exist.');
       }
       // Special case: Payout Method from the Host for "Expense Accross Hosts"
-      // No need for extra checks
+      // Only applies once the host has approved the payee: a pending host application sets `HostCollectiveId`
+      // but must not grant access to the host's payout methods.
       if (
+        fromCollective.hasActiveHost() &&
         pm.CollectiveId === fromCollective.HostCollectiveId &&
         [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL].includes(pm.type)
       ) {
@@ -1898,7 +2392,7 @@ export const getPayoutMethodFromExpenseData = async (
       const isCrossHostExpense = Boolean(
         toCollective?.HostCollectiveId && fromCollective.HostCollectiveId !== toCollective.HostCollectiveId,
       );
-      let payoutMethodCollective = fromCollective;
+      let payoutMethodCollective: Collective | null = fromCollective;
       if (
         isCrossHostExpense &&
         fromCollective.HostCollectiveId &&
@@ -1910,9 +2404,9 @@ export const getPayoutMethodFromExpenseData = async (
           fromCollective.host || (await models.Collective.findByPk(fromCollective.HostCollectiveId));
       }
       return models.PayoutMethod.getOrCreateFromUserData(
-        expenseData.payoutMethod,
+        expenseData.payoutMethod as Parameters<typeof PayoutMethod.getOrCreateFromUserData>[0],
         remoteUser,
-        payoutMethodCollective,
+        payoutMethodCollective!,
         dbTransaction,
       );
     }
@@ -1922,11 +2416,21 @@ export const getPayoutMethodFromExpenseData = async (
 };
 
 /** Creates attached files for the given expense */
-const createAttachedFiles = async (expense, attachedFilesData, remoteUser, transaction) => {
+const createAttachedFiles = async (
+  expense: Expense,
+  attachedFilesData: Record<string, unknown>[] | null | undefined,
+  remoteUser: User,
+  transaction: SequelizeTransaction,
+) => {
   if (size(attachedFilesData) > 0) {
     return Promise.all(
-      attachedFilesData.map(attachedFile => {
-        return models.ExpenseAttachedFile.createFromData(attachedFile, remoteUser, expense, transaction);
+      attachedFilesData!.map(attachedFile => {
+        return models.ExpenseAttachedFile.createFromData(
+          attachedFile as Parameters<typeof ExpenseAttachedFile.createFromData>[0],
+          remoteUser,
+          expense,
+          transaction,
+        );
       }),
     );
   } else {
@@ -1934,7 +2438,10 @@ const createAttachedFiles = async (expense, attachedFilesData, remoteUser, trans
   }
 };
 
-export const hasMultiCurrency = (collective, host): boolean => {
+export const hasMultiCurrency = (
+  collective: Pick<Collective, 'currency'>,
+  host: Pick<Collective, 'currency'> | null | undefined,
+): boolean => {
   return collective.currency === host?.currency; // Only support multi-currency when collective/host have the same currency
 };
 
@@ -1958,10 +2465,30 @@ type ExpenseData = {
   currency?: SupportedCurrency;
   tax?: ExpenseTaxDefinition[];
   customData: Record<string, unknown>;
-  accountingCategory?: AccountingCategory;
+  accountingCategory?: AccountingCategory | null;
+  balanceAccountingCategory?: AccountingCategory;
   transactionsImportRow?: TransactionsImportRow;
   reference?: string;
-  isNewExpenseFlow?: boolean;
+};
+
+/**
+ * The subset of the `editExpense` GraphQL arguments that the draft flows (`editExpenseDraft` /
+ * `submitExpenseDraft`) rely on.
+ */
+type ExpenseDraftArgs = {
+  draftKey?: string;
+  expense: {
+    payee?: {
+      email: string;
+      name?: string;
+      legalName?: string;
+      newsletterOptIn?: boolean;
+      organization?: Record<string, unknown>;
+      id?: string;
+      legacyId?: number;
+      slug?: string;
+    };
+  };
 };
 
 const EXPENSE_EDITABLE_FIELDS = [
@@ -1980,7 +2507,12 @@ type ExpenseEditableFieldsUnion = (typeof EXPENSE_EDITABLE_FIELDS)[number];
 
 const EXPENSE_PAID_CHARGE_EDITABLE_FIELDS = ['description', 'tags', 'privateMessage', 'invoiceInfo'];
 
-const checkTaxes = (account, host, expenseType: string, taxes): void => {
+const checkTaxes = (
+  account: Collective,
+  host: Collective | undefined,
+  expenseType: string,
+  taxes: ExpenseTaxDefinition[] | undefined,
+): void => {
   if (!taxes?.length) {
     return;
   } else if (taxes.length > 1) {
@@ -1991,9 +2523,18 @@ const checkTaxes = (account, host, expenseType: string, taxes): void => {
     return taxes.forEach(({ type, rate }) => {
       if (rate < 0 || rate > 1) {
         throw new ValidationFailed(`Tax rate for ${type} must be between 0% and 100%`);
-      } else if (type === LibTaxes.TaxType.VAT && !LibTaxes.accountHasVAT(account, host)) {
+      } else if (
+        type === LibTaxes.TaxType.VAT &&
+        !LibTaxes.accountHasVAT(
+          account as Parameters<typeof LibTaxes.accountHasVAT>[0],
+          host as Parameters<typeof LibTaxes.accountHasVAT>[1],
+        )
+      ) {
         throw new ValidationFailed(`This account does not have VAT enabled`);
-      } else if (type === LibTaxes.TaxType.GST && !LibTaxes.accountHasGST(host)) {
+      } else if (
+        type === LibTaxes.TaxType.GST &&
+        !LibTaxes.accountHasGST(host as Parameters<typeof LibTaxes.accountHasGST>[0])
+      ) {
         throw new ValidationFailed(`This host does not have GST enabled`);
       }
     });
@@ -2035,6 +2576,58 @@ const checkCanUseAccountingCategory = (
   ) {
     throw new ValidationFailed(`This accounting category is not applicable to this account`);
   }
+};
+
+const MIXED_PRIVACY_EXPENSE_MESSAGE = 'Expenses between a private account and a public account are not allowed.';
+
+/**
+ * Private and public accounts don't exchange expenses: a private account is only paid by private accounts, and a
+ * public account by public ones. Individuals can be paid by any account, and the platform bills private accounts.
+ */
+export const assertPayeeHasSamePrivacyAsAccount = (
+  fromCollective: Collective,
+  collective: Collective,
+  expenseType: ExpenseType | `${ExpenseType}`,
+): void => {
+  const isPlatformBilling =
+    expenseType === ExpenseType.PLATFORM_BILLING && fromCollective.id === PlatformConstants.PlatformCollectiveId;
+  if (fromCollective.type === CollectiveType.USER || isPlatformBilling) {
+    return;
+  } else if (Boolean(fromCollective.isPrivate) !== Boolean(collective.isPrivate)) {
+    throw new ValidationFailed(MIXED_PRIVACY_EXPENSE_MESSAGE);
+  }
+};
+
+/**
+ * An existing account set as the payee of a draft must be visible to the user. The only other accepted payee is a
+ * vendor of the account's fiscal host that the user is allowed to use on this account.
+ *
+ * @param collective - the account that pays the expense, with its `host` loaded
+ */
+export const assertCanUseAsDraftPayee = async (
+  req: express.Request,
+  payeeAccount: Collective,
+  collective: Collective,
+  expenseType: ExpenseType | `${ExpenseType}`,
+): Promise<void> => {
+  const host = collective.host;
+  const isHostVendorUsableByUser =
+    payeeAccount.isPrivate &&
+    payeeAccount.type === CollectiveType.VENDOR &&
+    Boolean(host) &&
+    payeeAccount.ParentCollectiveId === host!.id &&
+    (await canUserUseVendor({
+      remoteUser: req.remoteUser!,
+      vendor: payeeAccount,
+      collective,
+      host: host!,
+      loaders: req.loaders,
+    }));
+  if (!isHostVendorUsableByUser) {
+    await assertCanSeeAccount(req, payeeAccount);
+  }
+
+  assertPayeeHasSamePrivacyAsAccount(payeeAccount, collective, expenseType);
 };
 
 /** Private fiscal profiles cannot submit expenses where the payee's fiscal host differs from the collective's host. */
@@ -2114,7 +2707,7 @@ export async function prepareAttachedFiles(req: express.Request, attachedFiles: 
 export async function prepareInvoiceFile(
   req: express.Request,
   invoiceFile: ExpenseData['invoiceFile'],
-): Promise<UploadedFile> {
+): Promise<UploadedFile | null> {
   if (!invoiceFile) {
     return null;
   }
@@ -2130,10 +2723,14 @@ export async function prepareInvoiceFile(
   return await UploadedFile.getFromURL(invoiceFile.url);
 }
 
+type ExpenseItemInput = (ExpenseItem | (Record<string, unknown> & { url?: string })) & {
+  amountV2?: AmountInputType & { exchangeRate?: GraphQLCurrencyExchangeRateInputType };
+};
+
 export const prepareExpenseItemInputs = async (
   req: express.Request,
   expenseCurrency: SupportedCurrency,
-  itemsInput: Array<ExpenseItem | (Record<string, unknown> & { url?: string })>,
+  itemsInput: ExpenseItemInput[] | null | undefined,
   { isEditing = false, expenseType }: { isEditing?: boolean; expenseType?: string } = {},
 ): Promise<Array<Partial<ExpenseItem>>> => {
   if (!itemsInput) {
@@ -2143,8 +2740,8 @@ export const prepareExpenseItemInputs = async (
   }
 
   // Get all FX rates for items
-  const getDateKeyForItem = item => {
-    const date = getDate(item['amountV2'].exchangeRate?.date || item.incurredAt || item.createdAt);
+  const getDateKeyForItem = (item: ExpenseItemInput) => {
+    const date = getDate(item['amountV2']!.exchangeRate?.date || (item.incurredAt as Date) || (item.createdAt as Date));
     if (!date || moment(date).isAfter(moment(), 'day')) {
       return 'latest';
     } else {
@@ -2152,12 +2749,12 @@ export const prepareExpenseItemInputs = async (
     }
   };
 
-  let fxRates;
+  let fxRates: Awaited<ReturnType<typeof loadFxRatesMap>> | undefined;
   const itemsThatNeedFXRates = itemsInput.filter(item => item['amountV2']);
   if (itemsThatNeedFXRates.length) {
     fxRates = await loadFxRatesMap(
       itemsThatNeedFXRates.map(item => ({
-        fromCurrency: item['amountV2'].currency as SupportedCurrency,
+        fromCurrency: item['amountV2']!.currency as SupportedCurrency,
         toCurrency: expenseCurrency as SupportedCurrency,
         date: getDateKeyForItem(item),
       })),
@@ -2197,7 +2794,7 @@ export const prepareExpenseItemInputs = async (
       throw new ValidationFailed('`amount` and `amountV2` are mutually exclusive. Please use `amountV2` only.');
     } else if (itemInput['amountV2']) {
       values.amount = getValueInCentsFromAmountInput(itemInput['amountV2']);
-      values.currency = itemInput['amountV2'].currency;
+      values.currency = itemInput['amountV2'].currency as SupportedCurrency;
       if (values.currency !== expenseCurrency) {
         const exchangeRate = itemInput['amountV2'].exchangeRate as GraphQLCurrencyExchangeRateInputType;
         if (!exchangeRate) {
@@ -2274,14 +2871,24 @@ const getUserRole = (user: User, collective: Collective): keyof ExpenseDataValue
       : ExpenseRoles.submitter;
 };
 
-const tryToPredictExpenseCategory = async (collective, expenseData, req): Promise<AccountingCategory | null> => {
+const tryToPredictExpenseCategory = async (
+  collective: Collective,
+  host: Collective,
+  expenseData: ExpenseData,
+  req: express.Request,
+): Promise<AccountingCategory | null | undefined> => {
   try {
+    const isHostExpense = host && [collective.id, collective.ParentCollectiveId].includes(host.id);
+    const includeHostOnly = host && Boolean(req.remoteUser?.isAdmin(host.id));
+
     const predictions = await fetchExpenseCategoryPredictions({
-      hostSlug: collective.host.slug,
+      hostSlug: host.slug,
       accountSlug: collective.slug,
-      type: expenseData.type,
-      description: expenseData.description,
+      type: expenseData.type!,
+      description: expenseData.description!,
       items: expenseData.items,
+      isHostExpense,
+      includeHostOnly,
     });
 
     for (const prediction of predictions) {
@@ -2292,8 +2899,8 @@ const tryToPredictExpenseCategory = async (collective, expenseData, req): Promis
 
         try {
           checkCanUseAccountingCategory(
-            req.remoteUser,
-            expenseData.type,
+            req.remoteUser!,
+            expenseData.type!,
             predictedCategory,
             collective.host,
             collective,
@@ -2305,15 +2912,63 @@ const tryToPredictExpenseCategory = async (collective, expenseData, req): Promis
       }
     }
   } catch (e) {
-    reportErrorToSentry(e, { req, user: req.remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expenseData } });
+    reportErrorToSentry(e as Error, {
+      req,
+      user: req.remoteUser,
+      feature: FEATURE.USE_EXPENSES,
+      extra: { expenseData },
+    });
   }
 };
 
-export async function createExpense(
-  req: express.Request,
-  expenseData: ExpenseData,
-  opts?: { isNewExpenseFlow?: boolean },
-): Promise<Expense> {
+/**
+ * Checks that `account` can receive expenses:
+ * - archived accounts (`isActive === false`) are rejected;
+ * - only Collectives, Events, Funds and Projects (when active) or active Hosts (organizations) are
+ *   allowed.
+ * Shared by `createExpense`, `submitExpenseDraft` and `draftExpenseAndInviteUser` to keep the
+ * guards in sync.
+ */
+export const checkCanReceiveExpense = (account: Collective): void => {
+  if (account.deactivatedAt) {
+    throw new ValidationFailed('Expenses cannot be submitted to archived accounts.');
+  } else if (!account.isActive) {
+    throw new ValidationFailed('Expenses can only be submitted to active entities.');
+  }
+  const isAllowedType = [
+    CollectiveType.COLLECTIVE,
+    CollectiveType.EVENT,
+    CollectiveType.FUND,
+    CollectiveType.PROJECT,
+  ].includes(account.type);
+  const isActiveHost = account.type === CollectiveType.ORGANIZATION && account.isActive;
+  if (!isAllowedType && !isActiveHost) {
+    throw new ValidationFailed(
+      'Expenses can only be submitted to Collectives, Events, Funds, Projects and active Hosts.',
+    );
+  }
+};
+
+/**
+ * Enforces the `disablePublicExpenseSubmission` collective setting for expense creation.
+ * When public submission is disabled, only members of the collective, collective/host admins
+ * and root users may create expenses (including drafts).
+ * Shared by `createExpense` and `draftExpenseAndInviteUser` to keep the guards in sync.
+ */
+export const checkCanCreateExpenseForCollective = (collective: Collective, req: express.Request): void => {
+  const { remoteUser } = req;
+  // If the collective has public expense submission disabled, only members can create expenses
+  const isMember = Boolean(remoteUser!.rolesByCollectiveId![String(collective.id)]);
+  if (
+    collective.settings?.['disablePublicExpenseSubmission'] &&
+    !isMember &&
+    !remoteUser!.isAdminOfCollectiveOrHost(collective)
+  ) {
+    checkRemoteUserCanRoot(req, { rootOnlyMessage: 'You must be a member of the collective to create new expense' });
+  }
+};
+
+export async function createExpense(req: express.Request, expenseData: ExpenseData): Promise<Expense> {
   const { remoteUser } = req;
 
   // Check permissions
@@ -2323,7 +2978,7 @@ export async function createExpense(
     throw new FeatureNotAllowedForUser();
   }
 
-  const collective = await models.Collective.findByPk(expenseData.collective.id, {
+  const collective = await models.Collective.findByPk(expenseData.collective!.id, {
     include: [
       { association: 'host', required: false },
       { association: 'parent', required: false },
@@ -2339,15 +2994,13 @@ export async function createExpense(
     throw new ValidationFailed('Payee not found');
   }
 
-  // If the collective has public expense submission disabled, only members can create expenses
-  const isMember = Boolean(remoteUser.rolesByCollectiveId[String(collective.id)]);
-  if (
-    collective.settings?.['disablePublicExpenseSubmission'] &&
-    !isMember &&
-    !remoteUser.isAdminOfCollectiveOrHost(collective) &&
-    !remoteUser.isRoot()
-  ) {
-    throw new Error('You must be a member of the collective to create new expense');
+  checkCanCreateExpenseForCollective(collective, req);
+
+  // Validate description length
+  if (expenseData.description && expenseData.description.length > 255) {
+    throw new ValidationFailed(
+      'Expense description is too long (max 255 characters). Use the "Long description" field for additional details.',
+    );
   }
 
   // Let submitter customize the currency
@@ -2363,10 +3016,10 @@ export async function createExpense(
   const itemsData: Partial<ExpenseItem>[] = await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items);
   const taxes = expenseData.tax || [];
 
-  checkTaxes(collective, collective.host, expenseData.type, taxes);
-  checkExpenseItems(expenseData.type, itemsData, taxes);
+  checkTaxes(collective, collective.host, expenseData.type!, taxes);
+  checkExpenseItems(expenseData.type!, itemsData, taxes);
   await checkExpenseType(
-    expenseData.type,
+    expenseData.type!,
     fromCollective,
     collective,
     collective.parent,
@@ -2380,13 +3033,13 @@ export async function createExpense(
   if (expenseData.accountingCategory) {
     checkCanUseAccountingCategory(
       remoteUser,
-      expenseData.type,
+      expenseData.type!,
       expenseData.accountingCategory,
       collective.host,
       collective,
     );
   } else if (collective.host?.settings?.autoAssignExpenseCategoryPredictions) {
-    expenseData.accountingCategory = await tryToPredictExpenseCategory(collective, expenseData, req);
+    expenseData.accountingCategory = await tryToPredictExpenseCategory(collective, collective.host, expenseData, req);
     accountingCategorySource = 'prediction';
   }
 
@@ -2394,22 +3047,12 @@ export async function createExpense(
     throw new ValidationFailed('The number of files that you can attach to an expense is limited to 15');
   }
 
-  const isAllowedType = [
-    CollectiveType.COLLECTIVE,
-    CollectiveType.EVENT,
-    CollectiveType.FUND,
-    CollectiveType.PROJECT,
-  ].includes(collective.type);
-  const isActiveHost = collective.type === CollectiveType.ORGANIZATION && collective.isActive;
-  if (!isAllowedType && !isActiveHost) {
-    throw new ValidationFailed(
-      'Expenses can only be submitted to Collectives, Events, Funds, Projects and active Hosts.',
-    );
-  }
+  checkCanReceiveExpense(collective);
 
   // Check payee
   await checkFromCollective(fromCollective, remoteUser, collective);
   assertPrivateOrganizationNoCrossHostExpense(fromCollective, collective);
+  assertPayeeHasSamePrivacyAsAccount(fromCollective, collective, expenseData.type!);
 
   // Update payee's location
   const existingLocation = await fromCollective.getLocation();
@@ -2434,12 +3077,12 @@ export async function createExpense(
   // Get or create payout method
   const payoutMethod =
     fromCollective.type === CollectiveType.VENDOR
-      ? await fromCollective.getPayoutMethods({ where: { isSaved: true } }).then(first)
+      ? await fromCollective.getPayoutMethods({ where: { isSaved: true } }).then(payoutMethods => first(payoutMethods))
       : await getPayoutMethodFromExpenseData(expenseData, remoteUser, fromCollective, collective, null);
 
   if (
     payoutMethod?.type === PayoutMethodTypes.STRIPE &&
-    ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expenseData.type)
+    ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expenseData.type!)
   ) {
     throw new ValidationFailed('Stripe payout method can only be used with settlement expenses.');
   }
@@ -2449,9 +3092,9 @@ export async function createExpense(
   if (payoutMethod?.type === PayoutMethodTypes.BANK_ACCOUNT) {
     const payoutMethodData = <BankAccountPayoutMethodData>payoutMethod.data;
     const accountHolderName = payoutMethodData?.accountHolderName;
-    const legalName = <string>expenseData.fromCollective.legalName;
+    const legalName = <string>expenseData.fromCollective!.legalName;
     if (accountHolderName && legalName && !isAccountHolderNameAndLegalNameMatch(accountHolderName, legalName)) {
-      logger.warn('The legal name should match the bank account holder name (${accountHolderName} ≠ ${legalName})');
+      logger.warn('The legal name should match the bank account holder name');
     }
 
     const connectedAccount =
@@ -2463,6 +3106,15 @@ export async function createExpense(
     }
   }
 
+  let balanceAccountingCategoryId: number | null = null;
+  if (expenseData.balanceAccountingCategory) {
+    if (!collective.host || !remoteUser.isAdminOfCollective(collective.host)) {
+      throw new Forbidden('Only host admins can set the balance accounting category');
+    }
+    checkIsValidBalanceAccountingCategory(expenseData.balanceAccountingCategory, collective.host);
+    balanceAccountingCategoryId = expenseData.balanceAccountingCategory.id;
+  }
+
   // Check Transactions import
   if (expenseData.transactionsImportRow) {
     if (!collective.host) {
@@ -2471,6 +3123,9 @@ export async function createExpense(
       throw new Forbidden('You need to be an admin of the collective to import expenses');
     } else if (expenseData.transactionsImportRow.isProcessed()) {
       throw new ValidationFailed('This transaction has already been processed');
+    } else if (expenseCurrency !== collective.host.currency) {
+      // The expense is marked as paid with `expense.amount` booked as a host-currency amount
+      throw new ValidationFailed('Expenses created from a transactions import must be in the host currency');
     }
 
     const transactionsImport = await expenseData.transactionsImportRow.getImport();
@@ -2478,6 +3133,16 @@ export async function createExpense(
       throw new NotFound('TransactionsImport not found');
     } else if (transactionsImport.CollectiveId !== collective.host.id) {
       throw new ValidationFailed('This import does not belong to the host');
+    }
+
+    // The expense is marked as paid right away
+    await checkPayoutMethodForPayeeOnAnotherHost(req, collective.host, fromCollective, payoutMethod);
+
+    if (!balanceAccountingCategoryId) {
+      balanceAccountingCategoryId = getBalanceAccountingCategoryIdForImportRow(
+        expenseData.transactionsImportRow,
+        transactionsImport,
+      );
     }
   }
 
@@ -2499,15 +3164,11 @@ export async function createExpense(
     };
   }
 
-  if (opts?.isNewExpenseFlow) {
-    data['isNewExpenseFlow'] = true;
-  }
-
   const expense = await sequelize.transaction(async t => {
-    let invoiceFileId: number;
+    let invoiceFileId: number | undefined;
     if (expenseData.type === ExpenseType.INVOICE && expenseData.invoiceFile) {
       const invoiceFile = await prepareInvoiceFile(req, expenseData.invoiceFile);
-      invoiceFileId = invoiceFile.id;
+      invoiceFileId = invoiceFile!.id;
     }
 
     // Create expense
@@ -2526,6 +3187,7 @@ export async function createExpense(
         legacyPayoutMethod: models.Expense.getLegacyPayoutMethodTypeFromPayoutMethod(payoutMethod),
         amount: models.Expense.computeTotalAmountForExpense(itemsData, taxes),
         AccountingCategoryId: expenseData.accountingCategory?.id,
+        BalanceAccountingCategoryId: balanceAccountingCategoryId,
         InvoiceFileId: invoiceFileId,
         data,
       },
@@ -2534,7 +3196,7 @@ export async function createExpense(
 
     // Create items
     createdExpense.items = await Promise.all(
-      itemsData.map(itemData => {
+      itemsData!.map(itemData => {
         return models.ExpenseItem.createFromData(itemData, remoteUser, createdExpense, t);
       }),
     );
@@ -2559,7 +3221,7 @@ export async function createExpense(
   await expense.createActivity(activities.COLLECTIVE_EXPENSE_CREATED, remoteUser);
 
   if (expenseData.transactionsImportRow) {
-    await createTransactionsForManuallyPaidExpense(collective.host, expense, 0, expense.amount, null);
+    await createTransactionsForManuallyPaidExpense(collective.host!, expense, 0, expense.amount, null);
     await expense.markAsPaid({
       user: remoteUser,
       isManualPayout: true,
@@ -2571,11 +3233,14 @@ export async function createExpense(
     await expense.updateTaxFormStatus(collective.host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
   } catch (e) {
     // We don't want to block the expense creation if the tax form fails
-    reportErrorToSentry(e, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
   }
 
   return expense;
 }
+
+const isPaidCharge = (expense: Expense): boolean =>
+  expense.type === ExpenseType.CHARGE && ['PAID', 'PROCESSING'].includes(expense.status);
 
 /** Returns true if the expense should by put back to PENDING after this update */
 export const changesRequireStatusUpdate = (
@@ -2586,20 +3251,23 @@ export const changesRequireStatusUpdate = (
 ): boolean => {
   const updatedValues = { ...expense.dataValues, ...newExpenseData };
   const hasAmountChanges = typeof updatedValues.amount !== 'undefined' && updatedValues.amount !== expense.amount;
-  const isPaidOrProcessingCharge =
-    expense.type === ExpenseType.CHARGE && ['PAID', 'PROCESSING'].includes(expense.status);
-
-  if (isPaidOrProcessingCharge && !hasAmountChanges) {
+  const hasCurrencyChanges = Boolean(newExpenseData.currency && newExpenseData.currency !== expense.currency);
+  if (isPaidCharge(expense)) {
+    // Receipts are attached to card charges after the money moved, so those edits never need a new review
     return false;
   }
-  return hasItemsChanges || hasAmountChanges || hasPayoutChanges;
+  // On platform settlements and bills, the payee is the platform and the payout method only says how the payer pays
+  // it (Stripe, bank transfer...): switching it is not a change the payer has to approve again
+  const isPlatformExpense = [ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expense.type);
+  const hasPayoutChangesToReview = hasPayoutChanges && !isPlatformExpense;
+  return hasItemsChanges || hasAmountChanges || hasPayoutChangesToReview || hasCurrencyChanges;
 };
 
 /** Returns infos about the changes made to items */
 export const getItemsChanges = async (
   existingItems: ExpenseItem[],
   items: ExpenseData['items'],
-): Promise<[boolean, [Record<string, unknown>[], ExpenseItem[], Record<string, unknown>[]]]> => {
+): Promise<[boolean, ExpenseItemsDiff]> => {
   if (items) {
     const itemsDiff = models.ExpenseItem.diffDBEntries(existingItems, items);
     const hasItemChanges = flatten(<unknown[]>itemsDiff).length > 0;
@@ -2609,36 +3277,12 @@ export const getItemsChanges = async (
   }
 };
 
-/*
- * Validate the account holder name against the legal name. Following cases are considered a match,
- *
- * 1) Punctuation are ignored; "Evil Corp, Inc" and "Evil Corp, Inc." are considered a match.
- * 2) Accents are ignored; "François" and "Francois" are considered a match.
- * 3) The first name and last name order is ignored; "Benjamin Piouffle" and "Piouffle Benjamin" is considered a match.
- * 4) If one of account holder name or legal name is not defined then this function returns true.
+/**
+ * Validate the account holder name against the legal name. Partial matches are accepted
+ * (e.g. a missing middle name), see `areNamesMatching` for the exact rules.
  */
 export const isAccountHolderNameAndLegalNameMatch = (accountHolderName: string, legalName: string): boolean => {
-  // Ignore 501(c)(3) in both account holder name and legal name
-  legalName = legalName.replace(/501\(c\)\(3\)/g, '');
-  accountHolderName = accountHolderName.replace(/501\(c\)\(3\)/g, '');
-
-  const namesArray = legalName.trim().split(' ');
-  let legalNameReversed;
-  if (namesArray.length === 2) {
-    const firstName = namesArray[0];
-    const lastName = namesArray[1];
-    legalNameReversed = `${lastName} ${firstName}`;
-  }
-  return !(
-    accountHolderName.localeCompare(legalName, undefined, {
-      sensitivity: 'base',
-      ignorePunctuation: true,
-    }) &&
-    accountHolderName.localeCompare(legalNameReversed, undefined, {
-      sensitivity: 'base',
-      ignorePunctuation: true,
-    })
-  );
+  return areNamesMatching(accountHolderName, legalName);
 };
 
 export async function submitExpenseDraft(
@@ -2648,12 +3292,10 @@ export async function submitExpenseDraft(
     args,
     requestedPayee,
     originalPayee,
-    isNewExpenseFlow,
   }: {
-    args?: Record<string, any> & { draftKey?: string };
+    args?: ExpenseDraftArgs;
     originalPayee?: Collective;
     requestedPayee?: Collective;
-    isNewExpenseFlow?: boolean;
   } = {},
 ) {
   // It is a submit on behalf being completed
@@ -2678,15 +3320,17 @@ export async function submitExpenseDraft(
     throw new Forbidden('Expense can not be edited.');
   }
 
-  const userIsOriginalPayee: boolean = Boolean(originalPayee) && req.remoteUser?.isAdminOfCollective(originalPayee);
-  const userIsAuthor = Boolean(req.remoteUser) && req.remoteUser.id === existingExpense.UserId;
-  if (existingExpense.data?.draftKey !== args.draftKey && !userIsOriginalPayee && !userIsAuthor) {
+  const userIsOriginalPayee = originalPayee
+    ? req.remoteUser?.isAdminOfCollective(originalPayee)
+    : await isDraftPayee(req, existingExpense);
+  const userIsAuthor = Boolean(req.remoteUser) && req.remoteUser!.id === existingExpense.UserId;
+  if (existingExpense.data?.draftKey !== args!.draftKey && !userIsOriginalPayee && !userIsAuthor) {
     throw new Unauthorized('You need to submit the right draft key to edit this expense');
-  } else if (existingExpense.data?.draftKey && existingExpense.data.draftKey === args.draftKey) {
+  } else if (existingExpense.data?.draftKey && existingExpense.data.draftKey === args!.draftKey) {
     allowContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, existingExpense.id);
   }
 
-  await checkLockedFields(existingExpense, { ...expenseData, payee: requestedPayee || args.expense.payee });
+  await checkLockedFields(existingExpense, { ...expenseData, payee: requestedPayee || args!.expense.payee });
 
   const collective = await models.Collective.findByPk(existingExpense.CollectiveId, {
     include: [
@@ -2694,30 +3338,48 @@ export async function submitExpenseDraft(
       { association: 'parent', required: false },
     ],
   });
+  checkCanReceiveExpense(collective!);
   const fromCollective = expenseData.fromCollective || requestedPayee || existingExpense.fromCollective;
+  if (fromCollective) {
+    assertPayeeHasSamePrivacyAsAccount(fromCollective, collective!, expenseData.type || existingExpense.type);
+  }
+
   await checkExpenseType(
     expenseData.type || existingExpense.type,
-    fromCollective,
-    collective,
-    collective.parent,
-    collective.host,
+    fromCollective!,
+    collective!,
+    collective!.parent,
+    collective!.host,
     existingExpense,
     req.remoteUser,
     req,
   );
 
-  const options = {
+  const options: { overrideRemoteUser: User | undefined; skipPermissionCheck: boolean; skipActivity: boolean } = {
     overrideRemoteUser: undefined,
     skipPermissionCheck: true,
     skipActivity: true,
-    isNewExpenseFlow: isNewExpenseFlow === true ? true : undefined,
   };
   if (requestedPayee) {
-    if (!req.remoteUser?.isAdminOfCollective(requestedPayee)) {
-      throw new Forbidden('User needs to be the admin of the payee to submit an expense on their behalf');
+    if (!req.remoteUser) {
+      // Logged-out visitors can't see private accounts, so don't leak their name
+      const payeeName = requestedPayee.isPrivate ? 'the payee account' : requestedPayee.name;
+      const signInAs = requestedPayee.type === CollectiveType.USER ? payeeName : `an admin of ${payeeName}`;
+      throw new Unauthorized(`Please sign in as ${signInAs} to submit this expense`);
+    } else if (!req.remoteUser.isAdminOfCollectiveOrHost(requestedPayee)) {
+      // Also allow admins of the payee's fiscal host (e.g. a host admin completing a cross-host
+      // draft invite on behalf of one of their hosted collectives)
+      throw new Forbidden(
+        'User needs to be an admin of the payee (or its fiscal host) to submit an expense on their behalf',
+      );
     }
   } else {
-    const { organization: organizationData, ...payee } = args.expense.payee;
+    const { organization: organizationData, ...payee } = args!.expense.payee!;
+    if (organizationData && collective!.isPrivate) {
+      // Organizations are created with a public profile
+      throw new ValidationFailed(MIXED_PRIVACY_EXPENSE_MESSAGE);
+    }
+
     const { user, organization } = await createUser(
       {
         ...pick(payee, ['email', 'name', 'legalName', 'newsletterOptIn']),
@@ -2727,10 +3389,10 @@ export async function submitExpenseDraft(
         organizationData,
         throwIfExists: true,
         sendSignInLink: true,
-        redirect: `/${existingExpense.collective.slug}/expenses/${expenseData.id}`,
+        redirect: `/${existingExpense.collective!.slug}/expenses/${expenseData.id}`,
         creationRequest: {
           ip: req.ip,
-          userAgent: req.header?.['user-agent'],
+          userAgent: req.get('user-agent'),
         },
       },
     );
@@ -2742,7 +3404,7 @@ export async function submitExpenseDraft(
   let status = undefined;
   if (
     options.overrideRemoteUser &&
-    existingExpense.data?.draftKey === args.draftKey &&
+    existingExpense.data?.draftKey === args!.draftKey &&
     existingExpense.data?.payee?.email === options.overrideRemoteUser.email
   ) {
     status = ExpenseStatus.PENDING;
@@ -2782,10 +3444,16 @@ export const DRAFT_EXPENSE_FIELDS = [
  * /!\ We have no 1-to-1 field mapping between `Expense` and `ExpenseData`, but since we used to only
  * check `isNil` this won't introduce any regression. Ideally, this helper should do a mapping between the two.
  */
-const isValueChanging = (expense: Expense, expenseData: Partial<ExpenseData>, key: string): boolean => {
+const isValueChanging = (
+  expense: Expense,
+  expenseData: Partial<ExpenseData>,
+  key: keyof ExpenseData & keyof Expense,
+): boolean => {
   const value = expenseData[key];
   if (key === 'accountingCategory') {
-    return !isUndefined(value) && (value?.id ?? null) !== expense.AccountingCategoryId;
+    return (
+      !isUndefined(value) && ((value as ExpenseData['accountingCategory'])?.id ?? null) !== expense.AccountingCategoryId
+    );
   } else if (key === 'invoiceFile') {
     return !isUndefined(value) && !isEqual(value, expense[key]);
   } else {
@@ -2793,8 +3461,8 @@ const isValueChanging = (expense: Expense, expenseData: Partial<ExpenseData>, ke
   }
 };
 
-const isDifferentInvitedPayee = (expense: Expense, payee): boolean => {
-  const isInvitedPayee = !expense.data?.payee?.id && expense.data.payee.email;
+const isDifferentInvitedPayee = (expense: Expense, payee: ExpenseDraftArgs['expense']['payee']): boolean => {
+  const isInvitedPayee = !expense.data?.payee?.id && expense.data.payee!.email;
   if (isInvitedPayee) {
     return !matches(expense.data.payee)(payee);
   }
@@ -2824,16 +3492,16 @@ const checkLockedFields = async (
     const updatedPayeeId =
       'legacyId' in updated.payee
         ? updated.payee.legacyId
-        : typeof updated.payee['id'] === 'number'
-          ? updated.payee['id']
+        : typeof (updated.payee as { id?: unknown })['id'] === 'number'
+          ? (updated.payee as { id: number })['id']
           : await fetchAccountWithReference(updated.payee as { id: string }, { throwIfMissing: true })
               .then(collective => collective?.id)
               .catch(() => null);
 
     const expectedPayee = existing.data.payee;
-    if ('id' in expectedPayee) {
+    if ('id' in expectedPayee!) {
       assert(updatedPayeeId && expectedPayee.id === updatedPayeeId, new Forbidden('Payee cannot be edited'));
-    } else if ('email' in expectedPayee) {
+    } else if ('email' in expectedPayee!) {
       if ('email' in updated.payee) {
         assert(expectedPayee.email === updated.payee.email, new Forbidden('Payee cannot be edited'));
       } else {
@@ -2871,12 +3539,7 @@ export async function sendDraftExpenseInvite(
   }
 }
 
-export async function editExpenseDraft(
-  req: express.Request,
-  expenseData: ExpenseData,
-  args: Record<string, any>,
-  opts?: { isNewExpenseFlow?: boolean },
-) {
+export async function editExpenseDraft(req: express.Request, expenseData: ExpenseData, args: ExpenseDraftArgs) {
   const existingExpense = await models.Expense.findByPk(expenseData.id, {
     include: [
       { model: models.ExpenseItem, as: 'items' },
@@ -2906,9 +3569,9 @@ export async function editExpenseDraft(
     await checkExpenseType(
       expenseData.type,
       null,
-      existingExpense.collective,
-      existingExpense.collective.parent,
-      existingExpense.collective.host,
+      existingExpense.collective!,
+      existingExpense.collective!.parent,
+      existingExpense.collective!.host,
       existingExpense,
       req.remoteUser,
       req,
@@ -2916,18 +3579,22 @@ export async function editExpenseDraft(
   }
 
   const currency = expenseData.currency || existingExpense.currency;
-  const items =
-    (await prepareExpenseItemInputs(req, currency, expenseData.items || (existingExpense.data.items as any), {
-      isEditing: true,
-      expenseType: expenseData.type || existingExpense.type,
-    })) || existingExpense.items;
+  // Items stored in `data.items` are already prepared. Running them through `prepareExpenseItemInputs` again
+  // would treat them as legacy `amount` inputs and reset their currency and FX rate.
+  const items = expenseData.items
+    ? await prepareExpenseItemInputs(req, currency, expenseData.items, {
+        isEditing: true,
+        expenseType: expenseData.type || existingExpense.type,
+      })
+    : (existingExpense.data.items as Array<Partial<ExpenseItem>>) || existingExpense.items;
+  const taxes = expenseData.tax !== undefined ? expenseData.tax : existingExpense.data?.taxes;
 
   const attachedFiles =
     (await prepareAttachedFiles(req, expenseData.attachedFiles)) || existingExpense.data.attachedFiles;
 
-  const existingInvoiceFileUrl = existingExpense.data.invoiceFile?.['url'];
+  const existingInvoiceFileUrl = (existingExpense.data.invoiceFile as { url?: string } | undefined)?.['url'];
 
-  let invoiceFileUrl: string =
+  let invoiceFileUrl: string | null | undefined =
     (expenseData.type || existingExpense.type) === ExpenseType.INVOICE ? existingInvoiceFileUrl : null;
   if (expenseData.invoiceFile !== undefined) {
     const newInvoiceFile =
@@ -2942,14 +3609,21 @@ export async function editExpenseDraft(
 
   const newExpenseValues = {
     ...pick(expenseData, DRAFT_EXPENSE_FIELDS),
-    amount: models.Expense.computeTotalAmountForExpense(items, expenseData.tax),
+    amount: models.Expense.computeTotalAmountForExpense(items, taxes),
     lastEditedById: req.remoteUser.id,
     UserId: req.remoteUser.id,
     data: {
       items,
-      taxes: expenseData.tax,
+      taxes,
       attachedFiles: attachedFiles,
       invoiceFile: invoiceFileUrl ? { url: invoiceFileUrl } : null,
+    } as {
+      items: typeof items;
+      taxes: typeof taxes;
+      attachedFiles: typeof attachedFiles;
+      invoiceFile: { url: string } | null;
+      payee?: { email: string; name?: string };
+      draftKey?: string;
     },
   };
 
@@ -2960,17 +3634,26 @@ export async function editExpenseDraft(
     isDifferentInvitedPayee(existingExpense, args.expense.payee) &&
     !existingExpense.RecurringExpenseId
   ) {
-    const payee = args.expense.payee as { email: string; name?: string };
+    const payee = args.expense.payee as { email: string; name?: string; slug?: string };
     if (payee.email) {
       payee.email = payee.email.toLowerCase();
     }
-    newExpenseValues.data['payee'] = payee;
-    newExpenseValues.data['draftKey'] =
-      process.env.OC_ENV === 'e2e' || process.env.OC_ENV === 'ci' ? 'draft-key' : uuid();
-  }
 
-  if (opts?.isNewExpenseFlow) {
-    newExpenseValues['isNewExpenseFlow'] = true;
+    // The payee can be an existing account, given by reference or by slug
+    const payeeAccount =
+      expenseData.fromCollective ||
+      (payee.slug ? await req.loaders.Collective.bySlug.load(payee.slug.toLowerCase()) : null);
+    if (payeeAccount) {
+      await assertCanUseAsDraftPayee(
+        req,
+        payeeAccount,
+        existingExpense.collective!,
+        expenseData.type || existingExpense.type,
+      );
+    }
+
+    newExpenseValues.data['payee'] = payee;
+    newExpenseValues.data['draftKey'] = uuid();
   }
 
   await existingExpense.update({ ...newExpenseValues, data: { ...existingExpense.data, ...newExpenseValues.data } });
@@ -3010,7 +3693,7 @@ const editOnlyTagsAndAccountingCategory = async (
       throw new Forbidden("You don't have permission to edit the accounting category for this expense");
     }
 
-    const userRole = getUserRole(req.remoteUser, expense.collective);
+    const userRole = getUserRole(req.remoteUser!, expense.collective!);
     updateClauses.push(`"AccountingCategoryId" = :AccountingCategoryId`);
     updateClauses.push(
       `"data" = ${deepJSONBSet('data', ['valuesByRole', userRole, 'accountingCategory'], ':accountingCategory')}`,
@@ -3037,8 +3720,161 @@ const editOnlyTagsAndAccountingCategory = async (
     },
   );
 
-  updatedExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
-  return updatedExpense;
+  updatedExpense!.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
+  return updatedExpense!;
+};
+
+// ---- Edit change detection ----
+
+const hasAttachedFilesChanges = (expense: Expense, expenseData: ExpenseData): boolean => {
+  if (isUndefined(expenseData.attachedFiles)) {
+    return false;
+  }
+
+  try {
+    const [toCreate, toRemove, toUpdate] = models.ExpenseAttachedFile.diffDBEntries(
+      expense.attachedFiles || [],
+      expenseData.attachedFiles,
+    );
+    return toCreate.length + toRemove.length + toUpdate.length > 0;
+  } catch {
+    return true;
+  }
+};
+
+const haveItemAmountsChanged = (existingItems: ExpenseItem[], updatedItems: Partial<ExpenseItem>[]): boolean => {
+  const existingById = new Map(existingItems.map(item => [item.id, item]));
+  return updatedItems.some(item => {
+    if (isNil(item.amount)) {
+      return false;
+    }
+    if (!item.id) {
+      return item.amount !== 0;
+    }
+    const existing = existingById.get(item.id);
+    return Boolean(existing) && existing!.amount !== item.amount;
+  });
+};
+
+const hasItemFieldChanges = (expense: Expense, itemsDiff: ExpenseItemsDiff, field: 'url' | 'description'): boolean => {
+  const [itemsToCreate, , itemsToUpdate] = itemsDiff;
+  return (
+    itemsToCreate.some(item => Boolean(item[field])) ||
+    itemsToUpdate.some(item => {
+      const existing = expense.items!.find(existingItem => existingItem.id === item.id);
+      return existing && !isUndefined(item[field]) && existing[field] !== item[field];
+    })
+  );
+};
+
+type ExpenseEditChanges = {
+  items: boolean; // any item create/remove/update (from itemsDiff)
+  itemAmounts: boolean; // an individual item amount changed
+  itemDescriptions: boolean; // item.description changed
+  itemUrls: boolean; // item.url changed (receipt)
+  amount: boolean; // total (items+tax), tax definition, or currency changed
+  attachments: boolean; // attachedFiles diff or invoiceFile provided
+  title: boolean; // expense description
+  type: boolean;
+  payee: boolean; // fromCollective changed to a non-vendor
+  payoutMethod: boolean; // new inline method or different id
+};
+
+const getExpenseEditChanges = (
+  expense: Expense,
+  expenseData: ExpenseData,
+  {
+    updatedItems,
+    itemsDiff,
+    taxes,
+  }: {
+    updatedItems: Partial<ExpenseItem>[];
+    itemsDiff: ExpenseItemsDiff;
+    taxes: ExpenseTaxDefinition[];
+  },
+): ExpenseEditChanges => {
+  const newAmount = models.Expense.computeTotalAmountForExpense(updatedItems, taxes);
+  const hasAmountChanges = Number.isFinite(newAmount) && newAmount !== expense.amount;
+  const hasTaxChanges = !isUndefined(expenseData.tax) && !isEqual(expense.data?.taxes || [], taxes || []);
+  const isChangingCurrency = Boolean(expenseData.currency && expenseData.currency !== expense.currency);
+
+  return {
+    items: itemsDiff.some(list => list.length > 0),
+    itemAmounts: haveItemAmountsChanged(expense.items!, updatedItems),
+    itemDescriptions: hasItemFieldChanges(expense, itemsDiff, 'description'),
+    itemUrls: hasItemFieldChanges(expense, itemsDiff, 'url'),
+    amount: hasAmountChanges || isChangingCurrency || hasTaxChanges,
+    attachments: hasAttachedFilesChanges(expense, expenseData) || !isUndefined(expenseData.invoiceFile),
+    title: isValueChanging(expense, expenseData, 'description'),
+    type: isValueChanging(expense, expenseData, 'type'),
+    // Host/collective admins can still reassign the payee to a vendor; `checkFromCollective` enforces that separately.
+    payee: Boolean(
+      expenseData.fromCollective?.id &&
+      expenseData.fromCollective.id !== expense.fromCollective!.id &&
+      expenseData.fromCollective.type !== CollectiveType.VENDOR,
+    ),
+    payoutMethod: Boolean(
+      expenseData.payoutMethod !== undefined &&
+      (!expenseData.payoutMethod?.id || expenseData.payoutMethod.id !== expense.PayoutMethodId),
+    ),
+  };
+};
+
+/**
+ * Enforce field-level edit helpers when the payload actually changes those fields.
+ * `canEditExpense` is the coarse gate; these checks match the GraphQL permission fields
+ * the UI already uses (especially `canEditItems` for amount).
+ */
+const assertRegularExpenseEditPermissions = async (
+  req: express.Request,
+  expense: Expense,
+  changes: ExpenseEditChanges,
+): Promise<void> => {
+  if (changes.items || changes.amount || changes.attachments) {
+    await canEditItems(req, expense, { throw: true });
+  }
+  if (changes.title) {
+    await canEditTitle(req, expense, { throw: true });
+  }
+  if (changes.type) {
+    await canEditType(req, expense, { throw: true });
+  }
+  if (changes.payee) {
+    await canEditPayee(req, expense, { throw: true });
+  }
+  if (changes.payoutMethod) {
+    await canEditPayoutMethod(req, expense, { throw: true });
+  }
+};
+
+const assertPaidChargeEditPermissions = async (
+  req: express.Request,
+  expense: Expense,
+  changes: ExpenseEditChanges,
+): Promise<void> => {
+  if (changes.amount || changes.itemAmounts) {
+    throw new Forbidden('Cannot change the amount of a paid card charge');
+  }
+  if (changes.itemDescriptions) {
+    await canEditItemDescription(req, expense, { throw: true });
+  }
+  // Anything else touching items/files on a posted charge is treated as attaching receipts
+  const isAttachingReceipts = changes.itemUrls || changes.attachments || (changes.items && !changes.itemDescriptions);
+  if (isAttachingReceipts) {
+    await canAttachReceipts(req, expense, { throw: true });
+  }
+};
+
+const assertExpenseFieldEditPermissions = async (
+  req: express.Request,
+  expense: Expense,
+  changes: ExpenseEditChanges,
+): Promise<void> => {
+  if (isPaidCharge(expense)) {
+    await assertPaidChargeEditPermissions(req, expense, changes);
+  } else {
+    await assertRegularExpenseEditPermissions(req, expense, changes);
+  }
 };
 
 export async function editExpense(
@@ -3049,7 +3885,6 @@ export async function editExpense(
     overrideRemoteUser?: User;
     skipPermissionCheck?: boolean;
     draftKey?: string;
-    isNewExpenseFlow?: boolean;
   } = {},
 ): Promise<Expense> {
   const remoteUser = options?.overrideRemoteUser || req.remoteUser;
@@ -3086,12 +3921,16 @@ export async function editExpense(
   }
 
   const { collective } = expense;
-  const { host } = collective;
+  const { host } = collective!;
   const expenseType = expenseData.type || expense.type;
-  const isPaidCreditCardCharge =
-    expense.type === ExpenseType.CHARGE &&
-    ['PAID', 'PROCESSING'].includes(expense.status) &&
-    Boolean(expense.VirtualCardId);
+  const isPaidChargeExpense = isPaidCharge(expense);
+
+  // Validate description length
+  if (expenseData.description && expenseData.description.length > 255) {
+    throw new ValidationFailed(
+      'Expense description is too long (max 255 characters). Use the "Long description" field for additional details.',
+    );
+  }
 
   // Check category only if it's changing
   if (expenseData.accountingCategory) {
@@ -3099,23 +3938,29 @@ export async function editExpense(
       remoteUser,
       expenseType,
       expenseData.accountingCategory,
-      expense.host ?? expense.collective.host,
-      expense.collective,
+      expense.host ?? expense.collective!.host,
+      expense.collective!,
     );
   }
 
   // Edit directly the expense when touching only tags and/or accounting category. It's ok to do that here,
   // before the `canEditExpense` permissions check, because `editOnlyTagsAndAccountingCategory` has its
   // own permissions checks that are more permissive (e.g. tags can be edited even if the expense is paid)
-  const modifiedFields = omitBy(expenseData, (_, key) => key === 'id' || !isValueChanging(expense, expenseData, key));
+  const modifiedFields = omitBy(
+    expenseData,
+    (_, key) => key === 'id' || !isValueChanging(expense, expenseData, key as keyof ExpenseData & keyof Expense),
+  );
   if (Object.keys(modifiedFields).every(field => ['tags', 'accountingCategory'].includes(field))) {
     return editOnlyTagsAndAccountingCategory(expense, modifiedFields, req);
   }
 
-  // Check if 2FA is enforced on any of the account remote user is admin of, unless it's a paid credit card charge
-  // since we strictly limit the fields that can be updated in that case
-  if (req.remoteUser && !isPaidCreditCardCharge) {
-    const accountsFor2FA = [expenseData.fromCollective, expense.fromCollective, collective, host].filter(Boolean);
+  // Check if 2FA is enforced on any of the account remote user is admin of. It is skipped only for charges that
+  // came from a real card transaction (see #8601), where the record is system-created and we strictly limit the
+  // fields that can be updated. Manually created charges have no such anchor, so they keep the normal 2FA policy.
+  if (req.remoteUser && !(isPaidChargeExpense && expense.VirtualCardId)) {
+    const accountsFor2FA = [expenseData.fromCollective, expense.fromCollective, collective, host].filter(
+      Boolean,
+    ) as Collective[];
     await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
   }
 
@@ -3128,8 +3973,8 @@ export async function editExpense(
       expenseData.type,
       fromCollective,
       collective,
-      collective.parent,
-      collective.host,
+      collective!.parent,
+      collective!.host,
       expense,
       remoteUser,
       req,
@@ -3138,22 +3983,35 @@ export async function editExpense(
 
   // Let submitter customize the currency
   const isChangingCurrency = expenseData.currency && expenseData.currency !== expense.currency;
-  if (isChangingCurrency && expenseData.currency !== collective.currency && !hasMultiCurrency(collective, host)) {
+  if (isChangingCurrency && expenseData.currency !== collective!.currency && !hasMultiCurrency(collective!, host)) {
     throw new FeatureNotSupportedForCollective('Multi-currency expenses are not enabled for this account');
   }
 
   const expenseCurrency = expenseData.currency || expense.currency;
   const updatedItemsData: Partial<ExpenseItem>[] =
-    (await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, { isEditing: true })) || expense.items;
-  const [hasItemChanges, itemsDiff] = await getItemsChanges(expense.items, updatedItemsData);
+    (await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, { isEditing: true })) || expense.items!;
+  const [hasItemChanges, itemsDiff] = await getItemsChanges(expense.items!, updatedItemsData);
   const taxes = expenseData.tax || (expense.data?.taxes as ExpenseTaxDefinition[]) || [];
-  checkTaxes(expense.collective, expense.collective.host, expenseType, taxes);
+  checkTaxes(expense.collective!, expense.collective!.host, expenseType, taxes);
 
-  if (!options?.skipPermissionCheck && !(await canEditExpense(req, expense))) {
-    throw new Forbidden("You don't have permission to edit this expense");
+  if (!options?.skipPermissionCheck) {
+    // Legacy permission check
+    if (!(await canEditExpense(req, expense))) {
+      throw new Forbidden("You don't have permission to edit this expense");
+    }
+
+    const changes = getExpenseEditChanges(expense, expenseData, {
+      updatedItems: updatedItemsData,
+      itemsDiff,
+      taxes,
+    });
+    await assertExpenseFieldEditPermissions(req, expense, changes);
   }
 
-  if (isPaidCreditCardCharge && !hasItemChanges) {
+  // The premise is "adding missing information": only charges that came in as a stub (`missingDetails`)
+  // require the real items to be supplied. A charge created manually already has its items, so editing
+  // its metadata must not demand item changes.
+  if (isPaidChargeExpense && expense.data?.missingDetails && !hasItemChanges) {
     throw new ValidationFailed(
       'You need to include Expense Items when adding missing information to card charge expenses',
     );
@@ -3164,11 +4022,12 @@ export async function editExpense(
   }
 
   // Check payee
-  if (expenseData.fromCollective && expenseData.fromCollective.id !== expense.fromCollective.id) {
-    await checkFromCollective(expenseData.fromCollective, remoteUser, collective, {
+  if (expenseData.fromCollective && expenseData.fromCollective.id !== expense.fromCollective!.id) {
+    await checkFromCollective(expenseData.fromCollective, remoteUser, collective!, {
       skipPermissionCheck: options?.skipPermissionCheck,
     });
-    assertPrivateOrganizationNoCrossHostExpense(expenseData.fromCollective, collective);
+    assertPrivateOrganizationNoCrossHostExpense(expenseData.fromCollective, collective!);
+    assertPayeeHasSamePrivacyAsAccount(expenseData.fromCollective, collective!, expenseType);
   }
 
   await checkLockedFields(expense, {
@@ -3179,17 +4038,21 @@ export async function editExpense(
   });
 
   // Let's take the opportunity to update collective's location
-  const existingLocation = await fromCollective.getLocation();
+  const existingLocation = await fromCollective!.getLocation();
   if (
     (expenseData.payeeLocation?.address || expenseData.payeeLocation?.structured) &&
     (!existingLocation?.address || !existingLocation?.structured)
   ) {
-    await fromCollective.setLocation(expenseData.payeeLocation);
+    await fromCollective!.setLocation(expenseData.payeeLocation);
   }
 
-  const cleanExpenseData = {
+  const cleanExpenseData: Pick<ExpenseData, ExpenseEditableFieldsUnion> & {
+    data: Expense['data'] | null;
+    AccountingCategoryId?: number | null;
+    InvoiceFileId?: number | null;
+  } = {
     ...(<Pick<ExpenseData, ExpenseEditableFieldsUnion>>(
-      pick(expenseData, isPaidCreditCardCharge ? EXPENSE_PAID_CHARGE_EDITABLE_FIELDS : EXPENSE_EDITABLE_FIELDS)
+      pick(expenseData, isPaidChargeExpense ? EXPENSE_PAID_CHARGE_EDITABLE_FIELDS : EXPENSE_EDITABLE_FIELDS)
     )),
     data: !expense.data ? null : cloneDeep(omit(expense.data, ['items', 'draftKey', 'recipient', 'quote'])), // Make sure we omit draft key and items
   };
@@ -3201,18 +4064,18 @@ export async function editExpense(
     } else {
       checkCanUseAccountingCategory(
         remoteUser,
-        expenseData.type,
+        expenseType,
         expenseData.accountingCategory,
-        expense.host ?? expense.collective.host,
-        expense.collective,
+        expense.host ?? expense.collective!.host,
+        expense.collective!,
       );
       cleanExpenseData['AccountingCategoryId'] = expenseData.accountingCategory?.id || null;
-      const dataValuePath = `data.valuesByRole.${getUserRole(remoteUser, collective)}.accountingCategory`;
+      const dataValuePath = `data.valuesByRole.${getUserRole(remoteUser, collective!)}.accountingCategory`;
       set(cleanExpenseData, dataValuePath, expenseData.accountingCategory?.publicInfo || null);
     }
   }
 
-  let payoutMethod = await expense.getPayoutMethod();
+  let payoutMethod: PayoutMethod | null | undefined = await expense.getPayoutMethod();
   let feesPayer = expense.feesPayer;
   const previousStatus = expense.status;
 
@@ -3223,9 +4086,9 @@ export async function editExpense(
     }
     const payoutMethodData = <BankAccountPayoutMethodData>payoutMethod.data;
     const accountHolderName = payoutMethodData?.accountHolderName;
-    const legalName = <string>fromCollective.legalName;
+    const legalName = <string>fromCollective!.legalName;
     if (accountHolderName && legalName && !isAccountHolderNameAndLegalNameMatch(accountHolderName, legalName)) {
-      logger.warn('The legal name should match the bank account holder name (${accountHolderName} ≠ ${legalName})');
+      logger.warn('The legal name should match the bank account holder name');
     }
   }
 
@@ -3234,18 +4097,36 @@ export async function editExpense(
   let oldPayoutMethodId = null;
 
   const updatedExpense: Expense = await sequelize.transaction(async transaction => {
+    // The lock/status checks above run before this transaction opens, so a payout that starts in
+    // between would be overwritten by this edit. Take the row lock and re-read to serialize with
+    // `lockExpense`, which holds the same lock while flagging the expense as being processed.
+    const lockedExpense = await models.Expense.findByPk(expense.id, { lock: true, transaction });
+    if (!lockedExpense) {
+      throw new NotFound('Expense not found');
+    } else if (lockedExpense.data?.isLocked || lockedExpense.status !== expense.status) {
+      throw new ValidationFailed('This expense is currently being processed, please try again later');
+    }
+
     // Update payout method if we get new data from one of the param for it
     if (
-      !isPaidCreditCardCharge &&
+      !isPaidChargeExpense &&
       expenseData.payoutMethod !== undefined &&
       (!expenseData.payoutMethod?.id || // This represents a new payout method without an id
         expenseData.payoutMethod?.id !== expense.PayoutMethodId)
     ) {
-      if (fromCollective.type === CollectiveType.VENDOR) {
-        payoutMethod = await fromCollective.getPayoutMethods({ where: { isSaved: true } }).then(first);
+      if (fromCollective!.type === CollectiveType.VENDOR) {
+        payoutMethod = await fromCollective!
+          .getPayoutMethods({ where: { isSaved: true } })
+          .then(payoutMethods => first(payoutMethods));
         assert(payoutMethod, 'The vendor payee must have a saved payout method');
       } else {
-        payoutMethod = await getPayoutMethodFromExpenseData(expenseData, remoteUser, fromCollective, collective, null);
+        payoutMethod = await getPayoutMethodFromExpenseData(
+          expenseData,
+          remoteUser,
+          fromCollective!,
+          collective!,
+          null,
+        );
       }
 
       if (
@@ -3256,14 +4137,17 @@ export async function editExpense(
       }
 
       // Reset fees payer when changing the payout method and the new one doesn't support it
-      if (feesPayer === ExpenseFeesPayer.PAYEE && !models.PayoutMethod.typeSupportsFeesPayer(payoutMethod?.type)) {
+      if (
+        feesPayer === ExpenseFeesPayer.PAYEE &&
+        !models.PayoutMethod.typeSupportsFeesPayer(payoutMethod?.type as PayoutMethodTypes)
+      ) {
         feesPayer = ExpenseFeesPayer.COLLECTIVE;
       }
     }
 
     // Update items
     if (hasItemChanges) {
-      const simulatedItemsUpdate = simulateDBEntriesDiff(expense.items, itemsDiff);
+      const simulatedItemsUpdate = simulateDBEntriesDiff(expense.items!, itemsDiff);
       checkExpenseItems(expenseType, simulatedItemsUpdate, taxes);
       const [newItemsData, itemsToRemove, itemsToUpdate] = itemsDiff;
       await Promise.all(<Promise<void>[]>[
@@ -3299,11 +4183,21 @@ export async function editExpense(
     hasPayoutMethodChanges = PayoutMethodId !== expense.PayoutMethodId;
     newPayoutMethodId = PayoutMethodId;
     oldPayoutMethodId = expense.PayoutMethodId;
-    const shouldUpdateStatus = changesRequireStatusUpdate(expense, expenseData, hasItemChanges, hasPayoutMethodChanges);
+    const newAmount = models.Expense.computeTotalAmountForExpense(expense.items!, taxes);
+    const expenseDataForStatusUpdate = { ...expenseData, amount: newAmount };
+    const shouldUpdateStatus = changesRequireStatusUpdate(
+      expense,
+      expenseDataForStatusUpdate,
+      hasItemChanges,
+      hasPayoutMethodChanges,
+    );
 
     const isChangingPayee =
       expenseData.fromCollective?.id && expenseData.fromCollective.id !== expense.FromCollectiveId;
-    if (cleanExpenseData.data?.stripePaymentIntent && (shouldUpdateStatus || isChangingCurrency || isChangingPayee)) {
+    if (
+      cleanExpenseData.data?.stripePaymentIntent &&
+      (shouldUpdateStatus || hasPayoutMethodChanges || isChangingCurrency || isChangingPayee)
+    ) {
       cleanExpenseData.data = omit(cleanExpenseData.data, ['stripePaymentIntent']);
     }
 
@@ -3311,17 +4205,17 @@ export async function editExpense(
     if (expenseData.attachedFiles) {
       const attachedFiles = await prepareAttachedFiles(req, expenseData.attachedFiles);
       const [newAttachedFiles, removedAttachedFiles, updatedAttachedFiles] = models.ExpenseAttachedFile.diffDBEntries(
-        expense.attachedFiles,
+        expense.attachedFiles!,
         attachedFiles,
       );
 
       await createAttachedFiles(expense, newAttachedFiles, remoteUser, transaction);
-      await Promise.all(removedAttachedFiles.map((file: ExpenseAttachedFile) => file.destroy()));
+      await Promise.all(removedAttachedFiles.map((file: ExpenseAttachedFile) => file.destroy({ transaction })));
       await Promise.all(
         updatedAttachedFiles.map((file: Record<string, unknown>) =>
           models.ExpenseAttachedFile.update(
             { url: file.url as string },
-            { where: { id: file.id, ExpenseId: expense.id } },
+            { where: { id: file.id as number, ExpenseId: expense.id }, transaction },
           ),
         ),
       );
@@ -3334,7 +4228,7 @@ export async function editExpense(
 
       if (expense.InvoiceFileId && (!newInvoiceUploadedFile || expense.InvoiceFileId !== newInvoiceUploadedFile.id)) {
         const oldInvoiceUploadedFile = await UploadedFile.findByPk(expense.InvoiceFileId, { transaction });
-        await oldInvoiceUploadedFile.destroy({ transaction });
+        await oldInvoiceUploadedFile!.destroy({ transaction });
         cleanExpenseData['InvoiceFileId'] = null;
       }
 
@@ -3346,24 +4240,29 @@ export async function editExpense(
     let status = expense.status;
     if (status === 'INCOMPLETE') {
       // When dealing with expenses marked as INCOMPLETE, only return to PENDING if the expense change requires Collective review
-      status = changesRequireStatusUpdate(expense, expenseData, hasItemChanges) ? 'PENDING' : 'APPROVED';
+      // Payout method changes are left out on purpose: hosts mark expenses INCOMPLETE mostly to ask the payee to fix
+      // their payout details. `getPayoutMethodFromExpenseData` only accepts the payee's own payout methods or a bank
+      // account or PayPal owned by the payee's own approved fiscal host (`fromCollective.HostCollectiveId`, for expenses
+      // across hosts). Either way the money goes to the payee or to the host that holds the payee's funds, so the expense can go
+      // back to APPROVED without a new review.
+      status = changesRequireStatusUpdate(expense, expenseDataForStatusUpdate, hasItemChanges) ? 'PENDING' : 'APPROVED';
     } else if (shouldUpdateStatus) {
       status = 'PENDING';
     }
 
     const updatedExpenseProps = {
       ...cleanExpenseData,
-      amount: models.Expense.computeTotalAmountForExpense(expense.items, taxes), // We've reloaded the items above
+      amount: newAmount, // We've reloaded the items above
       lastEditedById: remoteUser.id,
-      incurredAt: expenseData.incurredAt || min(expense.items.map(item => item.incurredAt)) || new Date(),
+      incurredAt: expenseData.incurredAt || min(expense.items!.map(item => item.incurredAt)) || new Date(),
       status,
-      FromCollectiveId: fromCollective.id,
+      FromCollectiveId: fromCollective!.id,
       PayoutMethodId: PayoutMethodId,
-      legacyPayoutMethod: models.Expense.getLegacyPayoutMethodTypeFromPayoutMethod(payoutMethod),
+      legacyPayoutMethod: models.Expense.getLegacyPayoutMethodTypeFromPayoutMethod(payoutMethod as PayoutMethod | null),
       tags: cleanExpenseData.tags,
     };
 
-    if (isPaidCreditCardCharge) {
+    if (isPaidChargeExpense && expense.data?.missingDetails) {
       set(updatedExpenseProps, 'data.missingDetails', false);
     }
     if (!isEqual(expense.data?.taxes, taxes)) {
@@ -3377,7 +4276,7 @@ export async function editExpense(
     return expense.update(updatedExpenseProps, { transaction });
   });
 
-  if (isPaidCreditCardCharge) {
+  if (isPaidChargeExpense) {
     if (cleanExpenseData.description) {
       await models.Transaction.update(
         { description: cleanExpenseData.description },
@@ -3388,13 +4287,15 @@ export async function editExpense(
     // Auto Resume Virtual Card (only when pause was automatic, e.g. missing receipts - not host manual pause)
     if (host?.settings?.virtualcards?.autopause) {
       const virtualCard = await expense.getVirtualCard();
-      const expensesMissingReceipts = await virtualCard.getExpensesMissingDetails();
-      if (
-        virtualCard.isPaused() &&
-        virtualCard.data?.pauseReason !== 'MANUAL' &&
-        expensesMissingReceipts.length === 0
-      ) {
-        await virtualCard.resume();
+      if (virtualCard) {
+        const expensesMissingReceipts = await virtualCard.getExpensesMissingDetails();
+        if (
+          virtualCard.isPaused() &&
+          virtualCard.data?.pauseReason !== 'MANUAL' &&
+          expensesMissingReceipts.length === 0
+        ) {
+          await virtualCard.resume();
+        }
       }
     }
   }
@@ -3416,14 +4317,14 @@ export async function editExpense(
       );
     }
   } catch (e) {
-    reportErrorToSentry(e, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
   }
 
   try {
     await expense.updateTaxFormStatus(host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
   } catch (e) {
     // We don't want to block the expense creation if the tax form fails
-    reportErrorToSentry(e, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
   }
 
   return updatedExpense;
@@ -3472,7 +4373,7 @@ const matchFxRateWithCurrency = (
 };
 
 export const getWiseFxRateInfoFromExpenseData = (
-  expense,
+  expense: Expense,
   expectedSourceCurrency: string,
   expectedTargetCurrency: string,
 ) => {
@@ -3480,7 +4381,17 @@ export const getWiseFxRateInfoFromExpenseData = (
     return { value: 1 };
   }
 
-  const wiseInfo: WiseTransfer | WiseQuote | WiseQuoteV2 | WiseQuoteV3 = expense.data?.transfer || expense.data?.quote;
+  const wiseInfo = (expense.data?.transfer || expense.data?.quote) as unknown as
+    | {
+        rate?: number;
+        source: string;
+        target: string;
+        sourceCurrency: string;
+        targetCurrency: string;
+        created: string;
+        createdTime: string;
+      }
+    | undefined;
   if (wiseInfo?.rate) {
     // In this context, the source currency is always the Host currency and the target currency is the Payee currency
     const wiseSourceCurrency = wiseInfo['sourceCurrency'] || wiseInfo['source'];
@@ -3523,7 +4434,7 @@ export async function setTransferWiseExpenseAsProcessing({ host, expense, data, 
 /**
  * A soft lock on expenses, that works by adding a `isLocked` flag on expense's data
  */
-const lockExpense = async (id, callback) => {
+const lockExpense = async <T>(id: number, callback: () => Promise<T>) => {
   // Lock expense
   await sequelize.transaction(async sqlTransaction => {
     const expense = await models.Expense.findByPk(id, { lock: true, transaction: sqlTransaction });
@@ -3542,7 +4453,7 @@ const lockExpense = async (id, callback) => {
   } finally {
     // Unlock expense
     const expense = await models.Expense.findByPk(id);
-    await expense.update({ data: { ...expense.data, isLocked: false } });
+    await expense!.update({ data: { ...expense!.data, isLocked: false } });
   }
 };
 
@@ -3556,9 +4467,13 @@ type FeesArgs = {
  * Estimates the fees for an expense
  */
 export const getExpenseFees = async (
-  expense,
-  host,
-  { fees = {}, payoutMethod, useExistingWiseData = false },
+  expense: Expense,
+  host: Collective,
+  {
+    fees = {},
+    payoutMethod,
+    useExistingWiseData = false,
+  }: { fees?: FeesArgs; payoutMethod?: PayoutMethod | null; useExistingWiseData?: boolean },
 ): Promise<{
   feesInHostCurrency: {
     paymentProcessorFeeInHostCurrency: number;
@@ -3572,15 +4487,15 @@ export const getExpenseFees = async (
   };
   feesInCollectiveCurrency: FeesArgs;
 }> => {
-  const resultFees = { ...fees };
+  const resultFees: FeesArgs = { ...fees };
   const feesInHostCurrency = {
-    paymentProcessorFeeInHostCurrency: undefined,
-    hostFeeInHostCurrency: undefined,
-    platformFeeInHostCurrency: undefined,
+    paymentProcessorFeeInHostCurrency: undefined as number,
+    hostFeeInHostCurrency: undefined as number,
+    platformFeeInHostCurrency: undefined as number,
   };
 
   if (!expense.collective) {
-    expense.collective = await models.Collective.findByPk(expense.CollectiveId);
+    expense.collective = (await models.Collective.findByPk(expense.CollectiveId))!;
   }
 
   const collectiveToHostFxRate = await getFxRate(expense.collective.currency, host.currency);
@@ -3594,7 +4509,7 @@ export const getExpenseFees = async (
       useExistingWiseData &&
       existingQuote &&
       existingQuote.sourceCurrency === host.currency &&
-      existingQuote.targetCurrency === payoutMethod.data.currency &&
+      existingQuote.targetCurrency === (payoutMethod!.data as BankAccountPayoutMethodData).currency &&
       existingPaymentOption
     ) {
       resultFees['paymentProcessorFeeInCollectiveCurrency'] = floatAmountToCents(
@@ -3602,7 +4517,7 @@ export const getExpenseFees = async (
       );
     } else {
       const quote = await quoteExpense(expense);
-      const paymentOption = quote.paymentOption;
+      const paymentOption = quote!.paymentOption;
       if (!paymentOption) {
         throw new BadRequest(`Could not find available payment option for this transaction.`, null, quote);
       }
@@ -3646,7 +4561,7 @@ export const getExpenseFees = async (
       platformFee: resultFees['platformFeeInCollectiveCurrency'],
     };
   } else {
-    const applyCollectiveToExpenseFxRate = (amount: number) =>
+    const applyCollectiveToExpenseFxRate = (amount: number | undefined) =>
       roundCentsAmount((amount || 0) * collectiveToExpenseFxRate, expense.currency);
     feesInExpenseCurrency = {
       paymentProcessorFee: applyCollectiveToExpenseFxRate(resultFees['paymentProcessorFeeInCollectiveCurrency']),
@@ -3662,20 +4577,26 @@ export const getExpenseFees = async (
  * Check if the collective balance is enough to pay the expense. Throws if not.
  */
 export const checkHasBalanceToPayExpense = async (
-  host,
-  expense,
-  payoutMethod,
+  host: Collective | null,
+  expense: Expense,
+  payoutMethod: PayoutMethod | null | undefined,
   {
     forceManual = false,
     manualFees = {},
     useExistingWiseData = false,
     totalAmountPaidInHostCurrency = undefined,
     paymentProcessorFeeInHostCurrency = undefined,
+  }: {
+    forceManual?: boolean;
+    manualFees?: FeesArgs;
+    useExistingWiseData?: boolean;
+    totalAmountPaidInHostCurrency?: number;
+    paymentProcessorFeeInHostCurrency?: number;
   } = {},
 ) => {
   const payoutMethodType = payoutMethod ? payoutMethod.type : expense.getPayoutMethodTypeFromLegacy();
-  const balanceInCollectiveCurrency = await expense.collective.getBalanceWithBlockedFunds();
-  const isSameCurrency = expense.currency === expense.collective.currency;
+  const balanceInCollectiveCurrency = await expense.collective!.getBalanceWithBlockedFunds();
+  const isSameCurrency = expense.currency === expense.collective!.currency;
 
   if (expense.feesPayer === 'PAYEE') {
     assert(
@@ -3689,25 +4610,28 @@ export const checkHasBalanceToPayExpense = async (
 
     if (payoutMethodType !== PayoutMethodTypes.STRIPE) {
       assert(
-        expense.currency === expense.collective.currency,
+        expense.currency === expense.collective!.currency,
         'Cannot put the payment processor fees on the payee when the expense currency is not the same as the collective currency',
       );
     }
   }
 
   if (forceManual) {
-    assert(totalAmountPaidInHostCurrency >= 0, 'Total amount paid must be positive');
-    const collectiveToHostFxRate = await getFxRate(expense.collective.currency, host.currency);
-    const balanceInHostCurrency = roundCentsAmount(balanceInCollectiveCurrency * collectiveToHostFxRate, host.currency);
+    assert(totalAmountPaidInHostCurrency! >= 0, 'Total amount paid must be positive');
+    const collectiveToHostFxRate = await getFxRate(expense.collective!.currency, host!.currency);
+    const balanceInHostCurrency = roundCentsAmount(
+      balanceInCollectiveCurrency * collectiveToHostFxRate,
+      host!.currency,
+    );
     if (
       ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expense.type) &&
-      balanceInHostCurrency < totalAmountPaidInHostCurrency
+      balanceInHostCurrency < totalAmountPaidInHostCurrency!
     ) {
       throw new Error(
         `Collective does not have enough funds to pay this expense. Current balance: ${formatCurrency(
           balanceInHostCurrency,
-          host.currency,
-        )}, Expense amount: ${formatCurrency(totalAmountPaidInHostCurrency, host.currency)}`,
+          host!.currency,
+        )}, Expense amount: ${formatCurrency(totalAmountPaidInHostCurrency!, host!.currency)}`,
       );
     }
     return {
@@ -3720,16 +4644,16 @@ export const checkHasBalanceToPayExpense = async (
   }
 
   const exchangeStats =
-    !isSameCurrency && (await models.CurrencyExchangeRate.getPairStats(expense.collective.currency, expense.currency));
+    !isSameCurrency && (await models.UsdExchangeRate.getPairStats(expense.collective!.currency, expense.currency));
 
   // Ensure the collective has enough funds to pay the expense, with an error margin of 2σ (standard deviations) the exchange rate of past 5 days
   // to account for fluctuating rates. If no exchange rate is available, fallback to the 20% rule.
-  const assertMinExpectedBalance = (amountToPayInExpenseCurrency, feesInExpenseCurrency?) => {
+  const assertMinExpectedBalance = (amountToPayInExpenseCurrency: number, feesInExpenseCurrency?: number) => {
     let defaultErrorMessage = `Collective does not have enough funds ${
       feesInExpenseCurrency ? 'to cover for the fees of this payment method' : 'to pay this expense'
     }. Current balance: ${formatCurrency(
       balanceInCollectiveCurrency,
-      expense.collective.currency,
+      expense.collective!.currency,
     )}, Expense amount: ${formatCurrency(expense.amount, expense.currency)}`;
     if (feesInExpenseCurrency) {
       defaultErrorMessage += `, Estimated ${payoutMethodType} fees: ${formatCurrency(
@@ -3741,9 +4665,11 @@ export const checkHasBalanceToPayExpense = async (
       if (balanceInCollectiveCurrency < amountToPayInExpenseCurrency) {
         throw new ValidationFailed(`${defaultErrorMessage}.`);
       }
-    } else if (isNumber(exchangeStats?.latestRate)) {
-      const rate = exchangeStats.latestRate - exchangeStats.stddev * 2;
-      const safeAmount = roundCentsAmount(amountToPayInExpenseCurrency / rate, expense.collective.currency);
+    } else if (isNumber((exchangeStats as Exclude<typeof exchangeStats, false>)?.latestRate)) {
+      const rate =
+        (exchangeStats as Exclude<typeof exchangeStats, false>).latestRate -
+        (exchangeStats as Exclude<typeof exchangeStats, false>).stddev * 2;
+      const safeAmount = roundCentsAmount(amountToPayInExpenseCurrency / rate, expense.collective!.currency);
       if (balanceInCollectiveCurrency < safeAmount) {
         throw new ValidationFailed(
           `${defaultErrorMessage}. For expenses submitted in a different currency than the collective, an error margin is applied to accommodate for fluctuations. The maximum amount that can be paid is ${formatCurrency(
@@ -3753,12 +4679,12 @@ export const checkHasBalanceToPayExpense = async (
         );
       }
     } else {
-      const safeAmount = roundCentsAmount(amountToPayInExpenseCurrency * 1.2, expense.collective.currency);
+      const safeAmount = roundCentsAmount(amountToPayInExpenseCurrency * 1.2, expense.collective!.currency);
       if (balanceInCollectiveCurrency < safeAmount) {
         throw new ValidationFailed(
           `${defaultErrorMessage}. For expenses submitted in a different currency than the collective, an error margin is applied to accommodate for fluctuations. The maximum amount that can be paid is ${formatCurrency(
-            roundCentsAmount(balanceInCollectiveCurrency / 1.2, expense.collective.currency),
-            expense.collective.currency,
+            roundCentsAmount(balanceInCollectiveCurrency / 1.2, expense.collective!.currency),
+            expense.collective!.currency,
           )}.`,
         );
       }
@@ -3770,7 +4696,7 @@ export const checkHasBalanceToPayExpense = async (
     assertMinExpectedBalance(expense.amount);
   }
 
-  const { feesInHostCurrency, feesInCollectiveCurrency, feesInExpenseCurrency } = await getExpenseFees(expense, host, {
+  const { feesInHostCurrency, feesInCollectiveCurrency, feesInExpenseCurrency } = await getExpenseFees(expense, host!, {
     fees: manualFees,
     payoutMethod,
     useExistingWiseData,
@@ -3779,7 +4705,7 @@ export const checkHasBalanceToPayExpense = async (
   // Estimate the total amount to pay from the collective, based on who's supposed to pay the fee
   let totalAmountToPay;
   if (expense.feesPayer === 'COLLECTIVE') {
-    totalAmountToPay = expense.amount + feesInExpenseCurrency.paymentProcessorFee;
+    totalAmountToPay = expense.amount + feesInExpenseCurrency.paymentProcessorFee!;
   } else if (expense.feesPayer === 'PAYEE') {
     totalAmountToPay = expense.amount; // Ignore the fee as it will be deduced from the payee
   } else {
@@ -3804,6 +4730,7 @@ type PayExpenseArgs = {
   transferDetails?: CreateTransfer['details'];
   paymentMethodService?: PAYMENT_METHOD_SERVICE;
   clearedAt?: Date;
+  balanceAccountingCategory?: { id: string };
 };
 
 /**
@@ -3852,8 +4779,8 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
     if (!(await permissionFn(req, expense))) {
       throw new Forbidden("You don't have permission to pay this expense");
     }
-    const host = await expense.collective.getHostCollective({ loaders: req.loaders });
-    if (expense.currency !== expense.collective.currency && !hasMultiCurrency(expense.collective, host)) {
+    const host = (await expense.collective!.getHostCollective({ loaders: req.loaders }))!;
+    if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
       throw new Forbidden('Multi-currency expenses are not enabled for this collective');
     }
 
@@ -3883,37 +4810,45 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
       ),
     });
 
+    // Paying a payee on the Open Collective balance has its own same-host check below
+    if (forceManual || payoutMethodType !== PayoutMethodTypes.ACCOUNT_BALANCE) {
+      await checkPayoutMethodForPayeeOnAnotherHost(req, host, expense.fromCollective, payoutMethod);
+    }
+
     // 2FA for payouts
     const isTwoFactorAuthenticationRequiredForPayoutMethod = [
       PayoutMethodTypes.PAYPAL,
       PayoutMethodTypes.BANK_ACCOUNT,
     ].includes(payoutMethodType);
-    const hostHasPayoutTwoFactorAuthenticationEnabled = get(host, 'settings.payoutsTwoFactorAuth.enabled', false);
-    const use2FARollingLimit =
-      isTwoFactorAuthenticationRequiredForPayoutMethod && !forceManual && hostHasPayoutTwoFactorAuthenticationEnabled;
+    const countedTowards2FARollingLimit = await enforcePayout2FA(req, host, expense, {
+      isAutomatedPayout: isTwoFactorAuthenticationRequiredForPayoutMethod && !forceManual,
+    });
 
-    const totalPaidExpensesAmountKey = getExpensePayout2FALimitCacheKey(req.remoteUser.id, host.id);
-    let totalPaidExpensesAmount;
-
-    if (use2FARollingLimit) {
-      totalPaidExpensesAmount = await cache.get(totalPaidExpensesAmountKey);
-      await validateExpensePayout2FALimit(req, host, expense);
-    } else {
-      // Not using rolling limit, but still enforcing 2FA for all admins
-      await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
-    }
+    let balanceAccountingCategory = null;
 
     try {
+      // Checked here rather than before the `try`, so that an invalid category releases the 2FA rolling limit
+      if (args.balanceAccountingCategory) {
+        balanceAccountingCategory = await fetchAccountingCategoryWithReference(args.balanceAccountingCategory, {
+          throwIfMissing: true,
+          loaders: req.loaders,
+        });
+        checkIsValidBalanceAccountingCategory(balanceAccountingCategory, host);
+      }
+
       if (forceManual) {
         const paymentMethod = args.paymentMethodService
-          ? await host.findOrCreatePaymentMethod(args.paymentMethodService, PAYMENT_METHOD_TYPE.MANUAL)
+          ? await host!.findOrCreatePaymentMethod(args.paymentMethodService, PAYMENT_METHOD_TYPE.MANUAL)
           : null;
-        await expense.update({ PaymentMethodId: paymentMethod?.id || null });
+        await expense.update({
+          PaymentMethodId: paymentMethod?.id || null,
+          ...(balanceAccountingCategory ? { BalanceAccountingCategoryId: balanceAccountingCategory.id } : {}),
+        });
         await createTransactionsForManuallyPaidExpense(
           host,
           expense,
           paymentProcessorFeeInHostCurrency,
-          totalAmountPaidInHostCurrency,
+          totalAmountPaidInHostCurrency!,
           { clearedAt: args.clearedAt },
         );
         await expense.update({
@@ -3927,25 +4862,28 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
           'To pay via PayPal, please use "Schedule for Payment" instead of "Pay". PayPal Adaptive (instant payment) has been discontinued. See: https://documentation.opencollective.com/fiscal-hosts/expense-payment/paying-expenses-with-paypal',
         );
       } else if (payoutMethodType === PayoutMethodTypes.BANK_ACCOUNT) {
-        if (host.settings?.transferwise?.ott === true) {
+        if (host!.settings?.transferwise?.ott === true) {
           throw new Error('You cannot pay this expense directly without Scheduling it for payment first.');
         }
         await checkFeatureAccess(host, FEATURE.TRANSFERWISE, { loaders: req.loaders });
 
-        const connectedAccount = await host.getAccountForPaymentProvider(Service.TRANSFERWISE, {
+        const connectedAccount = await host!.getAccountForPaymentProvider(Service.TRANSFERWISE, {
           CreatedByUserId: remoteUser.id,
           fallbackToNonUserAccount: true,
         });
+        await applyBalanceAccountingCategoryFromConnectedAccount(expense, connectedAccount);
 
         const data = await paymentProviders.transferwise.payExpense(
-          connectedAccount,
+          connectedAccount!,
           payoutMethod,
           expense,
           undefined,
           args.transferDetails,
         );
 
-        // Early return, Webhook will mark expense as Paid when the transaction completes.
+        // Early return, Webhook will mark expense as Paid when the transaction completes. This is not awaited, so an
+        // error here does not reach the `catch` below: the transfer is created, its amount must stay counted towards
+        // the 2FA rolling limit.
         return setTransferWiseExpenseAsProcessing({
           host,
           expense,
@@ -3955,11 +4893,11 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
         });
       } else if (payoutMethodType === PayoutMethodTypes.ACCOUNT_BALANCE) {
         const payee = expense.fromCollective;
-        const payeeHost = await payee.getHostCollective({ loaders: req.loaders });
+        const payeeHost = await payee!.getHostCollective({ loaders: req.loaders });
         if (!payeeHost) {
           throw new Error('The payee needs to have an Host to able to be paid on its Open Collective balance.');
         }
-        if (host.id !== payeeHost.id) {
+        if (host!.id !== payeeHost.id) {
           throw new Error(
             'The payee needs to be on the same Host than the payer to be paid on its Open Collective balance.',
           );
@@ -3971,9 +4909,12 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
         });
       } else if (expense.legacyPayoutMethod === 'manual' || expense.legacyPayoutMethod === 'other') {
         const paymentMethod = args.paymentMethodService
-          ? await host.findOrCreatePaymentMethod(args.paymentMethodService, PAYMENT_METHOD_TYPE.MANUAL)
+          ? await host!.findOrCreatePaymentMethod(args.paymentMethodService, PAYMENT_METHOD_TYPE.MANUAL)
           : null;
-        await expense.update({ PaymentMethodId: paymentMethod?.id || null });
+        await expense.update({
+          PaymentMethodId: paymentMethod?.id || null,
+          ...(balanceAccountingCategory ? { BalanceAccountingCategoryId: balanceAccountingCategory.id } : {}),
+        });
 
         // Hotfix for missing payment processor fees with manual payouts; we should consolidate this with the
         // `forceManual` flag case above, as they end up doing the same thing.
@@ -3985,11 +4926,8 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
         });
       }
     } catch (error) {
-      if (use2FARollingLimit) {
-        if (!isNil(totalPaidExpensesAmount) && totalPaidExpensesAmount !== 0) {
-          cache.set(totalPaidExpensesAmountKey, totalPaidExpensesAmount - expense.amount, ROLLING_LIMIT_CACHE_VALIDITY);
-        }
-      }
+      // The payment failed: its amount does not count towards the rolling limit
+      await releaseExpensePayout2FALimit(req, countedTowards2FARollingLimit);
 
       throw error;
     }
@@ -4076,22 +5014,22 @@ export async function markExpenseAsUnpaid(
   return expense;
 }
 
-export async function quoteExpense(expense_) {
+export async function quoteExpense(expense_: Pick<Expense, 'id'>) {
   const expense = await models.Expense.findByPk(expense_.id, {
     include: [
       { model: models.Collective, as: 'collective' },
       { model: models.Collective, as: 'fromCollective' },
     ],
   });
-  const payoutMethod = await expense.getPayoutMethod();
-  const payoutMethodType = payoutMethod ? payoutMethod.type : expense.getPayoutMethodTypeFromLegacy();
+  const payoutMethod = await expense!.getPayoutMethod();
+  const payoutMethodType = payoutMethod ? payoutMethod.type : expense!.getPayoutMethodTypeFromLegacy();
 
-  const host = await expense.collective.getHostCollective();
+  const host = await expense!.collective!.getHostCollective();
   if (!host) {
     throw new Error(
-      expense.collective.deactivatedAt
-        ? `@${expense.collective.slug} has been archived`
-        : `Host not found for account @${expense.collective.slug}`,
+      expense!.collective!.deactivatedAt
+        ? `@${expense!.collective!.slug} has been archived`
+        : `Host not found for account @${expense!.collective!.slug}`,
     );
   }
 
@@ -4100,16 +5038,16 @@ export async function quoteExpense(expense_) {
 
     const recipientId =
       // Check if the recipient is the same as the one in the expense
-      get(expense.data, 'recipient.payoutMethodId') === payoutMethod.id &&
+      get(expense!.data, 'recipient.payoutMethodId') === payoutMethod.id &&
       // Ignore recipient for BRL and NPR to avoid the missing Transfer Nature error
       !['BRL', 'NPR'].includes((payoutMethod.data as BankAccountPayoutMethodData)?.currency)
-        ? expense.data.recipient?.id
+        ? expense!.data.recipient?.id
         : undefined;
 
     const quote = await paymentProviders.transferwise.quoteExpense(
-      connectedAccount,
+      connectedAccount!,
       payoutMethod,
-      expense,
+      expense!,
       recipientId,
     );
     return quote;
@@ -4118,13 +5056,17 @@ export async function quoteExpense(expense_) {
 
 const { WISE, PAYPAL, OPENCOLLECTIVE } = CurrencyExchangeRateSourceTypeEnum;
 
-export const getExpenseAmountInDifferentCurrency = async (expense: Expense, toCurrency, req: Express.Request) => {
+export const getExpenseAmountInDifferentCurrency = async (
+  expense: Expense,
+  toCurrency: SupportedCurrency,
+  req: Express.Request,
+) => {
   // Small helper to quickly generate an Amount object with fxRate
   const buildAmount = (
     fxRatePercentage: number,
     fxRateSource: CurrencyExchangeRateSourceTypeEnum,
     isApproximate: boolean,
-    date = expense.createdAt,
+    date: Date | null = expense.createdAt,
   ) => ({
     value: roundCentsAmount(expense.amount * fxRatePercentage, toCurrency),
     currency: toCurrency,
@@ -4158,7 +5100,14 @@ export const getExpenseAmountInDifferentCurrency = async (expense: Expense, toCu
     const result = await req.loaders.Expense.expenseToHostTransactionFxRateLoader.load(expense.id);
     // If collective changed their currency since the expense was paid, we can't rely on transaction.currency
     if (!isNil(result?.rate) && (!expense.collective || expense.collective.currency === result.currency)) {
-      return buildAmount(result.rate, OPENCOLLECTIVE, false, expense.createdAt);
+      // `result.rate` converts the expense currency to the host currency: use it as-is only for the host currency,
+      // and go through the recorded collective -> host rate for the collective currency.
+      const debit = find(transactions, { kind: TransactionKind.EXPENSE, isRefund: false, type: 'DEBIT' });
+      if (debit?.hostCurrency === toCurrency) {
+        return buildAmount(result.rate, OPENCOLLECTIVE, false, expense.createdAt);
+      } else if (debit?.currency === toCurrency && debit!.hostCurrencyFxRate) {
+        return buildAmount(result.rate / debit!.hostCurrencyFxRate, OPENCOLLECTIVE, false, expense.createdAt);
+      }
     }
   }
 
@@ -4171,7 +5120,8 @@ export const getExpenseAmountInDifferentCurrency = async (expense: Expense, toCu
         return buildAmount(wiseFxRateInfo.value, WISE, !wiseFxRateInfo.isFinal, wiseFxRateInfo.date);
       }
     } else if (payoutMethod.type === PayoutMethodTypes.PAYPAL) {
-      const currencyConversion = expense.data?.['currency_conversion'];
+      const currencyConversion = expense.data?.['currency_conversion'] as
+        { from_amount: { currency: string }; to_amount: { currency: string }; exchange_rate: string } | undefined;
       if (currencyConversion) {
         const fxRate = matchFxRateWithCurrency(
           expense.currency,
@@ -4265,15 +5215,15 @@ export const moveExpenses = async (req: express.Request, expenses: Expense[], de
         const originalExpense = find(expenses, { id: expense.id });
         return {
           type: ActivityTypes.COLLECTIVE_EXPENSE_MOVED,
-          UserId: req.remoteUser.id,
+          UserId: req.remoteUser!.id,
           UserTokenId: req.userToken?.id,
-          FromCollectiveId: originalExpense.collective.id,
+          FromCollectiveId: originalExpense!.collective!.id,
           CollectiveId: destinationAccount.id,
           HostCollectiveId: destinationAccount.HostCollectiveId,
           ExpenseId: expense.id,
           data: {
             expense: expense.info,
-            movedFromCollective: originalExpense.collective.info,
+            movedFromCollective: originalExpense!.collective!.info,
             collective: destinationAccount.info,
           },
         };

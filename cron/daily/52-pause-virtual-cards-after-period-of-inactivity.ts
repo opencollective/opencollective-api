@@ -56,9 +56,9 @@ async function findUnusedVirtualCards() {
         `),
         // the card was not resumed in the period
         sequelize.literal(`
-          "VirtualCard"."resumedAt" IS NULL OR 
-          "VirtualCard"."resumedAt" <= now() - make_interval(
-            days => cast("host".settings#>'{virtualcards,autopauseUnusedCards,period}' as integer)
+          (
+            "VirtualCard"."resumedAt" IS NULL OR 
+            "VirtualCard"."resumedAt" <= now() - make_interval(days => cast("host".settings#>'{virtualcards,autopauseUnusedCards,period}' as integer))
           )
         `),
       ],
@@ -76,17 +76,17 @@ async function pauseVirtualCardDueToInactivity(virtualCard: VirtualCard) {
     await virtualCard.pause({ pauseReason: 'INACTIVITY' });
     await models.Activity.create({
       type: activities.COLLECTIVE_VIRTUAL_CARD_SUSPENDED_DUE_TO_INACTIVITY,
-      CollectiveId: virtualCard.collective.id,
-      HostCollectiveId: virtualCard.host.id,
+      CollectiveId: virtualCard.collective!.id,
+      HostCollectiveId: virtualCard.host!.id,
       data: {
-        virtualCard,
-        host: virtualCard.host.info,
-        collective: virtualCard.collective.info,
+        virtualCard: virtualCard.info,
+        host: virtualCard.host!.info,
+        collective: virtualCard.collective!.info,
       },
     });
   } catch (e) {
     console.error(e);
-    reportErrorToSentry(e);
+    reportErrorToSentry(e as Error);
   }
 }
 

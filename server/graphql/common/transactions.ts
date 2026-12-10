@@ -11,18 +11,20 @@ import { RefundKind } from '../../constants/refund-kind';
 import { TransactionKind } from '../../constants/transaction-kind';
 import { TransactionTypes } from '../../constants/transactions';
 import { purgeCacheForCollective } from '../../lib/cache';
+import { getApprovedHost } from '../../lib/expenses';
 import { refundTransaction as refundTransactionPayment } from '../../lib/payments';
 import { getPolicy } from '../../lib/policies';
+import { getRefundableAmountFromCollectiveInHostCurrency } from '../../lib/refunds';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
 import models, { sequelize } from '../../models';
 import Transaction from '../../models/Transaction';
-import { Forbidden, NotFound, ValidationFailed } from '../errors';
+import { Forbidden, NotFound, Unauthorized, ValidationFailed } from '../errors';
 
 import { isHostAdmin } from './expenses';
 import { canCancelOrder, canRemoveContributorFromOrder, sanitizeMessageForContributor } from './orders';
-import { checkScope } from './scope-check';
+import { checkRemoteUserCanRoot, checkScope } from './scope-check';
 
-const getPayee = async (req, transaction) => {
+const getPayee = async (req: Express.Request, transaction: Transaction) => {
   if (
     (transaction.type === 'CREDIT' && !transaction.isRefund) ||
     (transaction.type === 'DEBIT' && transaction.isRefund)
@@ -37,8 +39,8 @@ const getPayee = async (req, transaction) => {
   }
 };
 
-const getPayer = async (req, transaction) => {
-  let column;
+const getPayer = async (req: Express.Request, transaction: Transaction) => {
+  let column: 'UsingGiftCardFromCollectiveId' | 'FromCollectiveId' | 'CollectiveId';
   if (transaction.UsingGiftCardFromCollectiveId) {
     // If Transaction was paid with Gift Card, only the card issuer has access to it
     column = 'UsingGiftCardFromCollectiveId';
@@ -51,15 +53,19 @@ const getPayer = async (req, transaction) => {
   return req.loaders.Collective.byId.load(transaction[column]);
 };
 
-const isRoot = async (req: Express.Request): Promise<boolean> => {
-  if (!req.remoteUser) {
-    return false;
+const canUseRoot = (req: Express.Request): boolean => {
+  try {
+    checkRemoteUserCanRoot(req);
+    return true;
+  } catch (error) {
+    if (error instanceof Forbidden || error instanceof Unauthorized) {
+      return false;
+    }
+    throw error;
   }
-
-  return req.remoteUser.isRoot();
 };
 
-const isPayerAccountant = async (req, transaction): Promise<boolean> => {
+const isPayerAccountant = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -80,7 +86,10 @@ const isPayerAccountant = async (req, transaction): Promise<boolean> => {
   }
 };
 
-const isPayeeAccountant = async (req, transaction): Promise<boolean> => {
+const isPayeeAccountant = async (
+  req: Express.Request,
+  transaction: Transaction,
+): Promise<boolean | number | undefined> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -88,7 +97,7 @@ const isPayeeAccountant = async (req, transaction): Promise<boolean> => {
   return payee?.HostCollectiveId && req.remoteUser.isAdmin(payee.HostCollectiveId);
 };
 
-const isPayerCollectiveAdmin = async (req, transaction): Promise<boolean> => {
+const isPayerCollectiveAdmin = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -97,7 +106,7 @@ const isPayerCollectiveAdmin = async (req, transaction): Promise<boolean> => {
   return req.remoteUser.isAdminOfCollective(payer);
 };
 
-const isTransactionHostAdmin = async (req, transaction): Promise<boolean> => {
+const isTransactionHostAdmin = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser || !transaction.HostCollectiveId) {
     return false;
   } else {
@@ -105,7 +114,7 @@ const isTransactionHostAdmin = async (req, transaction): Promise<boolean> => {
   }
 };
 
-const isPayeeCollectiveAdmin = async (req, transaction): Promise<boolean> => {
+const isPayeeCollectiveAdmin = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -113,11 +122,54 @@ const isPayeeCollectiveAdmin = async (req, transaction): Promise<boolean> => {
   return req.remoteUser.isAdminOfCollective(payee);
 };
 
+const getApprovedHostId = async (req: Express.Request, collectiveId: number): Promise<number | null> => {
+  const collective = await req.loaders.Collective.byId.load(collectiveId);
+  if (!collective) {
+    return null;
+  }
+
+  const host = await getApprovedHost(collective, {
+    getCollectiveById: id => req.loaders.Collective.byId.load(id),
+    isApproved: id => req.loaders.Collective.isApproved.load(id),
+  });
+
+  return host?.id ?? null;
+};
+
+/**
+ * A refund writes on both accounts of the transaction. It's only possible when the hosts recorded on the
+ * transaction are still the approved hosts of these accounts. Contributors without a host (users, organizations,
+ * card payments) are not checked.
+ */
+const isRecordedHostStillCurrent = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
+  if ((await getApprovedHostId(req, transaction.CollectiveId)) !== transaction.HostCollectiveId) {
+    return false;
+  }
+
+  const relatedTransactions = await req.loaders.Transaction.relatedTransactions.load(transaction);
+  const oppositeTransaction = relatedTransactions.find(
+    t =>
+      t.type === TransactionTypes.DEBIT &&
+      t.kind === transaction.kind &&
+      !t.isDebt &&
+      t.CollectiveId === transaction.FromCollectiveId,
+  );
+  if (oppositeTransaction?.HostCollectiveId) {
+    return (await getApprovedHostId(req, transaction.FromCollectiveId)) === oppositeTransaction.HostCollectiveId;
+  }
+
+  return true;
+};
+
 /**
  * Returns true if the transaction meets at least one condition.
  * Always returns false for unauthenticated requests.
  */
-const remoteUserMeetsOneCondition = async (req, transaction, conditions): Promise<boolean> => {
+const remoteUserMeetsOneCondition = async (
+  req: Express.Request,
+  transaction: Transaction,
+  conditions: Array<(req: Express.Request, transaction: Transaction) => Promise<boolean | number | undefined>>,
+): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
   }
@@ -132,7 +184,11 @@ const remoteUserMeetsOneCondition = async (req, transaction, conditions): Promis
 };
 
 /** Checks if the user can refund this transaction */
-export const canRefund = async (transaction: Transaction, _: void, req: Express.Request): Promise<boolean> => {
+export const canRefund = async (
+  transaction: Transaction,
+  _: void,
+  req: Express.Request,
+): Promise<boolean | undefined> => {
   if (
     transaction.type !== TransactionTypes.CREDIT ||
     transaction.OrderId === null ||
@@ -145,31 +201,28 @@ export const canRefund = async (transaction: Transaction, _: void, req: Express.
     const order = await req.loaders.Order.byId.load(transaction.OrderId);
 
     // Not including rejected status since some orders can be rejected without all their transactions being refunded
-    if ([orderStatus.REFUNDED].includes(order.status)) {
+    if (!order || [orderStatus.REFUNDED].includes(order.status)) {
       return false;
     }
   }
 
-  // Only certain transaction kinds can be refunded
+  // Only certain transaction kinds can be refunded. Internal transfers (BALANCE_TRANSFER) are
+  // excluded on purpose: they move money between accounts within the same host and can be
+  // reversed with another internal transfer, but should never show up as a "refund" in the ledger.
   if (
-    ![
-      TransactionKind.ADDED_FUNDS,
-      TransactionKind.BALANCE_TRANSFER,
-      TransactionKind.CONTRIBUTION,
-      TransactionKind.EXPENSE,
-    ].includes(transaction.kind)
+    ![TransactionKind.ADDED_FUNDS, TransactionKind.CONTRIBUTION, TransactionKind.EXPENSE].includes(transaction.kind)
   ) {
     return false;
   }
 
   // Root users can always refund
-  if (await isRoot(req)) {
+  if (canUseRoot(req)) {
     return true;
   }
 
-  // Host admins can refund transactions without time limit
+  // Host admins can refund transactions without time limit, as long as they still host the accounts
   if (await isTransactionHostAdmin(req, transaction)) {
-    return true;
+    return isRecordedHostStillCurrent(req, transaction);
   }
 
   // 1) We only allow the transaction to be refunded by Collective admins if it's within 30 days.
@@ -183,13 +236,12 @@ export const canRefund = async (transaction: Transaction, _: void, req: Express.
       return false;
     }
 
-    // Check host policies
-    const payee = await getPayee(req, transaction);
-    if (!payee.HostCollectiveId) {
+    // Check the policies of the host that received the transaction, which must still host the accounts
+    if (!transaction.HostCollectiveId || !(await isRecordedHostStillCurrent(req, transaction))) {
       return false;
     }
 
-    const host = payee.host || (await req.loaders.Collective.byId.load(payee.HostCollectiveId));
+    const host = await req.loaders.Collective.byId.load(transaction.HostCollectiveId);
     return await getPolicy(host, POLICIES.COLLECTIVE_ADMINS_CAN_REFUND);
   }
 
@@ -203,13 +255,14 @@ export const canDownloadInvoice = async (transaction: Transaction, _: void, req:
 
   if (transaction.OrderId) {
     const order = await req.loaders.Order.byId.load(transaction.OrderId);
-    if (order.status === orderStatus.REJECTED) {
+    if (!order || order.status === orderStatus.REJECTED) {
       return false;
     }
   }
   return remoteUserMeetsOneCondition(req, transaction, [
     isPayerCollectiveAdmin,
-    isHostAdmin,
+    // Loads the host of the transaction through the same helper as for expenses
+    isHostAdmin as unknown as (req: Express.Request, transaction: Transaction) => Promise<boolean>,
     isTransactionHostAdmin,
     isPayerAccountant,
     isPayeeAccountant,
@@ -218,21 +271,6 @@ export const canDownloadInvoice = async (transaction: Transaction, _: void, req:
 
 /** Checks if the user can reject this transaction */
 export const canReject = canRefund;
-
-/** Returns the total amount, in cents, that should be refunded from the Collective balance. */
-const getRefundableAmountFromCollective = async (transaction: Transaction) => {
-  const relatedCreditTransactions = await transaction.getRelatedTransactions({ type: TransactionTypes.CREDIT });
-  const contribution = relatedCreditTransactions.find(t =>
-    [TransactionKind.CONTRIBUTION, TransactionKind.ADDED_FUNDS, TransactionKind.BALANCE_TRANSFER].includes(t.kind),
-  );
-  assert(contribution, 'No contributions found for this transaction');
-  const hostFee = relatedCreditTransactions.find(t => t.kind === TransactionKind.HOST_FEE);
-  const paymentFee = relatedCreditTransactions.find(t => t.kind === TransactionKind.PAYMENT_PROCESSOR_FEE);
-
-  return (
-    contribution.amountInHostCurrency - (hostFee?.amountInHostCurrency || 0) - (paymentFee?.amountInHostCurrency || 0)
-  );
-};
 
 export async function refundTransaction(
   passedTransaction: Transaction,
@@ -270,27 +308,27 @@ export async function refundTransaction(
   const collective = transaction.type === 'CREDIT' ? transaction.collective : transaction.fromCollective;
 
   // Check 2FA
-  if (collective && req.remoteUser.isAdminOfCollective(collective)) {
+  if (collective && req.remoteUser!.isAdminOfCollective(collective)) {
     await twoFactorAuthLib.enforceForAccount(req, collective);
   } else {
-    if (req.remoteUser.isAdmin(creditTransaction?.HostCollectiveId)) {
+    if (req.remoteUser!.isAdmin(creditTransaction?.HostCollectiveId as number)) {
       await twoFactorAuthLib.enforceForAccount(
         req,
-        await creditTransaction.getHostCollective({ loaders: req.loaders }),
+        await creditTransaction!.getHostCollective({ loaders: req.loaders }),
       );
     }
   }
 
   if (args?.ignoreBalanceCheck) {
     assert(
-      req.remoteUser.isAdmin(creditTransaction?.HostCollectiveId),
+      req.remoteUser!.isAdmin(creditTransaction?.HostCollectiveId as number),
       'Only Fiscal-Host admins can ignore balance check',
     );
   }
   // Check if the hosted collective has enough funds to refund the transaction
   else {
-    const balanceInHostCurrency = await collective.getBalance({ currency: creditTransaction.hostCurrency });
-    const refundableAmountFromCollective = await getRefundableAmountFromCollective(creditTransaction);
+    const balanceInHostCurrency = await collective!.getBalance({ currency: creditTransaction!.hostCurrency });
+    const refundableAmountFromCollective = await getRefundableAmountFromCollectiveInHostCurrency(creditTransaction!);
     if (balanceInHostCurrency < refundableAmountFromCollective) {
       throw new Forbidden('Not enough funds to refund this transaction');
     }
@@ -431,15 +469,15 @@ export async function refundTransactionAsHost(
         type: activities.CONTRIBUTION_REFUNDED,
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
-        HostCollectiveId: order.collective.HostCollectiveId,
+        HostCollectiveId: order.collective!.HostCollectiveId,
         OrderId: order.id,
-        UserId: req.remoteUser.id,
+        UserId: req.remoteUser!.id,
         UserTokenId: req.userToken?.id,
         data: {
-          collective: order.collective.minimal,
+          collective: order.collective!.minimal,
           host: host?.minimal,
-          user: req.remoteUser.minimal,
-          fromCollective: order.fromCollective.minimal,
+          user: req.remoteUser!.minimal,
+          fromCollective: order.fromCollective!.minimal,
           order: order.info,
           refundCount: 1,
           refundedTransactionIds: [refundedTransaction.id],
@@ -457,16 +495,16 @@ export async function refundTransactionAsHost(
           type: activities.SUBSCRIPTION_CANCELED,
           CollectiveId: order.CollectiveId,
           FromCollectiveId: order.FromCollectiveId,
-          HostCollectiveId: order.collective.HostCollectiveId,
+          HostCollectiveId: order.collective!.HostCollectiveId,
           OrderId: order.id,
-          UserId: req.remoteUser.id,
+          UserId: req.remoteUser!.id,
           UserTokenId: req.userToken?.id,
           data: {
             subscription: order.Subscription,
-            collective: order.collective.minimal,
+            collective: order.collective!.minimal,
             host: host?.minimal,
-            user: req.remoteUser.minimal,
-            fromCollective: order.fromCollective.minimal,
+            user: req.remoteUser!.minimal,
+            fromCollective: order.fromCollective!.minimal,
             order: order.info,
             previousStatus,
             messageForContributors: messageForContributor,
@@ -484,15 +522,15 @@ export async function refundTransactionAsHost(
           type: activities.CONTRIBUTOR_REMOVED_BY_HOST,
           CollectiveId: order.CollectiveId,
           FromCollectiveId: order.FromCollectiveId,
-          HostCollectiveId: order.collective.HostCollectiveId,
+          HostCollectiveId: order.collective!.HostCollectiveId,
           OrderId: order.id,
-          UserId: req.remoteUser.id,
+          UserId: req.remoteUser!.id,
           UserTokenId: req.userToken?.id,
           data: {
-            collective: order.collective.minimal,
+            collective: order.collective!.minimal,
             host: host?.minimal,
-            user: req.remoteUser.minimal,
-            fromCollective: order.fromCollective.minimal,
+            user: req.remoteUser!.minimal,
+            fromCollective: order.fromCollective!.minimal,
             order: order.info,
             messageForContributors: messageForContributor,
             messageSource: 'HOST',
@@ -511,8 +549,8 @@ export async function refundTransactionAsHost(
     await order.Subscription.deactivate('Cancelled by host admin', host);
   }
 
-  purgeCacheForCollective(order.fromCollective.slug);
-  purgeCacheForCollective(order.collective.slug);
+  purgeCacheForCollective(order.fromCollective!.slug);
+  purgeCacheForCollective(order.collective!.slug);
 
   return refundedTransaction;
 }

@@ -12,6 +12,8 @@ import {
 import { GraphQLDateTime } from 'graphql-scalars';
 import { isNil } from 'lodash';
 
+import { getMetricsListSize } from '../../../../graphql/cost/argument-costs';
+import { CostTier, PARENT_LIMIT } from '../../../../graphql/cost/extensions';
 import { queryMetrics } from '../..';
 import type {
   Dimension,
@@ -26,10 +28,12 @@ import type {
 import { gqlNameForDimension, graphqlNameToDimName } from '../utils';
 
 import {
+  buildEnumDimensionTypes,
   dimensionGraphQLInputResolver,
   dimensionGraphQLInputType,
   dimensionGraphQLResolver,
   dimensionGraphQLType,
+  type EnumDimensionTypes,
   measureGraphQLResolver,
   measureGraphQLType,
 } from './metric-types';
@@ -58,7 +62,7 @@ type SourceFieldOptions<P> = {
   bindFromParent?: Record<string, ParentBinding<P>>;
 };
 
-export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFieldConfig<P, unknown> {
+export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFieldConfig<P, Express.Request> {
   const { source, schemaPrefix, description, bindFromParent = {} } = options;
 
   // dimensions that are not exposed as input, passed from resolver
@@ -67,15 +71,23 @@ export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFiel
   const exposedDims = Object.values(source.dimensions).filter(d => !boundDimNames.has(d.name));
   const measures = Object.values(source.measures);
 
+  const enumTypes = new Map<string, EnumDimensionTypes>();
+  for (const d of exposedDims) {
+    if (d.kind === 'enumValues') {
+      const name = `${schemaPrefix}${d.name[0].toUpperCase()}${d.name.slice(1)}`;
+      enumTypes.set(d.name, buildEnumDimensionTypes(name, d.values));
+    }
+  }
+
   const measureEnum = buildMeasureEnum(schemaPrefix, measures);
   const dimensionEnum = buildDimensionEnum(schemaPrefix, exposedDims);
 
-  const filtersInput = buildFiltersInput(schemaPrefix, exposedDims);
+  const filtersInput = buildFiltersInput(schemaPrefix, exposedDims, enumTypes);
   const havingInput = buildHavingInput(schemaPrefix, measureEnum);
   const orderByInput = buildOrderByInput(schemaPrefix, measureEnum);
   const mainInput = buildMainInput(schemaPrefix, measureEnum, dimensionEnum, filtersInput, havingInput, orderByInput);
 
-  const groupType = buildGroupType(schemaPrefix, exposedDims);
+  const groupType = buildGroupType(schemaPrefix, exposedDims, enumTypes);
   const valuesType = buildValuesType(schemaPrefix, measures);
   const rowType = buildRowType(schemaPrefix, groupType, valuesType);
   const resultTypeName = `${schemaPrefix}MetricsResult`;
@@ -84,6 +96,8 @@ export function buildSourceField<P>(options: SourceFieldOptions<P>): GraphQLFiel
   return {
     type: new GraphQLNonNull(resultType),
     description,
+    // Aggregates across a whole host. The number of rows depends on `input`.
+    extensions: { cost: { weight: CostTier.Report, listSize: getMetricsListSize(METRICS_LIMIT_CAP) } },
     args: {
       input: { type: new GraphQLNonNull(mainInput) },
     },
@@ -130,12 +144,17 @@ function buildDimensionEnum(prefix: string, dims: Dimension[]): GraphQLEnumType 
   });
 }
 
-function buildFiltersInput(prefix: string, dims: Dimension[]): GraphQLInputObjectType {
+function buildFiltersInput(
+  prefix: string,
+  dims: Dimension[],
+  enumTypes: Map<string, EnumDimensionTypes>,
+): GraphQLInputObjectType {
   // Name reserves room for a future recursive `${prefix}MetricsFilter` (a boolean
   // tree of leaves) — today's input is strictly an AND of per-dimension leaves.
   return new GraphQLInputObjectType({
     name: `${prefix}MetricsFiltersAllOf`,
-    fields: () => Object.fromEntries(dims.map(d => [gqlNameForDimension(d), { type: dimensionGraphQLInputType(d) }])),
+    fields: () =>
+      Object.fromEntries(dims.map(d => [gqlNameForDimension(d), { type: dimensionGraphQLInputType(d, enumTypes) }])),
   });
 }
 
@@ -205,13 +224,17 @@ type MetricRowShape = {
   currency?: string;
 };
 
-function buildGroupType(prefix: string, dims: Dimension[]): GraphQLObjectType {
+function buildGroupType(
+  prefix: string,
+  dims: Dimension[],
+  enumTypes: Map<string, EnumDimensionTypes>,
+): GraphQLObjectType {
   return new GraphQLObjectType({
     name: `${prefix}MetricsGroup`,
     fields: () =>
       Object.fromEntries(
         dims.map(d => {
-          const gqlType = dimensionGraphQLType(d);
+          const gqlType = dimensionGraphQLType(d, enumTypes);
           const gqlResolver = dimensionGraphQLResolver(d);
 
           const gqlName = gqlNameForDimension(d);
@@ -282,7 +305,11 @@ function buildResultType(prefix: string, resultTypeName: string, rowType: GraphQ
         resolve: (r: { bucket?: string }) => (r.bucket ? r.bucket.toUpperCase() : null),
       },
       groupBy: { type: new GraphQLList(new GraphQLNonNull(GraphQLString)) },
-      rows: { type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(rowType))) },
+      // Counted by the `listSize` of the source field
+      rows: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(rowType))),
+        extensions: { cost: { listSize: PARENT_LIMIT } },
+      },
     }),
   });
 }

@@ -6,6 +6,8 @@ import { ManualPaymentProviderTypes } from '../../../models/ManualPaymentProvide
 import { GraphQLManualPaymentProviderType } from '../enum/ManualPaymentProviderType';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 
+import { GraphQLAccountingCategory } from './AccountingCategory';
+
 export const GraphQLManualPaymentProvider = new GraphQLObjectType({
   name: 'ManualPaymentProvider',
   description: 'A manual payment provider configured by a host for contributors to use',
@@ -52,6 +54,16 @@ export const GraphQLManualPaymentProvider = new GraphQLObjectType({
       description:
         'Plain-text template used to build the payment reference shown as {reference} in instructions (default {contributionId})',
       resolve: provider => provider.referenceTemplate ?? '{contributionId}',
+    },
+    balanceAccountingCategory: {
+      type: GraphQLAccountingCategory,
+      description: 'The balance/clearing accounting category used to attribute payments through this provider',
+      resolve: (provider, _, req) => {
+        if (!provider.data?.BalanceAccountingCategoryId || !req.remoteUser?.isAdmin(provider.CollectiveId)) {
+          return null;
+        }
+        return req.loaders.AccountingCategory.byId.load(provider.data.BalanceAccountingCategoryId);
+      },
     },
     isArchived: {
       type: new GraphQLNonNull(GraphQLBoolean),

@@ -1,13 +1,22 @@
 /* eslint-disable camelcase */
 import { expect } from 'chai';
 import config from 'config';
+import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
 import { createHash, randomBytes } from 'node:crypto';
-import { useFakeTimers } from 'sinon';
+import { SinonFakeTimers, useFakeTimers } from 'sinon';
 import request from 'supertest';
 
-import models from '../../../server/models';
-import { fakeApplication, fakeOAuthAuthorizationCode, fakeUser } from '../../test-helpers/fake-data';
+import activities from '../../../server/constants/activities';
+import OAuthScopes from '../../../server/constants/oauth-scopes';
+import models, { Application, OAuthAuthorizationCode, User, UserToken } from '../../../server/models';
+import {
+  fakeApplication,
+  fakeOAuthAuthorizationCode,
+  fakePersonalToken,
+  fakeUser,
+  fakeUserToken,
+} from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
 import { resetTestDB } from '../../utils';
 
@@ -20,7 +29,7 @@ async function calculatePKCECodeChallenge(codeVerifier: string): Promise<string>
 }
 
 describe('server/routes/oauth', () => {
-  let expressApp, clock;
+  let expressApp: Express, clock: SinonFakeTimers | null;
 
   before(async () => {
     await resetTestDB();
@@ -59,7 +68,7 @@ describe('server/routes/oauth', () => {
 
     // Exchange authorization code for access token
     const redirectUri = new URL(authorizeResponse.body['redirect_uri']);
-    const code = redirectUri.searchParams.get('code');
+    const code = redirectUri.searchParams.get('code')!;
     const tokenResponse = await request(expressApp)
       .post(`/oauth/token`)
       .type(`application/x-www-form-urlencoded`)
@@ -102,12 +111,212 @@ describe('server/routes/oauth', () => {
         query: '{ loggedInAccount { legacyId } }',
       });
 
-    const jsonResponse = JSON.parse(gqlRequestResult.res.text);
+    const jsonResponse = JSON.parse(gqlRequestResult.text);
     const loggedInAccount = jsonResponse.data.loggedInAccount;
     expect(loggedInAccount.legacyId).to.eq(application.CreatedByUserId);
   });
 
   describe('authorize', () => {
+    describe('session-only authorization', () => {
+      let application: Application,
+        user: User,
+        limitedToken: UserToken,
+        authorizeUrl: (clientId?: string, scope?: string) => string;
+
+      beforeEach(async () => {
+        application = await fakeApplication();
+        user = application.createdByUser;
+        limitedToken = await fakeUserToken({ user, ApplicationId: application.id, scope: [OAuthScopes.email] });
+        authorizeUrl = (clientId = application.clientId, scope = 'email account') => {
+          const params = new URLSearchParams({
+            response_type: 'code',
+            client_id: clientId,
+            redirect_uri: application.callbackUrl,
+            scope,
+          });
+          return `/oauth/authorize?${params.toString()}`;
+        };
+      });
+
+      const expectNoNewAuthorization = async (
+        user: User,
+        application: Application,
+        codeCount: number,
+        activityCount: number,
+      ) => {
+        expect(
+          await models.OAuthAuthorizationCode.count({ where: { UserId: user.id, ApplicationId: application.id } }),
+        ).to.eq(codeCount);
+        expect(
+          await models.Activity.count({ where: { UserId: user.id, type: activities.OAUTH_APPLICATION_AUTHORIZED } }),
+        ).to.eq(activityCount);
+      };
+
+      for (const scope of ['email account', 'email', '']) {
+        it(`rejects an OAuth token requesting ${scope || 'no'} scopes without creating a grant`, async () => {
+          const codeCount = await models.OAuthAuthorizationCode.count({
+            where: { UserId: user.id, ApplicationId: application.id },
+          });
+          const activityCount = await models.Activity.count({
+            where: { UserId: user.id, type: activities.OAUTH_APPLICATION_AUTHORIZED },
+          });
+
+          const response = await request(expressApp)
+            .post(authorizeUrl(application.clientId, scope))
+            .set('Authorization', `Bearer ${user.jwt({ scope: 'oauth', access_token: limitedToken.accessToken })}`)
+            .expect(401);
+
+          expect(response.body).to.be.empty;
+          expect(response.get('www-authenticate')).to.eq('Bearer realm="service"');
+          await expectNoNewAuthorization(user, application, codeCount, activityCount);
+          expect((await models.UserToken.findByPk(limitedToken.id))!.scope).to.deep.eq([OAuthScopes.email]);
+        });
+      }
+
+      it('rejects an OAuth token when authorizing another application', async () => {
+        const otherApplication = await fakeApplication({ user });
+        const codeCount = await models.OAuthAuthorizationCode.count({
+          where: { UserId: user.id, ApplicationId: otherApplication.id },
+        });
+        const params = new URLSearchParams({
+          response_type: 'code',
+          client_id: otherApplication.clientId,
+          redirect_uri: otherApplication.callbackUrl,
+          scope: 'email account',
+        });
+
+        await request(expressApp)
+          .post(`/oauth/authorize?${params.toString()}`)
+          .set('Authorization', `Bearer ${user.jwt({ scope: 'oauth', access_token: limitedToken.accessToken })}`)
+          .expect(401);
+
+        expect(
+          await models.OAuthAuthorizationCode.count({ where: { UserId: user.id, ApplicationId: otherApplication.id } }),
+        ).to.eq(codeCount);
+      });
+
+      it('rejects personal tokens in headers and query parameters, even with a session JWT', async () => {
+        const personalToken = await fakePersonalToken({ user });
+        const codeCount = await models.OAuthAuthorizationCode.count({
+          where: { UserId: user.id, ApplicationId: application.id },
+        });
+        const activityCount = await models.Activity.count({
+          where: { UserId: user.id, type: activities.OAUTH_APPLICATION_AUTHORIZED },
+        });
+
+        await request(expressApp).post(authorizeUrl()).set('Personal-Token', personalToken.token).expect(401);
+        await request(expressApp).post(`${authorizeUrl()}&personalToken=${personalToken.token}`).expect(401);
+        await request(expressApp)
+          .post(authorizeUrl())
+          .set('Personal-Token', personalToken.token)
+          .set('Authorization', `Bearer ${user.jwt()}`)
+          .expect(401);
+
+        await expectNoNewAuthorization(user, application, codeCount, activityCount);
+      });
+
+      it('rejects an explicit OAuth JWT scope without a persisted user token', async () => {
+        await request(expressApp)
+          .post(authorizeUrl())
+          .set('Authorization', `Bearer ${user.jwt({ scope: 'oauth' })}`)
+          .expect(401);
+      });
+
+      it('keeps the limited token denied by an account-scope mutation after a rejected expansion', async () => {
+        const bearer = `Bearer ${user.jwt({ scope: 'oauth', access_token: limitedToken.accessToken })}`;
+        await request(expressApp).post(authorizeUrl()).set('Authorization', bearer).expect(401);
+
+        const response = await request(expressApp)
+          .post('/graphql/v2')
+          .set('Authorization', bearer)
+          .send({
+            query: 'mutation { inviteMembers(account: { legacyId: 1 }, members: []) { id } }',
+          })
+          .expect(200);
+
+        expect(response.body.errors?.[0]?.message).to.include('scope');
+      });
+
+      it('allows a session to expand an existing grant and exchanges the code with its approved scopes', async () => {
+        const response = await request(expressApp)
+          .post(authorizeUrl())
+          .set('Authorization', `Bearer ${user.jwt({ scope: 'session' })}`)
+          .expect(200);
+        const code = new URL(response.body.redirect_uri).searchParams.get('code')!;
+        const authorization = await models.OAuthAuthorizationCode.findOne({ where: { code } });
+        expect(authorization!.scope).to.deep.eq(['email', 'account']);
+
+        const tokenResponse = await request(expressApp)
+          .post('/oauth/token')
+          .type('application/x-www-form-urlencoded')
+          .send({
+            grant_type: 'authorization_code',
+            code,
+            client_id: application.clientId,
+            client_secret: application.clientSecret,
+            redirect_uri: application.callbackUrl,
+            scope: 'root',
+          })
+          .expect(200);
+
+        expect(tokenResponse.body.scope).to.eq('email account');
+        expect(
+          (await models.UserToken.findOne({ where: { UserId: user.id, ApplicationId: application.id } }))!.scope,
+        ).to.deep.eq(['email', 'account']);
+      });
+    });
+
+    it('allows a session to authorize a connection with no scopes', async () => {
+      const application = await fakeApplication();
+      const params = new URLSearchParams({
+        response_type: 'code',
+        client_id: application.clientId,
+        redirect_uri: application.callbackUrl,
+      });
+      const response = await request(expressApp)
+        .post(`/oauth/authorize?${params.toString()}`)
+        .set('Authorization', `Bearer ${application.createdByUser.jwt()}`)
+        .expect(200);
+      const code = new URL(response.body.redirect_uri).searchParams.get('code')!;
+      expect((await models.OAuthAuthorizationCode.findOne({ where: { code } }))!.scope).to.deep.eq([]);
+
+      const tokenResponse = await request(expressApp)
+        .post('/oauth/token')
+        .type('application/x-www-form-urlencoded')
+        .send({
+          grant_type: 'authorization_code',
+          code,
+          client_id: application.clientId,
+          client_secret: application.clientSecret,
+          redirect_uri: application.callbackUrl,
+        })
+        .expect(200);
+      expect(tokenResponse.body.access_token).to.be.a('string');
+      expect(
+        (await models.UserToken.findOne({
+          where: { UserId: application.CreatedByUserId, ApplicationId: application.id },
+        }))!.scope,
+      ).to.deep.eq([]);
+    });
+
+    for (const scope of ['unknown', 'email unknown']) {
+      it(`rejects unsupported scopes: ${scope}`, async () => {
+        const application = await fakeApplication();
+        const params = new URLSearchParams({
+          response_type: 'code',
+          client_id: application.clientId,
+          redirect_uri: application.callbackUrl,
+          scope,
+        });
+        const response = await request(expressApp)
+          .post(`/oauth/authorize?${params.toString()}`)
+          .set('Authorization', `Bearer ${application.createdByUser.jwt()}`)
+          .expect(400);
+
+        expect(response.body.error).to.eq('invalid_scope');
+      });
+    }
+
     it('must provide a client_id', async () => {
       const response = await request(expressApp).post('/oauth/authorize?response_type=code').expect(400);
       const body = response.body;
@@ -211,16 +420,17 @@ describe('server/routes/oauth', () => {
   });
 
   describe('token', () => {
-    let authorization, validParams;
+    let authorization: OAuthAuthorizationCode,
+      validParams: { grant_type: string; code: string; client_id: string; client_secret: string; redirect_uri: string };
 
     beforeEach(async () => {
       authorization = await fakeOAuthAuthorizationCode();
       validParams = {
         grant_type: 'authorization_code',
         code: authorization.code,
-        client_id: authorization.application.clientId,
-        client_secret: authorization.application.clientSecret,
-        redirect_uri: authorization.application.callbackUrl,
+        client_id: authorization.application!.clientId,
+        client_secret: authorization.application!.clientSecret,
+        redirect_uri: authorization.application!.callbackUrl,
       };
     });
 
@@ -411,7 +621,17 @@ describe('server/routes/oauth', () => {
     });
 
     describe('PKCE', async () => {
-      let authorization, validParams, codeVerifier, codeChallenge;
+      let authorization: OAuthAuthorizationCode,
+        validParams: {
+          grant_type: string;
+          code: string;
+          client_id: string;
+          client_secret: string;
+          redirect_uri: string;
+          code_verifier: string;
+        },
+        codeVerifier,
+        codeChallenge;
 
       beforeEach(async () => {
         codeVerifier = generatePKCECodeVerifier();
@@ -425,9 +645,9 @@ describe('server/routes/oauth', () => {
         validParams = {
           grant_type: 'authorization_code',
           code: authorization.code,
-          client_id: authorization.application.clientId,
-          client_secret: authorization.application.clientSecret,
-          redirect_uri: authorization.application.callbackUrl,
+          client_id: authorization.application!.clientId,
+          client_secret: authorization.application!.clientSecret,
+          redirect_uri: authorization.application!.callbackUrl,
           code_verifier: codeVerifier,
         };
       });
@@ -447,9 +667,9 @@ describe('server/routes/oauth', () => {
           .send({
             grant_type: 'authorization_code',
             code: authorization.code,
-            client_id: authorization.application.clientId,
-            client_secret: authorization.application.clientSecret,
-            redirect_uri: authorization.application.callbackUrl,
+            client_id: authorization.application!.clientId,
+            client_secret: authorization.application!.clientSecret,
+            redirect_uri: authorization.application!.callbackUrl,
           })
           .expect(400);
 
@@ -475,7 +695,10 @@ describe('server/routes/oauth', () => {
   });
 
   describe('refresh token', () => {
-    let application, user, originalToken, refreshTokenParams;
+    let application: Application,
+      user: User,
+      originalToken: { access_token: string; refresh_token: string },
+      refreshTokenParams: Record<string, string>;
 
     beforeEach(async () => {
       // Create application and user
@@ -497,7 +720,7 @@ describe('server/routes/oauth', () => {
         .expect(200);
 
       const redirectUri = new URL(authorizeResponse.body['redirect_uri']);
-      const code = redirectUri.searchParams.get('code');
+      const code = redirectUri.searchParams.get('code')!;
 
       const tokenResponse = await request(expressApp)
         .post(`/oauth/token`)
@@ -546,7 +769,7 @@ describe('server/routes/oauth', () => {
           query: '{ loggedInAccount { legacyId } }',
         });
 
-      const jsonResponse = JSON.parse(gqlRequestResult.res.text);
+      const jsonResponse = JSON.parse(gqlRequestResult.text);
       expect(jsonResponse.data.loggedInAccount.legacyId).to.eq(user.CollectiveId);
     });
 
@@ -560,7 +783,7 @@ describe('server/routes/oauth', () => {
           query: '{ loggedInAccount { legacyId } }',
         });
 
-      let jsonResponse = JSON.parse(gqlRequestResult.res.text);
+      let jsonResponse = JSON.parse(gqlRequestResult.text);
       expect(jsonResponse.data.loggedInAccount.legacyId).to.eq(user.CollectiveId);
 
       // Use refresh token to get a new access token
@@ -580,7 +803,7 @@ describe('server/routes/oauth', () => {
         })
         .expect(200);
 
-      jsonResponse = JSON.parse(gqlRequestResult.res.text);
+      jsonResponse = JSON.parse(gqlRequestResult.text);
       expect(jsonResponse.data.loggedInAccount).to.be.null; // User should not be authenticated
     });
 
@@ -700,6 +923,20 @@ describe('server/routes/oauth', () => {
       expect(decodedToken.scope).to.eq('oauth');
     });
 
+    it('rejects an attempt to expand scope during refresh', async () => {
+      const response = await request(expressApp)
+        .post('/oauth/token')
+        .type('application/x-www-form-urlencoded')
+        .send({ ...refreshTokenParams, scope: 'email account root' })
+        .expect(400);
+
+      expect(response.body.error).to.eq('invalid_scope');
+      // The OAuth library checks the scope before revoking, so the original token survives and no broader token is issued.
+      const tokens = await models.UserToken.findAll({ where: { UserId: user.id, ApplicationId: application.id } });
+      expect(tokens).to.have.length(1);
+      expect(tokens[0].refreshToken).to.eq(originalToken.refresh_token);
+    });
+
     it('issues a new refresh token on each refresh', async () => {
       const firstRefreshResponse = await request(expressApp)
         .post('/oauth/token')
@@ -727,9 +964,9 @@ describe('server/routes/oauth', () => {
 
     it('rejects expired refresh tokens', async () => {
       // Manually expire the refresh token in the database
-      const userToken = await models.UserToken.findOne({
+      const userToken = (await models.UserToken.findOne({
         where: { refreshToken: originalToken.refresh_token },
-      });
+      }))!;
       await userToken.update({ refreshTokenExpiresAt: new Date(Date.now() - 1000000) });
 
       const response = await request(expressApp)
@@ -774,7 +1011,7 @@ describe('server/routes/oauth', () => {
             query: '{ loggedInAccount { legacyId } }',
           });
 
-        const jsonResponse = JSON.parse(gqlRequestResult.res.text);
+        const jsonResponse = JSON.parse(gqlRequestResult.text);
         expect(jsonResponse.data.loggedInAccount.legacyId).to.eq(user.CollectiveId);
 
         // Update for next iteration

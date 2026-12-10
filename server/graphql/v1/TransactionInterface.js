@@ -9,6 +9,7 @@ import {
 import { get, round } from 'lodash';
 
 import roles from '../../constants/roles';
+import { canSeePrivateAccount } from '../../lib/private-accounts';
 import models from '../../models';
 import { getContextPermission, PERMISSION_TYPE } from '../common/context-permissions';
 import { GraphQLTaxInfo } from '../v2/object/TaxInfo';
@@ -341,15 +342,38 @@ const TransactionFields = () => {
           transaction.FromCollectiveId,
         ]);
 
-        if (fromCollective.isIncognito && !req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
+        // Transactions linked to an order (e.g. taxes) also carry the identity of the order's contributor
+        const order = transaction.OrderId
+          ? (await req.loaders.Order.byId.load(transaction.OrderId)) ||
+            (await models.Order.findByPk(transaction.OrderId, { paranoid: false }))
+          : null;
+        const [orderFromCollective, orderCollective] = order
+          ? await req.loaders.Collective.byId.loadMany([order.FromCollectiveId, order.CollectiveId])
+          : [];
+
+        const incognitoProfiles = [fromCollective, collective, orderFromCollective].filter(c => c?.isIncognito);
+        if (incognitoProfiles.length > 0) {
+          // The identity behind an incognito profile is only visible to its owner and to host admins
+          const recipient = order ? orderCollective : fromCollective?.isIncognito ? collective : fromCollective;
+          const hostIds = [transaction.HostCollectiveId, recipient?.HostCollectiveId].filter(Boolean);
+          const remoteUser = req.remoteUser;
+          const canSeeIdentity =
+            remoteUser &&
+            (incognitoProfiles.every(profile => remoteUser.isAdmin(profile.id)) ||
+              hostIds.some(hostId => remoteUser.isAdmin(hostId)));
+          if (!canSeeIdentity) {
+            return {};
+          }
+        }
+
+        // Only return the user to people who can see their profile
+        const user = await req.loaders.User.byId.load(transaction.CreatedByUserId);
+        const userCollective = user?.CollectiveId && (await req.loaders.Collective.byId.load(user.CollectiveId));
+        if (userCollective && !(await canSeePrivateAccount(req, userCollective))) {
           return {};
         }
 
-        if (collective.isIncognito && !req.remoteUser?.isAdminOfCollectiveOrHost(fromCollective)) {
-          return {};
-        }
-
-        return req.loaders.User.byId.load(transaction.CreatedByUserId);
+        return user;
       },
     },
     fromCollective: {
@@ -360,9 +384,10 @@ const TransactionFields = () => {
     },
     usingGiftCardFromCollective: {
       type: CollectiveInterfaceType,
-      resolve(transaction, args, req) {
+      async resolve(transaction, args, req) {
         if (transaction && transaction.UsingGiftCardFromCollectiveId) {
-          return req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId);
+          const emitter = await req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId);
+          return (await canSeePrivateAccount(req, emitter)) ? emitter : null;
         }
         return null;
       },

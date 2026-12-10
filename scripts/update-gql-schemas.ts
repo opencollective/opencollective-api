@@ -33,7 +33,7 @@ async function getRemoteSchema(
       schema: printSchema(schema),
     };
   } catch (err) {
-    return { status: 'err', message: err.message };
+    return { status: 'err', message: (err as Error).message };
   }
 }
 
@@ -53,12 +53,12 @@ function printToFile(
     fs.writeFileSync(output, schema);
     return { status: 'ok', path: output };
   } catch (err) {
-    console.error(err.message.slice(0, 100));
-    return { status: 'err', message: err.message };
+    console.error((err as Error).message.slice(0, 100));
+    return { status: 'err', message: (err as Error).message };
   }
 }
 
-async function main(endpoint, filePath): Promise<void> {
+async function main(endpoint: string, filePath: string): Promise<void> {
   /* Fetch schema */
   const schema = await getRemoteSchema(endpoint);
 

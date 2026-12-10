@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 import { times } from 'lodash';
 
 import ActivityTypes from '../../../../../../server/constants/activities';
+import { Collective, User } from '../../../../../../server/models';
 import { fakeActivity, fakeCollective, fakeHost, fakeUser } from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
@@ -55,7 +56,7 @@ const activitiesCollectionQuery = gql`
 `;
 
 describe('server/graphql/v2/collection/ActivitiesCollection', () => {
-  let host, collective, childCollective, admin, incognitoUser;
+  let host: Collective, collective: Collective, childCollective, admin: User, incognitoUser: User;
 
   before(async () => {
     await resetTestDB();
@@ -78,7 +79,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
         type: ActivityTypes.TICKET_CONFIRMED,
         CollectiveId: collective.id,
         HostCollectiveId: host.id,
-        FromCollectiveId: (await incognitoUser.collective.getOrCreateIncognitoProfile()).id,
+        FromCollectiveId: (await incognitoUser.collective!.getOrCreateIncognitoProfile()).id,
         UserId: incognitoUser.id,
         createdAt: getNextDate(),
       }),
@@ -125,7 +126,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
     });
 
     expect(resultUnauthenticated.errors).to.exist;
-    expect(resultUnauthenticated.errors[0].message).to.equal('You need to be logged in to view activities.');
+    expect(resultUnauthenticated.errors![0].message).to.equal('You need to be logged in to view activities.');
   });
 
   it('must be an admin of the collective', async () => {
@@ -240,7 +241,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
   describe('querying by individual + host', () => {
     it('filters activities by individual and host', async () => {
       const variables = {
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         host: { legacyId: host.id },
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
@@ -256,12 +257,12 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
 
     it('requires host when querying by individual', async () => {
       const variables = {
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         // host is missing
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Individual must be associated with a host');
+      expect(result.errors![0].message).to.include('Individual must be associated with a host');
     });
 
     it('requires individual to be a user type', async () => {
@@ -271,18 +272,18 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Individual must be an individual');
+      expect(result.errors![0].message).to.include('Individual must be an individual');
     });
 
     it('requires admin access to the host', async () => {
       const randomUser = await fakeUser();
       const variables = {
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         host: { legacyId: host.id },
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, randomUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('You are not allowed to access activities for this host');
+      expect(result.errors![0].message).to.include('You are not allowed to access activities for this host');
     });
   });
 
@@ -340,7 +341,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
     it('combines individual + host filtering with ordering', async () => {
       const variables = {
         account: [{ legacyId: collective.id }],
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         host: { legacyId: host.id },
         orderBy: { field: 'CREATED_AT', direction: 'ASC' },
       };
@@ -352,6 +353,155 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
       expect(result.data.activities.nodes[0].type).to.eq('TICKET_CONFIRMED');
       expect(result.data.activities.nodes[0].account.slug).to.eq(collective.slug);
       expect(result.data.activities.nodes[0].host.slug).to.eq(host.slug);
+    });
+  });
+
+  describe('error activity data is whitelisted', () => {
+    it('only returns whitelisted error fields to host admins', async () => {
+      await fakeActivity({
+        type: ActivityTypes.COLLECTIVE_EXPENSE_ERROR,
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        UserId: admin.id,
+        data: {
+          isSystem: true,
+          error: {
+            name: 'VALIDATION_ERROR',
+            message: 'Invalid request - see details',
+            // eslint-disable-next-line camelcase
+            debug_id: 'abc123',
+            // eslint-disable-next-line camelcase
+            information_link: 'https://developer.paypal.com/docs/api/payments.payouts-batch/#errors',
+            links: [],
+            details: [{ field: 'items[0].amount.value', issue: 'AMOUNT_INVALID', description: 'Amount is invalid' }],
+          },
+        },
+      });
+
+      const variables = { account: [{ legacyId: collective.id }], type: 'COLLECTIVE_EXPENSE_ERROR' };
+      const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.activities.totalCount).to.eq(1);
+      expect(result.data.activities.nodes[0].data.error).to.deep.equal({
+        name: 'VALIDATION_ERROR',
+        message: 'Invalid request - see details',
+        details: [{ issue: 'AMOUNT_INVALID' }],
+      });
+    });
+
+    it('drops non-whitelisted shapes such as stringified error dumps', async () => {
+      await fakeActivity({
+        type: ActivityTypes.COLLECTIVE_EXPENSE_ERROR,
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        UserId: admin.id,
+        data: {
+          isSystem: true,
+          error: {
+            message: 'Authorization error occurred.',
+            details: '{"message":"Authorization error occurred.","statusCode":403,"headers":{"set-cookie":["secret"]}}',
+          },
+        },
+      });
+
+      const variables = { account: [{ legacyId: collective.id }], type: 'COLLECTIVE_EXPENSE_ERROR' };
+      const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.activities.nodes[0].data.error).to.deep.equal({
+        message: 'Authorization error occurred.',
+      });
+    });
+
+    it('extracts issue codes from payout item errors (payout_errors_details)', async () => {
+      await fakeActivity({
+        type: ActivityTypes.COLLECTIVE_EXPENSE_ERROR,
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        UserId: admin.id,
+        data: {
+          isSystem: true,
+          error: {
+            name: 'RECEIVER_ACCOUNT_INVALID',
+            message: 'The recipient account is invalid.',
+            // eslint-disable-next-line camelcase
+            debug_id: 'abc123',
+            // eslint-disable-next-line camelcase
+            information_link: 'https://developer.paypal.com/docs/api/payments.payouts-batch/#errors',
+            // eslint-disable-next-line camelcase
+            payout_errors_details: [{ field: 'payout_item.sender_item_id', issue: 'RECEIVER_ACCOUNT_INVALID' }],
+          },
+        },
+      });
+
+      const variables = { account: [{ legacyId: collective.id }], type: 'COLLECTIVE_EXPENSE_ERROR' };
+      const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.activities.nodes[0].data.error).to.deep.equal({
+        name: 'RECEIVER_ACCOUNT_INVALID',
+        message: 'The recipient account is invalid.',
+        details: [{ issue: 'RECEIVER_ACCOUNT_INVALID' }],
+      });
+    });
+  });
+
+  describe('expense error summaries derived from stored events', () => {
+    /* eslint-disable camelcase -- stored provider payload */
+    const wiseEvent = {
+      event_type: 'transfers#state-change',
+      schema_version: '2.0.0',
+      sent_at: '2026-11-02T10:00:00Z',
+      subscription_id: '1234567',
+      data: {
+        resource: { id: '987654321', profile_id: '1111111', account_id: '2222222', type: 'transfer' },
+        current_state: 'cancelled',
+        previous_state: 'processing',
+        occurred_at: '2026-11-02T09:59:00Z',
+      },
+    };
+    /* eslint-enable camelcase */
+
+    it('returns a non-sensitive summary for rows without an error', async () => {
+      await fakeActivity({
+        type: ActivityTypes.COLLECTIVE_EXPENSE_ERROR,
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        UserId: admin.id,
+        data: { isSystem: true, event: wiseEvent },
+      });
+
+      const variables = { account: [{ legacyId: collective.id }], type: 'COLLECTIVE_EXPENSE_ERROR' };
+      const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.activities.nodes[0].data).to.deep.equal({
+        error: { name: 'transfers#state-change', message: 'Wise transfer cancelled' },
+      });
+    });
+
+    it('only exposes the derived summary to viewers who cannot see the stored error', async () => {
+      await fakeActivity({
+        type: ActivityTypes.COLLECTIVE_EXPENSE_ERROR,
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        UserId: admin.id,
+        data: {
+          isSystem: true,
+          event: wiseEvent,
+          // eslint-disable-next-line camelcase
+          error: { message: 'Raw provider error', debug_id: 'debug-123' },
+        },
+      });
+
+      const variables = { account: [{ legacyId: collective.id }], type: 'COLLECTIVE_EXPENSE_ERROR' };
+      const result = await graphqlQueryV2(activitiesCollectionQuery, variables, incognitoUser);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.activities.nodes[0].data).to.deep.equal({
+        error: { name: 'transfers#state-change', message: 'Wise transfer cancelled' },
+      });
     });
   });
 });

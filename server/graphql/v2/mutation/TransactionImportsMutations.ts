@@ -2,11 +2,12 @@ import config from 'config';
 import type { Request } from 'express';
 import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLObjectType } from 'graphql';
 import { GraphQLJSONObject, GraphQLNonEmptyString } from 'graphql-scalars';
-import GraphQLUpload from 'graphql-upload/GraphQLUpload.js';
+import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
 import { isEmpty, keyBy, mapValues, omit, pick, truncate } from 'lodash';
 
+import { applyBalanceAccountingCategoryFromImportRow } from '../../../lib/accounting/categorization/balance-accounts';
 import { disconnectGoCardlessAccount } from '../../../lib/gocardless/connect';
-import { syncGoCardlessAccount } from '../../../lib/gocardless/sync';
+import { GoCardlessRateLimitError, syncGoCardlessAccount } from '../../../lib/gocardless/sync';
 import { disconnectPlaidAccount } from '../../../lib/plaid/connect';
 import { requestPlaidAccountSync } from '../../../lib/plaid/sync';
 import RateLimit from '../../../lib/rate-limit';
@@ -20,6 +21,7 @@ import {
   TransactionsImportRow,
   UploadedFile,
 } from '../../../models';
+import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
 import { checkRemoteUserCanUseTransactions } from '../../common/scope-check';
 import { NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../../errors';
 import {
@@ -29,17 +31,24 @@ import {
 import { TransactionsImportRowStatus } from '../enum/TransactionsImportRowStatus';
 import { GraphQLTransactionsImportType } from '../enum/TransactionsImportType';
 import {
+  fetchAccountingCategoryWithReference,
+  GraphQLAccountingCategoryReferenceInput,
+  type GraphQLAccountingCategoryReferenceInputFields,
+} from '../input/AccountingCategoryInput';
+import {
+  type AccountReferenceInput,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
   GraphQLAccountReferenceInput,
 } from '../input/AccountReferenceInput';
-import { getValueInCentsFromAmountInput } from '../input/AmountInput';
+import { type AmountInputType, getValueInCentsFromAmountInput } from '../input/AmountInput';
 import { fetchExpenseWithReference } from '../input/ExpenseReferenceInput';
 import { getDatabaseIdFromOrderReference } from '../input/OrderReferenceInput';
 import { GraphQLTransactionsImportAssignmentInput } from '../input/TransactionsImportAssignmentInput';
 import {
   fetchTransactionsImportWithReference,
   GraphQLTransactionsImportReferenceInput,
+  type GraphQLTransactionsImportReferenceInputFields,
 } from '../input/TransactionsImportReferenceInput';
 import { GraphQLTransactionsImportRowCreateInput } from '../input/TransactionsImportRowCreateInput';
 import { fetchTransactionsImportRowWithReference } from '../input/TransactionsImportRowReferenceInput';
@@ -51,6 +60,40 @@ import { GraphQLHost } from '../object/Host';
 import { GraphQLTransactionsImport } from '../object/TransactionsImport';
 import { GraphQLTransactionsImportRow } from '../object/TransactionsImportRow';
 
+type CreateImportArgs = {
+  account: AccountReferenceInput;
+  source: string;
+  name: string;
+  type?: TransactionsImport['type'];
+};
+
+type EditImportArgs = {
+  id: string;
+  source?: string;
+  name?: string;
+  assignments?: { importedAccountId: string; accounts: AccountReferenceInput[] }[];
+};
+
+type SetBalanceCategoryArgs = {
+  transactionsImport: GraphQLTransactionsImportReferenceInputFields;
+  importedAccountId: string;
+  accountingCategory?: GraphQLAccountingCategoryReferenceInputFields | null;
+};
+
+type ImportTransactionsArgs = {
+  id: string;
+  file?: Parameters<typeof UploadedFile.uploadGraphQl>[0];
+  csvConfig?: Record<string, unknown>;
+  data: {
+    sourceId: string;
+    description: string;
+    date: Date;
+    amount: AmountInputType;
+    rawValue?: Record<string, string>;
+    accountId?: string;
+  }[];
+};
+
 const transactionImportsMutations = {
   syncTransactionsImport: {
     type: new GraphQLNonNull(GraphQLTransactionsImport),
@@ -61,11 +104,15 @@ const transactionImportsMutations = {
         description: 'The transactions import to sync',
       },
     },
-    resolve: async (_, args, req) => {
+    resolve: async (
+      _: void,
+      args: { transactionImport: GraphQLTransactionsImportReferenceInputFields },
+      req: Request,
+    ) => {
       checkRemoteUserCanUseTransactions(req);
-      const transactionsImport = await fetchTransactionsImportWithReference(args.transactionImport, {
+      const transactionsImport = (await fetchTransactionsImportWithReference(args.transactionImport, {
         throwIfMissing: true,
-      });
+      }))!;
 
       if (!req.remoteUser.isAdmin(transactionsImport.CollectiveId)) {
         throw new Unauthorized('You do not have permission to sync this import');
@@ -89,7 +136,14 @@ const transactionImportsMutations = {
         await requestPlaidAccountSync(connectedAccount);
       } else if (transactionsImport.type === 'GOCARDLESS') {
         // For GoCardless, we sync immediately
-        await syncGoCardlessAccount(connectedAccount, transactionsImport);
+        try {
+          await syncGoCardlessAccount(connectedAccount, transactionsImport);
+        } catch (e) {
+          if (e instanceof GoCardlessRateLimitError) {
+            throw new RateLimitExceeded(e.message, undefined, { retryAt: e.retryAt.toISOString() });
+          }
+          throw e;
+        }
       } else {
         throw new Error(`Sync not supported for import type: ${transactionsImport.type}`);
       }
@@ -118,7 +172,7 @@ const transactionImportsMutations = {
         description: 'Type of the import',
       },
     },
-    resolve: async (_: void, args, req: Request) => {
+    resolve: async (_: void, args: CreateImportArgs, req: Request) => {
       checkRemoteUserCanUseTransactions(req);
       const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
       if (!req.remoteUser.isAdminOfCollective(account)) {
@@ -163,7 +217,7 @@ const transactionImportsMutations = {
         description: 'Assignments for the import',
       },
     },
-    resolve: async (_: void, args, req: Request) => {
+    resolve: async (_: void, args: EditImportArgs, req: Request) => {
       checkRemoteUserCanUseTransactions(req);
       const importInstance = await fetchTransactionsImportWithReference(
         { id: args.id },
@@ -178,7 +232,10 @@ const transactionImportsMutations = {
         throw new Unauthorized('You need to be an admin of the account to edit an import');
       }
 
-      const newValues = pick(args, ['source', 'name']);
+      const newValues: Partial<Pick<TransactionsImport, 'source' | 'name' | 'settings'>> = pick(args, [
+        'source',
+        'name',
+      ]);
       if (args.assignments) {
         const loadedAssignments = await Promise.all(
           args.assignments.map(async assignment => ({
@@ -192,7 +249,7 @@ const transactionImportsMutations = {
 
         if (
           loadedAssignments.some(assignment =>
-            assignment.accounts.some(account => account.HostCollectiveId !== importInstance.collective.id),
+            assignment.accounts.some(account => account.HostCollectiveId !== importInstance.collective!.id),
           )
         ) {
           throw new ValidationFailed('You can only assign accounts from the same host');
@@ -209,6 +266,65 @@ const transactionImportsMutations = {
       if (!isEmpty(newValues)) {
         await importInstance.update(newValues);
       }
+
+      return importInstance;
+    },
+  },
+  setTransactionsImportAccountBalanceAccountingCategory: {
+    type: new GraphQLNonNull(GraphQLTransactionsImport),
+    description:
+      'Set the balance/clearing accounting category used to attribute activity matched from a bank sub-account of this import. Scope: "transactions".',
+    args: {
+      transactionsImport: {
+        type: new GraphQLNonNull(GraphQLTransactionsImportReferenceInput),
+        description: 'Reference to the transactions import',
+      },
+      importedAccountId: {
+        type: new GraphQLNonNull(GraphQLNonEmptyString),
+        description: 'The bank sub-account id, as returned in `institutionAccounts`',
+      },
+      accountingCategory: {
+        type: GraphQLAccountingCategoryReferenceInput,
+        description: 'The balance/clearing accounting category to set. Pass null to unset.',
+      },
+    },
+    resolve: async (_: void, args: SetBalanceCategoryArgs, req: Request) => {
+      checkRemoteUserCanUseTransactions(req);
+
+      const importInstance = (await fetchTransactionsImportWithReference(args.transactionsImport, {
+        throwIfMissing: true,
+        include: [{ association: 'collective' }],
+      }))!;
+
+      if (!req.remoteUser.isAdminOfCollective(importInstance.collective)) {
+        throw new Unauthorized('You need to be an admin of the account to edit an import');
+      }
+
+      const validAccountIds =
+        importInstance.type === 'PLAID'
+          ? (importInstance.data?.plaid?.availableAccounts || []).map(account => account.accountId)
+          : importInstance.type === 'GOCARDLESS'
+            ? (importInstance.data?.gocardless?.accountsMetadata || []).map(account => account.id)
+            : [];
+      if (!validAccountIds.includes(args.importedAccountId)) {
+        throw new ValidationFailed(`Account ${args.importedAccountId} does not exist on this import`);
+      }
+
+      const balanceAccountingCategories = { ...importInstance.settings?.balanceAccountingCategories };
+      if (args.accountingCategory) {
+        const accountingCategory = await fetchAccountingCategoryWithReference(args.accountingCategory, {
+          throwIfMissing: true,
+          loaders: req.loaders,
+        });
+        checkIsValidBalanceAccountingCategory(accountingCategory, importInstance.collective!);
+        balanceAccountingCategories[args.importedAccountId] = accountingCategory!.id;
+      } else {
+        delete balanceAccountingCategories[args.importedAccountId];
+      }
+
+      await importInstance.update({
+        settings: { ...importInstance.settings, balanceAccountingCategories },
+      });
 
       return importInstance;
     },
@@ -234,7 +350,7 @@ const transactionImportsMutations = {
         description: 'Data to import',
       },
     },
-    resolve: async (_: void, args, req: Request) => {
+    resolve: async (_: void, args: ImportTransactionsArgs, req: Request) => {
       checkRemoteUserCanUseTransactions(req);
       const importInstance = await fetchTransactionsImportWithReference(
         { id: args.id },
@@ -257,27 +373,40 @@ const transactionImportsMutations = {
         throw new ValidationFailed('You can only import transactions in CSV or manually created imports');
       }
 
+      // Convert the rows before the rate limits, so that malformed input is rejected without being counted
+      const rows = args.data.map(row => {
+        if (!row.amount.currency) {
+          throw new ValidationFailed(`A currency is required for the amount of row ${row.sourceId}`);
+        }
+
+        return {
+          ...row,
+          sourceId: truncate(row.sourceId, { length: 255 }),
+          description: truncate(row.description, { length: 255 }),
+          amount: getValueInCentsFromAmountInput(row.amount),
+          currency: row.amount.currency,
+        };
+      });
+
       // Rate rate limit on the number of rows imported per hour
       const rateLimitRows = new RateLimit(`transactions-imports-rows-${req.remoteUser.id}`, maxRows);
-      if (await rateLimitRows.hasReachedLimit()) {
+      if (!(await rateLimitRows.registerCall(args.data.length))) {
         throw new RateLimitExceeded('You have reached the limit of transactions imports rows per hour');
       }
 
       // Rate limit on the number of imports per hour
       const maxImportsPerHour = config.limits.transactionsImports.perHourPerUser;
       const rateLimit = new RateLimit(`transactions-imports-${req.remoteUser.id}`, maxImportsPerHour);
-      if (await rateLimit.hasReachedLimit()) {
+      if (!(await rateLimit.registerCall())) {
+        await rateLimitRows.unregisterCall(args.data.length); // These rows were not imported
         throw new RateLimitExceeded('You have reached the limit of transactions imports per hour');
       }
 
       // Handle CSV
-      let file;
+      let file: UploadedFile | undefined;
       if (args.file) {
         file = await UploadedFile.uploadGraphQl(await args.file, 'TRANSACTIONS_IMPORT', req.remoteUser);
       }
-
-      // Register rate limit call as soon as the file is uploaded
-      rateLimit.registerCall();
 
       return sequelize.transaction(async transaction => {
         if (file || args.csvConfig) {
@@ -291,16 +420,7 @@ const transactionImportsMutations = {
           );
         }
 
-        await importInstance.addRows(
-          args.data.map(row => ({
-            ...row,
-            sourceId: truncate(row.sourceId, { length: 255 }),
-            description: truncate(row.description, { length: 255 }),
-            amount: getValueInCentsFromAmountInput(row.amount),
-            currency: row.amount.currency,
-          })),
-          { transaction },
-        );
+        await importInstance.addRows(rows, { transaction });
 
         return importInstance;
       });
@@ -317,6 +437,8 @@ const transactionImportsMutations = {
           },
           rows: {
             type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLTransactionsImportRow))),
+            // One per edited row
+            extensions: { cost: { listSize: 100 } },
             description: 'The rows updated by the mutation',
           },
         },
@@ -349,13 +471,12 @@ const transactionImportsMutations = {
         return { host: null, rows: [] };
       }
 
-      const inputRowIds = await Promise.all(
+      const inputRows = await Promise.all(
         args.rows.map(row =>
-          fetchTransactionsImportRowWithReference({ id: row.id }, { loaders: req.loaders, throwIfMissing: true }).then(
-            row => row.id,
-          ),
+          fetchTransactionsImportRowWithReference({ id: row.id }, { loaders: req.loaders, throwIfMissing: true }),
         ),
       );
+      const inputRowIds = inputRows.map(row => row!.id);
       const importMetadata = (await TransactionsImportRow.findAll({
         raw: true,
         attributes: [
@@ -394,6 +515,7 @@ const transactionImportsMutations = {
       const importType = importMetadata[0].type;
       const selectedRowIds = importMetadata[0].rowsIds;
       const hostId = importMetadata[0].CollectiveId;
+      const balanceCategoryStamps: Array<() => Promise<void>> = [];
       await sequelize.transaction(async transaction => {
         // Update rows
         if (args.action === 'UPDATE_ROWS') {
@@ -402,7 +524,7 @@ const transactionImportsMutations = {
           }
 
           await Promise.all(
-            args.rows.map(async (row, index) => {
+            args.rows!.map(async (row, index) => {
               const rowId = inputRowIds[index];
               const where: Parameters<typeof TransactionsImportRow.update>[1]['where'] = {
                 id: { [Op.in]: selectedRowIds, [Op.eq]: rowId },
@@ -429,11 +551,12 @@ const transactionImportsMutations = {
 
                 values['OrderId'] = order.id;
                 values['status'] = 'LINKED';
+                balanceCategoryStamps.push(() => applyBalanceAccountingCategoryFromImportRow(order, inputRows[index]!));
               } else if (row.expense) {
-                const expense = await fetchExpenseWithReference(row.expense, {
+                const expense = (await fetchExpenseWithReference(row.expense, {
                   loaders: req.loaders,
                   throwIfMissing: true,
-                });
+                }))!;
                 const [collective, fromCollective] = await req.loaders.Collective.byId.loadMany([
                   expense.CollectiveId,
                   expense.FromCollectiveId,
@@ -449,6 +572,9 @@ const transactionImportsMutations = {
 
                 values['ExpenseId'] = expense.id;
                 values['status'] = 'LINKED';
+                balanceCategoryStamps.push(() =>
+                  applyBalanceAccountingCategoryFromImportRow(expense, inputRows[index]!),
+                );
               } else if (row.status) {
                 values['status'] = row.status;
                 where['status'] = { [Op.not]: TransactionsImportRowStatus.LINKED }; // Cannot change the status of a LINKED row
@@ -538,6 +664,8 @@ const transactionImportsMutations = {
         );
       });
 
+      await Promise.all(balanceCategoryStamps.map(stamp => stamp()));
+
       return {
         host: () => req.loaders.Collective.byId.load(hostId),
         rows: () => TransactionsImportRow.findAll({ where: { id: { [Op.in]: selectedRowIds } } }),
@@ -553,7 +681,7 @@ const transactionImportsMutations = {
         description: 'ID of the import to delete',
       },
     },
-    resolve: async (_: void, args, req: Request) => {
+    resolve: async (_: void, args: { id: string }, req: Request) => {
       checkRemoteUserCanUseTransactions(req);
       const importInstance = await fetchTransactionsImportWithReference(
         { id: args.id },
@@ -567,14 +695,14 @@ const transactionImportsMutations = {
         throw new Unauthorized('You need to be an admin of the account to delete an import');
       }
 
-      let connectedAccount;
+      let connectedAccount: ConnectedAccount | null | undefined;
 
       if (importInstance.ConnectedAccountId) {
         connectedAccount = await importInstance.getConnectedAccount({
           include: [{ association: 'collective', required: true }],
         });
         if (connectedAccount) {
-          await twoFactorAuthLib.enforceForAccount(req, connectedAccount.collective, { alwaysAskForToken: true }); // To match the permissions in deleteConnectedAccount
+          await twoFactorAuthLib.enforceForAccount(req, connectedAccount.collective!, { alwaysAskForToken: true }); // To match the permissions in deleteConnectedAccount
           if (importInstance.type === 'PLAID') {
             await disconnectPlaidAccount(connectedAccount);
           } else if (importInstance.type === 'GOCARDLESS') {
@@ -598,7 +726,7 @@ const transactionImportsMutations = {
           await connectedAccount.destroy({ transaction });
           await ConnectedAccount.destroy({
             transaction,
-            where: { data: { MirrorConnectedAccountId: connectedAccount.id } },
+            where: { data: { MirrorConnectedAccountId: connectedAccount!.id } },
           });
         }
 

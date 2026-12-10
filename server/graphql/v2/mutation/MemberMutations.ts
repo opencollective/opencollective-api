@@ -1,24 +1,25 @@
-import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import type express from 'express';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { compact, pick } from 'lodash';
-import { Op } from 'sequelize';
 
 import ActivityTypes from '../../../constants/activities';
 import POLICIES from '../../../constants/policies';
 import MemberRoles from '../../../constants/roles';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { getPolicy } from '../../../lib/policies';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
-import models, { Member, sequelize } from '../../../models';
-import { editPublicMessage } from '../../common/members';
+import models, { sequelize } from '../../../models';
+import type Collective from '../../../models/Collective';
+import { checkCanEditTeam, editPublicMessage } from '../../common/members';
 import { checkRemoteUserCanRoot, checkRemoteUserCanUseAccount } from '../../common/scope-check';
 import { BadRequest, Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLMemberRole } from '../enum';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
-import { GraphQLIndividual } from '../object/Individual';
 import { GraphQLMember } from '../object/Member';
 
-const isLastAdmin = async (account, memberAccount) => {
+const isLastAdmin = async (account: Collective, memberAccount: Collective) => {
   // When checking if the member is the last admin for Minimum Amount of Admins policy,
   // make sure we consider inherited admins, otherwise we won't be able to remove the event/project admin.
   const CollectiveId = account.ParentCollectiveId ? [account.ParentCollectiveId, account.id] : account.id;
@@ -29,112 +30,42 @@ const isLastAdmin = async (account, memberAccount) => {
     },
   });
 
-  return admins.length === 1 && admins[0].MemberCollectiveId === memberAccount.id;
+  // `editMember` and `removeMember` change all of the member's ADMIN rows on this account (there can be several),
+  // so check whether any other admin row, including inherited ones from the parent, would remain
+  const isChangedRow = (admin: InstanceType<typeof models.Member>) =>
+    admin.CollectiveId === account.id && admin.MemberCollectiveId === memberAccount.id;
+  return admins.some(isChangedRow) && admins.every(isChangedRow);
 };
 
-const GraphQLFollowAccountResult = new GraphQLObjectType({
-  name: 'FollowAccountResult',
-  fields: {
-    individual: {
-      type: new GraphQLNonNull(GraphQLIndividual),
-    },
-    member: {
-      type: new GraphQLNonNull(GraphQLMember),
-    },
-  },
-});
+/**
+ * Throws if removing the member's ADMIN rows on `account` would leave fewer admins than the host's
+ * COLLECTIVE_MINIMUM_ADMINS policy requires. Admins are counted once each, including inherited ones from the parent.
+ */
+const checkHostMinimumAdmins = async (account: Collective, memberAccount: Collective, req: express.Request) => {
+  const host = await account.getHostCollective({ loaders: req.loaders });
+  if (!host) {
+    return;
+  }
 
-const GraphQLUnfollowAccountResult = new GraphQLObjectType({
-  name: 'UnfollowAccountResult',
-  fields: {
-    individual: {
-      type: new GraphQLNonNull(GraphQLIndividual),
-    },
-    member: {
-      type: GraphQLMember,
-    },
-  },
-});
+  const policy = await getPolicy(host, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
+  if (!policy?.numberOfAdmins) {
+    return;
+  }
 
-const memberMutations = {
-  followAccount: {
-    type: new GraphQLNonNull(GraphQLFollowAccountResult),
-    description: 'Follows a given Collective. Scope: "account"',
-    args: {
-      account: {
-        type: new GraphQLNonNull(GraphQLAccountReferenceInput),
-        description: 'user will follow this account',
-      },
-    },
-    async resolve(_, args, req: Express.Request) {
-      checkRemoteUserCanUseAccount(req);
+  const admins = await models.Member.findAll({
+    attributes: ['CollectiveId', 'MemberCollectiveId'],
+    where: { CollectiveId: compact([account.id, account.ParentCollectiveId]), role: MemberRoles.ADMIN },
+  });
 
-      const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+  const isChangedRow = (admin: InstanceType<typeof models.Member>) =>
+    admin.CollectiveId === account.id && admin.MemberCollectiveId === memberAccount.id;
+  const remainingAdmins = new Set(admins.filter(admin => !isChangedRow(admin)).map(admin => admin.MemberCollectiveId));
+  if (remainingAdmins.size < policy.numberOfAdmins) {
+    throw new Forbidden(`Your host policy requires at least ${policy.numberOfAdmins} admins for this account.`);
+  }
+};
 
-      const member = await sequelize.transaction(async transaction => {
-        const member = await Member.findOne({
-          where: {
-            MemberCollectiveId: req.remoteUser.CollectiveId,
-            CollectiveId: account.id,
-            role: MemberRoles.FOLLOWER,
-          },
-          paranoid: false,
-          transaction,
-        });
-
-        if (member) {
-          if (member.deletedAt) {
-            await member.restore({ transaction });
-          }
-
-          return member;
-        }
-
-        return await Member.create(
-          {
-            MemberCollectiveId: req.remoteUser.CollectiveId,
-            CollectiveId: account.id,
-            role: MemberRoles.FOLLOWER,
-            CreatedByUserId: req.remoteUser.id,
-          },
-          {
-            transaction,
-          },
-        );
-      });
-
-      return { member, individual: req.remoteUser.collective };
-    },
-  },
-  unfollowAccount: {
-    type: new GraphQLNonNull(GraphQLUnfollowAccountResult),
-    description: 'Unfollows a given Collective. Scope: "account"',
-    args: {
-      account: {
-        type: new GraphQLNonNull(GraphQLAccountReferenceInput),
-        description: 'account to unfollow',
-      },
-    },
-    async resolve(_, args, req: Express.Request) {
-      checkRemoteUserCanUseAccount(req);
-
-      const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
-
-      const member = await Member.findOne({
-        where: {
-          MemberCollectiveId: req.remoteUser.CollectiveId,
-          CollectiveId: account.id,
-          role: MemberRoles.FOLLOWER,
-        },
-      });
-
-      if (member) {
-        await member.destroy();
-      }
-
-      return { member, individual: req.remoteUser.collective };
-    },
-  },
+const memberMutations: GraphQLFieldConfigMap<void, express.Request> = {
   editPublicMessage: {
     type: new GraphQLNonNull(GraphQLMember),
     description: 'Edit the public message for the given Member of a Collective. Scope: "account".',
@@ -260,10 +191,20 @@ const memberMutations = {
         throw new Forbidden('You can only edit accountants, admins, members or community managers.');
       }
 
+      await checkCanEditTeam(account, req);
+
       // Make sure we don't edit the role of last admin
       if (args.role !== MemberRoles.ADMIN) {
         if (await isLastAdmin(account, memberAccount)) {
           throw new Forbidden('There must be at least one admin for the account.');
+        }
+
+        // Changing the role of an admin removes an admin, so the host policy applies like in `removeMember`
+        const isAdmin = await models.Member.count({
+          where: { CollectiveId: account.id, MemberCollectiveId: memberAccount.id, role: MemberRoles.ADMIN },
+        });
+        if (isAdmin) {
+          await checkHostMinimumAdmins(account, memberAccount, req);
         }
       }
 
@@ -283,6 +224,7 @@ const memberMutations = {
       });
 
       if (!members.length) {
+        await assertCanSeeAccount(req, memberAccount);
         throw new ValidationFailed(`Member ${memberAccount.slug} does not exist in Collective ${account.slug}`);
       }
 
@@ -347,25 +289,14 @@ const memberMutations = {
         throw new Forbidden('You can only remove accountants, admins, members, or community managers.');
       }
 
+      await checkCanEditTeam(account, req);
+
       if (args.role === MemberRoles.ADMIN) {
         if (await isLastAdmin(account, memberAccount)) {
           throw new Forbidden('There must be at least one admin for the account.');
         }
 
-        const host = await account.getHostCollective({ loaders: req.loaders });
-        if (host) {
-          const adminCount = await models.Member.count({
-            where: {
-              CollectiveId: { [Op.or]: compact([account.id, account.ParentCollectiveId]) },
-              role: MemberRoles.ADMIN,
-            },
-          });
-
-          const policy = await getPolicy(host, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
-          if (policy?.numberOfAdmins && adminCount <= policy.numberOfAdmins) {
-            throw new Forbidden(`Your host policy requires at least ${policy.numberOfAdmins} admins for this account.`);
-          }
-        }
+        await checkHostMinimumAdmins(account, memberAccount, req);
       }
 
       // Check 2FA

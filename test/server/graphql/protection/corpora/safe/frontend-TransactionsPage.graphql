@@ -1,0 +1,503 @@
+# opencollective-frontend: public transactions page (`/[slug]/transactions`), as received in production
+query TransactionsPage($slug: String!, $excludeAccount: [AccountReferenceInput!], $limit: Int!, $offset: Int!, $type: TransactionType, $paymentMethodType: [PaymentMethodType], $paymentMethodService: [PaymentMethodService], $amount: AmountRangeInput, $minAmount: Int, $maxAmount: Int, $dateFrom: DateTime, $dateTo: DateTime, $clearedFrom: DateTime, $clearedTo: DateTime, $searchTerm: String, $kind: [TransactionKind], $includeIncognitoTransactions: Boolean, $includeGiftCardTransactions: Boolean, $includeChildrenTransactions: Boolean, $virtualCard: [VirtualCardReferenceInput], $sort: ChronologicalOrderInput, $group: [String], $includeHost: Boolean, $expenseType: [ExpenseType], $expense: ExpenseReferenceInput, $order: OrderReferenceInput, $isRefund: Boolean, $hasDebt: Boolean, $merchantId: [String], $accountingCategory: [String], $paymentMethod: [PaymentMethodReferenceInput], $payoutMethod: PayoutMethodReferenceInput, $includeEditedReversedTransactions: Boolean) {
+  account(slug: $slug) {
+    id
+    legacyId
+    slug
+    name
+    type
+    createdAt
+    isActive
+    imageUrl(height: 256)
+    currency
+    settings
+    features {
+      id
+      ...NavbarFields
+      __typename
+    }
+    ... on AccountWithParent {
+      parent {
+        id
+        slug
+        name
+        __typename
+      }
+      __typename
+    }
+    ... on AccountWithHost {
+      host {
+        id
+        slug
+        __typename
+      }
+      __typename
+    }
+    ... on Organization {
+      hasMoneyManagement
+      __typename
+    }
+    processingOrders: orders(
+      filter: OUTGOING
+      includeIncognito: true
+      status: [PENDING, PROCESSING]
+    ) {
+      totalCount
+      nodes {
+        id
+        ...ProcessingOrderFields
+        __typename
+      }
+      __typename
+    }
+    childrenAccounts {
+      totalCount
+      nodes {
+        id
+        __typename
+      }
+      __typename
+    }
+    __typename
+  }
+  transactions(
+    account: {slug: $slug}
+    excludeAccount: $excludeAccount
+    limit: $limit
+    offset: $offset
+    type: $type
+    paymentMethodType: $paymentMethodType
+    paymentMethodService: $paymentMethodService
+    amount: $amount
+    minAmount: $minAmount
+    maxAmount: $maxAmount
+    dateFrom: $dateFrom
+    dateTo: $dateTo
+    clearedFrom: $clearedFrom
+    clearedTo: $clearedTo
+    searchTerm: $searchTerm
+    kind: $kind
+    includeIncognitoTransactions: $includeIncognitoTransactions
+    includeGiftCardTransactions: $includeGiftCardTransactions
+    includeChildrenTransactions: $includeChildrenTransactions
+    includeDebts: true
+    virtualCard: $virtualCard
+    orderBy: $sort
+    group: $group
+    includeHost: $includeHost
+    expenseType: $expenseType
+    expense: $expense
+    order: $order
+    isRefund: $isRefund
+    hasDebt: $hasDebt
+    merchantId: $merchantId
+    accountingCategory: $accountingCategory
+    paymentMethod: $paymentMethod
+    payoutMethod: $payoutMethod
+    includeEditedReversedTransactions: $includeEditedReversedTransactions
+  ) {
+    ...TransactionsQueryCollection
+    kinds
+    paymentMethodTypes
+    totalCount
+    __typename
+  }
+}
+
+fragment TransactionsQueryCollection on TransactionCollection {
+  offset
+  limit
+  nodes {
+    id
+    legacyId
+    uuid
+    kind
+    amount {
+      currency
+      valueInCents
+      __typename
+    }
+    netAmount {
+      currency
+      valueInCents
+      __typename
+    }
+    taxAmount {
+      valueInCents
+      currency
+      __typename
+    }
+    taxInfo {
+      id
+      rate
+      type
+      __typename
+    }
+    platformFee {
+      currency
+      valueInCents
+      __typename
+    }
+    paymentProcessorFee {
+      currency
+      valueInCents
+      __typename
+    }
+    hostFee {
+      currency
+      valueInCents
+      __typename
+    }
+    type
+    description
+    createdAt
+    isRefunded
+    isRefund
+    isOrderRejected
+    toAccount {
+      id
+      name
+      slug
+      type
+      imageUrl
+      isIncognito
+      ... on AccountWithParent {
+        parent {
+          id
+          slug
+          __typename
+        }
+        __typename
+      }
+      settings
+      ... on Individual {
+        isGuest
+        __typename
+      }
+      ... on Collective {
+        host {
+          id
+          name
+          slug
+          type
+          __typename
+        }
+        __typename
+      }
+      ... on AccountWithHost {
+        hostFeePercent
+        __typename
+      }
+      ...AccountHoverCardFields
+      __typename
+    }
+    fromAccount {
+      id
+      name
+      slug
+      type
+      imageUrl
+      isIncognito
+      ... on Event {
+        parent {
+          id
+          __typename
+        }
+        __typename
+      }
+      ... on Project {
+        parent {
+          id
+          __typename
+        }
+        __typename
+      }
+      ... on Individual {
+        isGuest
+        __typename
+      }
+      ... on AccountWithHost {
+        hostFeePercent
+        __typename
+      }
+      ...AccountHoverCardFields
+      __typename
+    }
+    host {
+      id
+      name
+      slug
+      type
+      imageUrl
+      __typename
+    }
+    account {
+      id
+      isIncognito
+      __typename
+    }
+    giftCardEmitterAccount {
+      id
+      name
+      slug
+      type
+      imageUrl
+      __typename
+    }
+    permissions {
+      id
+      canRefund
+      canDownloadInvoice
+      canReject
+      __typename
+    }
+    paymentMethod {
+      id
+      type
+      __typename
+    }
+    payoutMethod {
+      id
+      type
+      __typename
+    }
+    order {
+      id
+      legacyId
+      status
+      memo
+      processedAt
+      toAccount {
+        id
+        slug
+        __typename
+      }
+      __typename
+    }
+    expense {
+      id
+      status
+      tags
+      type
+      feesPayer
+      amount
+      currency
+      legacyId
+      comments(limit: 1) {
+        totalCount
+        __typename
+      }
+      payoutMethod {
+        id
+        type
+        __typename
+      }
+      account {
+        id
+        slug
+        __typename
+      }
+      createdByAccount {
+        id
+        slug
+        __typename
+      }
+      __typename
+    }
+    relatedTransactions(
+      kind: [HOST_FEE, PAYMENT_PROCESSOR_FEE, PAYMENT_PROCESSOR_COVER, TAX, PLATFORM_TIP]
+    ) {
+      id
+      legacyId
+      type
+      kind
+      netAmount {
+        currency
+        valueInCents
+        __typename
+      }
+      __typename
+    }
+    __typename
+  }
+  __typename
+}
+
+fragment AccountHoverCardFields on Account {
+  id
+  publicId
+  name
+  legalName
+  slug
+  type
+  description
+  imageUrl
+  isHost
+  isArchived
+  isVerified
+  hasPublicProfile
+  ... on Individual {
+    id
+    isGuest
+    __typename
+  }
+  ... on AccountWithHost {
+    host {
+      id
+      slug
+      type
+      isTrustedHost
+      isFirstPartyHost
+      isVerified
+      hasPublicProfile
+      __typename
+    }
+    approvedAt
+    __typename
+  }
+  ... on Organization {
+    host {
+      id
+      slug
+      type
+      isTrustedHost
+      isFirstPartyHost
+      isVerified
+      hasPublicProfile
+      __typename
+    }
+    __typename
+  }
+  ... on AccountWithParent {
+    parent {
+      id
+      slug
+      hasPublicProfile
+      __typename
+    }
+    __typename
+  }
+  __typename
+}
+
+fragment NavbarFields on CollectiveFeatures {
+  id
+  ABOUT
+  CONNECTED_ACCOUNTS
+  RECEIVE_FINANCIAL_CONTRIBUTIONS
+  RECURRING_CONTRIBUTIONS
+  EVENTS
+  PROJECTS
+  USE_EXPENSES
+  RECEIVE_EXPENSES
+  RECEIVE_GRANTS
+  COLLECTIVE_GOALS
+  TOP_FINANCIAL_CONTRIBUTORS
+  CONVERSATIONS
+  UPDATES
+  TEAM
+  CONTACT_FORM
+  RECEIVE_HOST_APPLICATIONS
+  HOST_DASHBOARD
+  TRANSACTIONS
+  REQUEST_VIRTUAL_CARDS
+  PUBLIC_PROFILE
+  __typename
+}
+
+fragment ProcessingOrderFields on Order {
+  id
+  legacyId
+  nextChargeDate
+  paymentMethod {
+    id
+    service
+    name
+    type
+    expiryDate
+    data
+    balance {
+      value
+      valueInCents
+      currency
+      __typename
+    }
+    __typename
+  }
+  amount {
+    value
+    valueInCents
+    currency
+    __typename
+  }
+  totalAmount {
+    value
+    valueInCents
+    currency
+    __typename
+  }
+  status
+  description
+  createdAt
+  frequency
+  tier {
+    id
+    name
+    __typename
+  }
+  totalDonations {
+    value
+    valueInCents
+    currency
+    __typename
+  }
+  fromAccount {
+    id
+    name
+    slug
+    isIncognito
+    type
+    ... on Individual {
+      isGuest
+      __typename
+    }
+    __typename
+  }
+  toAccount {
+    id
+    slug
+    name
+    type
+    description
+    tags
+    imageUrl
+    settings
+    ... on AccountWithHost {
+      host {
+        id
+        slug
+        paypalClientId
+        supportedPaymentMethods
+        __typename
+      }
+      __typename
+    }
+    ... on Organization {
+      host {
+        id
+        slug
+        paypalClientId
+        supportedPaymentMethods
+        __typename
+      }
+      __typename
+    }
+    __typename
+  }
+  platformTipAmount {
+    value
+    valueInCents
+    __typename
+  }
+  __typename
+}

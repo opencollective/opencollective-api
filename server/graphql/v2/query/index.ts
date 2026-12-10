@@ -11,9 +11,7 @@ import ExpenseTagStatsCollectionQuery from './collection/ExpenseTagStatsCollecti
 import ExportRequestsCollectionQuery from './collection/ExportRequestsCollectionQuery';
 import HostsCollectionQuery from './collection/HostsCollectionQuery';
 import getOrdersCollectionQuery from './collection/OrdersCollectionQuery';
-import PaymentIntentCollectionQuery from './collection/PaymentIntentCollectionQuery';
 import TagStatsCollectionQuery from './collection/TagStatsCollectionQuery';
-import TransactionGroupCollectionQuery from './collection/TransactionGroupCollectionQuery';
 import TransactionsCollectionQuery from './collection/TransactionsCollectionQuery';
 import UpdatesCollectionQuery from './collection/UpdatesCollectionQuery';
 import VirtualCardRequestsCollectionQuery from './collection/VirtualCardRequestsCollectionQuery';
@@ -33,13 +31,13 @@ import MemberInvitationsQuery from './MemberInvitationsQuery';
 import OffPlatformTransactionsInstitutionsQuery from './OffPlatformTransactionsInstitutionsQuery';
 import OrderQuery from './OrderQuery';
 import OrganizationQuery from './OrganizationQuery';
+import PaymentMethodQuery from './PaymentMethodQuery';
 import PaypalPlanQuery from './PaypalPlanQuery';
 import PersonalTokenQuery from './PersonalTokenQuery';
 import platformSubscriptionTiers from './PlatformSubscriptionTiers';
 import ProjectQuery from './ProjectQuery';
 import SearchQuery from './SearchQuery';
 import TierQuery from './TierQuery';
-import TransactionGroupQuery from './TransactionGroupQuery';
 import TransactionQuery from './TransactionQuery';
 import TransactionsImportQuery from './TransactionsImport';
 import UpdateQuery from './UpdateQuery';
@@ -75,8 +73,6 @@ const query = {
   tier: TierQuery,
   transaction: TransactionQuery,
   transactions: TransactionsCollectionQuery,
-  transactionGroup: TransactionGroupQuery,
-  transactionGroups: TransactionGroupCollectionQuery,
   transactionsImport: TransactionsImportQuery,
   update: UpdateQuery,
   updates: UpdatesCollectionQuery,
@@ -89,7 +85,7 @@ const query = {
   offPlatformTransactionsInstitutions: OffPlatformTransactionsInstitutionsQuery,
   loggedInAccount: {
     type: GraphQLIndividual,
-    resolve(_, args, req: express.Request): Promise<Collective | null> {
+    resolve(_: void, args: unknown, req: express.Request): Promise<Collective | null> | null {
       if (!req.remoteUser) {
         return null;
       } else {
@@ -99,7 +95,7 @@ const query = {
   },
   me: {
     type: GraphQLIndividual,
-    resolve(_, args, req: express.Request): Promise<Collective | null> {
+    resolve(_: void, args: unknown, req: express.Request): Promise<Collective | null> | null {
       if (!req.remoteUser) {
         return null;
       } else {
@@ -107,7 +103,7 @@ const query = {
       }
     },
   },
-  paymentIntents: PaymentIntentCollectionQuery,
+  paymentMethod: PaymentMethodQuery,
   platformSubscriptionTiers,
 };
 

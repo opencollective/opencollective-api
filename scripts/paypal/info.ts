@@ -10,11 +10,11 @@ import moment from 'moment';
 
 import logger from '../../server/lib/logger';
 import { listPayPalTransactions } from '../../server/lib/paypal';
-import models, { Op, sequelize } from '../../server/models';
+import models, { Collective, Op, sequelize } from '../../server/models';
 import { paypalRequest, paypalRequestV2 } from '../../server/paymentProviders/paypal/api';
 import { PaypalCapture } from '../../server/types/paypal';
 
-const checkOrder = async orderId => {
+const checkOrder = async (orderId: string) => {
   const order = await models.Order.findByPk(orderId);
   order.collective = await order.getCollective();
   order.paymentMethod = await order.getPaymentMethod();
@@ -39,12 +39,12 @@ const checkOrder = async orderId => {
   }
 };
 
-const checkPaypalCapture = async (host, captureId) => {
+const checkPaypalCapture = async (host: Collective, captureId: unknown) => {
   const captureDetails = await paypalRequestV2(`payments/captures/${captureId}`, host, 'GET');
   console.dir(captureDetails, { depth: 10 });
 };
 
-const checkExpense = async expenseId => {
+const checkExpense = async (expenseId: string) => {
   const expense = await models.Expense.findByPk(expenseId, {
     include: [{ association: 'collective' }, { association: 'host' }],
   });
@@ -77,7 +77,7 @@ const printAllHostsWithPaypalAccounts = async () => {
   console.log(`Hosts with PayPal: ${hostsLabelLists.join(', ')}`);
 };
 
-const showCaptureInfo = async (hostSlug, paypalTransactionId) => {
+const showCaptureInfo = async (hostSlug: string, paypalTransactionId: string) => {
   const host = await models.Collective.findBySlug(hostSlug);
   const captureUrl = `payments/captures/${paypalTransactionId}`;
   const captureDetails = (await paypalRequestV2(captureUrl, host, 'GET')) as PaypalCapture;
@@ -91,7 +91,7 @@ const showCaptureInfo = async (hostSlug, paypalTransactionId) => {
   dbTransactions.forEach(t => console.log(`${t.id} - ${t.type} - ${t.amount} ${t.currency}`));
 };
 
-const showPayPalOrderInfo = async (hostSlug, paypalOrderId) => {
+const showPayPalOrderInfo = async (hostSlug: string, paypalOrderId: string) => {
   const host = await models.Collective.findBySlug(hostSlug);
   const orderUrl = `checkout/orders/${paypalOrderId}`;
   const orderDetails = await paypalRequest(orderUrl, null, host, 'GET');
@@ -116,7 +116,7 @@ const getDateChunks = (fromDate: moment.Moment, toDate: moment.Moment, nbOfDays 
   return dateChunks;
 };
 
-const showPayPalTransactionInfo = async (hostSlug, transactionId) => {
+const showPayPalTransactionInfo = async (hostSlug: string, transactionId: string) => {
   const host = await models.Collective.findBySlug(hostSlug);
 
   // PayPal doesn't let you fetch date ranges greater than 31 days, so we're splitting the date range in chunks
@@ -144,7 +144,7 @@ const showPayPalTransactionInfo = async (hostSlug, transactionId) => {
   }
 };
 
-const showAuthorizationInfo = async (hostSlug, authorizationId) => {
+const showAuthorizationInfo = async (hostSlug: string, authorizationId: string) => {
   const host = await models.Collective.findBySlug(hostSlug);
   const authorizationUrl = `payments/authorizations/${authorizationId}`;
   const authorizationDetails = await paypalRequestV2(authorizationUrl, host, 'GET');

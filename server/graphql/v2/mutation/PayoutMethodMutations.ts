@@ -2,22 +2,106 @@ import express from 'express';
 import { GraphQLNonNull, GraphQLString } from 'graphql';
 import { isEqual, isUndefined, omit, pick } from 'lodash';
 
+import type { SupportedCurrency } from '../../../constants/currencies';
 import ExpenseStatuses from '../../../constants/expense-status';
 import {
   handleKycPayoutMethodEdited,
   handleKycPayoutMethodReplaced,
 } from '../../../lib/kyc/expenses/kyc-expenses-check';
+import { trackActivityDispatch } from '../../../lib/notifications/activity-dispatch-tracker';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import sequelize from '../../../lib/sequelize';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
-import models, { PayoutMethod } from '../../../models';
+import models, { Op, PayoutMethod } from '../../../models';
 import PayoutMethodModel, { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
 import { checkRemoteUserCanUseExpenses } from '../../common/scope-check';
 import { Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../errors';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLPayoutMethodInput } from '../input/PayoutMethodInput';
 import { fetchPayoutMethodWithReference } from '../input/PayoutMethodReferenceInput';
 import GraphQLPayoutMethod from '../object/PayoutMethod';
+
+/**
+ * Fan-out a `COLLECTIVE_EXPENSE_UPDATED` activity to all expenses using the payout method,
+ * so payout-method edits are surfaced in expense threads.
+ * Best-effort: never throws (errors go to Sentry). Runs after the response, see the call sites.
+ * See https://github.com/opencollective/opencollective/issues/8702
+ */
+type PayoutMethodSnapshot = Pick<PayoutMethodModel, 'id' | 'type' | 'name' | 'isSaved' | 'currency'> & {
+  data: Record<string, unknown>;
+};
+
+const createPayoutMethodExpenseActivities = async (
+  oldSnapshot: PayoutMethodSnapshot,
+  newSnapshot: PayoutMethodSnapshot,
+  user: { id: number },
+): Promise<void> => {
+  try {
+    const payoutMethodIds = [...new Set([oldSnapshot.id, newSnapshot.id].filter(Boolean))];
+    if (!payoutMethodIds.length) {
+      return;
+    }
+
+    // After an archive/replace, expenses left on the archived method never use the new one,
+    // so their threads only record that it was replaced, without its details.
+    const newReference = pick(newSnapshot, ['id', 'type']);
+
+    // Paginate through all linked expenses (no overall cap), oldest first for stable paging.
+    const BATCH_SIZE = 100;
+    let lastId = 0;
+    for (;;) {
+      const expenses = await models.Expense.findAll({
+        where: { id: { [Op.gt]: lastId }, PayoutMethodId: payoutMethodIds },
+        order: [['id', 'ASC']],
+        limit: BATCH_SIZE,
+      });
+
+      if (!expenses.length) {
+        return;
+      }
+      lastId = expenses[expenses.length - 1].id;
+
+      await models.Expense.createSystemUpdatedActivities(expenses, user, expense => ({
+        previousData: { payoutMethod: oldSnapshot },
+        newData: { payoutMethod: expense.PayoutMethodId === newSnapshot.id ? newSnapshot : newReference },
+      }));
+
+      if (expenses.length < BATCH_SIZE) {
+        return;
+      }
+    }
+  } catch (e) {
+    reportErrorToSentry(e as Error, { extra: { payoutMethodId: oldSnapshot.id } });
+  }
+};
+
+/** The payout method as recorded in expense thread activities (filtered data only) */
+const toPayoutMethodSnapshot = (payoutMethod: PayoutMethodModel): PayoutMethodSnapshot => ({
+  ...pick(payoutMethod, ['id', 'type', 'name', 'isSaved', 'currency']),
+  data: payoutMethod.getFilteredData() as Record<string, unknown>,
+});
+
+type PayoutMethodInputFields = {
+  id?: string;
+  publicId?: string;
+  legacyId?: number;
+  name?: string;
+  type?: PayoutMethodTypes;
+  data?: Record<string, unknown> & { currency?: SupportedCurrency };
+  isSaved?: boolean;
+  currency?: SupportedCurrency;
+};
+
+type CreatePayoutMethodArgs = {
+  payoutMethod: PayoutMethodInputFields & { type: PayoutMethodTypes };
+  account: AccountReferenceInput;
+};
+
+type EditPayoutMethodArgs = { payoutMethod: PayoutMethodInputFields };
 
 const payoutMethodMutations = {
   createPayoutMethod: {
@@ -33,7 +117,7 @@ const payoutMethodMutations = {
         description: 'Account where the payout method will be associated',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<PayoutMethodModel> {
+    async resolve(_: void, args: CreatePayoutMethodArgs, req: express.Request): Promise<PayoutMethodModel> {
       checkRemoteUserCanUseExpenses(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -77,7 +161,7 @@ const payoutMethodMutations = {
         type: new GraphQLNonNull(GraphQLString),
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<PayoutMethodModel> {
+    async resolve(_: void, args: { payoutMethodId: string }, req: express.Request): Promise<PayoutMethodModel> {
       checkRemoteUserCanUseExpenses(req);
 
       const payoutMethod = await fetchPayoutMethodWithReference({ id: args.payoutMethodId });
@@ -106,7 +190,7 @@ const payoutMethodMutations = {
         const paypalData = payoutMethod.data as PaypalPayoutMethodData;
         const linkedConnectedAccountId =
           payoutMethod.type === PayoutMethodTypes.PAYPAL && paypalData?.isPayPalOAuth
-            ? paypalData?.connectedAccountId
+            ? payoutMethod.ConnectedAccountId
             : null;
         if (linkedConnectedAccountId) {
           const connectedAccount = await models.ConnectedAccount.findByPk(linkedConnectedAccountId, { transaction });
@@ -130,7 +214,7 @@ const payoutMethodMutations = {
         description: 'Payout Method reference',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<PayoutMethodModel> {
+    async resolve(_: void, args: EditPayoutMethodArgs, req: express.Request): Promise<PayoutMethodModel> {
       checkRemoteUserCanUseExpenses(req);
 
       const payoutMethod = await fetchPayoutMethodWithReference(args.payoutMethod);
@@ -178,6 +262,7 @@ const payoutMethodMutations = {
 
       if (await payoutMethod.canBeEdited()) {
         const oldPayoutMethodDataValues = payoutMethod.dataValues;
+        const oldSnapshot = toPayoutMethodSnapshot(payoutMethod);
         const updatedPayoutMethod = await payoutMethod.update({
           ...pick(args.payoutMethod, ['name', 'isSaved']),
           currency: args.payoutMethod.currency || args.payoutMethod.data?.currency,
@@ -193,14 +278,26 @@ const payoutMethodMutations = {
         try {
           await handleKycPayoutMethodEdited(oldPayoutMethodDataValues, updatedPayoutMethod);
         } catch (e) {
-          reportErrorToSentry(e, { req, user: req.remoteUser, extra: { payoutMethodId: updatedPayoutMethod.id } });
+          reportErrorToSentry(e as Error, {
+            req,
+            user: req.remoteUser,
+            extra: { payoutMethodId: updatedPayoutMethod.id },
+          });
+        }
+        // Surface the edit in related expense threads (best-effort, no email, after the response).
+        // Skip when nothing actually changed (e.g. saving without edits).
+        const newSnapshot = toPayoutMethodSnapshot(updatedPayoutMethod);
+        if (!isEqual(oldSnapshot, newSnapshot)) {
+          trackActivityDispatch(createPayoutMethodExpenseActivities(oldSnapshot, newSnapshot, req.remoteUser));
         }
         return updatedPayoutMethod;
       } else if (payoutMethod.canBeArchived()) {
+        // Capture the pre-archive state for the expense thread fan-out
+        const oldSnapshot = toPayoutMethodSnapshot(payoutMethod);
         // Archive the current payout method and create a new one
         await payoutMethod.update({ isSaved: false });
         const newPayoutMethod = await models.PayoutMethod.create({
-          ...pick(payoutMethod, ['name', 'type']),
+          ...pick(payoutMethod, ['name', 'type', 'ConnectedAccountId']),
           ...pick(args.payoutMethod, ['name', 'isSaved']),
           currency: args.payoutMethod.currency || args.payoutMethod.data?.currency,
           CollectiveId: collective.id,
@@ -221,11 +318,18 @@ const payoutMethodMutations = {
         try {
           await handleKycPayoutMethodReplaced(payoutMethod, newPayoutMethod);
         } catch (e) {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             req,
             user: req.remoteUser,
             extra: { oldPayoutMethodId: payoutMethod.id, newPayoutMethodId: newPayoutMethod.id },
           });
+        }
+        // Surface the replacement in related expense threads (best-effort, no email, after the response).
+        // Covers both historical expenses (still on the old id) and pending expenses (now on the new id).
+        // Skip when nothing actually changed.
+        const newSnapshot = toPayoutMethodSnapshot(newPayoutMethod);
+        if (!isEqual(oldSnapshot, newSnapshot)) {
+          trackActivityDispatch(createPayoutMethodExpenseActivities(oldSnapshot, newSnapshot, req.remoteUser));
         }
         return newPayoutMethod;
       } else {

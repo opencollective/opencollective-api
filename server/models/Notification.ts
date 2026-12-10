@@ -19,7 +19,7 @@ import User from './User';
 
 const debug = debugLib('models:Notification');
 
-const DEFAULT_ACTIVE_STATE_BY_CHANNEL = {
+const DEFAULT_ACTIVE_STATE_BY_CHANNEL: Partial<Record<channels, boolean>> = {
   [channels.EMAIL]: true,
   [channels.SLACK]: false,
   [channels.WEBHOOK]: false,
@@ -96,7 +96,9 @@ class Notification extends ModelWithPublicId<
         if ((isClass || type === ActivityTypes.ACTIVITY_ALL) && UserId) {
           await Notification.destroy({
             where: {
-              type: isClass ? { [Op.in]: ActivitiesPerClass[type] } : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
+              type: isClass
+                ? { [Op.in]: ActivitiesPerClass[type as ActivityClasses] }
+                : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
               UserId,
               CollectiveId,
               channel,
@@ -135,7 +137,9 @@ class Notification extends ModelWithPublicId<
         if ((isClass || type === ActivityTypes.ACTIVITY_ALL) && UserId) {
           await Notification.destroy({
             where: {
-              type: isClass ? { [Op.in]: ActivitiesPerClass[type] } : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
+              type: isClass
+                ? { [Op.in]: ActivitiesPerClass[type as ActivityClasses] }
+                : { [Op.ne]: ActivityTypes.ACTIVITY_ALL },
               channel,
               UserId,
               CollectiveId,
@@ -167,7 +171,7 @@ class Notification extends ModelWithPublicId<
     const findByAttribute = typeof collectiveSlug === 'string' ? 'findBySlug' : 'findById';
     const collective = await Collective[findByAttribute](collectiveSlug);
 
-    const getMembersForEvent = mailinglist =>
+    const getMembersForEvent = (mailinglist: string) =>
       Collective.findOne({
         where: { slug: mailinglist, type: 'EVENT' },
       }).then(event => {
@@ -179,7 +183,7 @@ class Notification extends ModelWithPublicId<
       });
 
     debug('getSubscribers', findByAttribute, collectiveSlug, 'found:', collective.slug, 'mailinglist:', mailinglist);
-    const excludeUnsubscribed = members => {
+    const excludeUnsubscribed = (members: Member[]) => {
       debug('excludeUnsubscribed: need to filter', members && members.length, 'members');
       if (!members || members.length === 0) {
         return [];
@@ -263,11 +267,17 @@ class Notification extends ModelWithPublicId<
       return [];
     }
 
-    const getUsers = notifications => notifications.map(notification => notification.User);
+    const getUsers = (notifications: Notification[]) => notifications.map(notification => notification.User!);
 
     const userAttributes = _where.attributes && uniq([..._where.attributes, 'id']);
     const include = [{ model: User, required: true, attributes: userAttributes }];
-    const where = { active: false, ...pick(_where, ['UserId', 'channel']) };
+    const where: {
+      active: boolean;
+      UserId?: number | number[];
+      channel?: channels;
+      type?: string[];
+      CollectiveId?: number[] | { [Op.or]: unknown[] };
+    } = { active: false, ...pick(_where, ['UserId', 'channel']) };
 
     const classes = keys(pickBy(ActivitiesPerClass, array => array.includes(_where.type as ActivityTypes)));
     where['type'] = compact([_where.type, `${_where.type}.for.host`, ...classes]);
@@ -284,8 +294,9 @@ class Notification extends ModelWithPublicId<
 
       // If a User provided, we also want to include "global Notifications settings" in the search. A user can
       // set their global setting by creating a Notification that has no specific Collective attached.
+      // `IN (..., NULL)` never matches NULL in SQL, so global rows need an explicit `IS NULL`.
       if (where['UserId']) {
-        where['CollectiveId'].push(null);
+        where['CollectiveId'] = { [Op.or]: [{ [Op.in]: where['CollectiveId'] }, { [Op.is]: null }] };
       }
 
       // Also consider users who unsubscribed from ALL activities in this collective.
@@ -316,7 +327,7 @@ class Notification extends ModelWithPublicId<
    */
   static isActive(notificationType: string, user: User, collective?: Collective) {
     debug('isActive', notificationType, user.id);
-    const where = {
+    const where: { type: string; UserId: number; CollectiveId?: number } = {
       type: notificationType,
       UserId: user.id,
     };

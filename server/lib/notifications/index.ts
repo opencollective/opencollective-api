@@ -1,12 +1,12 @@
 import axios, { AxiosError } from 'axios';
 import config from 'config';
 
-import { activities, channels } from '../../constants';
-import ActivityTypes from '../../constants/activities';
+import { channels } from '../../constants';
+import ActivityTypes, { HostApplicationActivities } from '../../constants/activities';
 import { Activity, Notification } from '../../models';
 import logger from '../logger';
 import { reportErrorToSentry, reportMessageToSentry } from '../sentry';
-import slackLib from '../slack';
+import slackLib, { isDeadWebhookError } from '../slack';
 import { parseToBoolean } from '../utils';
 import {
   enrichActivityForWebhookPayload,
@@ -46,9 +46,21 @@ const publishToWebhook = async (notification: Notification, activity: Activity):
       return response.status >= 200 && response.status < 300;
     } catch (error) {
       if (error instanceof WebhookUrlNotAllowedError) {
-        reportMessageToSentry(`Blocked webhook delivery to disallowed URL`, {
-          extra: { notification, activity },
-        });
+        if (error.isUnresolvableHostname) {
+          // The webhook's domain no longer exists (e.g. it expired): a configuration issue on the user's side
+          logger.warn(`Skipping webhook #${notification.id}: ${error.message}`);
+        } else {
+          // Only send identifiers: the activity holds personal data and the webhook URL often embeds a secret
+          reportMessageToSentry(`Blocked webhook delivery to disallowed URL`, {
+            extra: {
+              notificationId: notification.id,
+              CollectiveId: notification.CollectiveId,
+              activityId: activity.id,
+              activityType: activity.type,
+              reason: error.message,
+            },
+          });
+        }
       }
       // Silently fail, we ignore the fact that the webhook is not reachable
       return false;
@@ -58,16 +70,20 @@ const publishToWebhook = async (notification: Notification, activity: Activity):
 
 const dispatch = async (
   activity: Activity,
-  { onlyChannels = null, force = false, onlyAwaitEmails = false } = {},
+  {
+    onlyChannels = null,
+    force = false,
+    onlyAwaitEmails = false,
+  }: { onlyChannels?: ReadonlyArray<`${channels}`> | null; force?: boolean; onlyAwaitEmails?: boolean } = {},
 ): Promise<void> => {
-  const shouldNotifyChannel = channel => !onlyChannels || onlyChannels.includes(channel);
+  const shouldNotifyChannel = (channel: channels) => !onlyChannels || onlyChannels.includes(channel);
 
   if (shouldNotifyChannel(channels.EMAIL)) {
     try {
       await notifyByEmail(activity);
     } catch (e) {
-      if (!['ci', 'test', 'e2e'].includes(config.env)) {
-        reportErrorToSentry(e, {
+      if (!(['ci', 'test', 'e2e'] as Array<string | undefined>).includes(config.env)) {
+        reportErrorToSentry(e as Error, {
           extra: { activityId: activity.id, onlyChannels, force },
         });
       }
@@ -84,9 +100,10 @@ const dispatch = async (
       return;
     }
 
-    // Some activities involve multiple collectives (eg. collective applying to a host)
+    // Some activities involve multiple collectives (eg. collective applying to a host). Host application
+    // activities are all recorded on the applicant, so the host has to be notified explicitly.
     const collectiveIdsToNotify = [activity.CollectiveId];
-    if (activity.type === activities.COLLECTIVE_APPLY) {
+    if (HostApplicationActivities.includes(activity.type) && activity.data?.host?.id) {
       collectiveIdsToNotify.push(activity.data.host.id);
     }
 
@@ -110,7 +127,7 @@ const dispatch = async (
           } else if (notifConfig.channel === channels.WEBHOOK) {
             // Send message to Webhook and ignore any failures
             const success = await publishToWebhook(notifConfig, activity).catch(e => {
-              logger.error(`Error notifying webhook #${notifConfig.id} to ${notifConfig.webhookUrl}`);
+              logger.error(`Error notifying webhook #${notifConfig.id}`);
               logger.debug(e);
             });
             if (success) {
@@ -118,14 +135,29 @@ const dispatch = async (
             }
           }
         } catch (e) {
-          const stringifiedError =
-            e instanceof AxiosError ? `${e.response?.status} ${e.response?.statusText} ${e.config?.url}` : e;
+          if (isDeadWebhookError(e)) {
+            // The webhook was deleted on the provider's side, already logged by the Slack lib
+            return;
+          }
+
+          // The webhook URL often embeds a secret: only send identifiers
+          const stringifiedError = e instanceof AxiosError ? `${e.response?.status} ${e.response?.statusText}` : e;
           if (e instanceof AxiosError) {
             e.message = `Error sending Activity notification`;
           }
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             tags: { notificationChannel: notifConfig.channel },
-            extra: { activity, notifConfig, onlyChannels, force, stringifiedError },
+            // Group failures per channel (and status, added by the Sentry lib) without exposing the URL
+            requestPath: e instanceof AxiosError ? `${notifConfig.channel}/[REDACTED]` : undefined,
+            extra: {
+              activityId: activity.id,
+              activityType: activity.type,
+              notificationId: notifConfig.id,
+              CollectiveId: notifConfig.CollectiveId,
+              onlyChannels,
+              force,
+              stringifiedError,
+            },
           });
         }
       }),

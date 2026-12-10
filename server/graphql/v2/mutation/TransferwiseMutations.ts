@@ -1,5 +1,5 @@
 import express from 'express';
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLNonEmptyString } from 'graphql-scalars';
 
 import { sessionCache } from '../../../lib/cache';
@@ -26,7 +26,7 @@ const GraphQLTransferwiseConnectAccountResponse = new GraphQLObjectType({
   },
 });
 
-export const transferwiseMutations = {
+export const transferwiseMutations: GraphQLFieldConfigMap<void, express.Request> = {
   getTransferwiseOAuthUrl: {
     type: new GraphQLNonNull(GraphQLURL),
     description:
@@ -54,7 +54,7 @@ export const transferwiseMutations = {
       }
 
       // We call it here to avoid calling it again in the callback resolver.
-      await TwoFactorAuthLib.enforceForAccount(req, collective);
+      await TwoFactorAuthLib.enforceForAccount(req, collective, { alwaysAskForToken: true });
 
       return transferwise.oauth.redirectUrl(req.remoteUser, collective.id, { redirect: args.redirect });
     },
@@ -113,7 +113,7 @@ export const transferwiseMutations = {
 
         return { connectedAccount, redirectUrl: redirect };
       } catch (e) {
-        logger.error(`Error with Wise OAuth callback: ${e.message}`, { state: args.state });
+        logger.error(`Error with Wise OAuth callback: ${(e as Error).message}`, { state: args.state });
         await sessionCache.delete(cacheKey);
         throw e;
       }
