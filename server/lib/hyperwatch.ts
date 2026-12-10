@@ -28,6 +28,19 @@ const computeMask = (req: Request) => {
 };
 
 /**
+ * Adds to the log the one of our services the API recognized as making the request
+ * (`identifyService`), as `opencollective.service` (name, verified), so that Watch displays the
+ * API's own decision instead of checking the `oc-secret` header a second time.
+ */
+export const setService = (log: Log, req: Request): Log => {
+  if (req.service) {
+    log = log.setIn(['opencollective', 'service', 'name'], req.service.name);
+    log = log.setIn(['opencollective', 'service', 'verified'], req.service.verified);
+  }
+  return log;
+};
+
+/**
  * @param app
  * @param server The HTTP server of the app, needed to serve the Hyperwatch WebSocket streams
  */
@@ -102,6 +115,8 @@ const load = (app: Application, server?: Server) => {
             log = log.setIn(['graphql', 'servedFromCache'], true);
           }
         }
+
+        log = setService(log, req);
 
         if (req.personalToken) {
           log = log.setIn(['opencollective', 'personalToken', 'id'], req.personalToken.id);
