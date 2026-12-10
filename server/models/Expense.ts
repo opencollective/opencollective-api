@@ -260,7 +260,7 @@ class Expense extends ModelWithPublicId<
       ExpenseId: this.id,
       TransactionId: transaction?.id,
       data: {
-        ...pick(this.data, ['payee', 'bill']),
+        ...pick(this.data, ['payee', 'bill', 'billPart']),
         ...pick(data, [
           'isManualPayout',
           'error',

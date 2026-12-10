@@ -2,6 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 
 import { EmailTheme } from '../../../server/constants/email-theme';
+import { getTemplateAttributes } from '../../../server/lib/email';
 import emailTemplates from '../../../server/lib/emailTemplates';
 import handlebars from '../../../server/lib/handlebars';
 
@@ -131,5 +132,60 @@ describe('templates/emails platform billing (hosting)', () => {
     });
     expect(html).to.not.include('Active Collectives');
     expect(html).to.not.include('Expenses Processed');
+  });
+
+  describe('split bill parts', () => {
+    const description = 'Crowdfunding fee for March, 2026';
+    const data = {
+      theme: EmailTheme,
+      config: { host: config.host },
+      collective: { name: 'Org', slug: 'org', hasHosting: false },
+      bill: {
+        billingPeriod: { month: 3, year: 2026 },
+        dueDate: new Date('2026-04-15'),
+        totalAmount: 10000,
+        utilization: { expensesPaid: 12, activeCollectives: 50 },
+      },
+      expense: {
+        id: 4242,
+        currency: 'USD' as const,
+        status: 'APPROVED',
+        description,
+        updatedAt: new Date('2026-04-02'),
+      },
+    };
+    const render = (name: 'platform.billing.new.expense' | 'platform.billing.payment.confirmation', extra = {}) =>
+      getTemplateAttributes(emailTemplates[name]({ ...data, ...extra }));
+
+    it('new.expense: names the fee part in subject, heading and intro', () => {
+      const { subject, body } = render('platform.billing.new.expense', { billPart: 'CROWDFUNDING_FEE' });
+      expect(subject).to.eq(description);
+      expect(body).to.include(`>${description}</h3>`);
+      expect(body).to.include(`This bill (${description}) is due for payment.`);
+      expect(body).to.not.include('Subscription Details');
+      expect(body).to.not.include('Your Open Collective subscription');
+    });
+
+    it('new.expense: keeps the subscription wording without a bill part', () => {
+      const { subject, body } = render('platform.billing.new.expense');
+      expect(subject).to.eq('Open Collective subscription payment request');
+      expect(body).to.include('>Subscription Details</h3>');
+      expect(body).to.include('Your Open Collective subscription is due for payment.');
+    });
+
+    it('payment.confirmation: names the fee part in subject, heading and intro', () => {
+      const { subject, body } = render('platform.billing.payment.confirmation', { billPart: 'CROWDFUNDING_FEE' });
+      expect(subject).to.eq(`Payment confirmation: ${description}`);
+      expect(body).to.include(`>${description}</h3>`);
+      expect(body).to.include(`This bill (${description}) has been processed successfully.`);
+      expect(body).to.not.include('Subscription Details');
+    });
+
+    it('payment.confirmation: keeps the subscription wording without a bill part', () => {
+      const { subject, body } = render('platform.billing.payment.confirmation');
+      expect(subject).to.eq('Open Collective subscription payment confirmation');
+      expect(body).to.include('>Subscription Details</h3>');
+      expect(body).to.include('Your Open Collective platform subscription has been processed successfully.');
+    });
   });
 });
