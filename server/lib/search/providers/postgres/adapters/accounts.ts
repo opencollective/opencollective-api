@@ -162,7 +162,11 @@ export const AccountsAdapter: PostgresSearchAdapter<SearchEntity.ACCOUNTS> = {
             QualityBand.ACCOUNT_TYPO,
             [
               sql`${term} <% ${sql.raw(Exp.unaccentedName)}`,
-              sql`NOT EXISTS (SELECT 1 FROM "Collectives" WHERE ${and([...base, prefixCondition])})`,
+              // MATERIALIZED: planned for all its rows, so it always uses the label index (and stops at the first match).
+              // A plain `EXISTS` is planned for its first row: with the default 0.5% estimate of a prefix match (no
+              // statistics for the partial index), the planner walked the whole name index instead, and read every
+              // searchable Account when nothing matched (the only case where typos apply): 1.2 s on 600k Accounts.
+              sql`NOT EXISTS (WITH prefix_matches AS MATERIALIZED (SELECT 1 FROM "Collectives" WHERE ${and([...base, prefixCondition])}) SELECT 1 FROM prefix_matches)`,
             ],
             getLexicalBonus(context, similarity),
           ),
