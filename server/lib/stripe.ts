@@ -20,6 +20,22 @@ const stripe = new Stripe(config.stripe.secret, { apiVersion: '2015-04-07', maxN
 
 export default stripe;
 
+/**
+ * PaymentIntent statuses from which the intent can still be confirmed, and that `paymentIntents.cancel` accepts.
+ *
+ * Our client is pinned to API version 2015-04-07 (above), which returns the legacy names `requires_source`
+ * and `requires_source_action` (renamed `requires_payment_method` and `requires_action` in 2019-02-11).
+ * The current names are kept for objects rendered with a newer API version.
+ */
+export const CANCELLABLE_PAYMENT_INTENT_STATUSES: readonly string[] = [
+  'requires_payment_method',
+  'requires_source', // legacy name of `requires_payment_method`
+  'requires_confirmation',
+  'requires_action',
+  'requires_source_action', // legacy name of `requires_action`
+  'requires_capture',
+];
+
 export const StripeCustomToken = (token: string) => {
   // Starting on stripe@v12, the default API version is set by the stripe package.
   // We need to hardcode the API version that we are compatible with.

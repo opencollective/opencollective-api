@@ -10420,7 +10420,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             id: 'pi_new',
             // eslint-disable-next-line camelcase
             client_secret: 'cs_new',
-            status: 'requires_payment_method',
+            status: 'requires_source', // what our pinned API version returns,
           } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
         const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
@@ -10450,7 +10450,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           id: 'pi_new',
           // eslint-disable-next-line camelcase
           client_secret: 'cs_new',
-          status: 'requires_payment_method',
+          status: 'requires_source', // what our pinned API version returns,
         } as unknown as Stripe.Response<Stripe.PaymentIntent>;
       });
 
@@ -10462,92 +10462,103 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(expense.data.previousStripePaymentIntents!.map(pi => pi.id)).to.include('pi_from_webhook');
     });
 
-    it('cancels archived PaymentIntents that are still live before creating a new one', async () => {
-      const { hostAdmin, expense } = await setupStripeExpense();
-      await expense.update({
-        data: {
-          previousStripePaymentIntents: [
-            { id: 'pi_declined', status: 'requires_payment_method' } as Stripe.PaymentIntent,
-            { id: 'pi_done', status: 'succeeded' } as Stripe.PaymentIntent,
-          ],
-        },
-      });
-      const retrieveStub = sandbox.stub(stripe.paymentIntents, 'retrieve').resolves({
-        id: 'pi_declined',
-        amount: 1000,
-        currency: 'usd',
-        status: 'requires_payment_method',
-      } as unknown as Stripe.Response<Stripe.PaymentIntent>);
-      const cancelStub = sandbox
-        .stub(stripe.paymentIntents, 'cancel')
-        .resolves({ id: 'pi_declined', status: 'canceled' } as unknown as Stripe.Response<Stripe.PaymentIntent>);
-      sandbox
-        .stub(stripe.customers, 'create')
-        .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
-      sandbox
-        .stub(stripe.paymentIntents, 'create')
+    // The client is pinned to API version 2015-04-07, which returns the legacy names (`requires_source`,
+    // `requires_source_action`): cover them along with the current ones.
+    const cancellableStatuses = [
+      'requires_payment_method',
+      'requires_source',
+      'requires_action',
+      'requires_source_action',
+    ];
 
-        .resolves({
-          id: 'pi_new',
-          // eslint-disable-next-line camelcase
-          client_secret: 'cs_new',
-          status: 'requires_payment_method',
+    for (const status of cancellableStatuses) {
+      it(`cancels archived PaymentIntents that are still live (${status}) before creating a new one`, async () => {
+        const { hostAdmin, expense } = await setupStripeExpense();
+        await expense.update({
+          data: {
+            previousStripePaymentIntents: [
+              { id: 'pi_declined', status } as Stripe.PaymentIntent,
+              { id: 'pi_done', status: 'succeeded' } as Stripe.PaymentIntent,
+            ],
+          },
+        });
+        const retrieveStub = sandbox.stub(stripe.paymentIntents, 'retrieve').resolves({
+          id: 'pi_declined',
+          amount: 1000,
+          currency: 'usd',
+          status,
         } as unknown as Stripe.Response<Stripe.PaymentIntent>);
+        const cancelStub = sandbox
+          .stub(stripe.paymentIntents, 'cancel')
+          .resolves({ id: 'pi_declined', status: 'canceled' } as unknown as Stripe.Response<Stripe.PaymentIntent>);
+        sandbox
+          .stub(stripe.customers, 'create')
+          .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
+        sandbox
+          .stub(stripe.paymentIntents, 'create')
 
-      const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
+          .resolves({
+            id: 'pi_new',
+            // eslint-disable-next-line camelcase
+            client_secret: 'cs_new',
+            status: 'requires_source', // what our pinned API version returns,
+          } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
-      expect(result.errors).to.not.exist;
-      expect(result.data.createExpenseStripePaymentIntent.id).to.equal('pi_new');
-      expect(retrieveStub.calledOnce).to.be.true; // succeeded intents are not checked again
-      expect(cancelStub.calledOnce).to.be.true;
-      expect(cancelStub.firstCall.args[0]).to.equal('pi_declined');
+        const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
 
-      // The cancellation is stored, so the intent is not fetched again on the next call
-      await expense.reload();
-      const archivedStatuses = expense.data.previousStripePaymentIntents!.map(pi => [pi.id, pi.status]);
-      expect(archivedStatuses).to.deep.include(['pi_declined', 'canceled']);
-      expect(archivedStatuses).to.deep.include(['pi_done', 'succeeded']);
-    });
+        expect(result.errors).to.not.exist;
+        expect(result.data.createExpenseStripePaymentIntent.id).to.equal('pi_new');
+        expect(retrieveStub.calledOnce).to.be.true; // succeeded intents are not checked again
+        expect(cancelStub.calledOnce).to.be.true;
+        expect(cancelStub.firstCall.args[0]).to.equal('pi_declined');
 
-    it('cancels the stored PaymentIntent before creating a new one when it no longer matches the expense', async () => {
-      const { hostAdmin, expense } = await setupStripeExpense({
-        stripePaymentIntent: { id: 'pi_outdated', amount: 500, currency: 'usd' },
+        // The cancellation is stored, so the intent is not fetched again on the next call
+        await expense.reload();
+        const archivedStatuses = expense.data.previousStripePaymentIntents!.map(pi => [pi.id, pi.status]);
+        expect(archivedStatuses).to.deep.include(['pi_declined', 'canceled']);
+        expect(archivedStatuses).to.deep.include(['pi_done', 'succeeded']);
       });
-      sandbox.stub(stripe.paymentIntents, 'retrieve').resolves({
-        id: 'pi_outdated',
-        amount: 500,
-        currency: 'usd',
-        status: 'requires_payment_method',
-      } as unknown as Stripe.Response<Stripe.PaymentIntent>);
-      const cancelStub = sandbox
-        .stub(stripe.paymentIntents, 'cancel')
-        .resolves({ id: 'pi_outdated', status: 'canceled' } as unknown as Stripe.Response<Stripe.PaymentIntent>);
-      sandbox
-        .stub(stripe.customers, 'create')
-        .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
-      sandbox
-        .stub(stripe.paymentIntents, 'create')
 
-        .resolves({
-          id: 'pi_new',
-          // eslint-disable-next-line camelcase
-          client_secret: 'cs_new',
-          status: 'requires_payment_method',
+      it(`cancels the stored PaymentIntent (${status}) before creating a new one when it no longer matches the expense`, async () => {
+        const { hostAdmin, expense } = await setupStripeExpense({
+          stripePaymentIntent: { id: 'pi_outdated', amount: 500, currency: 'usd' },
+        });
+        sandbox.stub(stripe.paymentIntents, 'retrieve').resolves({
+          id: 'pi_outdated',
+          amount: 500,
+          currency: 'usd',
+          status,
         } as unknown as Stripe.Response<Stripe.PaymentIntent>);
+        const cancelStub = sandbox
+          .stub(stripe.paymentIntents, 'cancel')
+          .resolves({ id: 'pi_outdated', status: 'canceled' } as unknown as Stripe.Response<Stripe.PaymentIntent>);
+        sandbox
+          .stub(stripe.customers, 'create')
+          .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>);
+        sandbox
+          .stub(stripe.paymentIntents, 'create')
 
-      const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
+          .resolves({
+            id: 'pi_new',
+            // eslint-disable-next-line camelcase
+            client_secret: 'cs_new',
+            status: 'requires_source', // what our pinned API version returns,
+          } as unknown as Stripe.Response<Stripe.PaymentIntent>);
 
-      expect(result.errors).to.not.exist;
-      expect(result.data.createExpenseStripePaymentIntent.id).to.equal('pi_new');
-      expect(cancelStub.calledOnce).to.be.true;
-      expect(cancelStub.firstCall.args[0]).to.equal('pi_outdated');
+        const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
 
-      await expense.reload();
-      expect(expense.data.stripePaymentIntent!.id).to.equal('pi_new');
-      expect(expense.data.previousStripePaymentIntents!.map(pi => [pi.id, pi.status])).to.deep.include([
-        'pi_outdated',
-        'canceled',
-      ]);
-    });
+        expect(result.errors).to.not.exist;
+        expect(result.data.createExpenseStripePaymentIntent.id).to.equal('pi_new');
+        expect(cancelStub.calledOnce).to.be.true;
+        expect(cancelStub.firstCall.args[0]).to.equal('pi_outdated');
+
+        await expense.reload();
+        expect(expense.data.stripePaymentIntent!.id).to.equal('pi_new');
+        expect(expense.data.previousStripePaymentIntents!.map(pi => [pi.id, pi.status])).to.deep.include([
+          'pi_outdated',
+          'canceled',
+        ]);
+      });
+    }
   });
 });

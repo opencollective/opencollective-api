@@ -355,7 +355,7 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
         const paymentMethods = await fetchPaymentMethods(remoteUser);
         expect(paymentMethods.ofPrivateOrg.collective).to.be.null;
         expect(paymentMethods.giftCardFromPrivateOrg.emitter).to.be.null;
-        expect(paymentMethods.giftCardFromPrivateOrg.collective.slug).to.eq(claimant.collective.slug);
+        expect(paymentMethods.giftCardFromPrivateOrg.collective).to.be.null;
       }
     });
 
@@ -363,16 +363,25 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
       const paymentMethods = await fetchPaymentMethods(privateOrgAdmin);
       expect(paymentMethods.ofPrivateOrg.collective.slug).to.eq(privateOrg.slug);
       expect(paymentMethods.giftCardFromPrivateOrg.emitter.slug).to.eq(privateOrg.slug);
-      expect(paymentMethods.giftCardFromPrivateOrg.collective.slug).to.eq(claimant.collective.slug);
+      expect(paymentMethods.giftCardFromPrivateOrg.collective).to.be.null;
+
+      const paymentMethodsForClaimant = await fetchPaymentMethods(claimant);
+      expect(paymentMethodsForClaimant.ofPrivateOrg.collective).to.be.null;
+      expect(paymentMethodsForClaimant.giftCardFromPrivateOrg.emitter).to.be.null;
+      expect(paymentMethodsForClaimant.giftCardFromPrivateOrg.collective.slug).to.eq(claimant.collective.slug);
     });
 
-    it('are returned to everyone when they are public', async () => {
+    it('the emitter is returned to everyone when it is public, the collective only to its admins', async () => {
       for (const remoteUser of [undefined, stranger]) {
         const paymentMethods = await fetchPaymentMethods(remoteUser);
-        expect(paymentMethods.ofPublicOrg.collective.slug).to.eq(publicOrg.slug);
+        expect(paymentMethods.ofPublicOrg.collective).to.be.null;
         expect(paymentMethods.giftCardFromPublicOrg.emitter.slug).to.eq(publicOrg.slug);
-        expect(paymentMethods.giftCardFromPublicOrg.collective.slug).to.eq(claimant.collective.slug);
+        expect(paymentMethods.giftCardFromPublicOrg.collective).to.be.null;
       }
+
+      const paymentMethodsForClaimant = await fetchPaymentMethods(claimant);
+      expect(paymentMethodsForClaimant.giftCardFromPublicOrg.emitter.slug).to.eq(publicOrg.slug);
+      expect(paymentMethodsForClaimant.giftCardFromPublicOrg.collective.slug).to.eq(claimant.collective.slug);
     });
   });
 });

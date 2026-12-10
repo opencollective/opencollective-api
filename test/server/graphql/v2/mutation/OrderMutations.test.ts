@@ -843,7 +843,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const order = result.data.createOrder.order;
           expect(order.fromAccount.isGuest).to.eq(true);
           expect(order.fromAccount.legalName).to.eq(null); // For security reasons
-          expect(order.paymentMethod.account.id).to.eq(order.fromAccount.id);
+          const dbOrder = await models.Order.findByPk(order.legacyId, { include: [{ association: 'paymentMethod' }] });
+          expect(dbOrder.paymentMethod.CollectiveId).to.eq(order.fromAccount.legacyId);
           expect(order.status).to.eq('PAID');
 
           const fromCollective = (await models.Collective.findByPk(order.fromAccount.legacyId))!;
@@ -899,7 +900,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const order = result.data.createOrder.order;
           expect(order.fromAccount.legacyId).to.eq(user.CollectiveId);
           expect(order.fromAccount.isGuest).to.eq(true);
-          expect(order.paymentMethod.account.id).to.eq(order.fromAccount.id);
+          const dbOrder = await models.Order.findByPk(order.legacyId, { include: [{ association: 'paymentMethod' }] });
+          expect(dbOrder.paymentMethod.CollectiveId).to.eq(order.fromAccount.legacyId);
           expect(order.status).to.eq('PAID');
 
           // Can make a second order
@@ -907,7 +909,10 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const order2 = result2.data.createOrder.order;
           expect(order2.fromAccount.legacyId).to.eq(user.CollectiveId);
           expect(order2.fromAccount.isGuest).to.eq(true);
-          expect(order2.paymentMethod.account.id).to.eq(order2.fromAccount.id);
+          const dbOrder2 = await models.Order.findByPk(order2.legacyId, {
+            include: [{ association: 'paymentMethod' }],
+          });
+          expect(dbOrder2.paymentMethod.CollectiveId).to.eq(order2.fromAccount.legacyId);
           expect(order2.status).to.eq('PAID');
         });
 

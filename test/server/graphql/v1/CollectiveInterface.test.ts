@@ -105,8 +105,8 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
       expect(collectiveData.members.length).to.equal(4);
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
 
     it("doesn't leak incognito info when querying the api logged in as another backer", async () => {
@@ -116,8 +116,8 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
 
     it('do not expose incognito email to the collective admin', async () => {
@@ -127,7 +127,7 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
+      const incognitoMember = collectiveData.members.find(m => m.member?.id === incognitoCollective.id);
       expect(incognitoMember.member.slug).to.not.be.null;
     });
 
@@ -138,8 +138,8 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       const collectiveData = res.data.Collective;
       expect(collectiveData.orders[0].fromCollective.name).to.equal('incognito');
 
-      const incognitoMember = collectiveData.members.find(m => m.member.id === incognitoCollective.id);
-      expect(incognitoMember.member.slug).to.not.be.null;
+      expect(collectiveData.members.some(m => m.member?.id === incognitoCollective.id)).to.be.false;
+      expect(collectiveData.members.filter(m => m.member === null)).to.have.length(1);
     });
   });
 

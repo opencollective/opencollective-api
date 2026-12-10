@@ -111,9 +111,10 @@ export const GraphQLPaymentMethod: GraphQLObjectType = new GraphQLObjectType({
         type: GraphQLAccount,
         async resolve(paymentMethod, _, req) {
           if (paymentMethod.CollectiveId) {
-            const account = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
-            if (await canSeePrivateAccount(req, account)) {
-              return account;
+            // The owner is only visible to its admins and its host admins
+            const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+            if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
+              return collective;
             }
           }
 
