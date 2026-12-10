@@ -80,7 +80,16 @@ export const signin = async (req: express.Request, res: express.Response, next: 
       });
       return;
     }
-    const user = await models.User.findOne({ where: { email: req.body.user.email.toLowerCase() } });
+    const email = req.body.user?.email;
+    if (typeof email !== 'string' || !email.trim()) {
+      res.status(400).send({
+        errorCode: 'INVALID_EMAIL',
+        message: 'A valid email is required to sign in',
+      });
+      return;
+    }
+
+    const user = await models.User.findOne({ where: { email: email.toLowerCase() } });
     if (!user) {
       res.status(400).send({
         errorCode: 'EMAIL_DOES_NOT_EXIST',
