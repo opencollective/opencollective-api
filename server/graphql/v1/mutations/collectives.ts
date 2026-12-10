@@ -559,6 +559,11 @@ export async function unarchiveCollective(_, args, req) {
 
   if (collective.type === CollectiveType.EVENT || collective.type === CollectiveType.PROJECT) {
     const parentCollective = await req.loaders.Collective.byId.load(collective.ParentCollectiveId);
+    // Like when leaving a host, an account cannot join one with a balance
+    if (parentCollective.HostCollectiveId && (await collective.getBalance()) > 0) {
+      throw new Error(`Cannot unarchive ${collective.type.toLowerCase()} with balance > 0`);
+    }
+
     const updatedCollective = await collective.update({
       deactivatedAt: null,
       isActive: parentCollective.isActive,

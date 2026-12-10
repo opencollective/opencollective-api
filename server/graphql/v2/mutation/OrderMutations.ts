@@ -312,6 +312,21 @@ const canHostRecordContributionFromAccount = (host: Collective, fromAccount: Col
   );
 };
 
+/** Whether the order was created by an admin of the host on behalf of an account that the user does not administer */
+const isCreatedByHostAdminForAnotherAccount = async (
+  order: Order,
+  host: Collective,
+  account: Collective,
+): Promise<boolean> => {
+  const creator = order.CreatedByUserId ? await models.User.findByPk(order.CreatedByUserId) : null;
+  if (!creator) {
+    return false;
+  }
+
+  await creator.populateRoles();
+  return creator.isAdminOfCollective(host) && !creator.isAdminOfCollective(account);
+};
+
 /**
  * A wrapper around `getOrderTaxInfoFromTaxInput` that will throw if the tax rate is out of bounds or if the
  * tax amount doesn't match the tax percentage.
@@ -1004,14 +1019,17 @@ const orderMutations = {
         }
 
         // The source of a pending contribution may have left the host since it was created. Contributors that
-        // never hold a balance with a host (users, vendors) are not concerned.
+        // never hold a balance with a host (users, vendors) are not concerned. Contributions created by a host admin for
+        // an account they do not administer must come from an account the host can add funds from, like in `createOrder`.
         const isSourceHostedOrHostable =
           Boolean(fromAccount.HostCollectiveId) ||
           ![CollectiveType.USER, CollectiveType.VENDOR].includes(fromAccount.type);
         if (
-          order.data?.isPendingContribution &&
           isSourceHostedOrHostable &&
-          !canHostRecordContributionFromAccount(host, fromAccount)
+          ((order.data?.isPendingContribution && !canHostRecordContributionFromAccount(host, fromAccount)) ||
+            (!order.data?.isPendingContribution &&
+              !OrdersLib.canAddFundsFromAccount(fromAccount, host, req) &&
+              (await isCreatedByHostAdminForAnotherAccount(order, host, fromAccount))))
         ) {
           checkRemoteUserCanRoot(req, {
             rootOnlyMessage:

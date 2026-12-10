@@ -2693,6 +2693,16 @@ class Collective extends ModelWithPublicId<
       throw new Error(`This collective already is a host`);
     }
 
+    // Like when leaving a host, an account (or one of its children) cannot join one with a balance
+    for (const account of [this, ...(await this.getChildren())]) {
+      const balance = await account.getBalance();
+      if (balance > 0) {
+        throw new Error(
+          `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, account.currency)}`,
+        );
+      }
+    }
+
     if (options?.message && options?.message.length > 3000) {
       throw new Error('The message is too long');
     }

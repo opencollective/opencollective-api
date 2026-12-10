@@ -1079,5 +1079,129 @@ describe('server/graphql/v2/mutation/AddedFundsMutations', () => {
       expect(hostFeeCredit.taxAmount.valueInCents).to.be.null;
       expect(hostFeeDebit.taxAmount.valueInCents).to.be.null;
     });
+
+    describe('lowering the amount of a taxed order', () => {
+      let taxedCollective;
+
+      const addTaxedFunds = async () => {
+        const result = await graphqlQueryV2(
+          addFundsMutation,
+          {
+            account: { legacyId: taxedCollective.id },
+            fromAccount: { legacyId: randomUser.CollectiveId },
+            amount: { currency: 'USD', valueInCents: 2000 },
+            description: 'add funds with taxes',
+            hostFeePercent: 0,
+            tax: { type: 'GST', rate: 0.15 },
+          },
+          hostAdmin,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.addFunds.taxAmount.valueInCents).to.equal(261);
+        return result.data.addFunds;
+      };
+
+      const editVariables = (orderId: number, valueInCents: number, tax?: { type: string; rate: number }) => ({
+        account: { legacyId: taxedCollective.id },
+        fromAccount: { legacyId: randomUser.CollectiveId },
+        order: { legacyId: orderId },
+        amount: { currency: 'USD', valueInCents },
+        description: 'edit added funds with taxes',
+        hostFeePercent: 0,
+        ...(tax ? { tax } : {}),
+      });
+
+      beforeEach(async () => {
+        taxedCollective = await fakeCollective({ HostCollectiveId: collective.host.id, currency: 'USD' });
+      });
+
+      it('rejects the edit without creating refunds when the order cannot be saved with the new values', async () => {
+        const addedFunds = await addTaxedFunds();
+        const balanceBefore = await taxedCollective.getBalance();
+        const result = await graphqlQueryV2(
+          editAddedFundsMutation,
+          { ...editVariables(addedFunds.legacyId, 3000, { type: 'GST', rate: 0.15 }), description: 'x'.repeat(300) },
+          hostAdmin,
+        );
+        expect(result.errors).to.exist;
+        const refundsCount = await models.Transaction.count({
+          where: { OrderId: addedFunds.legacyId, isRefund: true },
+        });
+        expect(refundsCount).to.equal(0);
+        expect(await taxedCollective.getBalance()).to.equal(balanceBefore);
+        const order = await models.Order.findByPk(addedFunds.legacyId);
+        expect(order.status).to.equal(OrderStatuses.PAID);
+        expect(order.totalAmount).to.equal(2000);
+      });
+
+      it('rejects the edit without creating refunds when the previous tax exceeds the new amount', async () => {
+        const addedFunds = await addTaxedFunds();
+        const balanceBefore = await taxedCollective.getBalance();
+        expect(balanceBefore).to.be.above(0);
+
+        let result = await graphqlQueryV2(editAddedFundsMutation, editVariables(addedFunds.legacyId, 200), hostAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.match(/Taxes and platform tip cannot exceed the total amount/);
+
+        // Nothing changed
+        const refundsCount = await models.Transaction.count({
+          where: { OrderId: addedFunds.legacyId, isRefund: true },
+        });
+        expect(refundsCount).to.equal(0);
+        expect(await taxedCollective.getBalance()).to.equal(balanceBefore);
+        const order = await models.Order.findByPk(addedFunds.legacyId);
+        expect(order.status).to.equal(OrderStatuses.PAID);
+        expect(order.totalAmount).to.equal(2000);
+        expect(order.taxAmount).to.equal(261);
+
+        // The order can still be edited
+        result = await graphqlQueryV2(
+          editAddedFundsMutation,
+          editVariables(addedFunds.legacyId, 3000, { type: 'GST', rate: 0.15 }),
+          hostAdmin,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editAddedFunds.amount.valueInCents).to.equal(3000);
+        expect(result.data.editAddedFunds.taxAmount.valueInCents).to.equal(391); // 3000 - 3000 / 1.15
+        expect(await taxedCollective.getBalance()).to.be.above(balanceBefore);
+      });
+
+      it('can lower the amount when the tax is sent again', async () => {
+        const addedFunds = await addTaxedFunds();
+        const balanceBefore = await taxedCollective.getBalance();
+
+        const result = await graphqlQueryV2(
+          editAddedFundsMutation,
+          editVariables(addedFunds.legacyId, 200, { type: 'GST', rate: 0.15 }),
+          hostAdmin,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editAddedFunds.amount.valueInCents).to.equal(200);
+        expect(result.data.editAddedFunds.taxAmount.valueInCents).to.equal(26); // 200 - 200 / 1.15
+        expect(await taxedCollective.getBalance()).to.be.below(balanceBefore);
+
+        const refundsCount = await models.Transaction.count({
+          where: { OrderId: addedFunds.legacyId, isRefund: true },
+        });
+        expect(refundsCount).to.equal(2);
+      });
+
+      it('keeps the previous tax when the new amount still covers it', async () => {
+        const addedFunds = await addTaxedFunds();
+
+        const result = await graphqlQueryV2(
+          editAddedFundsMutation,
+          editVariables(addedFunds.legacyId, 1500),
+          hostAdmin,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editAddedFunds.amount.valueInCents).to.equal(1500);
+        expect(result.data.editAddedFunds.taxAmount.valueInCents).to.equal(261);
+      });
+    });
   });
 });
