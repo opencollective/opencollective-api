@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../server/constants/currencies';
@@ -12,7 +12,7 @@ import {
   disableActivityDispatchTracking,
   enableActivityDispatchTracking,
 } from '../../../server/lib/notifications/activity-dispatch-tracker';
-import models, { sequelize } from '../../../server/models';
+import models, { Collective as CollectiveModel, sequelize } from '../../../server/models';
 import { LEGAL_DOCUMENT_REQUEST_STATUS, LEGAL_DOCUMENT_TYPE } from '../../../server/models/LegalDocument';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
@@ -57,7 +57,11 @@ const updateLegalDocCreatedAt = async (legalDocument, date) => {
 
 describe('server/models/LegalDocument', () => {
   // globals to be set in the before hooks.
-  let sandbox, emailSendMessageSpy, hostCollective, user, userCollective;
+  let sandbox: SinonSandbox,
+    emailSendMessageSpy: SinonSpy,
+    hostCollective: CollectiveModel,
+    user,
+    userCollective: null | CollectiveModel;
 
   const documentData = {
     year: moment().year(),

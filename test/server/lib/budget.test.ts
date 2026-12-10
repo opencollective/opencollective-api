@@ -334,7 +334,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getCurrentCollectiveBalances', () => {
-    let collective, otherCollective, sandbox: SinonSandbox;
+    let collective: Collective, otherCollective: Collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
       collective = await fakeCollective();
@@ -514,7 +514,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getHistoricalCollectiveBalances', () => {
-    let collective, sandbox: SinonSandbox;
+    let collective: Collective, sandbox: SinonSandbox;
 
     beforeEach(async () => {
       collective = await fakeCollective();
@@ -654,7 +654,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getSumCollectivesAmountSpent', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -767,8 +767,8 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountSpentTimeSeries', () => {
-    let collective;
-    let project;
+    let collective: Collective;
+    let project: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -954,7 +954,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountReceivedAmount', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1053,7 +1053,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountSpentAmount', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1142,7 +1142,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountPaidExpenses', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1293,7 +1293,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getContributionsAndContributorsCount', () => {
-    let collective;
+    let collective: Collective;
     let contributor1: User;
     let contributor2: User;
 
@@ -1404,7 +1404,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getTotalAmountReceivedTimeSeries', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1520,7 +1520,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getBalanceTimeSeries', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective({ currency: 'USD' });
@@ -1618,7 +1618,7 @@ describe('server/lib/budget', () => {
   });
 
   describe('getBlockedContributionsCount', () => {
-    let collective;
+    let collective: Collective;
 
     beforeEach(async () => {
       collective = await fakeCollective();

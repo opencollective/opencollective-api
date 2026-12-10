@@ -17,7 +17,7 @@ import OrderStatuses from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import { ordersWithPendingCharges } from '../../../server/lib/recurring-contributions';
 import * as SentryLib from '../../../server/lib/sentry';
-import models from '../../../server/models';
+import models, { Collective } from '../../../server/models';
 import {
   fakeCollective,
   fakeHost,
@@ -48,7 +48,7 @@ const ARCHIVE_ACCOUNT_MUTATION = gql`
 const CHARGE_CRON_OPTIONS = { dryRun: true, limit: 500, concurrency: 3, simulate: false, orderIds: undefined };
 
 describe('cron/hourly/00-charge-recurring-contributions (regression #8915, #7701)', () => {
-  let sandbox: SinonSandbox, host;
+  let sandbox: SinonSandbox, host: Collective;
 
   beforeEach(async () => {
     await resetTestDB();

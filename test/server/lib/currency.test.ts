@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
 import nock from 'nock';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 
 import { SUPPORTED_CURRENCIES, SupportedCurrency } from '../../../server/constants/currencies';
 import cache from '../../../server/lib/cache';
@@ -13,7 +13,7 @@ import { fakeCurrencyExchangeRate } from '../../test-helpers/fake-data';
 import { resetCaches, resetTestDB } from '../../utils';
 
 describe('server/lib/currency', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   before(() => {
     sandbox = sinon.createSandbox();

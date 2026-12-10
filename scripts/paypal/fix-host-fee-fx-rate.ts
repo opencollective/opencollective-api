@@ -49,7 +49,7 @@ const main = async (): Promise<void> => {
   for (const creditTransaction of transactions) {
     const debitTransaction = await creditTransaction.getOppositeTransaction();
     const migrationName = '2022-11-25-fix-host-fee-fx-rate';
-    const oldFee = creditTransaction.hostFeeInHostCurrency;
+    const oldFee = creditTransaction.hostFeeInHostCurrency!; // The query only returns negative fees
     const newFee = Math.round(oldFee * creditTransaction.hostCurrencyFxRate);
 
     debitTransaction.data.migration = migrationName;

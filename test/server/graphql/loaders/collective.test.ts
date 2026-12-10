@@ -237,7 +237,11 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Incognito user info', () => {
-      let userWithPrivateInfo: User, incognitoProfile, randomUser: User, collectiveAdmin: User, hostAdmin: User;
+      let userWithPrivateInfo: User,
+        incognitoProfile: Collective,
+        randomUser: User,
+        collectiveAdmin: User,
+        hostAdmin: User;
 
       before(async () => {
         userWithPrivateInfo = await fakeUser();
@@ -355,7 +359,7 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Processing orders', () => {
-      let hostAdmin: User, host, collective, target: User;
+      let hostAdmin: User, host: Collective, collective: Collective, target: User;
 
       beforeEach(async () => {
         hostAdmin = await fakeUser();
@@ -459,7 +463,7 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Expense payees', () => {
-      let hostAdmin: User, host, collective, target: User;
+      let hostAdmin: User, host: Collective, collective: Collective, target: User;
 
       beforeEach(async () => {
         hostAdmin = await fakeUser();
@@ -696,7 +700,7 @@ describe('server/graphql/loaders/collective', () => {
   });
 
   describe('canSeePrivateLocation with processing orders', () => {
-    let hostAdmin: User, host, collective, target: User;
+    let hostAdmin: User, host: Collective, collective: Collective, target: User;
 
     beforeEach(async () => {
       hostAdmin = await fakeUser();
@@ -800,7 +804,7 @@ describe('server/graphql/loaders/collective', () => {
   });
 
   describe('transactionSummary', () => {
-    let collectives;
+    let collectives: Collective[];
     const today = moment().utc().startOf('day').toDate();
     const lastWeek = moment().utc().subtract(8, 'days').toDate();
 

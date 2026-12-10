@@ -2,21 +2,21 @@ import { readFileSync } from 'fs';
 
 import { expect } from 'chai';
 import config from 'config';
-import type { Request } from 'express';
+import type { Express, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 import request from 'supertest';
 
 import { sessionCache } from '../../../server/lib/cache';
 import { identifyService, isRateLimitExempt } from '../../../server/middleware/authentication';
-import models from '../../../server/models';
+import models, { User } from '../../../server/models';
 import { fakeCollective, fakePersonalToken, fakeUser, fakeUserToken } from '../../test-helpers/fake-data';
 import { startTestServer, stopTestServer } from '../../test-helpers/server';
 import { resetTestDB } from '../../utils';
 
 describe('server/middleware/authentication', () => {
-  let expressApp;
+  let expressApp: Express;
 
   before(async () => {
     await resetTestDB();
@@ -123,7 +123,7 @@ describe('server/middleware/authentication', () => {
 
       // Decode token to get iat
       const decoded = jwt.decode(token) as jwt.JwtPayload;
-      const tokenIat = decoded.iat; // iat is in seconds
+      const tokenIat = decoded.iat!; // iat is in seconds
 
       // Set passwordUpdatedAt to a time that's definitely after the token's iat
       // Add 2 seconds to ensure it's after iat (which is in seconds precision)
@@ -512,13 +512,13 @@ describe('server/middleware/authentication', () => {
     type Params = Parameters<typeof fakeRequest>[0];
     const identified = async (params?: Params) => {
       const req = fakeRequest(params);
-      await identifyService(req, null, () => {});
+      await identifyService(req, null as unknown as Response, () => {});
       return req;
     };
     const serviceOf = async (params?: Params) => (await identified(params)).service;
     const isExempt = async (params?: Params) => isRateLimitExempt(await identified(params));
 
-    let sandbox;
+    let sandbox: SinonSandbox;
 
     beforeEach(() => {
       sandbox = sinon.createSandbox();
@@ -605,7 +605,7 @@ describe('server/middleware/authentication', () => {
 
     it('keeps the limit of a personal token forwarded by one of our services or the workers', async () => {
       const req = await identified({ headers: { 'oc-secret': 'frontend-secret' }, personalToken: { id: 1 } });
-      expect(req.service.verified).to.be.true;
+      expect(req.service!.verified).to.be.true;
       expect(isRateLimitExempt(req)).to.be.false;
       expect(await isExempt({ headers: { 'oc-secret': 'workers-secret' }, personalToken: { id: 1 } })).to.be.false;
     });
@@ -926,10 +926,10 @@ describe('server/middleware/authentication', () => {
       }
     `;
 
-    const getResetPasswordToken = user =>
+    const getResetPasswordToken = (user: User) =>
       user.jwt({ scope: 'reset-password', passwordUpdatedAt: null, email: user.email });
 
-    const expectNotAllowed = response => {
+    const expectNotAllowed = (response: request.Response) => {
       expect(response.status).to.equal(401);
       expect(response.body.error.message).to.equal(NOT_ALLOWED_MESSAGE);
       expect(response.body.data).to.not.exist;
@@ -954,7 +954,7 @@ describe('server/middleware/authentication', () => {
 
       expect(response.status).to.equal(200);
       expect(response.body.errors).to.not.exist;
-      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective.slug);
+      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective!.slug);
       expect(response.body.data.loggedInAccount.email).to.equal(user.email);
     });
 
@@ -1071,7 +1071,7 @@ describe('server/middleware/authentication', () => {
         .set('Authorization', `Bearer ${user.jwt({ scope: 'session' })}`);
 
       expect(response.status).to.equal(200);
-      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective.slug);
+      expect(response.body.data.loggedInAccount.slug).to.equal(user.collective!.slug);
     });
   });
 

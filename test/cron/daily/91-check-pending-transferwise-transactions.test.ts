@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { assert, createSandbox, match } from 'sinon';
+import { assert, createSandbox, match, SinonSpy, SinonStub } from 'sinon';
 
 import { run as checkPendingTransfers } from '../../../cron/daily/91-check-pending-transferwise-transactions';
 import { roles } from '../../../server/constants';
@@ -8,6 +8,7 @@ import status from '../../../server/constants/expense-status';
 import emailLib from '../../../server/lib/email';
 import logger from '../../../server/lib/logger';
 import * as transferwiseLib from '../../../server/lib/transferwise';
+import { Collective } from '../../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import { QuoteV3 } from '../../../server/types/transferwise';
 import {
@@ -26,8 +27,8 @@ const transactionData = (data: Record<string, unknown>) => data as Parameters<ty
 
 describe('cron/daily/check-pending-transferwise-transactions', () => {
   const sandbox = createSandbox();
-  let getTransfer, sendMessage;
-  let expense, host, collective, payoutMethod: PayoutMethod;
+  let getTransfer: SinonStub, sendMessage: SinonSpy;
+  let expense, host: Collective, collective: Collective, payoutMethod: PayoutMethod;
 
   afterEach(sandbox.restore);
   beforeEach(utils.resetTestDB);

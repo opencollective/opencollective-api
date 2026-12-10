@@ -1,14 +1,14 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy } from 'sinon';
 
 import ActivityTypes from '../../../../../server/constants/activities';
 import POLICIES from '../../../../../server/constants/policies';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import cache from '../../../../../server/lib/cache';
-import models, { User } from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeHost,
@@ -20,7 +20,7 @@ import {
 } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
 
-let collectiveAdminUser: User, collectiveMemberUser: User, collective;
+let collectiveAdminUser: User, collectiveMemberUser: User, collective: Collective;
 
 describe('memberMutations', () => {
   before(async () => {
@@ -95,7 +95,7 @@ describe('memberMutations', () => {
         randomUser,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Only admins can edit members.');
+      expect(result.errors![0].message).to.equal('Only admins can edit members.');
     });
     it('does not name a private account that the admin cannot see', async () => {
       const privateOrganization = await fakeOrganization({ isPrivate: true });
@@ -162,7 +162,7 @@ describe('memberMutations', () => {
         collectiveAdminUser,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('There must be at least one admin for the account.');
+      expect(result.errors![0].message).to.equal('There must be at least one admin for the account.');
     });
     describe('with a host policy requiring a minimum number of admins', () => {
       const setupCollectiveWithTwoAdmins = async () => {
@@ -191,7 +191,7 @@ describe('memberMutations', () => {
         );
 
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal('Your host policy requires at least 2 admins for this account.');
+        expect(result.errors![0].message).to.equal('Your host policy requires at least 2 admins for this account.');
         expect(await countAdminRows(account)).to.equal(2);
       });
 
@@ -209,7 +209,7 @@ describe('memberMutations', () => {
         );
 
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal('Your host policy requires at least 2 admins for this account.');
+        expect(result.errors![0].message).to.equal('Your host policy requires at least 2 admins for this account.');
         expect(await countAdminRows(account)).to.equal(3);
       });
 
@@ -265,7 +265,7 @@ describe('memberMutations', () => {
 
         if (role === roles.HOST) {
           expect(result.errors).to.have.length(1);
-          expect(result.errors[0].message).to.equal(
+          expect(result.errors![0].message).to.equal(
             'You can only edit accountants, admins, members, or community managers.',
           );
         } else {
@@ -359,7 +359,7 @@ describe('memberMutations', () => {
         randomUser,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Only admins can remove a member.');
+      expect(result.errors![0].message).to.equal('Only admins can remove a member.');
     });
     it('must not remove the last admin when they hold several admin rows', async () => {
       // A sole admin who is also an accountant ends up with two ADMIN rows after `editMember(role: ADMIN)`
@@ -389,7 +389,7 @@ describe('memberMutations', () => {
         adminUser,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('There must be at least one admin for the account.');
+      expect(result.errors![0].message).to.equal('There must be at least one admin for the account.');
       expect(await models.Member.count({ where: { CollectiveId: account.id, role: roles.ADMIN } })).to.equal(2);
     });
     it('counts an admin holding several admin rows only once for the host minimum admins policy', async () => {
@@ -412,7 +412,7 @@ describe('memberMutations', () => {
         firstAdmin,
       );
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Your host policy requires at least 2 admins for this account.');
+      expect(result.errors![0].message).to.equal('Your host policy requires at least 2 admins for this account.');
       expect(await models.Member.count({ where: { CollectiveId: account.id, role: roles.ADMIN } })).to.equal(3);
     });
     it('can remove the admin role on a project when the member stays admin through the parent', async () => {
@@ -511,7 +511,7 @@ describe('memberMutations', () => {
         collectiveAdminUser,
       );
       expect(removeBackerUserResult.errors).to.have.length(1);
-      expect(removeBackerUserResult.errors[0].message).to.equal(
+      expect(removeBackerUserResult.errors![0].message).to.equal(
         'You can only remove accountants, admins, members, or community managers.',
       );
     });
@@ -579,9 +579,9 @@ describe('memberMutations', () => {
       expectTeamLocked(await editMember(account, member, admin));
       expectTeamLocked(await removeMember(account, member, admin));
 
-      const membership = await models.Member.findOne({
+      const membership = (await models.Member.findOne({
         where: { CollectiveId: account.id, MemberCollectiveId: member.CollectiveId },
-      });
+      }))!;
       expect(membership.role).to.equal(roles.MEMBER);
 
       // Unfreezing restores the ability to edit the team
@@ -679,7 +679,7 @@ describe('memberMutations', () => {
       }
     `;
 
-    let contributorUser: User, receivingCollective, sandbox, cacheDeleteSpy;
+    let contributorUser: User, receivingCollective: Collective, sandbox: SinonSandbox, cacheDeleteSpy: SinonSpy;
 
     const accountRef = account => ({ id: idEncode(account.id, IDENTIFIER_TYPES.ACCOUNT) });
     const membersOfContributor = () =>
@@ -761,7 +761,7 @@ describe('memberMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal("You don't have the permission to edit member public message");
+      expect(result.errors![0].message).to.equal("You don't have the permission to edit member public message");
       const members = await membersOfContributor();
       members.forEach(member => expect(member.publicMessage).to.be.null);
       expect(cacheDeleteSpy.callCount).to.equal(0);
@@ -776,7 +776,7 @@ describe('memberMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('No member found');
+      expect(result.errors![0].message).to.equal('No member found');
       expect(cacheDeleteSpy.callCount).to.equal(0);
     });
   });

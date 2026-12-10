@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { generateHostFeeAmountForTransactionLoader } from '../../../../server/graphql/loaders/transactions';
-import models, { User } from '../../../../server/models';
+import models, { Collective, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -35,7 +35,7 @@ const addFundsMutation = gql`
 
 describe('server/graphql/loaders/transactions', () => {
   describe('generateHostFeeAmountForTransactionLoader', () => {
-    let hostAdmin: User, host, collective, otherOrg;
+    let hostAdmin: User, host: Collective, collective: Collective, otherOrg: Collective;
 
     before(async () => {
       await resetTestDB();
@@ -57,7 +57,7 @@ describe('server/graphql/loaders/transactions', () => {
         hostAdmin,
       );
       expect(result.errors).to.not.exist;
-      const order = await models.Order.findOne({ where: { publicId: result.data.addFunds.publicId } });
+      const order = (await models.Order.findOne({ where: { publicId: result.data.addFunds.publicId } }))!;
       return models.Transaction.findAll({ where: { OrderId: order.id, kind: TransactionKind.ADDED_FUNDS } });
     };
 
@@ -108,7 +108,7 @@ describe('server/graphql/loaders/transactions', () => {
       const transactions = await models.Transaction.findAll({
         where: { TransactionGroup: credit.TransactionGroup, kind: TransactionKind.CONTRIBUTION },
       });
-      const debit = transactions.find(t => t.type === 'DEBIT');
+      const debit = transactions.find(t => t.type === 'DEBIT')!;
       expect(debit.HostCollectiveId).to.be.null;
       expect(debit.CollectiveId).to.eq(host.id);
       const hostFees = await loadHostFees(transactions);

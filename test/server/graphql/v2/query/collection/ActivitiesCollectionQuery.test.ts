@@ -3,7 +3,7 @@ import gql from 'fake-tag';
 import { times } from 'lodash';
 
 import ActivityTypes from '../../../../../../server/constants/activities';
-import { User } from '../../../../../../server/models';
+import { Collective, User } from '../../../../../../server/models';
 import { fakeActivity, fakeCollective, fakeHost, fakeUser } from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
@@ -56,7 +56,7 @@ const activitiesCollectionQuery = gql`
 `;
 
 describe('server/graphql/v2/collection/ActivitiesCollection', () => {
-  let host, collective, childCollective, admin: User, incognitoUser: User;
+  let host: Collective, collective: Collective, childCollective, admin: User, incognitoUser: User;
 
   before(async () => {
     await resetTestDB();
@@ -79,7 +79,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
         type: ActivityTypes.TICKET_CONFIRMED,
         CollectiveId: collective.id,
         HostCollectiveId: host.id,
-        FromCollectiveId: (await incognitoUser.collective.getOrCreateIncognitoProfile()).id,
+        FromCollectiveId: (await incognitoUser.collective!.getOrCreateIncognitoProfile()).id,
         UserId: incognitoUser.id,
         createdAt: getNextDate(),
       }),
@@ -126,7 +126,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
     });
 
     expect(resultUnauthenticated.errors).to.exist;
-    expect(resultUnauthenticated.errors[0].message).to.equal('You need to be logged in to view activities.');
+    expect(resultUnauthenticated.errors![0].message).to.equal('You need to be logged in to view activities.');
   });
 
   it('must be an admin of the collective', async () => {
@@ -241,7 +241,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
   describe('querying by individual + host', () => {
     it('filters activities by individual and host', async () => {
       const variables = {
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         host: { legacyId: host.id },
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
@@ -257,12 +257,12 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
 
     it('requires host when querying by individual', async () => {
       const variables = {
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         // host is missing
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Individual must be associated with a host');
+      expect(result.errors![0].message).to.include('Individual must be associated with a host');
     });
 
     it('requires individual to be a user type', async () => {
@@ -272,18 +272,18 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, admin);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Individual must be an individual');
+      expect(result.errors![0].message).to.include('Individual must be an individual');
     });
 
     it('requires admin access to the host', async () => {
       const randomUser = await fakeUser();
       const variables = {
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         host: { legacyId: host.id },
       };
       const result = await graphqlQueryV2(activitiesCollectionQuery, variables, randomUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('You are not allowed to access activities for this host');
+      expect(result.errors![0].message).to.include('You are not allowed to access activities for this host');
     });
   });
 
@@ -341,7 +341,7 @@ describe('server/graphql/v2/collection/ActivitiesCollection', () => {
     it('combines individual + host filtering with ordering', async () => {
       const variables = {
         account: [{ legacyId: collective.id }],
-        individual: { legacyId: incognitoUser.collective.id },
+        individual: { legacyId: incognitoUser.collective!.id },
         host: { legacyId: host.id },
         orderBy: { field: 'CREATED_AT', direction: 'ASC' },
       };

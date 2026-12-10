@@ -26,13 +26,13 @@ const main = async () => {
   assert(order, `Order ${orderId} not found`);
   assert(order.data?.tax, `Order ${orderId} doesn't have taxes`);
   assert(
-    order.Transactions.every(t => !t.isRefund),
+    order.Transactions!.every(t => !t.isRefund),
     `Order ${orderId} has refunds, not supported yet`,
   );
 
   await sequelize.transaction(async dbTransaction => {
     // Update order
-    logger.info(`Removing tax ${order.data.tax.id} from order ${orderId}`);
+    logger.info(`Removing tax ${order.data.tax!.id} from order ${orderId}`);
     await order.update(
       {
         taxAmount: null,
@@ -47,8 +47,8 @@ const main = async () => {
     );
 
     // Update transactions
-    if (order.Transactions.length) {
-      for (const transaction of order.Transactions) {
+    if (order.Transactions!.length) {
+      for (const transaction of order.Transactions!) {
         // If already removed, or not affected (e.g. HOST_FEE, PLATFORM_TIP don't have taxAmount recorded)
         if (!transaction.taxAmount) {
           continue;
@@ -67,7 +67,7 @@ const main = async () => {
         transaction.taxAmount = null;
         transaction.data = {
           ...transaction.data,
-          taxRemovedFromMigration: transaction.data.tax,
+          taxRemovedFromMigration: transaction.data!.tax,
           taxAmountRemovedFromMigration: transaction.taxAmount,
           tax: null,
         };

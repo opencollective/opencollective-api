@@ -21,7 +21,7 @@ function usage() {
 /** Return true if there's any data within the Collectives table */
 async function hasData(client: pg.Client): Promise<boolean> {
   try {
-    return (await client.query('SELECT 1 FROM "Collectives"')).rowCount > 0;
+    return (await client.query('SELECT 1 FROM "Collectives"')).rowCount! > 0;
   } catch {
     return false;
   }

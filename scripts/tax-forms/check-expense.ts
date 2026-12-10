@@ -32,7 +32,7 @@ const parseCommandLine = () => {
 };
 
 const expenseURL = (expense: Expense) => {
-  return `https://opencollective.com/${expense.collective.slug}/expenses/${expense.id}`;
+  return `https://opencollective.com/${expense.collective!.slug}/expenses/${expense.id}`;
 };
 
 const main = async () => {
@@ -79,7 +79,7 @@ const main = async () => {
 
   // Process expenses
   for (const expense of expenses) {
-    const host = expense.host ?? expense.collective.host;
+    const host = expense.host ?? expense.collective!.host;
     if (!host) {
       logger.error(`Expense ${expenseURL(expense)} has no host`);
       continue;
@@ -99,7 +99,7 @@ const main = async () => {
     }
 
     if (mustUpdate && isMissingTaxForm) {
-      const taxForm = await expense.updateTaxFormStatus(host, expense.fromCollective, expense.User);
+      const taxForm = await expense.updateTaxFormStatus(host, expense.fromCollective!, expense.User!);
       if (!taxForm) {
         logger.info(`[Fix] Expense #${expense.id} has no tax form required`);
       } else {

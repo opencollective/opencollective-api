@@ -5,13 +5,14 @@ import { v4 as uuid } from 'uuid';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import roles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
-import { User } from '../../../../../server/models';
+import { Collective, TransactionsImportRow, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
   fakeIncognitoProfile,
   fakeLocation,
   fakeMember,
+  FakeOrder,
   fakeOrder,
   fakePrivateHost,
   fakePrivateOrganization,
@@ -46,7 +47,7 @@ describe('server/graphql/v2/object/Order', () => {
       // Create a fake pending order (the flag in data is not enough)
       const order = await fakeOrder({
         CreatedByUserId: user.id,
-        FromCollectiveId: user.collective.id,
+        FromCollectiveId: user.collective!.id,
         status: OrderStatuses.REQUIRE_CLIENT_CONFIRMATION,
         data: { needsConfirmation: true },
       });
@@ -66,7 +67,7 @@ describe('server/graphql/v2/object/Order', () => {
     });
 
     it('is false when payment method is not pending a confirmation', async () => {
-      const order = await fakeOrder({ status: OrderStatuses.PAID, FromCollectiveId: user.collective.id });
+      const order = await fakeOrder({ status: OrderStatuses.PAID, FromCollectiveId: user.collective!.id });
       const result = await graphqlQueryV2(orderQuery, { legacyId: order.id }, user);
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
@@ -91,14 +92,14 @@ describe('server/graphql/v2/object/Order', () => {
       const contributor = await fakeUser();
       const order = await fakeOrder({
         CreatedByUserId: contributor.id,
-        FromCollectiveId: contributor.collective.id,
+        FromCollectiveId: contributor.collective!.id,
       });
 
       const result = await graphqlQueryV2(createdByAccountQuery, { legacyId: order.id }, contributor);
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       expect(result.data.order.createdByAccount).to.exist;
-      expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective.slug);
+      expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective!.slug);
     });
 
     it('returns the profile to the order owner even when the contribution was made through an incognito profile', async () => {
@@ -113,7 +114,7 @@ describe('server/graphql/v2/object/Order', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       expect(result.data.order.createdByAccount).to.exist;
-      expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective.slug);
+      expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective!.slug);
     });
 
     it('returns null to an unrelated user when the contribution was made through an incognito profile', async () => {
@@ -133,7 +134,7 @@ describe('server/graphql/v2/object/Order', () => {
 
     describe('incognito contributions accessed by fiscal host staff', () => {
       let contributor: User, hostAdminUser: User, hostAccountantUser: User, unrelatedHostAdminUser: User;
-      let order;
+      let order: FakeOrder;
 
       before(async () => {
         contributor = await fakeUser();
@@ -145,7 +146,7 @@ describe('server/graphql/v2/object/Order', () => {
         await fakeActiveHost({ admin: unrelatedHostAdminUser.collective });
         await fakeMember({
           CollectiveId: host.id,
-          MemberCollectiveId: hostAccountantUser.collective.id,
+          MemberCollectiveId: hostAccountantUser.collective!.id,
           role: roles.ACCOUNTANT,
         });
 
@@ -163,7 +164,7 @@ describe('server/graphql/v2/object/Order', () => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data.order.createdByAccount).to.exist;
-        expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective.slug);
+        expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective!.slug);
       });
 
       it('fiscal host accountant can see createdByAccount for an incognito contribution', async () => {
@@ -171,7 +172,7 @@ describe('server/graphql/v2/object/Order', () => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data.order.createdByAccount).to.exist;
-        expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective.slug);
+        expect(result.data.order.createdByAccount.slug).to.eq(contributor.collective!.slug);
       });
 
       it('admin of an unrelated host cannot see createdByAccount for an incognito contribution', async () => {
@@ -275,7 +276,7 @@ describe('server/graphql/v2/object/Order', () => {
     `;
 
     let hostAdminUser: User, hostAccountantUser: User, unrelatedUser: User, otherHostAdminUser: User;
-    let host, collective, fromCollective, order;
+    let host, collective: Collective, fromCollective, order: FakeOrder;
 
     before(async () => {
       hostAdminUser = await fakeUser();
@@ -289,7 +290,7 @@ describe('server/graphql/v2/object/Order', () => {
       // Add hostAccountantUser as accountant of host
       await fakeMember({
         CollectiveId: host.id,
-        MemberCollectiveId: hostAccountantUser.collective.id,
+        MemberCollectiveId: hostAccountantUser.collective!.id,
         role: roles.ACCOUNTANT,
       });
 
@@ -318,10 +319,10 @@ describe('server/graphql/v2/object/Order', () => {
 
     it('host accountant can see the location of the fromAccount', async () => {
       const contributor = await fakeUser();
-      await fakeLocation({ CollectiveId: contributor.collective.id });
+      await fakeLocation({ CollectiveId: contributor.collective!.id });
       const orderWithLocation = await fakeOrder({
         CollectiveId: collective.id,
-        FromCollectiveId: contributor.collective.id,
+        FromCollectiveId: contributor.collective!.id,
       });
 
       const result = await graphqlQueryV2(fromAccountQuery, { legacyId: orderWithLocation.id }, hostAccountantUser);
@@ -359,8 +360,9 @@ describe('server/graphql/v2/object/Order', () => {
       const result = await graphqlQueryV2(fromAccountQuery, { legacyId: privateOrder.id }, null);
 
       expect(result.errors).to.exist;
-      expect(result.errors.some(error => error.message === 'This account is private. You must be a member to view it.'))
-        .to.be.true;
+      expect(
+        result.errors!.some(error => error.message === 'This account is private. You must be a member to view it.'),
+      ).to.be.true;
       expect(result.data.order.fromAccount).to.be.null;
     });
   });
@@ -391,7 +393,7 @@ describe('server/graphql/v2/object/Order', () => {
       const result = await oAuthGraphqlQueryV2(orderTransactionsQuery, { legacyId: order.id }, userToken);
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'The User Token is not allowed for operations in scope "transactions".',
       );
     });
@@ -692,7 +694,7 @@ describe('server/graphql/v2/object/Order', () => {
     `;
 
     let importOwnerAdmin: User, importOwnerAccountant: User, newHostAdmin: User, newHostAccountant: User;
-    let order, row;
+    let order: FakeOrder, row: TransactionsImportRow;
 
     before(async () => {
       [importOwnerAdmin, importOwnerAccountant, newHostAdmin, newHostAccountant] = await Promise.all([

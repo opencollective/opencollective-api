@@ -3,9 +3,10 @@
 import * as SentrySdk from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
+import { Express } from 'express';
 import { defaultsDeep, get } from 'lodash';
 import nock from 'nock';
-import { assert, createSandbox, match, type SinonStub } from 'sinon';
+import { assert, createSandbox, match, SinonSpy, type SinonStub } from 'sinon';
 import request from 'supertest';
 
 import { roles } from '../../../../server/constants';
@@ -18,10 +19,10 @@ import logger from '../../../../server/lib/logger';
 import * as mutex from '../../../../server/lib/mutex';
 import * as sentryLib from '../../../../server/lib/sentry';
 import * as transferwiseLib from '../../../../server/lib/transferwise';
-import models from '../../../../server/models';
+import models, { Collective, Expense } from '../../../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import webhook, { handleTransferStateChange } from '../../../../server/paymentProviders/transferwise/webhook';
-import { QuoteV3, Transfer, TransferRefundEvent } from '../../../../server/types/transferwise';
+import { QuoteV3, QuoteV3PaymentOption, Transfer, TransferRefundEvent } from '../../../../server/types/transferwise';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -42,7 +43,7 @@ const RATES = {
 };
 
 describe('server/paymentProviders/transferwise/webhook', () => {
-  let expressApp, api, metricsCountStub;
+  let expressApp: Express, api: ReturnType<typeof request>, metricsCountStub: SinonStub;
   before(async () => {
     expressApp = await app();
     api = request(expressApp);
@@ -78,8 +79,8 @@ describe('server/paymentProviders/transferwise/webhook', () => {
       schema_version: '2.0.0' as const,
       sent_at: '2020-03-02T13:37:54Z',
     };
-    let verifyEvent, getTransfer, sendMessage;
-    let expense, host, collective;
+    let verifyEvent: SinonStub, getTransfer: SinonStub, sendMessage: SinonSpy;
+    let expense: Expense, host: Collective, collective: Collective;
 
     beforeEach(utils.resetTestDB);
     beforeEach(() => {
@@ -195,7 +196,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
       };
       verifyEvent.returns(bigEvent);
       getTransfer.resolves({ id: MAX_INT64 });
-      await expense.update({ data: { ...expense.data, transfer: { id: MAX_INT64 } } });
+      await expense.update({ data: { ...expense.data, transfer: { id: MAX_INT64 } as unknown as Transfer } });
 
       await api.post('/webhooks/transferwise').send(bigEvent).expect(200);
 
@@ -313,7 +314,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
 
       await utils.waitForCondition(() => sendMessage.callCount === 2);
 
-      expect(sendMessage.args[0][0]).to.equal(expense.User.email);
+      expect(sendMessage.args[0][0]).to.equal(expense.User!.email);
       expect(sendMessage.args[0][1]).to.contain(
         `Payment from ${collective.name} for ${expense.description} expense failed`,
       );
@@ -347,7 +348,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
         feesPayer: 'PAYEE',
         data: {
           ...expense.data,
-          paymentOption: { fee: { total: 10 }, sourceAmount: 100 },
+          paymentOption: { fee: { total: 10 }, sourceAmount: 100 } as QuoteV3PaymentOption,
         },
       });
       await api.post('/webhooks/transferwise').send(event).expect(200);
@@ -371,8 +372,8 @@ describe('server/paymentProviders/transferwise/webhook', () => {
   });
 
   describe('handleTransferRefund', () => {
-    let host, collective, payoutMethod: PayoutMethod;
-    let getTransfer, getQuote, verifyEvent;
+    let host: Collective, collective: Collective, payoutMethod: PayoutMethod;
+    let getTransfer: SinonStub, getQuote: SinonStub, verifyEvent: SinonStub;
 
     beforeEach(utils.resetTestDB);
     beforeEach(async () => {
@@ -481,7 +482,7 @@ describe('server/paymentProviders/transferwise/webhook', () => {
           CollectiveId: collective.id,
           currency: collectiveCurrency,
           PayoutMethodId: payoutMethod.id,
-          FromCollectiveId: user.collective.id,
+          FromCollectiveId: user.collective!.id,
           HostCollectiveId: host.id,
           type: 'INVOICE',
           feesPayer,
@@ -574,10 +575,10 @@ describe('server/paymentProviders/transferwise/webhook', () => {
     });
 
     describe('Expense was already PAID (has Transactions)', () => {
-      const payExpense = async expense => {
+      const payExpense = async (expense: Expense) => {
         await handleTransferStateChange({
           data: {
-            resource: { id: expense.data.transfer.id, profile_id: '0', account_id: '0', type: 'transfer' },
+            resource: { id: expense.data.transfer!.id, profile_id: '0', account_id: '0', type: 'transfer' },
             current_state: 'outgoing_payment_sent',
             previous_state: 'processing',
             occurred_at: '2020-03-02T13:37:54Z',

@@ -2,13 +2,13 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { omit } from 'lodash';
 import { describe, it } from 'mocha';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import ActivityTypes from '../../../../../server/constants/activities';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models, { MemberInvitation, User } from '../../../../../server/models';
+import models, { Collective, MemberInvitation, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -18,8 +18,8 @@ import {
 } from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
 
-let collectiveAdminUser: User, collective;
-let sandbox: SinonSandbox, sendEmailSpy;
+let collectiveAdminUser: User, collective: Collective;
+let sandbox: SinonSandbox, sendEmailSpy: SinonSpy;
 
 describe('MemberInvitationMutations', () => {
   before(async () => {
@@ -80,7 +80,7 @@ describe('MemberInvitationMutations', () => {
       const result = await utils.graphqlQueryV2(
         removedIsNewUserMutation,
         {
-          memberAccount: { id: idEncode(invitedUser.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(invitedUser.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
           account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
           role: roles.MEMBER,
           isNewUser: true,
@@ -89,7 +89,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Unknown argument "isNewUser" on field "Mutation.inviteMember".');
+      expect(result.errors![0].message).to.equal('Unknown argument "isNewUser" on field "Mutation.inviteMember".');
     });
 
     it('should create a new member invitation and its related activity', async () => {
@@ -97,7 +97,7 @@ describe('MemberInvitationMutations', () => {
       const result = await utils.graphqlQueryV2(
         inviteMemberMutation,
         {
-          memberAccount: { id: idEncode(randomUserToInvite.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(randomUserToInvite.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
           account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
           description: 'new user 2 as MEMBER',
           role: roles.MEMBER,
@@ -117,7 +117,7 @@ describe('MemberInvitationMutations', () => {
 
       expect(result.errors).to.not.exist;
       expect(activity.length).to.equal(1);
-      expect(activity[0].data.memberCollective.id).to.equal(randomUserToInvite.collective.id);
+      expect(activity[0].data.memberCollective.id).to.equal(randomUserToInvite.collective!.id);
       expect(createdMemberInvitation.role).to.equal(roles.MEMBER);
       expect(createdMemberInvitation.description).to.equal('new user 2 as MEMBER');
       expect(createdMemberInvitation.since.toISOString()).to.equal(new Date('01 January 2022').toISOString());
@@ -130,7 +130,7 @@ describe('MemberInvitationMutations', () => {
       const result = await utils.graphqlQueryV2(
         inviteMemberMutation,
         {
-          memberAccount: { id: idEncode(randomUserToInvite.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(randomUserToInvite.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
           account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
           role: roles.MEMBER,
           privateNote: '<script>alert(1)</script>Hi there!\nWelcome aboard.',
@@ -141,19 +141,19 @@ describe('MemberInvitationMutations', () => {
 
       expect(result.errors).to.not.exist;
 
-      const emailActivity = await models.Activity.findOne({
+      const emailActivity = (await models.Activity.findOne({
         where: {
           type: ActivityTypes.COLLECTIVE_MEMBER_INVITED,
           CollectiveId: collective.id,
-          FromCollectiveId: randomUserToInvite.collective.id,
+          FromCollectiveId: randomUserToInvite.collective!.id,
         },
-      });
+      }))!;
       expect(emailActivity).to.exist;
       expect(emailActivity.data.privateNote).to.equal('Hi there!\nWelcome aboard.');
 
       // Ensure the note is NOT persisted on the MemberInvitation record
       const invitation = await models.MemberInvitation.findOne({
-        where: { CollectiveId: collective.id, MemberCollectiveId: randomUserToInvite.collective.id },
+        where: { CollectiveId: collective.id, MemberCollectiveId: randomUserToInvite.collective!.id },
       });
       expect(invitation).to.exist;
       expect(invitation).to.not.have.property('privateNote');
@@ -179,7 +179,7 @@ describe('MemberInvitationMutations', () => {
       );
       expect(sendEmailSpy.callCount).to.equal(0);
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Only admins can send an invitation.');
+      expect(result.errors![0].message).to.equal('Only admins can send an invitation.');
     });
 
     it('allows a fiscal host admin to invite a member when the collective has no admins', async () => {
@@ -193,7 +193,7 @@ describe('MemberInvitationMutations', () => {
       const result = await utils.graphqlQueryV2(
         inviteMemberMutation,
         {
-          memberAccount: { id: idEncode(userToInvite.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(userToInvite.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
           account: { id: idEncode(hostedCollective.id, IDENTIFIER_TYPES.ACCOUNT) },
           description: 'invited by host admin',
           role: roles.ADMIN,
@@ -216,7 +216,7 @@ describe('MemberInvitationMutations', () => {
       const result = await utils.graphqlQueryV2(
         inviteMemberMutation,
         {
-          memberAccount: { id: idEncode(userToInvite.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(userToInvite.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
           account: { id: idEncode(hostedCollective.id, IDENTIFIER_TYPES.ACCOUNT) },
           description: 'should be blocked',
           role: roles.ADMIN,
@@ -226,7 +226,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Only admins can send an invitation.');
+      expect(result.errors![0].message).to.equal('Only admins can send an invitation.');
     });
 
     it('can only add with role accountant, admin, community manager, or member', async () => {
@@ -271,7 +271,7 @@ describe('MemberInvitationMutations', () => {
         );
         expect(sendEmailSpy.callCount).to.equal(0);
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal('You can only invite accountants, admins, or members.');
+        expect(result.errors![0].message).to.equal('You can only invite accountants, admins, or members.');
       }
     });
 
@@ -291,7 +291,7 @@ describe('MemberInvitationMutations', () => {
 
       expect(sendEmailSpy.callCount).to.equal(0);
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('You can only invite users.');
+      expect(result.errors![0].message).to.equal('You can only invite users.');
     });
   });
 
@@ -319,17 +319,17 @@ describe('MemberInvitationMutations', () => {
           account: { id: idEncode(organization.id, IDENTIFIER_TYPES.ACCOUNT) },
           members: [
             {
-              memberAccount: { id: idEncode(user1.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+              memberAccount: { id: idEncode(user1.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
               role: roles.ADMIN,
               description: 'Admin user 1',
             },
             {
-              memberAccount: { id: idEncode(user2.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+              memberAccount: { id: idEncode(user2.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
               role: roles.MEMBER,
               description: 'Member user 2',
             },
             {
-              memberAccount: { id: idEncode(user3.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+              memberAccount: { id: idEncode(user3.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
               role: roles.ACCOUNTANT,
               description: 'Accountant user 3',
             },
@@ -355,11 +355,11 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('No members to invite provided');
+      expect(result.errors![0].message).to.equal('No members to invite provided');
     });
 
     it('should not allow inviting admins to a user account', async () => {
-      const userCollective = collectiveAdminUser.collective;
+      const userCollective = collectiveAdminUser.collective!;
       const invitedUser = await fakeUser();
 
       const result = await utils.graphqlQueryV2(
@@ -368,7 +368,7 @@ describe('MemberInvitationMutations', () => {
           account: { id: idEncode(userCollective.id, IDENTIFIER_TYPES.ACCOUNT) },
           members: [
             {
-              memberAccount: { id: idEncode(invitedUser.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+              memberAccount: { id: idEncode(invitedUser.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
               role: roles.ADMIN,
             },
           ],
@@ -377,7 +377,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('You can only invite admins to an Organization or a Collective.');
+      expect(result.errors![0].message).to.equal('You can only invite admins to an Organization or a Collective.');
     });
 
     it('allows a fiscal host admin to invite members when the collective has no admins', async () => {
@@ -393,7 +393,7 @@ describe('MemberInvitationMutations', () => {
           account: { id: idEncode(hostedCollective.id, IDENTIFIER_TYPES.ACCOUNT) },
           members: [
             {
-              memberAccount: { id: idEncode(userToInvite.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+              memberAccount: { id: idEncode(userToInvite.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
               role: roles.ADMIN,
               description: 'host-invited admin',
             },
@@ -420,7 +420,7 @@ describe('MemberInvitationMutations', () => {
           account: { id: idEncode(hostedCollective.id, IDENTIFIER_TYPES.ACCOUNT) },
           members: [
             {
-              memberAccount: { id: idEncode(userToInvite.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+              memberAccount: { id: idEncode(userToInvite.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
               role: roles.ADMIN,
             },
           ],
@@ -429,7 +429,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You need to be an Admin of the provided account in order to invite members.',
       );
     });
@@ -445,7 +445,7 @@ describe('MemberInvitationMutations', () => {
           account: { id: idEncode(organization.id, IDENTIFIER_TYPES.ACCOUNT) },
           members: [
             {
-              memberAccount: { id: idEncode(invitedUser.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+              memberAccount: { id: idEncode(invitedUser.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
               role: roles.ADMIN,
             },
           ],
@@ -454,7 +454,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'You need to be an Admin of the provided account in order to invite members.',
       );
     });
@@ -472,7 +472,7 @@ describe('MemberInvitationMutations', () => {
             account: { id: idEncode(organization.id, IDENTIFIER_TYPES.ACCOUNT) },
             members: [
               {
-                memberAccount: { id: idEncode(invitedUser.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+                memberAccount: { id: idEncode(invitedUser.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
                 role,
                 description: `Invited as ${role}`,
               },
@@ -517,7 +517,7 @@ describe('MemberInvitationMutations', () => {
       expect(result.data.inviteMembers).to.exist;
       await utils.waitForCondition(() => sendEmailSpy.callCount);
 
-      const user = await models.User.findOne({ where: { email: newUserEmail } });
+      const user = (await models.User.findOne({ where: { email: newUserEmail } }))!;
       expect(user).to.exist;
       expect(await user.name).to.equal(newUserName);
 
@@ -548,9 +548,9 @@ describe('MemberInvitationMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
 
-      const user = await models.User.findOne({ where: { email: newUserEmail } });
+      const user = (await models.User.findOne({ where: { email: newUserEmail } }))!;
       expect(user).to.exist;
-      const userCollective = await models.Collective.findByPk(user.CollectiveId);
+      const userCollective = (await models.Collective.findByPk(user.CollectiveId))!;
       expect(userCollective.isPrivate).to.be.true;
     });
   });
@@ -612,7 +612,7 @@ describe('MemberInvitationMutations', () => {
 
     it('must be authenticated as an admin of the collective', async () => {
       const randomUser = await fakeUser();
-      const invitedUser = await invitation.memberCollective.getUser();
+      const invitedUser = await invitation.memberCollective!.getUser();
       for (const user of [randomUser, invitedUser]) {
         const result = await utils.graphqlQueryV2(
           editMemberInvitationMutation,
@@ -627,7 +627,7 @@ describe('MemberInvitationMutations', () => {
         );
 
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal('Only admins can edit members.');
+        expect(result.errors![0].message).to.equal('Only admins can edit members.');
       }
     });
 
@@ -679,7 +679,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Only admins can edit members.');
+      expect(result.errors![0].message).to.equal('Only admins can edit members.');
     });
 
     it('can only update role to accountant, admin or member', async () => {
@@ -719,7 +719,7 @@ describe('MemberInvitationMutations', () => {
         );
 
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           'You can only edit accountants, admins, members, or community managers.',
         );
       }
@@ -760,14 +760,14 @@ describe('MemberInvitationMutations', () => {
       const invitedUser = await fakeUser();
       const invitation = await fakeMemberInvitation({
         CollectiveId: collective.id,
-        MemberCollectiveId: invitedUser.collective.id,
+        MemberCollectiveId: invitedUser.collective!.id,
         role: roles.MEMBER,
       });
       const result = await utils.graphqlQueryV2(
         cancelByAccountMutation,
         {
           account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
-          memberAccount: { id: idEncode(invitedUser.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(invitedUser.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
           role: roles.MEMBER,
         },
         collectiveAdminUser,
@@ -782,14 +782,14 @@ describe('MemberInvitationMutations', () => {
       const invitedUser = await fakeUser();
       const invitation = await fakeMemberInvitation({
         CollectiveId: collective.id,
-        MemberCollectiveId: invitedUser.collective.id,
+        MemberCollectiveId: invitedUser.collective!.id,
         role: roles.ADMIN,
       });
       const result = await utils.graphqlQueryV2(
         cancelByAccountMutation,
         {
           account: { id: idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT) },
-          memberAccount: { id: idEncode(invitedUser.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(invitedUser.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
         },
         collectiveAdminUser,
       );
@@ -807,7 +807,7 @@ describe('MemberInvitationMutations', () => {
       const invitedUser = await fakeUser();
       const invitation = await fakeMemberInvitation({
         CollectiveId: hostedCollective.id,
-        MemberCollectiveId: invitedUser.collective.id,
+        MemberCollectiveId: invitedUser.collective!.id,
         role: roles.ADMIN,
       });
 
@@ -815,7 +815,7 @@ describe('MemberInvitationMutations', () => {
         cancelByAccountMutation,
         {
           account: { id: idEncode(hostedCollective.id, IDENTIFIER_TYPES.ACCOUNT) },
-          memberAccount: { id: idEncode(invitedUser.collective.id, IDENTIFIER_TYPES.ACCOUNT) },
+          memberAccount: { id: idEncode(invitedUser.collective!.id, IDENTIFIER_TYPES.ACCOUNT) },
           role: roles.ADMIN,
         },
         hostAdminUser,
@@ -840,7 +840,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Only admins can cancel an invitation.');
+      expect(result.errors![0].message).to.equal('Only admins can cancel an invitation.');
     });
 
     it('does not allow a random user to cancel an invitation', async () => {
@@ -854,7 +854,7 @@ describe('MemberInvitationMutations', () => {
       );
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal('Only admins can cancel an invitation.');
+      expect(result.errors![0].message).to.equal('Only admins can cancel an invitation.');
     });
 
     it('requires authentication', async () => {
@@ -865,7 +865,7 @@ describe('MemberInvitationMutations', () => {
       });
 
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('returns an error when neither invitation id nor account+memberAccount are provided', async () => {
@@ -892,7 +892,7 @@ describe('MemberInvitationMutations', () => {
 
     it('can accept the invitation and document the changes in an activity', async () => {
       const invitation = await fakeMemberInvitation({ CollectiveId: collective.id, role: roles.ADMIN });
-      const invitedUser = await invitation.memberCollective.getUser();
+      const invitedUser = await invitation.memberCollective!.getUser();
       const result = await utils.graphqlQueryV2(
         replyToMemberInvitationMutation,
         { invitation: { id: idEncode(invitation.id, IDENTIFIER_TYPES.MEMBER_INVITATION) }, accept: true },
@@ -912,7 +912,7 @@ describe('MemberInvitationMutations', () => {
 
     it('can decline the invitation', async () => {
       const invitation = await fakeMemberInvitation({ CollectiveId: collective.id, role: roles.ADMIN });
-      const invitedUser = await invitation.memberCollective.getUser();
+      const invitedUser = await invitation.memberCollective!.getUser();
       const result = await utils.graphqlQueryV2(
         replyToMemberInvitationMutation,
         { invitation: { id: idEncode(invitation.id, IDENTIFIER_TYPES.MEMBER_INVITATION) }, accept: false },
@@ -941,7 +941,7 @@ describe('MemberInvitationMutations', () => {
       });
 
       expect(resultUnauthenticated.errors).to.have.length(1);
-      expect(resultUnauthenticated.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(resultUnauthenticated.errors![0].extensions.code).to.equal('Unauthorized');
 
       // Must be invited user
       const randomUser = await fakeUser();
@@ -953,7 +953,7 @@ describe('MemberInvitationMutations', () => {
         );
 
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal('Only an admin of the invited account can reply to the invitation');
+        expect(result.errors![0].message).to.equal('Only an admin of the invited account can reply to the invitation');
       }
     });
   });
@@ -991,7 +991,7 @@ describe('MemberInvitationMutations', () => {
       }
     `;
 
-    let admin: User, lockedCollective;
+    let admin: User, lockedCollective: Collective;
 
     beforeEach(async () => {
       admin = await fakeUser();
@@ -1048,7 +1048,7 @@ describe('MemberInvitationMutations', () => {
 
     it('cannot edit, accept, decline or cancel a pending invitation', async () => {
       const invitation = await fakeMemberInvitation({ CollectiveId: lockedCollective.id, role: roles.MEMBER });
-      const invitedUser = await invitation.memberCollective.getUser();
+      const invitedUser = await invitation.memberCollective!.getUser();
       await lockedCollective.freeze('Frozen for audit', false);
 
       // Edit

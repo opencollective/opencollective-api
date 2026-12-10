@@ -313,7 +313,7 @@ const phaseExplain = async (cases: Case[], fixtures: Fixtures, outDir: string | 
           CompiledQuery.raw(`EXPLAIN (ANALYZE, BUFFERS, SETTINGS) ${compiled.sql}`, [...compiled.parameters]),
         );
         return [
-          ...result.rows.map(row => row['QUERY PLAN'] as string),
+          ...result.rows.map(row => (row as Record<string, unknown>)['QUERY PLAN'] as string),
           `Planner estimate of the matches (pre-check): ${estimate}`,
           '',
           `-- SQL (parameters: ${JSON.stringify(compiled.parameters)})`,

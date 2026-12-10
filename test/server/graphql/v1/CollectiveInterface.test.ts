@@ -144,7 +144,7 @@ describe('server/graphql/v1/CollectiveInterface', () => {
   });
 
   describe('connectedAccounts', () => {
-    let publicCollective, collectiveAdmin: User, nonAdminUser: User, connectedAccount: ConnectedAccount;
+    let publicCollective: Collective, collectiveAdmin: User, nonAdminUser: User, connectedAccount: ConnectedAccount;
 
     /** Asserts that the response carries no connected account data at all */
     const expectNoConnectedAccountsLeak = res => {
@@ -243,7 +243,7 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
   const getMemberNames = result => (result.data.Collective.members || []).map(m => m.member?.name);
 
   let rootAdmin: User, privateOrgAdmin: User, otherPrivateOrgAdmin: User, randomUser: User, publicBacker: User;
-  let publicCollective, privateOrg, publicOrg;
+  let publicCollective: Collective, privateOrg: Collective, publicOrg: Collective;
 
   before(async () => {
     await utils.resetTestDB();

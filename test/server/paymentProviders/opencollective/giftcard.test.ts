@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import moment from 'moment';
 import nock from 'nock';
-import { createSandbox, SinonSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub, stub } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import { maxInteger } from '../../../../server/constants/math';
@@ -375,7 +375,7 @@ describe('server/paymentProviders/opencollective/giftcard', () => {
       }); /** End Of "Process order of a gift card" */
 
       describe('if the transaction fails', () => {
-        let creditCardProcessOrderMock;
+        let creditCardProcessOrderMock: SinonStub;
 
         beforeEach(() => {
           creditCardProcessOrderMock = stub(creditCardLib, 'processOrder');

@@ -4,6 +4,7 @@ import { before, describe, it } from 'mocha';
 
 import OrderStatuses from '../../../../server/constants/order-status';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
+import { Collective } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -51,7 +52,7 @@ describe('server/graphql/v1/orders', () => {
   });
 
   describe('Collective.orders', () => {
-    let publicCollective, contributorUser, privateFromCollective;
+    let publicCollective: Collective, contributorUser, privateFromCollective;
 
     before(async () => {
       publicCollective = await fakeCollective();
@@ -128,7 +129,7 @@ describe('server/graphql/v1/orders', () => {
 
       const result = await utils.graphqlQuery(queryWithData, { slug: publicCollective.slug });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('data');
+      expect(result.errors![0].message).to.include('data');
     });
   });
 

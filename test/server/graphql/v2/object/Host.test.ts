@@ -9,7 +9,13 @@ import { PlatformSubscriptionTiers, PlatformSubscriptionTierTypes } from '../../
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import SQLQueries from '../../../../../server/lib/queries';
-import models, { HostApplication, PlatformSubscription, sequelize, User } from '../../../../../server/models';
+import models, {
+  Collective,
+  HostApplication,
+  PlatformSubscription,
+  sequelize,
+  User,
+} from '../../../../../server/models';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { BillingMonth } from '../../../../../server/models/PlatformSubscription';
 import VirtualCard, { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
@@ -251,7 +257,7 @@ describe('server/graphql/v2/object/Host', () => {
     `;
 
     let sandbox: SinonSandbox;
-    let host, hostAdmin: User, payee, otherPayee;
+    let host: Collective, hostAdmin: User, payee: Collective, otherPayee;
 
     const setup = async () => {
       hostAdmin = await fakeUser();
@@ -453,7 +459,7 @@ describe('server/graphql/v2/object/Host', () => {
     });
 
     describe('filter virtual cards by expense date', async () => {
-      let hostAdmin: User, host, vc1: VirtualCard, vc2: VirtualCard, vc3: VirtualCard;
+      let hostAdmin: User, host: Collective, vc1: VirtualCard, vc2: VirtualCard, vc3: VirtualCard;
       before(async () => {
         hostAdmin = await fakeUser();
         host = await fakeActiveHost({ admin: hostAdmin });
@@ -641,15 +647,15 @@ describe('server/graphql/v2/object/Host', () => {
 
     let hostAdmin: User,
       host,
-      account,
-      collectiveA,
-      collectiveAProject,
-      collectiveB,
-      collectiveBEvent,
-      vendor,
-      knownVendor,
-      vendorVisibleToCollectiveA,
-      vendorVisibleToCollectiveAAndB;
+      account: Collective,
+      collectiveA: Collective,
+      collectiveAProject: Collective,
+      collectiveB: Collective,
+      collectiveBEvent: Collective,
+      vendor: Collective,
+      knownVendor: Collective,
+      vendorVisibleToCollectiveA: Collective,
+      vendorVisibleToCollectiveAAndB: Collective;
     before(async () => {
       await resetTestDB();
       hostAdmin = await fakeUser();
@@ -890,7 +896,11 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin: User, host, account, application: HostApplication, otherHostApplication: HostApplication;
+    let hostAdmin: User,
+      host: Collective,
+      account: Collective,
+      application: HostApplication,
+      otherHostApplication: HostApplication;
     before(async () => {
       await resetTestDB();
       hostAdmin = await fakeUser();
@@ -964,7 +974,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let hostAdmin: User, host, hostedAccount;
+    let hostAdmin: User, host: Collective, hostedAccount: Collective;
     before(async () => {
       await resetTestDB();
       hostAdmin = await fakeUser();
@@ -1882,7 +1892,7 @@ describe('server/graphql/v2/object/Host', () => {
       }
     `;
 
-    let host, hostAccountant: User, randomUser: User;
+    let host: Collective, hostAccountant: User, randomUser: User;
     before(async () => {
       const hostAdmin = await fakeUser();
       host = await fakeActiveHost({ admin: hostAdmin });
@@ -1907,10 +1917,10 @@ describe('server/graphql/v2/object/Host', () => {
       const result = await graphqlQueryV2(hostReportsQuery, { slug: host.slug }, randomUser);
       expect(result.errors).to.exist;
       expect(result.errors).to.have.length(3);
-      result.errors.map(error => {
+      result.errors!.map(error => {
         expect(error.message).to.include('admin or an accountant');
       });
-      const paths = flatten(result.errors.map(e => e.path));
+      const paths = flatten(result.errors!.map(e => e.path));
       expect(paths).to.include('hostExpensesReport');
       expect(paths).to.include('hostTransactionsReports');
       expect(paths).to.include('hostContributionsReport');

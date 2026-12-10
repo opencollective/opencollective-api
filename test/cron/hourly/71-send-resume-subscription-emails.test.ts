@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonFakeTimers, SinonSandbox, SinonSpy } from 'sinon';
 
 import { run as runResumeSubscriptionEmails } from '../../../cron/hourly/71-send-resume-subscription-emails';
 import OrderStatuses from '../../../server/constants/order-status';
@@ -9,12 +9,16 @@ import {
   disableActivityDispatchTracking,
   enableActivityDispatchTracking,
 } from '../../../server/lib/notifications/activity-dispatch-tracker';
-import { Activity, User } from '../../../server/models';
+import { Activity, Collective, User } from '../../../server/models';
 import { fakeCollective, fakeOrder, fakeUser } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
 describe('cron/hourly/71-send-resume-subscription-emails', () => {
-  let sandbox, contributor: User, emailSendMessageSpy, collective, clock;
+  let sandbox: SinonSandbox,
+    contributor: User,
+    emailSendMessageSpy: SinonSpy,
+    collective: Collective,
+    clock: null | SinonFakeTimers;
 
   const runCronJob = async () => {
     const result = await runResumeSubscriptionEmails();

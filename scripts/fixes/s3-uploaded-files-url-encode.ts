@@ -25,8 +25,8 @@ const migrate = async () => {
     const key = file.url.replace('https://opencollective-production.s3.us-west-1.amazonaws.com/', '');
     const keyParts = key.split('/');
     const lastKeyPart = keyParts.pop();
-    const newKey = [...keyParts, decodeURIComponent(lastKeyPart)].join('/');
-    const corruptedKey = [...keyParts, encodeURIComponent(lastKeyPart)].join('/');
+    const newKey = [...keyParts, decodeURIComponent(lastKeyPart!)].join('/');
+    const corruptedKey = [...keyParts, encodeURIComponent(lastKeyPart!)].join('/');
     const currentURL = `https://opencollective-production.s3.us-west-1.amazonaws.com/${corruptedKey}`;
     if (key !== newKey) {
       console.log(`File: ${file.id}`);

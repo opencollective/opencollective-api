@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import { createSandbox, SinonSandbox, useFakeTimers } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy, SinonStub, useFakeTimers } from 'sinon';
 
 import activities from '../../../server/constants/activities';
 import { SupportedCurrency } from '../../../server/constants/currencies';
@@ -22,7 +22,7 @@ import {
   processOrderWithSubscription,
 } from '../../../server/lib/recurring-contributions';
 import type { Order, Subscription, Tier, User } from '../../../server/models';
-import models, { sequelize } from '../../../server/models';
+import models, { Collective, sequelize } from '../../../server/models';
 import collective from '../../../server/paymentProviders/opencollective/collective';
 import { randEmail } from '../../stores';
 import { fakeCollective, fakeOrder, fakePaymentMethod, fakeTransaction } from '../../test-helpers/fake-data';
@@ -258,7 +258,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#handleRetryStatus', () => {
-    let sandbox: SinonSandbox, sendSpy;
+    let sandbox: SinonSandbox, sendSpy: SinonSpy;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -327,7 +327,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#processOrderWithSubscription', () => {
-    let sandbox: SinonSandbox, sendSpy, processOrderStub;
+    let sandbox: SinonSandbox, sendSpy: SinonSpy, processOrderStub: SinonStub;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -364,7 +364,7 @@ describe('server/lib/recurring-contributions', () => {
     });
 
     describe('payment outcome metrics', () => {
-      let metricsCountStub;
+      let metricsCountStub: SinonStub;
 
       // Each test creates its own order, so the database only needs to be reset once
       before(async () => {
@@ -710,7 +710,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#ordersWithPendingCharges @database', () => {
-    let user: User, collective, tier: Tier;
+    let user: User, collective: Collective, tier: Tier;
 
     beforeEach(async () => {
       await utils.resetTestDB();

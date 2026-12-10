@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
-import { assert, createSandbox, SinonSandbox } from 'sinon';
+import { assert, createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import ActivityTypes from '../../../../../server/constants/activities';
 import channels from '../../../../../server/constants/channels';
@@ -20,7 +20,7 @@ import {
 import * as utils from '../../../../utils';
 
 let host: User, user1: User, user2: User, collective1: Collective, event1: Collective, update1: Update;
-let sandbox: SinonSandbox, sendEmailSpy;
+let sandbox: SinonSandbox, sendEmailSpy: SinonSpy;
 
 describe('server/graphql/v2/mutation/UpdateMutations', () => {
   /* SETUP
@@ -74,7 +74,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
   });
   before(() => event1.addUserWithRole(user1, roles.ADMIN));
 
-  let update;
+  let update: { title: string; html: string; isChangelog: boolean; account: { legacyId: number } };
   before(() => {
     update = {
       title: 'Monthly update 2',
@@ -100,13 +100,13 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
     it('fails if not authenticated', async () => {
       const result = await utils.graphqlQueryV2(createUpdateMutation, { update });
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('fails if authenticated but cannot edit collective', async () => {
       const result = await utils.graphqlQueryV2(createUpdateMutation, { update }, user2);
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal("You don't have sufficient permissions to create an update");
+      expect(result.errors![0].message).to.equal("You don't have sufficient permissions to create an update");
     });
 
     it('creates an update', async () => {
@@ -119,7 +119,9 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
   });
 
   describe('create a changelog update', () => {
-    let user3: User, opencollective, changelogUpdate;
+    let user3: User,
+      opencollective,
+      changelogUpdate: { title: string; html: string; isChangelog: boolean; account: { legacyId: number } };
     before(async () => {
       sendEmailSpy.resetHistory();
       user3 = await models.User.createUserWithCollective(utils.data('user3'));
@@ -151,13 +153,13 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
     it('fails if not authenticated', async () => {
       const result = await utils.graphqlQueryV2(createUpdateMutation, { update: changelogUpdate });
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('fails if authenticated but cannot edit collective', async () => {
       const result = await utils.graphqlQueryV2(createUpdateMutation, { update: changelogUpdate }, user1);
       expect(result.errors).to.have.length(1);
-      expect(result.errors[0].message).to.equal("You don't have sufficient permissions to create an update");
+      expect(result.errors![0].message).to.equal("You don't have sufficient permissions to create an update");
     });
 
     it('creates a changelog update', async () => {
@@ -191,7 +193,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         notificationAudience: update1.notificationAudience,
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('fails if not authenticated as admin of collective', async () => {
@@ -201,7 +203,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         user2,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal("You don't have sufficient permissions to edit this update");
+      expect(result.errors![0].message).to.equal("You don't have sufficient permissions to edit this update");
     });
 
     it('unpublishes an update successfully', async () => {
@@ -308,7 +310,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
       const collective = await fakeCollective({ admin: user });
       const update = await models.Update.create({
         CollectiveId: collective.id,
-        FromCollectiveId: user.collective.id,
+        FromCollectiveId: user.collective!.id,
         CreatedByUserId: user.id,
         notificationAudience: 'NO_ONE',
         title: 'public-id-update',
@@ -342,7 +344,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         update: { id: idEncode(update1.id, IDENTIFIER_TYPES.UPDATE) },
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it('fails if not authenticated as admin of collective', async () => {
@@ -352,7 +354,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         user2,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal("You don't have sufficient permissions to edit this update");
+      expect(result.errors![0].message).to.equal("You don't have sufficient permissions to edit this update");
     });
 
     it('edits an update successfully and changes the slug if not published', async () => {
@@ -384,7 +386,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Cannot change the notification audience of a published update');
+      expect(result.errors![0].message).to.equal('Cannot change the notification audience of a published update');
     });
 
     it("edits an update successfully and doesn't change the slug if published", async () => {
@@ -409,7 +411,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         { update: { id: idEncode(update1.id, IDENTIFIER_TYPES.UPDATE), title: '' } },
         user1,
       );
-      expect(result.errors[0].message).to.equal('Validation error: Validation len on title failed');
+      expect(result.errors![0].message).to.equal('Validation error: Validation len on title failed');
     });
 
     describe('isChangelog', () => {
@@ -429,7 +431,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
           user1,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('This account cannot have changelog updates');
+        expect(result.errors![0].message).to.equal('This account cannot have changelog updates');
         await update1.reload();
         expect(update1.isChangelog).to.be.false;
       });
@@ -471,7 +473,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         id: idEncode(update1.id, IDENTIFIER_TYPES.UPDATE),
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       return models.Update.findByPk(update1.id).then(updateFound => {
         expect(updateFound).to.not.be.null;
       });
@@ -484,7 +486,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         user2,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal("You don't have sufficient permissions to edit this update");
+      expect(result.errors![0].message).to.equal("You don't have sufficient permissions to edit this update");
       return models.Update.findByPk(update1.id).then(updateFound => {
         expect(updateFound).to.not.be.null;
       });
@@ -508,7 +510,7 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
       const collective = await fakeCollective({ admin: user });
       const update = await models.Update.create({
         CollectiveId: collective.id,
-        FromCollectiveId: user.collective.id,
+        FromCollectiveId: user.collective!.id,
         CreatedByUserId: user.id,
         notificationAudience: 'ALL',
         title: 'public-id-update',

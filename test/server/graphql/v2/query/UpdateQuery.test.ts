@@ -4,7 +4,7 @@ import { times } from 'lodash';
 
 import MemberRoles from '../../../../../server/constants/roles';
 import GraphQLUpdate from '../../../../../server/graphql/v2/object/Update';
-import { User } from '../../../../../server/models';
+import { Collective, User } from '../../../../../server/models';
 import {
   fakeCollective,
   fakeEmojiReaction,
@@ -52,7 +52,7 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
     it('returns null if not logged in as admin', async () => {
       const update = await fakeUpdate({ publishedAt: null });
       const randomUser = await fakeUser();
-      const queryParams = { accountSlug: update.collective.slug, slug: update.slug };
+      const queryParams = { accountSlug: update.collective!.slug, slug: update.slug };
       const response = await graphqlQueryV2(updateQuery, queryParams);
       expect(response.data.update.audienceStats).to.be.null;
 
@@ -175,7 +175,7 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
       await fakeEmojiReaction({ UpdateId: update.id, emoji: '👍️' });
       await fakeEmojiReaction({ UpdateId: update.id, emoji: '👍️' });
       await fakeEmojiReaction({ UpdateId: update.id, emoji: '🎉' });
-      const response = await graphqlQueryV2(updateQuery, { accountSlug: update.collective.slug, slug: update.slug });
+      const response = await graphqlQueryV2(updateQuery, { accountSlug: update.collective!.slug, slug: update.slug });
       expect(response.data.update.reactions).to.deep.eq({
         '👍️': 2,
         '🎉': 1,
@@ -192,7 +192,7 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
       await fakeEmojiReaction({ UpdateId: update.id, emoji: '🎉' });
       const response = await graphqlQueryV2(
         updateQuery,
-        { accountSlug: update.collective.slug, slug: update.slug },
+        { accountSlug: update.collective!.slug, slug: update.slug },
         user,
       );
       expect(response.data.update.userReactions).to.deep.eq(['👍️']);
@@ -264,9 +264,9 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
   });
 
   describe('userCanSeeUpdate', () => {
-    let project,
+    let project: Collective,
       parentCollective,
-      host,
+      host: Collective,
       allUsers: (User | null)[],
       backers: [User, User],
       indirectBacker,
@@ -306,7 +306,7 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
 
     it('always returns true for published public updates', async () => {
       const update = await fakeUpdate({ CollectiveId: project.id, publishedAt: new Date(), isPrivate: false });
-      const queryParams = { accountSlug: update.collective.slug, slug: update.slug };
+      const queryParams = { accountSlug: update.collective!.slug, slug: update.slug };
 
       for (const user of allUsers) {
         const response = await graphqlQueryV2(updateQuery, queryParams, user);
@@ -316,7 +316,7 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
 
     it('returns false for unpublished updates if not allowed', async () => {
       const update = await fakeUpdate({ CollectiveId: project.id, publishedAt: null, isPrivate: false });
-      const queryParams = { accountSlug: update.collective.slug, slug: update.slug };
+      const queryParams = { accountSlug: update.collective!.slug, slug: update.slug };
 
       // Only admins can see unpublished updates
       for (const user of accountAdmins) {
@@ -332,7 +332,7 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
 
     it('returns false for published private updates if not allowed', async () => {
       const update = await fakeUpdate({ CollectiveId: project.id, publishedAt: new Date(), isPrivate: true });
-      const queryParams = { accountSlug: update.collective.slug, slug: update.slug };
+      const queryParams = { accountSlug: update.collective!.slug, slug: update.slug };
 
       for (const user of [...backers, ...accountAdmins, ...hostAdmins]) {
         const response = await graphqlQueryV2(updateQuery, queryParams, user);
@@ -354,7 +354,7 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
           notificationAudience: 'COLLECTIVE_ADMINS',
         });
 
-        const queryParams = { accountSlug: update.collective.slug, slug: update.slug };
+        const queryParams = { accountSlug: update.collective!.slug, slug: update.slug };
 
         for (const user of [...accountAdmins, ...hostAdmins]) {
           const response = await graphqlQueryV2(updateQuery, queryParams, user);

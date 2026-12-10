@@ -7,6 +7,7 @@ import ActivityTypes from '../../../../server/constants/activities';
 import MemberRoles from '../../../../server/constants/roles';
 import { sanitizeActivityData } from '../../../../server/graphql/common/activities';
 import { allowContextPermission, PERMISSION_TYPE } from '../../../../server/graphql/common/context-permissions';
+import { Collective } from '../../../../server/models';
 import { fakeCollective, fakeExpense, fakeHost, fakePayoutMethod, fakeUser } from '../../../test-helpers/fake-data';
 import { makeRequest, resetTestDB } from '../../../utils';
 
@@ -204,7 +205,7 @@ describe('server/graphql/common/activities', () => {
   });
 
   describe('sanitizeActivityData - ADDED_FUNDS_EDITED', () => {
-    let host, collective, activity;
+    let host: Collective, collective: Collective, activity;
 
     before(async () => {
       await resetTestDB();

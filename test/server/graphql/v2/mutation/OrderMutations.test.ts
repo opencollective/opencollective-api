@@ -3,7 +3,9 @@ import config from 'config';
 import gql from 'fake-tag';
 import { cloneDeep, set } from 'lodash';
 import moment from 'moment';
-import { createSandbox, useFakeTimers } from 'sinon';
+import type { InferCreationAttributes } from 'sequelize';
+import { createSandbox, SinonFakeTimers, SinonSandbox, SinonSpy, useFakeTimers } from 'sinon';
+import type Stripe from 'stripe';
 
 import { run as runBatchSubscriptionsUpdateCron } from '../../../../../cron/10mn/00-handle-batch-subscriptions-update';
 import { activities, roles } from '../../../../../server/constants';
@@ -23,7 +25,16 @@ import * as OrderSecurityLib from '../../../../../server/lib/security/order';
 import stripe from '../../../../../server/lib/stripe';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
 import { md5 } from '../../../../../server/lib/utils';
-import models from '../../../../../server/models';
+import models, {
+  AccountingCategory,
+  Collective,
+  ConnectedAccount,
+  Member,
+  Order,
+  PaymentMethod,
+  Tier,
+  User,
+} from '../../../../../server/models';
 import * as PaypalAPI from '../../../../../server/paymentProviders/paypal/api';
 import * as StripeCommon from '../../../../../server/paymentProviders/stripe/common';
 import { randEmail, stripeConnectedAccount } from '../../../../stores';
@@ -36,6 +47,7 @@ import {
   fakeHost,
   fakeIncognitoProfile,
   fakeManualPaymentProvider,
+  FakeOrder,
   fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
@@ -57,6 +69,30 @@ import {
   stubStripeCreate,
   waitForCondition,
 } from '../../../../utils';
+
+/** Data stored in the migration log of the "moveOrders" mutation */
+interface MoveOrdersMigrationData {
+  fromAccount?: number;
+  orders?: number[];
+  transactions?: number[];
+  paymentMethods?: number[];
+  members?: number[];
+  removedMembers?: number[];
+  createdMembers?: number[];
+  previousOrdersValues: Record<number, Record<string, unknown>>;
+}
+
+/** Loose shape of the order inputs built in the tests */
+interface TestOrderInput {
+  fromAccount: { legacyId: number };
+  toAccount: { legacyId: number; currency?: string };
+  amount?: { valueInCents: number; currency?: string };
+  tier?: { legacyId: number };
+  tax?: Record<string, unknown>;
+  paymentMethod?: Record<string, unknown>;
+  accountingCategory?: { id: string };
+  [key: string]: unknown;
+}
 
 const CREATE_ORDER_MUTATION = gql`
   mutation CreateOrder($order: OrderCreateInput!) {
@@ -376,23 +412,23 @@ const processPendingOrderMutation = gql`
   }
 `;
 
-const callCreateOrder = (params, remoteUser = null) => {
+const callCreateOrder = (params: Record<string, unknown>, remoteUser: User | null = null) => {
   return graphqlQueryV2(CREATE_ORDER_MUTATION, params, remoteUser);
 };
 
-const callCreatePendingOrder = (params, remoteUser = null) => {
+const callCreatePendingOrder = (params: Record<string, unknown>, remoteUser: User | null = null) => {
   return graphqlQueryV2(CREATE_PENDING_ORDER_MUTATION, params, remoteUser);
 };
 
-const callEditPendingOrder = (params, remoteUser = null) => {
+const callEditPendingOrder = (params: Record<string, unknown>, remoteUser: User | null = null) => {
   return graphqlQueryV2(EDIT_PENDING_ORDER_MUTATION, params, remoteUser);
 };
 
-const callUpdateOrderAccountingCategory = (variables, remoteUser = null) => {
+const callUpdateOrderAccountingCategory = (variables: Record<string, unknown>, remoteUser: User | null = null) => {
   return graphqlQueryV2(updateOrderAccountingCategoryMutation, variables, remoteUser);
 };
 
-const stubStripePayments = sandbox => {
+const stubStripePayments = (sandbox: SinonSandbox) => {
   sandbox.stub(stripe.tokens, 'retrieve').callsFake(() =>
     Promise.resolve({
       card: {
@@ -404,7 +440,7 @@ const stubStripePayments = sandbox => {
         last4: '4242',
         name: 'John Smith',
       },
-    }),
+    } as unknown as Stripe.Response<Stripe.Token>),
   );
 
   const stripePaymentMethodId = randStr('pm_');
@@ -432,7 +468,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
   describe('createOrder', () => {
     describe('General cases', () => {
-      let fromUser, toCollective, host, validOrderParams, sandbox, emailSendMessageSpy;
+      let fromUser: User,
+        toCollective: Collective,
+        host: Collective,
+        validOrderParams: TestOrderInput,
+        sandbox: SinonSandbox,
+        emailSendMessageSpy: SinonSpy;
 
       before(async () => {
         await resetTestDB();
@@ -453,7 +494,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           token: 'abc',
           CollectiveId: host.id,
           username: 'stripeAccount',
-        });
+        } as InferCreationAttributes<ConnectedAccount>);
 
         // Add OC Inc (for platform tips)
         await fakeOrganization({ id: PlatformConstants.PlatformCollectiveId, slug: randStr('platform-') });
@@ -501,11 +542,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         it('rejects order with non-positive quantity', async () => {
           let result = await callCreateOrder({ order: { ...validOrderParams, quantity: 0 } }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.include('Quantity must be at least 1');
+          expect(result.errors![0].message).to.include('Quantity must be at least 1');
 
           result = await callCreateOrder({ order: { ...validOrderParams, quantity: -1 } }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.include('Quantity must be at least 1');
+          expect(result.errors![0].message).to.include('Quantity must be at least 1');
         });
 
         it('cannot create an order with a credit card on behalf of a collective', async () => {
@@ -524,7 +565,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
 
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.match(/only pay with its balance/i);
+          expect(result.errors![0].message).to.match(/only pay with its balance/i);
         });
 
         it('rejects a frequency that does not match a fixed interval tier', async () => {
@@ -540,7 +581,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
 
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq('This tier only accepts contributions with a "month" interval');
+          expect(result.errors![0].message).to.eq('This tier only accepts contributions with a "month" interval');
         });
 
         it('accepts any frequency for a flexible interval tier', async () => {
@@ -636,7 +677,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
 
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.include('Platform tip amount cannot be negative');
+          expect(result.errors![0].message).to.include('Platform tip amount cannot be negative');
         });
 
         it('rejects a negative platform tip (balance transfer path)', async () => {
@@ -654,7 +695,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
 
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.include('Platform tip amount cannot be negative');
+          expect(result.errors![0].message).to.include('Platform tip amount cannot be negative');
         });
 
         it('rejects an order that offsets the contribution with a negative platform tip', async () => {
@@ -670,7 +711,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
 
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.include('Platform tip amount cannot be negative');
+          expect(result.errors![0].message).to.include('Platform tip amount cannot be negative');
         });
 
         it('respects the isSavedForLater param', async () => {
@@ -682,14 +723,14 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           // If saved
           const result = await callCreateOrder({ order: orderData }, fromUser);
           const order = result.data.createOrder.order;
-          const orderFromDb = await models.Order.findByPk(order.legacyId);
+          const orderFromDb = (await models.Order.findByPk(order.legacyId))!;
           expect(orderFromDb.data.savePaymentMethod).to.be.true;
 
           // If not saved
           orderData.paymentMethod.isSavedForLater = false;
           const result2 = await callCreateOrder({ order: orderData }, fromUser);
           const order2 = result2.data.createOrder.order;
-          const orderFromDb2 = await models.Order.findByPk(order2.legacyId);
+          const orderFromDb2 = (await models.Order.findByPk(order2.legacyId))!;
           expect(orderFromDb2.data.savePaymentMethod).to.be.false;
         });
 
@@ -737,7 +778,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             CollectiveId: event.id,
             name: 'tier-name',
             type: 'TICKET',
-            interval: null,
+            interval: null as unknown as undefined,
             amount: 0,
             amountType: 'FLEXIBLE',
             presets: [0, 500, 1000],
@@ -779,7 +820,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         it('Needs to provide an email', async () => {
           const result = await callCreateOrder({ order: { ...validOrderParams, fromAccount: null } });
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.include(
+          expect(result.errors![0].message).to.include(
             'You need to provide a guest profile with an email for logged out contributions',
           );
         });
@@ -805,15 +846,19 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(order.paymentMethod.account.id).to.eq(order.fromAccount.id);
           expect(order.status).to.eq('PAID');
 
-          const fromCollective = await models.Collective.findByPk(order.fromAccount.legacyId);
+          const fromCollective = (await models.Collective.findByPk(order.fromAccount.legacyId))!;
           expect(fromCollective.legalName).to.eq('Real name');
         });
 
         it('Persists the orders limit keys on Payment Intent orders, for the webhook to release them', async () => {
           const paymentIntentsUpdateStub = sandbox
             .stub(stripe.paymentIntents, 'update')
-            .callsFake((id, intent) => Promise.resolve({ id, ...intent }));
-          const customersCreateStub = sandbox.stub(stripe.customers, 'create').resolves({ id: 'cus_fake' });
+            .callsFake((id, intent) =>
+              Promise.resolve({ id, ...intent } as unknown as Stripe.Response<Stripe.PaymentIntent>),
+            );
+          const customersCreateStub = sandbox
+            .stub(stripe.customers, 'create')
+            .resolves({ id: 'cus_fake' } as unknown as Stripe.Response<Stripe.Customer>);
           try {
             const orderData = {
               ...validOrderParams,
@@ -825,7 +870,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             result.errors && console.error(result.errors);
             expect(result.errors).to.not.exist;
 
-            const order = await models.Order.findByPk(result.data.createOrder.order.legacyId);
+            const order = (await models.Order.findByPk(result.data.createOrder.order.legacyId))!;
             expect(order.status).to.eq('NEW');
             expect(order.data.ordersLimitKeys).to.deep.eq([
               `order_limit_on_ip_${md5('127.0.0.1')}`,
@@ -878,7 +923,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           };
           const result = await callCreateOrder({ order: orderData });
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal(
+          expect(result.errors![0].message).to.equal(
             'There is already an account associated with this email, please sign in.',
           );
         });
@@ -902,7 +947,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           };
           const result = await callCreateOrder({ order: orderData });
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal(
+          expect(result.errors![0].message).to.equal(
             'You need to be logged in to be able to use an existing payment method',
           );
         });
@@ -920,7 +965,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           };
           const result = await callCreateOrder({ order: orderData });
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('You need to be logged in to specify a contributing profile');
+          expect(result.errors![0].message).to.equal('You need to be logged in to specify a contributing profile');
         });
 
         it('Does not save the payment method', async () => {
@@ -938,7 +983,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           const order = result.data.createOrder.order;
-          const orderFromDb = await models.Order.findByPk(order.legacyId);
+          const orderFromDb = (await models.Order.findByPk(order.legacyId))!;
           expect(orderFromDb.data.savePaymentMethod).to.be.false;
         });
 
@@ -955,7 +1000,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           };
           const result = await callCreateOrder({ order: orderData });
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('You need to provide a valid captcha token');
+          expect(result.errors![0].message).to.equal('You need to provide a valid captcha token');
 
           config.captcha.enabled = captchaDefaultValue;
         });
@@ -986,7 +1031,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(result.errors).to.not.exist;
 
           const order = result.data.createOrder.order;
-          const fromCollective = await models.Collective.findByPk(order.fromAccount.legacyId);
+          const fromCollective = (await models.Collective.findByPk(order.fromAccount.legacyId))!;
           const location = await fromCollective.getLocation();
 
           // Location row must exist and carry the country
@@ -1011,13 +1056,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       describe('Common checks', () => {
         it('collective must be approved by fiscal host', async () => {
           const host = await fakeHost();
-          const collective = await fakeCollective({ HostCollectiveId: host.id, isActive: false, approvedAt: null });
+          const collective = await fakeCollective({
+            HostCollectiveId: host.id,
+            isActive: false,
+            approvedAt: null as unknown as Date,
+          });
           const fromUser = await fakeUser();
           const orderData = { ...validOrderParams, toAccount: { legacyId: collective.id } };
 
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal(
+          expect(result.errors![0].message).to.equal(
             'This collective has no host and cannot accept financial contributions at this time.',
           );
         });
@@ -1027,7 +1076,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const orderData = { ...validOrderParams, toAccount: { legacyId: 9999999 } };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('Account Not Found');
+          expect(result.errors![0].message).to.equal('Account Not Found');
         });
 
         it('collective must not have RECEIVE_FINANCIAL_CONTRIBUTIONS disabled', async () => {
@@ -1044,7 +1093,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('This collective cannot receive financial contributions');
+          expect(result.errors![0].message).to.equal('This collective cannot receive financial contributions');
         });
 
         it('collective must not have ALL features disabled', async () => {
@@ -1061,7 +1110,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('This collective cannot receive financial contributions');
+          expect(result.errors![0].message).to.equal('This collective cannot receive financial contributions');
         });
 
         it('tier must exist', async () => {
@@ -1069,7 +1118,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const orderData = { ...validOrderParams, tier: { legacyId: 9999999 } };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('Tier Not Found');
+          expect(result.errors![0].message).to.equal('Tier Not Found');
         });
 
         it('enforces payment method when there is an amount', async () => {
@@ -1077,7 +1126,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const orderData = { ...validOrderParams, paymentMethod: null };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('This order requires a payment method');
+          expect(result.errors![0].message).to.equal('This order requires a payment method');
         });
 
         it('requires contributions to be enabled', async () => {
@@ -1096,7 +1145,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('This collective cannot receive financial contributions');
+          expect(result.errors![0].message).to.equal('This collective cannot receive financial contributions');
         });
 
         it('requires contributions to be enabled, except for balance transfer', async () => {
@@ -1126,28 +1175,28 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             maxQuantity: 10,
             CollectiveId: toCollective.id,
             name: 'My Tier',
-            interval: null,
+            interval: null as unknown as undefined,
           });
           const orderData = { ...validOrderParams, tier: { legacyId: tier.id }, quantity: 11 };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal('No more tickets left for My Tier');
+          expect(result.errors![0].message).to.equal('No more tickets left for My Tier');
         });
       });
 
       describe('Contributor info requirements (CONTRIBUTOR_INFO_THRESHOLDS)', () => {
-        let policyHost, policyCollective;
+        let policyHost: Collective, policyCollective: Collective;
 
-        const orderTo = (collective, amount: number, extra: Record<string, unknown> = {}) => ({
+        const orderTo = (collective: Collective, amount: number, extra: Record<string, unknown> = {}) => ({
           ...validOrderParams,
           toAccount: { legacyId: collective.id },
           amount: { valueInCents: amount },
           ...extra,
         });
 
-        const expectRejected = (result, fields: RegExp) => {
+        const expectRejected = (result: Awaited<ReturnType<typeof callCreateOrder>>, fields: RegExp) => {
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.match(fields);
+          expect(result.errors![0].message).to.match(fields);
         };
 
         before(async () => {
@@ -1161,7 +1210,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             token: 'abc',
             CollectiveId: policyHost.id,
             username: 'stripeAccount',
-          });
+          } as InferCreationAttributes<ConnectedAccount>);
         });
 
         it('passes below the thresholds', async () => {
@@ -1191,8 +1240,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             /legal name/,
           );
           expect(await models.Order.count({ where: { FromCollectiveId: user.CollectiveId } })).to.eq(ordersBefore);
-          await user.collective.reload();
-          expect(user.collective.legalName).to.be.null; // A rejected order does not save the invalid legal name
+          await user.collective!.reload();
+          expect(user.collective!.legalName).to.be.null; // A rejected order does not save the invalid legal name
 
           const result = await callCreateOrder(
             {
@@ -1202,8 +1251,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
-          await user.collective.reload();
-          expect(user.collective.legalName).to.eq('Robert Smith');
+          await user.collective!.reload();
+          expect(user.collective!.legalName).to.eq('Robert Smith');
         });
 
         it('counts monthly contributions x12 and adds the realized yearly total', async () => {
@@ -1266,7 +1315,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           // Saved after the check passed
-          const guestProfile = await models.Collective.findByPk(result.data.createOrder.order.fromAccount.legacyId);
+          const guestProfile = (await models.Collective.findByPk(result.data.createOrder.order.fromAccount.legacyId))!;
           expect(guestProfile.legalName).to.eq('Guest Legal Name');
           expect((await guestProfile.getLocation()).address).to.eq(location.address);
         });
@@ -1279,9 +1328,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             guestInfo: { email, captcha, legalName: 'Bob', location: { country: 'FR', address: '1 rue de Paris' } },
           });
           expectRejected(await callCreateOrder({ order }), /legal name/);
-          const guestUser = await models.User.findOne({ where: { email }, include: [{ association: 'collective' }] });
-          expect(guestUser.collective.legalName).to.be.null;
-          const location = await guestUser.collective.getLocation(); // New guest profiles get an empty location
+          const guestUser = (await models.User.findOne({
+            where: { email },
+            include: [{ association: 'collective' }],
+          }))!;
+          expect(guestUser.collective!.legalName).to.be.null;
+          const location = await guestUser.collective!.getLocation(); // New guest profiles get an empty location
           expect(location?.address ?? null).to.be.null;
           expect(location?.country ?? null).to.be.null;
         });
@@ -1296,14 +1348,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           let result = await callCreateOrder({ order: guestOrder(10e2) });
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
-          const guestUser = await models.User.findOne({ where: { email }, include: [{ association: 'collective' }] });
-          expect(guestUser.collective.legalName).to.be.null;
+          const guestUser = (await models.User.findOne({
+            where: { email },
+            include: [{ association: 'collective' }],
+          }))!;
+          expect(guestUser.collective!.legalName).to.be.null;
 
           result = await callCreateOrder({ order: guestOrder(100e2, { legalName: 'Guest Legal Name' }) });
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
-          await guestUser.collective.reload();
-          expect(guestUser.collective.legalName).to.eq('Guest Legal Name');
+          await guestUser.collective!.reload();
+          expect(guestUser.collective!.legalName).to.eq('Guest Legal Name');
         });
 
         it('only counts the current order for guests, like the contribution flow', async () => {
@@ -1357,7 +1412,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         it('does not accept the saved address when the order replaces it with a location without an address', async () => {
           const user = await fakeUser(undefined, { legalName: 'Valid Legal Name' });
-          await user.collective.setLocation({ country: 'FR', address: '1 rue de la Paix, 75002 Paris' });
+          await user.collective!.setLocation({ country: 'FR', address: '1 rue de la Paix, 75002 Paris' });
           const fromAccount = { legacyId: user.CollectiveId };
 
           expectRejected(
@@ -1372,7 +1427,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             ),
             /requires your address for contributions/,
           );
-          expect((await user.collective.getLocation()).address).to.eq('1 rue de la Paix, 75002 Paris');
+          expect((await user.collective!.getLocation()).address).to.eq('1 rue de la Paix, 75002 Paris');
 
           // Without a new location, the saved address counts
           const result = await callCreateOrder({ order: orderTo(policyCollective, 500e2, { fromAccount }) }, user);
@@ -1420,7 +1475,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
     describe('Taxes', () => {
       describe('VAT', () => {
-        let tierProduct, hostWithVAT, validOrderParams, fromUser, sandbox;
+        let tierProduct: Tier,
+          hostWithVAT: Collective,
+          validOrderParams: TestOrderInput,
+          fromUser: User,
+          sandbox: SinonSandbox;
 
         before(async () => {
           sandbox = createSandbox();
@@ -1437,12 +1496,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             token: 'abc',
             CollectiveId: hostWithVAT.id,
             username: 'stripeAccount',
-          });
+          } as InferCreationAttributes<ConnectedAccount>);
 
           tierProduct = await fakeTier({
             type: 'PRODUCT',
             amount: 5000,
-            interval: null,
+            interval: null as unknown as undefined,
             currency: 'EUR',
             CollectiveId: hostWithVAT.id,
           });
@@ -1501,7 +1560,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             rate: 0.2,
           });
 
-          const orderFromDB = await models.Order.findByPk(createdOrder.legacyId);
+          const orderFromDB = (await models.Order.findByPk(createdOrder.legacyId))!;
           expect(orderFromDB.data.tax).to.deep.equal({
             id: 'VAT',
             taxerCountry: 'FR',
@@ -1512,8 +1571,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
           expect(createdOrder.transactions).to.have.length(2);
           createdOrder.transactions
-            .filter(t => t.kind === 'CONTRIBUTION')
-            .map(transaction => {
+            .filter((t: { kind: string }) => t.kind === 'CONTRIBUTION')
+            .map((transaction: { taxAmount: { valueInCents: number } }) => {
               expect(transaction.taxAmount.valueInCents).to.equal(-taxAmount);
             });
         });
@@ -1533,8 +1592,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(createdOrder.taxAmount).to.be.null;
           expect(createdOrder.transactions).to.have.length(2);
           createdOrder.transactions
-            .filter(t => t.kind === 'CONTRIBUTION')
-            .map(transaction => {
+            .filter((t: { kind: string }) => t.kind === 'CONTRIBUTION')
+            .map((transaction: { taxAmount: { valueInCents: number } }) => {
               expect(transaction.taxAmount.valueInCents).to.equal(0);
             });
         });
@@ -1555,8 +1614,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(createdOrder.taxAmount.valueInCents).to.equal(taxAmount);
           expect(createdOrder.transactions).to.have.length(2);
           createdOrder.transactions
-            .filter(t => t.kind === 'CONTRIBUTION')
-            .map(transaction => {
+            .filter((t: { kind: string }) => t.kind === 'CONTRIBUTION')
+            .map((transaction: { taxAmount: { valueInCents: number } }) => {
               expect(transaction.taxAmount.valueInCents).to.equal(-taxAmount);
             });
         });
@@ -1565,28 +1624,28 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const order = cloneDeep(validOrderParams);
           set(order, 'tax.country', null);
           const queryResult = await callCreateOrder({ order }, fromUser);
-          expect(queryResult.errors[0].message).to.equal('This order has a tax attached, you must set a country');
+          expect(queryResult.errors![0].message).to.equal('This order has a tax attached, you must set a country');
         });
 
         it('rejects invalid VAT ID numbers', async () => {
           const order = cloneDeep(validOrderParams);
           set(order, 'tax.idNumber', 'XXXXXXXXXXXXXXXXXXXXXXXXXXX');
           const res = await callCreateOrder({ order }, fromUser);
-          expect(res.errors[0].message).to.equal('Invalid VAT number');
+          expect(res.errors![0].message).to.equal('Invalid VAT number');
         });
 
         it('rejects 0 tax amount', async () => {
           const order = cloneDeep(validOrderParams);
           set(order, 'tax', null);
           const res = await callCreateOrder({ order }, fromUser);
-          expect(res.errors[0].message).to.equal('This contribution should have a tax attached');
+          expect(res.errors![0].message).to.equal('This contribution should have a tax attached');
         });
 
         it('rejects invalid tax amount', async () => {
           const order = cloneDeep(validOrderParams);
           set(order, 'tax.amount.valueInCents', 999);
           const res = await callCreateOrder({ order }, fromUser);
-          expect(res.errors[0].message).to.equal(
+          expect(res.errors![0].message).to.equal(
             'This tier uses a fixed amount. Order total must be €50.00 + €10.00 tax. You set: €59.99',
           );
         });
@@ -1596,7 +1655,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const tier = await fakeTier({
             type: 'PRODUCT',
             amount: 5000,
-            interval: null,
+            interval: null as unknown as undefined,
             currency: 'EUR',
             CollectiveId: collective.id,
           });
@@ -1622,7 +1681,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             rate: 0.2,
           });
 
-          const orderFromDB = await models.Order.findByPk(createdOrder.legacyId);
+          const orderFromDB = (await models.Order.findByPk(createdOrder.legacyId))!;
           expect(orderFromDB.data.tax).to.deep.equal({
             id: 'VAT',
             taxerCountry: 'FR',
@@ -1634,7 +1693,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
 
       describe('zero-decimal currencies', () => {
-        let hostWithGST, jpyCollective, jpyTier, fromUser, sandbox;
+        let hostWithGST: Collective, jpyCollective: Collective, jpyTier: Tier, fromUser: User, sandbox: SinonSandbox;
 
         before(async () => {
           sandbox = createSandbox();
@@ -1649,20 +1708,23 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
               last4: '4242',
               name: 'Test User',
             },
-          });
+          } as unknown as Stripe.Response<Stripe.Token>);
 
           const stripePaymentMethodId = randStr('pm_');
           sandbox.stub(StripeCommon, 'resolvePaymentMethodForOrder').resolves({
             id: stripePaymentMethodId,
             customer: 'cus_test',
           });
-          sandbox.stub(stripe.paymentIntents, 'create').resolves({ id: 'pi_test', status: 'requires_confirmation' });
+          sandbox.stub(stripe.paymentIntents, 'create').resolves({
+            id: 'pi_test',
+            status: 'requires_confirmation',
+          } as unknown as Stripe.Response<Stripe.PaymentIntent>);
           sandbox.stub(stripe.paymentIntents, 'confirm').resolves({
             id: stripePaymentMethodId,
             status: 'succeeded',
             // eslint-disable-next-line camelcase
             charges: { data: [{ id: 'ch_id', balance_transaction: 'txn_id' }] },
-          });
+          } as unknown as Stripe.Response<Stripe.PaymentIntent>);
           // ¥127 in Stripe's zero-decimal representation (= 12700 in internal cents-everywhere convention)
           sandbox.stub(stripe.balanceTransactions, 'retrieve').resolves({
             amount: 127,
@@ -1670,7 +1732,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             fee: 0,
             // eslint-disable-next-line camelcase
             fee_details: [],
-          });
+          } as unknown as Stripe.Response<Stripe.BalanceTransaction>);
 
           fromUser = await fakeUser({ countryISO: 'NZ' });
           // A NZ host using JPY as its currency, with GST enabled
@@ -1684,13 +1746,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             token: 'abc',
             CollectiveId: hostWithGST.id,
             username: 'stripeAccount',
-          });
+          } as InferCreationAttributes<ConnectedAccount>);
           jpyCollective = await fakeCollective({ HostCollectiveId: hostWithGST.id, currency: 'JPY', countryISO: 'NZ' });
           // Tier is required so getApplicableTaxes returns GST (empty tier type yields no applicable taxes).
           jpyTier = await fakeTier({
             type: 'PRODUCT',
             amount: 11000,
-            interval: null,
+            interval: null as unknown as undefined,
             currency: 'JPY',
             CollectiveId: jpyCollective.id,
           });
@@ -1736,7 +1798,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(createdOrder.taxAmount.valueInCents % 100).to.equal(0);
 
           // Total must also be a whole yen
-          const orderFromDB = await models.Order.findByPk(createdOrder.legacyId);
+          const orderFromDB = (await models.Order.findByPk(createdOrder.legacyId))!;
           expect(orderFromDB.totalAmount).to.equal(baseAmountInCents + 1700); // ¥110 + ¥17 = ¥127
           expect(orderFromDB.totalAmount % 100).to.equal(0);
         });
@@ -1744,7 +1806,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
     });
 
     describe('payment methods', () => {
-      let host, validOrderParams, fromUser, sandbox;
+      let host: Collective, validOrderParams: TestOrderInput, fromUser: User, sandbox: SinonSandbox;
 
       before(async () => {
         sandbox = createSandbox();
@@ -1797,11 +1859,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const order = cloneDeep(validOrderParams);
         const paymentMethod = await fakePaymentMethod();
         order.paymentMethod = { id: idEncode(paymentMethod.id, IDENTIFIER_TYPES.PAYMENT_METHOD) };
-        order.fromAccount = null;
+        order.fromAccount = null as unknown as { legacyId: number };
 
         const result = await callCreateOrder({ order: { ...order, guestInfo: { email: randEmail() } } });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           'You need to be logged in to be able to use an existing payment method',
         );
       });
@@ -1813,11 +1875,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           type: PAYMENT_METHOD_TYPE.CREDITCARD,
         });
         order.paymentMethod = { id: idEncode(paymentMethod.id, IDENTIFIER_TYPES.PAYMENT_METHOD) };
-        order.fromAccount = null;
+        order.fromAccount = null as unknown as { legacyId: number };
 
         const result = await callCreateOrder({ order }, fromUser);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           "You don't have enough permissions to use this payment method (you need to be an admin of the collective that owns this payment method)",
         );
       });
@@ -1825,7 +1887,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       it("doesn't store the payment method for user if order fail", async () => {
         const newUser = await fakeUser();
         const order = cloneDeep({ ...validOrderParams, fromAccount: { legacyId: newUser.CollectiveId } });
-        order.paymentMethod.isSavedForLater = false;
+        order.paymentMethod!.isSavedForLater = false;
         stripe.paymentIntents.create = sandbox.stub().rejects(new Error('NOT TODAY!'));
         const result = await callCreateOrder({ order }, fromUser);
         expect(result.errors).to.exist;
@@ -1840,7 +1902,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           CreatedByUserId: fromUser.id,
           service: PAYMENT_METHOD_SERVICE.STRIPE,
           name: 'xxxx',
-          archivedAt: null,
+          archivedAt: null as unknown as Date,
           type: PAYMENT_METHOD_TYPE.CREDITCARD,
           saved: true,
           expiryDate: moment().add(1, 'year') as unknown as Date,
@@ -1866,7 +1928,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(members).to.have.length(1);
         expect(orders).to.have.length(1);
         expect(transactions).to.have.length(1);
-        expect(transactions[0].amount).to.equal(order.amount.valueInCents);
+        expect(transactions[0].amount).to.equal(order.amount!.valueInCents);
       });
 
       it('user becomes a backer of collective using a new payment method', async () => {
@@ -1886,7 +1948,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
     // Moved/adapted from `test/server/paymentProviders/opencollective/collective.test.ts` + `test/server/graphql/v1/createOrder.test.js`
     describe('Host payment method (Added Funds)', () => {
-      let hostAdmin, host, hostedCollective, otherHost, foreignCollective, hostPaymentMethod;
+      let hostAdmin: User,
+        host: Collective,
+        hostedCollective: Collective,
+        otherHost: Collective,
+        foreignCollective: Collective,
+        hostPaymentMethod: PaymentMethod;
 
       before(async () => {
         hostAdmin = await fakeUser();
@@ -1897,11 +1964,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostPaymentMethod = await host.getOrCreateHostPaymentMethod();
       });
 
-      const getOrderInput = fromAccount => ({
+      const getOrderInput = (fromAccount: Collective | undefined) => ({
         quantity: 1,
         amount: { valueInCents: 1000, currency: 'USD' },
         frequency: 'ONETIME',
-        fromAccount: { legacyId: fromAccount.id },
+        fromAccount: { legacyId: fromAccount!.id },
         toAccount: { legacyId: hostedCollective.id },
         paymentMethod: { id: idEncode(hostPaymentMethod.id, IDENTIFIER_TYPES.PAYMENT_METHOD) },
       });
@@ -1909,7 +1976,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       it('cannot be used to debit an account the host admin does not own or host', async () => {
         const result = await callCreateOrder({ order: getOrderInput(foreignCollective) }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include("You don't have the permission to add funds from accounts");
+        expect(result.errors![0].message).to.include("You don't have the permission to add funds from accounts");
         const ordersCount = await models.Order.count({ where: { FromCollectiveId: foreignCollective.id } });
         expect(ordersCount).to.eq(0);
       });
@@ -1918,7 +1985,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const randomUser = await fakeUser();
         const result = await callCreateOrder({ order: getOrderInput(randomUser.collective) }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include("You don't have the permission to add funds from accounts");
+        expect(result.errors![0].message).to.include("You don't have the permission to add funds from accounts");
       });
 
       it('cannot be used by the admin of the source account if they are not a host admin', async () => {
@@ -1939,19 +2006,19 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
     describe('Collective to Collective Transactions', () => {
       const STRIPE_FEE_STUBBED_VALUE = 300;
-      let sandbox,
-        user1,
-        user2,
-        transactions,
-        collective1,
-        collective2,
-        collective3,
-        collective5,
-        host1,
+      let sandbox: SinonSandbox,
+        user1: User,
+        user2: User,
+        transactions: { amount: number; netAmountInCollectiveCurrency: number; amountInHostCurrency: number }[],
+        collective1: Collective,
+        collective2: Collective,
+        collective3: Collective,
+        collective5: Collective,
+        host1: Collective,
         host2,
         host3,
-        organization,
-        stripePaymentMethod;
+        organization: Collective,
+        stripePaymentMethod: PaymentMethod;
 
       before(async () => {
         user1 = await fakeUser({ name: 'User 1' });
@@ -2025,13 +2092,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
       it('the available balance of the payment method of the collective should be equal to the balance of the collective', async () => {
         // getting balance of transactions that were just created
-        const reducer = (accumulator, currentValue) => accumulator + currentValue;
+        const reducer = (accumulator: number, currentValue: number) => accumulator + currentValue;
         const balance = transactions.map(t => t.netAmountInCollectiveCurrency).reduce(reducer, 0);
 
         // finding opencollective payment method for collective1
-        const openCollectivePaymentMethod = await models.PaymentMethod.findOne({
+        const openCollectivePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: 'collective', CollectiveId: collective1.id },
-        });
+        }))!;
 
         // get Balance given the created user
         const ocPaymentMethodBalance = await openCollectivePaymentMethod.getBalanceForUser(user1);
@@ -2042,9 +2109,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
       it("Non admin members can't use the payment method of the collective", async () => {
         // finding opencollective payment method for collective1
-        const openCollectivePaymentMethod = await models.PaymentMethod.findOne({
+        const openCollectivePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: 'collective', CollectiveId: collective1.id },
-        });
+        }))!;
 
         // get Balance given the created user
         const ocPaymentMethodBalance = await openCollectivePaymentMethod.getBalanceForUser(user1);
@@ -2066,7 +2133,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         // Then there should be Errors for the Result of the query without any user defined as param
         expect(res.errors).to.exist;
         expect(res.errors).to.not.be.empty;
-        expect(res.errors[0].message).to.contain('You need to be logged in to specify a contributing profile');
+        expect(res.errors![0].message).to.contain('You need to be logged in to specify a contributing profile');
 
         // Logged out - no fromAccount
         const resWithoutFromCollective = await graphqlQueryV2(CREATE_ORDER_MUTATION, {
@@ -2074,14 +2141,14 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         });
         expect(resWithoutFromCollective.errors).to.exist;
         expect(resWithoutFromCollective.errors).to.not.be.empty;
-        expect(resWithoutFromCollective.errors[0].message).to.contain(
+        expect(resWithoutFromCollective.errors![0].message).to.contain(
           'You need to be logged in to be able to use an existing payment method',
         );
 
         // Then there should also be Errors for the Result of the query through user2
         expect(resWithUserParam.errors).to.exist;
         expect(resWithUserParam.errors).to.not.be.empty;
-        expect(resWithUserParam.errors[0].message).to.contain(
+        expect(resWithUserParam.errors![0].message).to.contain(
           "don't have sufficient permissions to create an order on behalf of the",
         );
       });
@@ -2093,12 +2160,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           MemberCollectiveId: user1.CollectiveId,
           CollectiveId: collective1.id,
           role: MemberRoles.ADMIN,
-        });
+        } as InferCreationAttributes<Member>);
 
         // finding opencollective payment method for collective1
-        const openCollectivePaymentMethod = await models.PaymentMethod.findOne({
+        const openCollectivePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: 'collective', CollectiveId: collective1.id },
-        });
+        }))!;
 
         // get Balance given the created user
         const ocPaymentMethodBalance = await openCollectivePaymentMethod.getBalanceForUser(user1);
@@ -2122,9 +2189,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         // Then Find Created Transaction
         const orderFromCollective = res.data.createOrder.order.fromAccount;
         const orderCollective = res.data.createOrder.order.toAccount;
-        const transaction = await models.Transaction.findOne({
+        const transaction = (await models.Transaction.findOne({
           where: { CollectiveId: orderCollective.legacyId, amount: order.amount.valueInCents },
-        });
+        }))!;
         // Then Check whether Created Transaction has NO fees
         expect(transaction.FromCollectiveId).to.equal(orderFromCollective.legacyId);
         expect(orderCollective.legacyId).to.equal(collective2.id);
@@ -2142,7 +2209,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           MemberCollectiveId: user1.CollectiveId,
           CollectiveId: collective1.id,
           role: MemberRoles.ADMIN,
-        });
+        } as InferCreationAttributes<Member>);
 
         // Create stripe connected account to host of collective1
         await stripeConnectedAccount(collective1.HostCollectiveId);
@@ -2154,11 +2221,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           token: 'tok_testtoken123456789012345',
           CollectiveId: collective1.HostCollectiveId,
           monthlyLimitPerMember: 10000,
-        });
+        } as InferCreationAttributes<PaymentMethod>);
         // finding opencollective payment method for collective1
-        const openCollectivePaymentMethod = await models.PaymentMethod.findOne({
+        const openCollectivePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: 'collective', CollectiveId: collective1.id },
-        });
+        }))!;
 
         // get Balance given the created user
         const ocPaymentMethodBalance = await openCollectivePaymentMethod.getBalanceForUser(user1);
@@ -2181,8 +2248,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         // Then there should be errors
         expect(res.errors).to.exist;
         expect(res.errors).to.not.be.empty;
-        console.log(res.errors[0].message);
-        expect(res.errors[0].message).to.contain(
+        console.log(res.errors![0].message);
+        expect(res.errors![0].message).to.contain(
           "You don't have enough funds available ($17.00 left) to execute this order ($17.01)",
         );
       });
@@ -2194,7 +2261,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           MemberCollectiveId: user1.CollectiveId,
           CollectiveId: collective1.id,
           role: MemberRoles.ADMIN,
-        });
+        } as InferCreationAttributes<Member>);
 
         // Create stripe connected account to host of collective1
         await stripeConnectedAccount(collective1.HostCollectiveId);
@@ -2206,12 +2273,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           token: 'tok_testtoken123456789012345',
           CollectiveId: collective1.HostCollectiveId,
           monthlyLimitPerMember: 10000,
-        });
+        } as InferCreationAttributes<PaymentMethod>);
 
         // finding opencollective payment method for collective1
-        const openCollectivePaymentMethod = await models.PaymentMethod.findOne({
+        const openCollectivePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: 'collective', CollectiveId: collective1.id },
-        });
+        }))!;
 
         // Setting up order with amount less than the credit card monthly limit
         const order = {
@@ -2233,19 +2300,19 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const orderCreated = res.data.createOrder.order;
         const orderCreatedCollective = orderCreated.toAccount;
         const orderCreatedFromCollective = orderCreated.fromAccount;
-        const orderFromDb = await models.Order.findByPk(orderCreated.legacyId);
+        const orderFromDb = (await models.Order.findByPk(orderCreated.legacyId))!;
         const subscription = await orderFromDb.getSubscription();
         expect(subscription.interval).to.equal('month');
         expect(subscription.isActive).to.be.true;
         expect(orderFromDb.totalAmount).to.equal(order.amount.valueInCents);
 
-        const transaction = await models.Transaction.findOne({
+        const transaction = (await models.Transaction.findOne({
           where: {
             CollectiveId: orderCreatedCollective.legacyId,
             FromCollectiveId: orderCreatedFromCollective.legacyId,
             amount: order.amount.valueInCents,
           },
-        });
+        }))!;
         // make sure the transaction has been recorded
         expect(transaction.FromCollectiveId).to.equal(collective1.id);
         expect(transaction.CollectiveId).to.equal(collective2.id);
@@ -2259,12 +2326,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           MemberCollectiveId: user1.CollectiveId,
           CollectiveId: collective1.id,
           role: MemberRoles.ADMIN,
-        });
+        } as InferCreationAttributes<Member>);
 
         // finding opencollective payment method for collective1
-        const openCollectivePaymentMethod = await models.PaymentMethod.findOne({
+        const openCollectivePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: 'collective', CollectiveId: collective1.id },
-        });
+        }))!;
 
         // Setting up order with amount less than the credit card monthly limit
         const order = {
@@ -2280,7 +2347,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         // Then there should be errors
         expect(res.errors).to.exist;
         expect(res.errors).to.not.be.empty;
-        expect(res.errors[0].message).to.contain(
+        expect(res.errors![0].message).to.contain(
           'Cannot use the Open Collective payment method to make a payment between different hosts',
         );
       });
@@ -2290,9 +2357,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const collective2InitialBalance = await collective2.getBalance();
         const hostAdmin = await fakeUser();
         await host1.addUserWithRole(hostAdmin, 'ADMIN');
-        const openCollectivePaymentMethod = await models.PaymentMethod.findOne({
+        const openCollectivePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: 'collective', CollectiveId: collective1.id },
-        });
+        }))!;
         const result = await callCreateOrder(
           {
             order: {
@@ -2551,8 +2618,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
   });
 
   describe('createPendingOrder', () => {
-    let validOrderPrams, host, hostAdmin, collectiveAdmin;
-    let validAccountingCategory;
+    let validOrderPrams: TestOrderInput, host: Collective, hostAdmin: User, collectiveAdmin: User;
+    let validAccountingCategory: AccountingCategory;
     before(async () => {
       hostAdmin = await fakeUser();
       collectiveAdmin = await fakeUser();
@@ -2571,18 +2638,18 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
     it('must be authenticated', async () => {
       const result = await callCreatePendingOrder({ order: validOrderPrams });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can create pending orders');
+      expect(result.errors![0].message).to.equal('Only host admins can create pending orders');
     });
 
     it('must be host admin', async () => {
       const randomUser = await fakeUser();
       let result = await callCreatePendingOrder({ order: validOrderPrams }, randomUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can create pending orders');
+      expect(result.errors![0].message).to.equal('Only host admins can create pending orders');
 
       result = await callCreatePendingOrder({ order: validOrderPrams }, collectiveAdmin);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can create pending orders');
+      expect(result.errors![0].message).to.equal('Only host admins can create pending orders');
     });
 
     it('must be a trusted host if fromCollective and collective have different hosts', async () => {
@@ -2599,7 +2666,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         "You don't have the permission to create pending contributions from this account. Please contact support@opencollective.com if you want to enable this.",
       );
     });
@@ -2615,13 +2682,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       expect(resultOrder.frequency).to.equal('ONETIME');
       expect(resultOrder.fromAccount.legacyId).to.equal(validOrderPrams.fromAccount.legacyId);
       expect(resultOrder.toAccount.legacyId).to.equal(validOrderPrams.toAccount.legacyId);
-      expect(resultOrder.accountingCategory.id).to.equal(validOrderPrams.accountingCategory.id);
+      expect(resultOrder.accountingCategory.id).to.equal(validOrderPrams.accountingCategory!.id);
     });
 
     it('creates a pending order with a custom tier', async () => {
       const tier = await fakeTier({
         CollectiveId: validOrderPrams.toAccount.legacyId,
-        currency: validOrderPrams.toAccount.currency,
+        currency: validOrderPrams.toAccount.currency as 'USD',
         amount: 100e2,
       });
       const orderInput = { ...validOrderPrams, tier: { legacyId: tier.id } };
@@ -2639,7 +2706,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       const orderInput = { ...validOrderPrams, tier: { legacyId: foreignTier.id } };
       const result = await callCreatePendingOrder({ order: orderInput }, hostAdmin);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         `Tier #${foreignTier.id} is not part of collective #${validOrderPrams.toAccount.legacyId}`,
       );
     });
@@ -2649,7 +2716,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const orderInput = { ...validOrderPrams, tax: { type: 'VAT', rate, country: 'FR' } };
         const result = await callCreatePendingOrder({ order: orderInput }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('Tax rate must be between 0 and 1');
+        expect(result.errors![0].message).to.equal('Tax rate must be between 0 and 1');
       }
     });
 
@@ -2657,7 +2724,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       const orderInput = { ...validOrderPrams, amount: { valueInCents: 0, currency: 'USD' } };
       const result = await callCreatePendingOrder({ order: orderInput }, hostAdmin);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Amount should be greater than 0');
+      expect(result.errors![0].message).to.equal('Amount should be greater than 0');
     });
 
     it('creates a pending order with tax', async () => {
@@ -2674,7 +2741,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
     });
 
     describe('accounting category', () => {
-      let sandbox;
+      let sandbox: SinonSandbox;
       beforeEach(() => {
         sandbox = createSandbox();
       });
@@ -2689,7 +2756,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         };
         const result = await callCreatePendingOrder({ order: orderInput }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/Accounting category .+ not found/);
+        expect(result.errors![0].message).to.match(/Accounting category .+ not found/);
       });
 
       it('must belong to host', async () => {
@@ -2700,7 +2767,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         };
         const result = await callCreatePendingOrder({ order: orderInput }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('This accounting category is not allowed for this host');
+        expect(result.errors![0].message).to.equal('This accounting category is not allowed for this host');
       });
 
       it('must be allowed for added funds', async () => {
@@ -2711,7 +2778,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         };
         const result = await callCreatePendingOrder({ order: orderInput }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           'This accounting category is not allowed for contributions and added funds',
         );
       });
@@ -2739,8 +2806,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const result = await callCreatePendingOrder({ order: validOrderPrams }, hostAdmin);
         expect(result.errors).to.not.exist;
         expect(applyContributionAccountingCategoryRulesSpy).to.not.have.been.called;
-        const order = await models.Order.findByPk(result.data.createPendingOrder.legacyId);
-        expect(order.data.valuesByRole.hostAdmin.accountingCategory.code).to.equal(validAccountingCategory.code);
+        const order = (await models.Order.findByPk(result.data.createPendingOrder.legacyId))!;
+        expect(order.data.valuesByRole!.hostAdmin!.accountingCategory!.code).to.equal(validAccountingCategory.code);
       });
     });
   });
@@ -2762,7 +2829,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         { order: { legacyId: order.id }, accountingCategory: categoryRef },
         randomUser,
       );
-      expect(forbidden.errors[0].message).to.equal(
+      expect(forbidden.errors![0].message).to.equal(
         'Only host admins can update the balance accounting category of an order',
       );
 
@@ -2775,7 +2842,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         },
         hostAdmin,
       );
-      expect(wrongKind.errors[0].message).to.equal('This accounting category is not a balance or clearing account');
+      expect(wrongKind.errors![0].message).to.equal('This accounting category is not a balance or clearing account');
 
       // Set
       const result = await graphqlQueryV2(
@@ -2811,7 +2878,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         accountingCategory: null,
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage orders');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage orders');
     });
 
     it('must be host admin', async () => {
@@ -2827,19 +2894,19 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         randomUser,
       );
       expect(resultRandomUser.errors).to.exist;
-      expect(resultRandomUser.errors[0].message).to.equal(
+      expect(resultRandomUser.errors![0].message).to.equal(
         'Only host admins can update the accounting category of an order',
       );
 
       // Collective Admin
       const collectiveAdmin = await fakeUser();
-      await order.collective.addUserWithRole(collectiveAdmin, 'ADMIN');
+      await order.collective!.addUserWithRole(collectiveAdmin, 'ADMIN');
       const resultCollectiveAdmin = await callUpdateOrderAccountingCategory(
         { order: orderReference, accountingCategory: null },
         collectiveAdmin,
       );
       expect(resultCollectiveAdmin.errors).to.exist;
-      expect(resultCollectiveAdmin.errors[0].message).to.equal(
+      expect(resultCollectiveAdmin.errors![0].message).to.equal(
         'Only host admins can update the accounting category of an order',
       );
 
@@ -2849,13 +2916,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         fromCollectiveAdmin,
       );
       expect(resultFromCollectiveAdmin.errors).to.exist;
-      expect(resultFromCollectiveAdmin.errors[0].message).to.equal(
+      expect(resultFromCollectiveAdmin.errors![0].message).to.equal(
         'Only host admins can update the accounting category of an order',
       );
 
       // Host Admin
       const hostAdmin = await fakeUser();
-      await order.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
+      await order.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
       const resultHostAdmin = await callUpdateOrderAccountingCategory(
         { order: orderReference, accountingCategory: null },
         hostAdmin,
@@ -2866,9 +2933,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
     it('cannot use expense categories', async () => {
       const hostAdmin = await fakeUser();
       const order = await fakeOrder();
-      await order.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
+      await order.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
       const accountingCategory = await fakeAccountingCategory({
-        CollectiveId: order.collective.HostCollectiveId,
+        CollectiveId: order.collective!.HostCollectiveId,
         kind: 'EXPENSE',
       });
       const result = await callUpdateOrderAccountingCategory(
@@ -2879,7 +2946,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'This accounting category is not allowed for contributions and added funds',
       );
     });
@@ -2887,7 +2954,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
     it('cannot use categories from another host', async () => {
       const hostAdmin = await fakeUser();
       const order = await fakeOrder();
-      await order.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
+      await order.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
       const otherHostAccountingCategory = await fakeAccountingCategory({ kind: 'CONTRIBUTION' });
       const result = await callUpdateOrderAccountingCategory(
         {
@@ -2897,15 +2964,15 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('This accounting category is not allowed for this host');
+      expect(result.errors![0].message).to.equal('This accounting category is not allowed for this host');
     });
 
     it('updates the accounting category of an order', async () => {
       const hostAdmin = await fakeUser();
       const order = await fakeOrder();
-      await order.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
+      await order.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
       const accountingCategory = await fakeAccountingCategory({
-        CollectiveId: order.collective.HostCollectiveId,
+        CollectiveId: order.collective!.HostCollectiveId,
         kind: 'CONTRIBUTION',
       });
       const result = await callUpdateOrderAccountingCategory(
@@ -2918,16 +2985,16 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.updateOrderAccountingCategory.accountingCategory.code).to.equal(accountingCategory.code);
       await order.reload();
-      expect(order.data.valuesByRole.hostAdmin.accountingCategory.code).to.equal(accountingCategory.code);
+      expect(order.data.valuesByRole!.hostAdmin!.accountingCategory!.code).to.equal(accountingCategory.code);
     });
 
     it('accepts publicId in OrderReferenceInput and AccountingCategoryReferenceInput', async () => {
       const hostAdmin = await fakeUser();
       const order = await fakeOrder();
-      await order.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
+      await order.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
 
       const accountingCategory = await fakeAccountingCategory({
-        CollectiveId: order.collective.HostCollectiveId,
+        CollectiveId: order.collective!.HostCollectiveId,
         kind: 'CONTRIBUTION',
       });
 
@@ -2954,7 +3021,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
   });
 
   describe('editPendingOrder', () => {
-    let order, host, hostAdmin, collectiveAdmin, validEditOrderParams;
+    let order: FakeOrder,
+      host: Collective,
+      hostAdmin: User,
+      collectiveAdmin: User,
+      validEditOrderParams: Partial<TestOrderInput>;
 
     before(async () => {
       hostAdmin = await fakeUser();
@@ -2985,7 +3056,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         description: 'New description',
         memo: 'New memo',
         ponumber: 'New ponumber',
-        paymentMethod: 'New PM',
+        paymentMethod: 'New PM' as unknown as Record<string, unknown>,
         expectedAt: '2023-01-01T00:00:00.000Z',
         amount: { valueInCents: 150e2, currency: 'USD' },
         hostFeePercent: 12.5,
@@ -3008,7 +3079,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can edit pending orders');
+      expect(result.errors![0].message).to.equal('Only host admins can edit pending orders');
     });
 
     it('must be host admin', async () => {
@@ -3024,7 +3095,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         randomUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can edit pending orders');
+      expect(result.errors![0].message).to.equal('Only host admins can edit pending orders');
 
       // Collective admin
       result = await callEditPendingOrder(
@@ -3037,7 +3108,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         collectiveAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only host admins can edit pending orders');
+      expect(result.errors![0].message).to.equal('Only host admins can edit pending orders');
     });
 
     it('rejects a tax rate outside of 0 and 1', async () => {
@@ -3046,7 +3117,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Tax rate must be between 0 and 1');
+      expect(result.errors![0].message).to.equal('Tax rate must be between 0 and 1');
     });
 
     it('rejects an amount that is not greater than 0', async () => {
@@ -3054,7 +3125,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         status: OrderStatuses.PENDING,
         FromCollectiveId: (await fakeCollective({ currency: 'USD', HostCollectiveId: host.id })).id,
         CollectiveId: order.CollectiveId,
-        TierId: null,
+        TierId: null as unknown as undefined,
         totalAmount: 1000,
         currency: 'USD',
         data: { isPendingContribution: true },
@@ -3064,13 +3135,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Amount should be greater than 0');
+      expect(result.errors![0].message).to.equal('Amount should be greater than 0');
     });
 
     it('must be a PENDING order', async () => {
       const paidOrder = await fakeOrder({ status: OrderStatuses.PAID, data: { isPendingContribution: true } });
       const hostAdmin = await fakeUser();
-      await paidOrder.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
+      await paidOrder.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
       const result = await callEditPendingOrder(
         {
           order: {
@@ -3082,13 +3153,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only pending orders can be edited, this one is PAID');
+      expect(result.errors![0].message).to.equal('Only pending orders can be edited, this one is PAID');
     });
 
     it('must be a fiscal-host created pending contribution', async () => {
       const paidOrder = await fakeOrder({ status: OrderStatuses.PAID });
       const hostAdmin = await fakeUser();
-      await paidOrder.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
+      await paidOrder.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
       const result = await callEditPendingOrder(
         {
           order: {
@@ -3100,7 +3171,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'Only pending contributions created by fiscal-host admins can be editted',
       );
     });
@@ -3113,7 +3184,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         `Tier #${foreignTier.id} is not part of collective #${order.CollectiveId}`,
       );
     });
@@ -3129,7 +3200,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         hostAdmin,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Platform tip amount cannot be negative');
+      expect(result.errors![0].message).to.include('Platform tip amount cannot be negative');
     });
 
     it('edits a pending order', async () => {
@@ -3141,8 +3212,8 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       expect(resultOrder.status).to.equal('PENDING');
       expect(resultOrder.amount.valueInCents).to.equal(18150); // $150 + $31.50 (21%) tax
       expect(resultOrder.amount.currency).to.equal('USD');
-      expect(resultOrder.fromAccount.legacyId).to.equal(validEditOrderParams.fromAccount.legacyId);
-      expect(resultOrder.tier.legacyId).to.equal(validEditOrderParams.tier.legacyId);
+      expect(resultOrder.fromAccount.legacyId).to.equal(validEditOrderParams.fromAccount!.legacyId);
+      expect(resultOrder.tier.legacyId).to.equal(validEditOrderParams.tier!.legacyId);
       expect(resultOrder.description).to.equal('New description');
       expect(resultOrder.memo).to.equal('New memo');
       expect(resultOrder.pendingContributionData).to.exist;
@@ -3162,7 +3233,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
       // Make sure the accounting category is not reset if not provided
       expect(resultOrder.accountingCategory.id).to.equal(
-        idEncode(order.AccountingCategoryId, IDENTIFIER_TYPES.ACCOUNTING_CATEGORY),
+        idEncode(order.AccountingCategoryId!, IDENTIFIER_TYPES.ACCOUNTING_CATEGORY),
       );
     });
 
@@ -3174,7 +3245,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         };
         const result = await callEditPendingOrder({ order: orderInput }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/Accounting category .+ not found/);
+        expect(result.errors![0].message).to.match(/Accounting category .+ not found/);
       });
 
       it('must belong to host', async () => {
@@ -3185,7 +3256,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         };
         const result = await callEditPendingOrder({ order: orderInput }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('This accounting category is not allowed for this host');
+        expect(result.errors![0].message).to.equal('This accounting category is not allowed for this host');
       });
 
       it('must be allowed for added funds or contributions', async () => {
@@ -3196,7 +3267,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         };
         const result = await callEditPendingOrder({ order: orderInput }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           'This accounting category is not allowed for contributions and added funds',
         );
       });
@@ -3208,7 +3279,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const resultOrder = result.data.editPendingOrder;
         expect(resultOrder.accountingCategory).to.be.null;
         await order.reload();
-        expect(order.data.valuesByRole.hostAdmin.accountingCategory.code).to.be.eq('__uncategorized__');
+        expect(order.data.valuesByRole!.hostAdmin!.accountingCategory!.code).to.be.eq('__uncategorized__');
       });
 
       it('can be set', async () => {
@@ -3224,7 +3295,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           idEncode(accountingCategory.id, IDENTIFIER_TYPES.ACCOUNTING_CATEGORY),
         );
         await order.reload();
-        expect(order.data.valuesByRole.hostAdmin.accountingCategory.code).to.be.eq(accountingCategory.code);
+        expect(order.data.valuesByRole!.hostAdmin!.accountingCategory!.code).to.be.eq(accountingCategory.code);
       });
     });
 
@@ -3244,7 +3315,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         "You don't have the permission to create pending contributions from this account. Please contact support@opencollective.com if you want to enable this.",
       );
 
@@ -3274,7 +3345,15 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
   });
 
   describe('moveOrders', () => {
-    const callMoveOrders = async (orders, loggedInUser, { fromAccount = null, makeIncognito = false, tier = null }) => {
+    const callMoveOrders = async (
+      orders: { id: number }[],
+      loggedInUser: User | null,
+      {
+        fromAccount = null,
+        makeIncognito = false,
+        tier = null,
+      }: { fromAccount?: Collective | null; makeIncognito?: boolean; tier?: Tier | 'custom' | null },
+    ) => {
       return graphqlQueryV2(
         moveOrdersMutation,
         {
@@ -3285,11 +3364,14 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         },
         loggedInUser,
         undefined,
-        loggedInUser && { [TwoFactorAuthenticationHeader]: generateValid2FAHeader(loggedInUser) },
+        (loggedInUser && { [TwoFactorAuthenticationHeader]: generateValid2FAHeader(loggedInUser) }) as Record<
+          string,
+          string
+        >,
       );
     };
 
-    let rootUser;
+    let rootUser: User;
 
     beforeEach(async () => {
       await resetTestDB();
@@ -3305,17 +3387,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       const order = await fakeOrder({}, { withTransactions: true });
       const collectiveAdminUser = await fakeUser();
       const hostAdminUser = await fakeUser();
-      await order.collective.addUserWithRole(collectiveAdminUser, 'ADMIN');
-      await order.collective.host.addUserWithRole(hostAdminUser, 'ADMIN');
+      await order.collective!.addUserWithRole(collectiveAdminUser, 'ADMIN');
+      await order.collective!.host!.addUserWithRole(hostAdminUser, 'ADMIN');
 
       for (const unauthorizedUser of [null, collectiveAdminUser, hostAdminUser]) {
         const result = await callMoveOrders([order], unauthorizedUser, { fromAccount: order.fromCollective });
         expect(result.errors).to.exist;
-        expect(result.errors[0]).to.exist;
+        expect(result.errors![0]).to.exist;
         if (unauthorizedUser) {
-          expect(result.errors[0].extensions.code).to.equal('Forbidden');
+          expect(result.errors![0].extensions.code).to.equal('Forbidden');
         } else {
-          expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+          expect(result.errors![0].extensions.code).to.equal('Unauthorized');
         }
       }
     });
@@ -3334,7 +3416,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         // Move order
         const result = await callMoveOrders([order1], rootUser, { fromAccount: newProfile });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           `Can't move selected orders because the payment methods (#${paymentMethod.id}) are still used by other orders (#${order2.id})`,
         );
       });
@@ -3351,7 +3433,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         // Move order
         const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           `Order #${order.id} has an unsupported payment method (opencollective/collective)`,
         );
       });
@@ -3365,57 +3447,59 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
       const fakeOrderOptions = { withTransactions: true, withBackerMember: true };
       const order = await fakeOrder({ PaymentMethodId: paymentMethod.id }, fakeOrderOptions);
-      const newProfile = (await fakeUser({}, { name: 'New profile' })).collective;
-      const backerMember = await models.Member.findOne({
+      const newProfile = (await fakeUser({}, { name: 'New profile' })).collective!;
+      const backerMember = (await models.Member.findOne({
         where: {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
           role: 'BACKER',
         },
-      });
+      }))!;
 
       // Move order
       const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
       const resultOrder = result.data.moveOrders[0];
 
       // Check migration logs
-      const migrationLog = await models.MigrationLog.findOne({
+      const migrationLog = (await models.MigrationLog.findOne({
         where: { type: 'MOVE_ORDERS', CreatedByUserId: rootUser.id },
-      });
+      }))!;
 
       expect(migrationLog).to.exist;
-      expect(migrationLog.data['fromAccount']).to.eq(newProfile.id);
-      expect(migrationLog.data['previousOrdersValues'][order.id]).to.deep.eq({
+      expect((migrationLog.data as MoveOrdersMigrationData)['fromAccount']).to.eq(newProfile.id);
+      expect((migrationLog.data as MoveOrdersMigrationData)['previousOrdersValues'][order.id]).to.deep.eq({
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
         TierId: null,
       });
 
       // Check order
-      expect(migrationLog.data['orders']).to.deep.eq([order.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['orders']).to.deep.eq([order.id]);
       expect(resultOrder.fromAccount.legacyId).to.eq(newProfile.id);
       expect(resultOrder.toAccount.legacyId).to.eq(order.CollectiveId); // Should stay the same
 
       // Check transactions
       const allOrderTransactions = await models.Transaction.findAll({ where: { OrderId: order.id } });
-      expect(migrationLog.data['transactions']).to.deep.eq(allOrderTransactions.map(t => t.id));
+      expect((migrationLog.data as MoveOrdersMigrationData)['transactions']).to.deep.eq(
+        allOrderTransactions.map(t => t.id),
+      );
 
-      const creditTransaction = resultOrder.transactions.find(t => t.type === 'CREDIT');
+      const creditTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'CREDIT');
       expect(creditTransaction.oppositeAccount.legacyId).to.eq(newProfile.id);
       expect(creditTransaction.account.legacyId).to.eq(order.CollectiveId);
 
-      const debitTransaction = resultOrder.transactions.find(t => t.type === 'DEBIT');
+      const debitTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'DEBIT');
       expect(debitTransaction.oppositeAccount.legacyId).to.eq(order.CollectiveId);
       expect(debitTransaction.account.legacyId).to.eq(newProfile.id);
 
       // Check payment methods
       await paymentMethod.reload();
-      expect(migrationLog.data['paymentMethods']).to.deep.eq([paymentMethod.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['paymentMethods']).to.deep.eq([paymentMethod.id]);
       expect(paymentMethod.CollectiveId).to.eq(newProfile.id);
 
       // Check member
       await backerMember.reload();
-      expect(migrationLog.data['members']).to.deep.eq([backerMember.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([backerMember.id]);
       expect(backerMember.MemberCollectiveId).to.eq(newProfile.id);
       expect(backerMember.CollectiveId).to.eq(order.CollectiveId);
     });
@@ -3428,13 +3512,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
       const fakeOrderOptions = { withTransactions: true, withBackerMember: true };
       const order = await fakeOrder({ PaymentMethodId: paymentMethod.id }, fakeOrderOptions);
-      const backerMember = await models.Member.findOne({
+      const backerMember = (await models.Member.findOne({
         where: {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
           role: 'BACKER',
         },
-      });
+      }))!;
 
       // Move order
       const result = await callMoveOrders([order], rootUser, {
@@ -3444,46 +3528,48 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       const resultOrder = result.data.moveOrders[0];
 
       // Incognito profile should have been created automatically
-      const incognitoProfile = await order.fromCollective.getIncognitoProfile();
+      const incognitoProfile = (await order.fromCollective!.getIncognitoProfile())!;
 
       // Check migration logs
-      const migrationLog = await models.MigrationLog.findOne({
+      const migrationLog = (await models.MigrationLog.findOne({
         where: { type: 'MOVE_ORDERS', CreatedByUserId: rootUser.id },
-      });
+      }))!;
 
       expect(migrationLog).to.exist;
-      expect(migrationLog.data['fromAccount']).to.eq(incognitoProfile.id);
-      expect(migrationLog.data['previousOrdersValues'][order.id]).to.deep.eq({
+      expect((migrationLog.data as MoveOrdersMigrationData)['fromAccount']).to.eq(incognitoProfile.id);
+      expect((migrationLog.data as MoveOrdersMigrationData)['previousOrdersValues'][order.id]).to.deep.eq({
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
         TierId: null,
       });
 
       // Check order
-      expect(migrationLog.data['orders']).to.deep.eq([order.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['orders']).to.deep.eq([order.id]);
       expect(resultOrder.fromAccount.legacyId).to.eq(incognitoProfile.id);
       expect(resultOrder.toAccount.legacyId).to.eq(order.CollectiveId); // Should stay the same
 
       // Check transactions
       const allOrderTransactions = await models.Transaction.findAll({ where: { OrderId: order.id } });
-      expect(migrationLog.data['transactions']).to.deep.eq(allOrderTransactions.map(t => t.id));
+      expect((migrationLog.data as MoveOrdersMigrationData)['transactions']).to.deep.eq(
+        allOrderTransactions.map(t => t.id),
+      );
 
-      const creditTransaction = resultOrder.transactions.find(t => t.type === 'CREDIT');
+      const creditTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'CREDIT');
       expect(creditTransaction.oppositeAccount.legacyId).to.eq(incognitoProfile.id);
       expect(creditTransaction.account.legacyId).to.eq(order.CollectiveId);
 
-      const debitTransaction = resultOrder.transactions.find(t => t.type === 'DEBIT');
+      const debitTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'DEBIT');
       expect(debitTransaction.oppositeAccount.legacyId).to.eq(order.CollectiveId);
       expect(debitTransaction.account.legacyId).to.eq(incognitoProfile.id);
 
       // Check payment methods
       await paymentMethod.reload();
-      expect(migrationLog.data['paymentMethods']).to.deep.eq([paymentMethod.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['paymentMethods']).to.deep.eq([paymentMethod.id]);
       expect(paymentMethod.CollectiveId).to.eq(incognitoProfile.id);
 
       // Check member
       await backerMember.reload();
-      expect(migrationLog.data['members']).to.deep.eq([backerMember.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([backerMember.id]);
       expect(backerMember.MemberCollectiveId).to.eq(incognitoProfile.id);
       expect(backerMember.CollectiveId).to.eq(order.CollectiveId);
     });
@@ -3496,41 +3582,41 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
       const fakeOrderOptions = { withTransactions: true, withBackerMember: true, withTier: true };
       const order = await fakeOrder({ PaymentMethodId: paymentMethod.id }, fakeOrderOptions);
-      const backerMember = await models.Member.findOne({
+      const backerMember = (await models.Member.findOne({
         where: {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
           role: 'BACKER',
         },
-      });
+      }))!;
 
       // Move order
       const result = await callMoveOrders([order], rootUser, { tier: 'custom' });
       const resultOrder = result.data.moveOrders[0];
 
       // Check migration logs
-      const migrationLog = await models.MigrationLog.findOne({
+      const migrationLog = (await models.MigrationLog.findOne({
         where: { type: 'MOVE_ORDERS', CreatedByUserId: rootUser.id },
-      });
+      }))!;
 
       expect(migrationLog).to.exist;
-      expect(migrationLog.data['previousOrdersValues'][order.id]).to.deep.eq({
+      expect((migrationLog.data as MoveOrdersMigrationData)['previousOrdersValues'][order.id]).to.deep.eq({
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
         TierId: order.TierId,
       });
 
       // Check order
-      expect(migrationLog.data['orders']).to.deep.eq([order.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['orders']).to.deep.eq([order.id]);
       expect(resultOrder.toAccount.legacyId).to.eq(order.CollectiveId); // Should stay the same
       expect(resultOrder.tier).to.be.null;
 
       // Check transactions
-      expect(migrationLog.data['transactions']).to.be.empty;
+      expect((migrationLog.data as MoveOrdersMigrationData)['transactions']).to.be.empty;
 
       // Check member
       await backerMember.reload();
-      expect(migrationLog.data['members']).to.deep.eq([backerMember.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([backerMember.id]);
       expect(backerMember.TierId).to.be.null;
       expect(backerMember.CollectiveId).to.eq(order.CollectiveId); // Should stay the same
     });
@@ -3548,58 +3634,60 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         amount: order.totalAmount,
         currency: order.currency,
       });
-      const newProfile = (await fakeUser({}, { name: 'New profile' })).collective;
-      const backerMember = await models.Member.findOne({
+      const newProfile = (await fakeUser({}, { name: 'New profile' })).collective!;
+      const backerMember = (await models.Member.findOne({
         where: {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
           role: 'BACKER',
         },
-      });
+      }))!;
 
       // Move order
       const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile, tier: newTier });
       const resultOrder = result.data.moveOrders[0];
 
       // Check migration logs
-      const migrationLog = await models.MigrationLog.findOne({
+      const migrationLog = (await models.MigrationLog.findOne({
         where: { type: 'MOVE_ORDERS', CreatedByUserId: rootUser.id },
-      });
+      }))!;
 
       expect(migrationLog).to.exist;
-      expect(migrationLog.data['fromAccount']).to.eq(newProfile.id);
-      expect(migrationLog.data['previousOrdersValues'][order.id]).to.deep.eq({
+      expect((migrationLog.data as MoveOrdersMigrationData)['fromAccount']).to.eq(newProfile.id);
+      expect((migrationLog.data as MoveOrdersMigrationData)['previousOrdersValues'][order.id]).to.deep.eq({
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
         TierId: order.TierId,
       });
 
       // Check order
-      expect(migrationLog.data['orders']).to.deep.eq([order.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['orders']).to.deep.eq([order.id]);
       expect(resultOrder.fromAccount.legacyId).to.eq(newProfile.id);
       expect(resultOrder.toAccount.legacyId).to.eq(order.CollectiveId); // Should stay the same
       expect(resultOrder.tier.legacyId).to.eq(newTier.id);
 
       // Check transactions
       const allOrderTransactions = await models.Transaction.findAll({ where: { OrderId: order.id } });
-      expect(migrationLog.data['transactions']).to.deep.eq(allOrderTransactions.map(t => t.id));
+      expect((migrationLog.data as MoveOrdersMigrationData)['transactions']).to.deep.eq(
+        allOrderTransactions.map(t => t.id),
+      );
 
-      const creditTransaction = resultOrder.transactions.find(t => t.type === 'CREDIT');
+      const creditTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'CREDIT');
       expect(creditTransaction.oppositeAccount.legacyId).to.eq(newProfile.id);
       expect(creditTransaction.account.legacyId).to.eq(order.CollectiveId);
 
-      const debitTransaction = resultOrder.transactions.find(t => t.type === 'DEBIT');
+      const debitTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'DEBIT');
       expect(debitTransaction.oppositeAccount.legacyId).to.eq(order.CollectiveId);
       expect(debitTransaction.account.legacyId).to.eq(newProfile.id);
 
       // Check payment methods
       await paymentMethod.reload();
-      expect(migrationLog.data['paymentMethods']).to.deep.eq([paymentMethod.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['paymentMethods']).to.deep.eq([paymentMethod.id]);
       expect(paymentMethod.CollectiveId).to.eq(newProfile.id);
 
       // Check member
       await backerMember.reload();
-      expect(migrationLog.data['members']).to.deep.eq([backerMember.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([backerMember.id]);
       expect(backerMember.MemberCollectiveId).to.eq(newProfile.id);
       expect(backerMember.TierId).to.eq(newTier.id);
       expect(backerMember.CollectiveId).to.eq(order.CollectiveId); // Should stay the same
@@ -3613,46 +3701,48 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
       const fakeOrderOptions = { withTransactions: true, withBackerMember: true };
       const order = await fakeOrder({ PaymentMethodId: paymentMethod.id }, fakeOrderOptions);
-      const newProfile = (await fakeUser({}, { name: 'New profile' })).collective;
-      const backerMember = await models.Member.findOne({
+      const newProfile = (await fakeUser({}, { name: 'New profile' })).collective!;
+      const backerMember = (await models.Member.findOne({
         where: {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
           role: 'BACKER',
         },
-      });
+      }))!;
 
       // Move order
       const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
       const resultOrder = result.data.moveOrders[0];
 
       // Check migration logs
-      const migrationLog = await models.MigrationLog.findOne({
+      const migrationLog = (await models.MigrationLog.findOne({
         where: { type: 'MOVE_ORDERS', CreatedByUserId: rootUser.id },
-      });
+      }))!;
 
       expect(migrationLog).to.exist;
-      expect(migrationLog.data['fromAccount']).to.eq(newProfile.id);
-      expect(migrationLog.data['previousOrdersValues'][order.id]).to.deep.eq({
+      expect((migrationLog.data as MoveOrdersMigrationData)['fromAccount']).to.eq(newProfile.id);
+      expect((migrationLog.data as MoveOrdersMigrationData)['previousOrdersValues'][order.id]).to.deep.eq({
         CollectiveId: order.CollectiveId,
         FromCollectiveId: order.FromCollectiveId,
         TierId: order.TierId,
       });
 
       // Check order
-      expect(migrationLog.data['orders']).to.deep.eq([order.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['orders']).to.deep.eq([order.id]);
       expect(resultOrder.fromAccount.legacyId).to.eq(newProfile.id);
       expect(resultOrder.toAccount.legacyId).to.eq(order.CollectiveId); // Should stay the same
 
       // Check transactions
       const allOrderTransactions = await models.Transaction.findAll({ where: { OrderId: order.id } });
-      expect(migrationLog.data['transactions']).to.deep.eq(allOrderTransactions.map(t => t.id));
+      expect((migrationLog.data as MoveOrdersMigrationData)['transactions']).to.deep.eq(
+        allOrderTransactions.map(t => t.id),
+      );
 
-      const creditTransaction = resultOrder.transactions.find(t => t.type === 'CREDIT');
+      const creditTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'CREDIT');
       expect(creditTransaction.oppositeAccount.legacyId).to.eq(newProfile.id);
       expect(creditTransaction.account.legacyId).to.eq(order.CollectiveId);
 
-      const debitTransaction = resultOrder.transactions.find(t => t.type === 'DEBIT');
+      const debitTransaction = resultOrder.transactions.find((t: { type: string }) => t.type === 'DEBIT');
       expect(debitTransaction.oppositeAccount.legacyId).to.eq(order.CollectiveId);
       expect(debitTransaction.account.legacyId).to.eq(newProfile.id);
 
@@ -3663,7 +3753,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
       // Check member
       await backerMember.reload();
-      expect(migrationLog.data['members']).to.deep.eq([backerMember.id]);
+      expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([backerMember.id]);
       expect(backerMember.MemberCollectiveId).to.eq(newProfile.id);
       expect(backerMember.CollectiveId).to.eq(order.CollectiveId); // Should stay the same
     });
@@ -3682,13 +3772,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       // Try to move order
       const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         `Moving Added Funds when the current source Account has a different Fiscal Host than the new source Account is not supported.`,
       );
     });
 
     describe('Added Funds from a hosted Collective', () => {
-      let host, order;
+      let host: Collective, order: FakeOrder;
 
       beforeEach(async () => {
         host = await fakeActiveHost();
@@ -3711,10 +3801,10 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
 
       it('cannot be moved to an unhosted User profile', async () => {
-        const newProfile = (await fakeUser({}, { name: 'New profile' })).collective;
+        const newProfile = (await fakeUser({}, { name: 'New profile' })).collective!;
         const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           `Moving Added Funds when the current source Account has a different Fiscal Host than the new source Account is not supported.`,
         );
         await order.reload();
@@ -3723,7 +3813,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
     });
 
     describe('backer memberships', () => {
-      const getBackerMembers = (MemberCollectiveId, CollectiveId) =>
+      const getBackerMembers = (MemberCollectiveId: number, CollectiveId: number) =>
         models.Member.findAll({
           where: { MemberCollectiveId, CollectiveId, role: MemberRoles.BACKER },
           order: [['id', 'ASC']],
@@ -3744,9 +3834,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
           role: MemberRoles.BACKER,
-          TierId: null,
+          TierId: null as unknown as undefined,
           CreatedByUserId: order.CreatedByUserId,
-        });
+        } as InferCreationAttributes<Member>);
 
         const result = await callMoveOrders([order], rootUser, { tier: 'custom' });
         expect(result.errors).to.not.exist;
@@ -3755,23 +3845,23 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(members.map(m => m.id)).to.deep.eq([existingMember.id]);
         expect(await models.Member.findByPk(sourceMember.id)).to.be.null;
 
-        const migrationLog = await models.MigrationLog.findOne({ where: { type: 'MOVE_ORDERS' } });
-        expect(migrationLog.data['members']).to.deep.eq([existingMember.id]);
-        expect(migrationLog.data['removedMembers']).to.deep.eq([sourceMember.id]);
-        expect(migrationLog.data['createdMembers']).to.deep.eq([]);
+        const migrationLog = (await models.MigrationLog.findOne({ where: { type: 'MOVE_ORDERS' } }))!;
+        expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([existingMember.id]);
+        expect((migrationLog.data as MoveOrdersMigrationData)['removedMembers']).to.deep.eq([sourceMember.id]);
+        expect((migrationLog.data as MoveOrdersMigrationData)['createdMembers']).to.deep.eq([]);
       });
 
       it('merges into the existing membership when moving to an account that already backs the tier', async () => {
         const order = await fakeOrderWithPaymentMethod({}, { withBackerMember: true, withTier: true });
         const [sourceMember] = await getBackerMembers(order.FromCollectiveId, order.CollectiveId);
-        const newProfile = (await fakeUser()).collective;
+        const newProfile = (await fakeUser()).collective!;
         const existingMember = await models.Member.create({
           MemberCollectiveId: newProfile.id,
           CollectiveId: order.CollectiveId,
           role: MemberRoles.BACKER,
           TierId: order.TierId,
           CreatedByUserId: order.CreatedByUserId,
-        });
+        } as InferCreationAttributes<Member>);
 
         const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
         expect(result.errors).to.not.exist;
@@ -3780,9 +3870,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const members = await getBackerMembers(newProfile.id, order.CollectiveId);
         expect(members.map(m => m.id)).to.deep.eq([existingMember.id]);
 
-        const migrationLog = await models.MigrationLog.findOne({ where: { type: 'MOVE_ORDERS' } });
-        expect(migrationLog.data['members']).to.deep.eq([existingMember.id]);
-        expect(migrationLog.data['removedMembers']).to.deep.eq([sourceMember.id]);
+        const migrationLog = (await models.MigrationLog.findOne({ where: { type: 'MOVE_ORDERS' } }))!;
+        expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([existingMember.id]);
+        expect((migrationLog.data as MoveOrdersMigrationData)['removedMembers']).to.deep.eq([sourceMember.id]);
       });
 
       it('keeps the source membership when contributions that are not moved still rely on it', async () => {
@@ -3796,7 +3886,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           TierId: order.TierId,
           status: OrderStatuses.PAID,
         });
-        const newProfile = (await fakeUser()).collective;
+        const newProfile = (await fakeUser()).collective!;
 
         const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
         expect(result.errors).to.not.exist;
@@ -3810,10 +3900,10 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(newMembers[0].TierId).to.eq(order.TierId);
         expect(newMembers[0].since.getTime()).to.eq(sourceMember.since.getTime());
 
-        const migrationLog = await models.MigrationLog.findOne({ where: { type: 'MOVE_ORDERS' } });
-        expect(migrationLog.data['members']).to.deep.eq([newMembers[0].id]);
-        expect(migrationLog.data['createdMembers']).to.deep.eq([newMembers[0].id]);
-        expect(migrationLog.data['removedMembers']).to.deep.eq([]);
+        const migrationLog = (await models.MigrationLog.findOne({ where: { type: 'MOVE_ORDERS' } }))!;
+        expect((migrationLog.data as MoveOrdersMigrationData)['members']).to.deep.eq([newMembers[0].id]);
+        expect((migrationLog.data as MoveOrdersMigrationData)['createdMembers']).to.deep.eq([newMembers[0].id]);
+        expect((migrationLog.data as MoveOrdersMigrationData)['removedMembers']).to.deep.eq([]);
       });
 
       it('merges several moved contributions into a single membership', async () => {
@@ -3827,7 +3917,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           { withBackerMember: true },
         );
         expect(await getBackerMembers(order1.FromCollectiveId, order1.CollectiveId)).to.have.length(2);
-        const newProfile = (await fakeUser()).collective;
+        const newProfile = (await fakeUser()).collective!;
 
         const result = await callMoveOrders([order1, order2], rootUser, { fromAccount: newProfile, tier: 'custom' });
         expect(result.errors).to.not.exist;
@@ -3840,7 +3930,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
       it('does not create a membership when the contribution had none', async () => {
         const order = await fakeOrderWithPaymentMethod({}, { withTier: true });
-        const newProfile = (await fakeUser()).collective;
+        const newProfile = (await fakeUser()).collective!;
 
         const result = await callMoveOrders([order], rootUser, { fromAccount: newProfile });
         expect(result.errors).to.not.exist;
@@ -3855,19 +3945,19 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
     // `describe` than `createOrder`
 
     let adminUser,
-      user,
-      randomUser,
-      collective,
-      order,
-      order2,
-      paymentMethod,
-      paymentMethod2,
-      fixedTier,
-      fixedMonthlyTier,
-      fixedYearlyTier,
-      flexibleTier,
-      host,
-      hostAdminUser;
+      user: User,
+      randomUser: User,
+      collective: Collective,
+      order: FakeOrder,
+      order2: FakeOrder,
+      paymentMethod: PaymentMethod,
+      paymentMethod2: PaymentMethod,
+      fixedTier: Tier,
+      fixedMonthlyTier: Tier,
+      fixedYearlyTier: Tier,
+      flexibleTier: Tier,
+      host: undefined | Collective,
+      hostAdminUser: User;
 
     before(async () => {
       await resetTestDB();
@@ -3881,7 +3971,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       await fakeConnectedAccount({
         service: 'stripe',
         username: 'host_stripe_account',
-        CollectiveId: host.id,
+        CollectiveId: host!.id,
       });
       order = await fakeOrder(
         {
@@ -3953,12 +4043,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         name: 'Flexible Contribution',
       });
       await collective.addUserWithRole(adminUser, roles.ADMIN);
-      await host.addUserWithRole(hostAdminUser, roles.ADMIN);
+      await host!.addUserWithRole(hostAdminUser, roles.ADMIN);
       await hostAdminUser.populateRoles();
     });
 
     describe('cancelOrder', () => {
-      let cancelOrderSandbox, sendEmailSpy;
+      let cancelOrderSandbox: SinonSandbox, sendEmailSpy: SinonSpy;
 
       before(() => {
         cancelOrderSandbox = createSandbox();
@@ -3972,7 +4062,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           order: { id: idEncode(order.id, 'order') },
         });
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('must be user who created the order', async () => {
@@ -3985,7 +4075,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/You don't have permission to cancel this recurring contribution/);
+        expect(result.errors![0].message).to.match(/You don't have permission to cancel this recurring contribution/);
       });
 
       it('rejects host-only options for non-host admins', async () => {
@@ -4000,7 +4090,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/Only host admins can use these options/);
+        expect(result.errors![0].message).to.match(/Only host admins can use these options/);
       });
 
       it('allows host admins to cancel and remove the contributor', async () => {
@@ -4018,7 +4108,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           MemberCollectiveId: user.CollectiveId,
           role: MemberRoles.BACKER,
           CreatedByUserId: user.id,
-        });
+        } as InferCreationAttributes<Member>);
 
         sendEmailSpy.resetHistory();
 
@@ -4046,9 +4136,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         });
         expect(membership).to.not.exist;
 
-        const cancelActivity = await models.Activity.findOne({
+        const cancelActivity = (await models.Activity.findOne({
           where: { type: activities.SUBSCRIPTION_CANCELED, OrderId: hostOrder.id },
-        });
+        }))!;
         expect(cancelActivity.data.messageSource).to.equal('HOST');
         expect(cancelActivity.data.messageForContributors).to.equal(messageForContributor);
         expect(cancelActivity.data.hostAction).to.deep.equal({
@@ -4057,9 +4147,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           removeAsContributor: true,
         });
 
-        const removeActivity = await models.Activity.findOne({
+        const removeActivity = (await models.Activity.findOne({
           where: { type: activities.CONTRIBUTOR_REMOVED_BY_HOST, OrderId: hostOrder.id },
-        });
+        }))!;
         expect(removeActivity).to.exist;
         expect(removeActivity.data.hostAction).to.deep.equal({
           cancel: true,
@@ -4140,7 +4230,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         await runBatchSubscriptionsUpdateCron();
         await pausedOrder.reload();
-        const subscription = await models.Subscription.findByPk(pausedOrder.SubscriptionId);
+        const subscription = (await models.Subscription.findByPk(pausedOrder.SubscriptionId))!;
         expect(paypalRequestStub.getCalls().map(call => call.args[0])).to.not.include(
           `billing/subscriptions/${paypalSubscriptionId}/activate`,
         );
@@ -4159,7 +4249,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/Recurring contribution already canceled/);
+        expect(result.errors![0].message).to.match(/Recurring contribution already canceled/);
       });
     });
 
@@ -4169,7 +4259,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           order: { id: idEncode(order2.id, 'order') },
         });
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('must be user who created the order', async () => {
@@ -4186,7 +4276,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/You don't have permission to update this order/);
+        expect(result.errors![0].message).to.match(/You don't have permission to update this order/);
       });
 
       it('cannot update an already cancelled order', async () => {
@@ -4199,7 +4289,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/Order must be active to be updated/);
+        expect(result.errors![0].message).to.match(/Order must be active to be updated/);
       });
 
       it('accepts an order referenced by its legacyId', async () => {
@@ -4222,7 +4312,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/You don't have permission to use this payment method/);
+        expect(result.errors![0].message).to.match(/You don't have permission to use this payment method/);
       });
 
       it('cannot update an order with a payment method not valid for the host', async () => {
@@ -4269,7 +4359,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           user,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/This payment method is not valid for the order host/);
+        expect(result.errors![0].message).to.match(/This payment method is not valid for the order host/);
       });
 
       it('cannot update an order with an amount that does not match the fixed tier', async () => {
@@ -4284,7 +4374,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/This tier uses a fixed amount/);
+        expect(result.errors![0].message).to.match(/This tier uses a fixed amount/);
       });
 
       it('cannot update an order with an amount less than the tier minimum', async () => {
@@ -4301,7 +4391,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/below minimum tier value/);
+        expect(result.errors![0].message).to.match(/below minimum tier value/);
       });
 
       it('updates the order payment method', async () => {
@@ -4327,9 +4417,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const collectiveAdmin = await fakeUser();
         await fromCollective.addUserWithRole(collectiveAdmin, roles.ADMIN);
 
-        const collectiveBalancePaymentMethod = await models.PaymentMethod.findOne({
+        const collectiveBalancePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: PAYMENT_METHOD_TYPE.COLLECTIVE, CollectiveId: fromCollective.id },
-        });
+        }))!;
 
         const collectiveOrder = await fakeOrder(
           {
@@ -4360,7 +4450,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/Changing the payment method is not allowed/i);
+        expect(result.errors![0].message).to.match(/Changing the payment method is not allowed/i);
       });
 
       it('does not update the amount of a collective balance recurring contribution when switching to PayPal is rejected', async () => {
@@ -4370,9 +4460,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const collectiveAdmin = await fakeUser();
         await fromCollective.addUserWithRole(collectiveAdmin, roles.ADMIN);
 
-        const collectiveBalancePaymentMethod = await models.PaymentMethod.findOne({
+        const collectiveBalancePaymentMethod = (await models.PaymentMethod.findOne({
           where: { type: PAYMENT_METHOD_TYPE.COLLECTIVE, CollectiveId: fromCollective.id },
-        });
+        }))!;
 
         const collectiveOrder = await fakeOrder(
           {
@@ -4384,7 +4474,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             totalAmount: 1000,
             platformTipAmount: 0,
             currency: 'USD',
-            TierId: null,
+            TierId: null as unknown as undefined,
           },
           { withSubscription: true },
         );
@@ -4400,15 +4490,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/Changing the payment method is not allowed/i);
+        expect(result.errors![0].message).to.match(/Changing the payment method is not allowed/i);
         await collectiveOrder.reload();
         expect(collectiveOrder.totalAmount).to.eq(1000);
       });
 
       it('accepts publicId in PaymentMethodReferenceInput', async () => {
         const publicId = `pm_${paymentMethod.id}`;
-        await paymentMethod.update({ publicId });
-        await order2.update({ publicId: `${EntityShortIdPrefix.Order}_${order2.id}` });
+        await paymentMethod.update({ publicId } as Parameters<PaymentMethod['update']>[0]);
+        await order2.update({ publicId: `${EntityShortIdPrefix.Order}_${order2.id}` } as Parameters<
+          FakeOrder['update']
+        >[0]);
 
         const result = await graphqlQueryV2(
           updateOrderMutation,
@@ -4478,7 +4570,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(orderWithTaxes.totalAmount).to.eq(2100);
         expect(orderWithTaxes.platformTipAmount).to.eq(100);
         expect(orderWithTaxes.taxAmount).to.eq(333); // 20% VAT on $2000 (tip is not included in the tax calculation)
-        expect(orderWithTaxes.totalAmount - orderWithTaxes.taxAmount - orderWithTaxes.platformTipAmount).to.eq(1667); // Gross amount
+        expect(orderWithTaxes.totalAmount - orderWithTaxes.taxAmount! - orderWithTaxes.platformTipAmount).to.eq(1667); // Gross amount
       });
 
       describe('clears stored Stripe paymentIntent when subscription details change', () => {
@@ -4710,7 +4802,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include('Platform tip amount cannot be negative');
+        expect(result.errors![0].message).to.include('Platform tip amount cannot be negative');
         await order2.reload();
         expect(order2.totalAmount).to.eq(totalAmountBefore);
         expect(order2.platformTipAmount).to.eq(platformTipAmountBefore);
@@ -4751,13 +4843,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.match(/PayPal approval flow/);
+        expect(result.errors![0].message).to.match(/PayPal approval flow/);
       });
 
       describe('update interval', async () => {
-        let clock;
+        let clock: null | SinonFakeTimers;
 
-        const updateFakeOrder = async (nextChargeDate, initialInterval, newInterval) => {
+        const updateFakeOrder = async (
+          nextChargeDate: moment.Moment | Date,
+          initialInterval: 'month' | 'year',
+          newInterval: 'month' | 'year',
+        ) => {
           const order = await fakeOrder(
             {
               interval: initialInterval,
@@ -4993,7 +5089,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           `Tier #${foreignTier.id} is not part of collective #${collective.id}`,
         );
         await order.reload();
@@ -5006,7 +5102,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         const prepareEditedMarkAsPaid = async () => {
           await order.update({ platformTipAmount: 0 });
-          const transactionsImport = await fakeTransactionsImport({ CollectiveId: host.id, type: 'CSV' });
+          const transactionsImport = await fakeTransactionsImport({ CollectiveId: host!.id, type: 'CSV' });
           const row = await fakeTransactionsImportRow({
             TransactionsImportId: transactionsImport.id,
             status: 'PENDING',
@@ -5025,7 +5121,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           return { row, variables };
         };
 
-        const expectUnchanged = async row => {
+        const expectUnchanged = async (row: Awaited<ReturnType<typeof fakeTransactionsImportRow>>) => {
           await order.reload();
           await row.reload();
           expect(order.status).to.eq(OrderStatuses.PENDING);
@@ -5053,7 +5149,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           const { row, variables } = await prepareEditedMarkAsPaid();
           const result = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.match(/is not part of collective/);
+          expect(result.errors![0].message).to.match(/is not part of collective/);
           await expectUnchanged(row);
         });
 
@@ -5062,7 +5158,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           failureSandbox.stub(models.Order.prototype, 'markAsPaid').rejects(new Error('markAsPaid failed'));
           const result = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.match(/markAsPaid failed/);
+          expect(result.errors![0].message).to.match(/markAsPaid failed/);
           await expectUnchanged(row);
 
           // The same import row can be used again once the error is fixed
@@ -5085,7 +5181,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             .rejects(new Error('getOrCreateMembers failed'));
           const result = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.match(/getOrCreateMembers failed/);
+          expect(result.errors![0].message).to.match(/getOrCreateMembers failed/);
 
           await order.reload();
           await row.reload();
@@ -5122,14 +5218,14 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
 
       describe('pending contributions from hosted accounts', () => {
-        const markAsPaid = (pendingOrder, user) =>
+        const markAsPaid = (pendingOrder: Order, user: User) =>
           graphqlQueryV2(
             processPendingOrderMutation,
             { order: { id: idEncode(pendingOrder.id, 'order') }, action: 'MARK_AS_PAID' },
             user,
           );
 
-        const fakePendingContribution = FromCollectiveId =>
+        const fakePendingContribution = (FromCollectiveId: number) =>
           fakeOrder({
             CreatedByUserId: hostAdminUser.id,
             FromCollectiveId,
@@ -5149,7 +5245,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         });
 
         it('marks as paid a pending contribution from an account of the same host', async () => {
-          const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+          const source = await fakeCollective({ HostCollectiveId: host!.id, currency: 'USD' });
           const pendingOrder = await fakePendingContribution(source.id);
           const result = await markAsPaid(pendingOrder, hostAdminUser);
           expect(result.errors).to.not.exist;
@@ -5158,13 +5254,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         it('only root can mark as paid a pending contribution from an account that moved to another host', async () => {
           const otherHost = await fakeActiveHost({ currency: 'USD' });
-          const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+          const source = await fakeCollective({ HostCollectiveId: host!.id, currency: 'USD' });
           const pendingOrder = await fakePendingContribution(source.id);
           await source.update({ HostCollectiveId: otherHost.id, approvedAt: new Date() });
 
           const result = await markAsPaid(pendingOrder, hostAdminUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(
+          expect(result.errors![0].message).to.eq(
             "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
           );
           await pendingOrder.reload();
@@ -5172,9 +5268,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(await models.Transaction.count({ where: { OrderId: pendingOrder.id } })).to.eq(0);
 
           const rootUser = await fakeUser({ data: { isRoot: true } });
-          const platform = await models.Collective.findByPk(PlatformConstants.PlatformCollectiveId);
+          const platform = (await models.Collective.findByPk(PlatformConstants.PlatformCollectiveId))!;
           await platform.addUserWithRole(rootUser, roles.ADMIN);
-          await host.addUserWithRole(rootUser, roles.ADMIN);
+          await host!.addUserWithRole(rootUser, roles.ADMIN);
           await rootUser.populateRoles();
           const rootResult = await markAsPaid(pendingOrder, rootUser);
           expect(rootResult.errors).to.not.exist;
@@ -5182,13 +5278,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         });
 
         it('only root can mark as paid a pending contribution from an account the host has not approved', async () => {
-          const source = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+          const source = await fakeCollective({ HostCollectiveId: host!.id, currency: 'USD' });
           const pendingOrder = await fakePendingContribution(source.id);
-          await source.update({ approvedAt: null, isActive: false });
+          await source.update({ approvedAt: null as unknown as Date, isActive: false });
 
           const result = await markAsPaid(pendingOrder, hostAdminUser);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(
+          expect(result.errors![0].message).to.eq(
             "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
           );
           await pendingOrder.reload();
@@ -5197,13 +5293,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         for (const type of [CollectiveType.COLLECTIVE, CollectiveType.ORGANIZATION]) {
           it(`only root can mark as paid a pending contribution from a ${type} that left the host`, async () => {
-            const source = await fakeCollective({ type, HostCollectiveId: host.id, currency: 'USD' });
+            const source = await fakeCollective({ type, HostCollectiveId: host!.id, currency: 'USD' });
             const pendingOrder = await fakePendingContribution(source.id);
-            await source.update({ HostCollectiveId: null, approvedAt: null, isActive: false });
+            await source.update({
+              HostCollectiveId: null as unknown as number,
+              approvedAt: null as unknown as Date,
+              isActive: false,
+            });
 
             const result = await markAsPaid(pendingOrder, hostAdminUser);
             expect(result.errors).to.exist;
-            expect(result.errors[0].message).to.eq(
+            expect(result.errors![0].message).to.eq(
               "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
             );
             await pendingOrder.reload();
@@ -5324,7 +5424,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
 
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.equal(message);
+          expect(result.errors![0].message).to.equal(message);
           await order.reload();
           expect(order.status).to.equal(OrderStatuses.PENDING);
         }
@@ -5347,7 +5447,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include('Platform tip amount cannot be negative');
+        expect(result.errors![0].message).to.include('Platform tip amount cannot be negative');
         await order.reload();
         expect(order.status).to.equal(OrderStatuses.PENDING);
       });
@@ -5366,7 +5466,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include('Platform tip amount cannot be negative');
+        expect(result.errors![0].message).to.include('Platform tip amount cannot be negative');
         await order.reload();
         expect(order.status).to.equal(OrderStatuses.PENDING);
       });
@@ -5391,7 +5491,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         await order.reload();
         expect(order.taxAmount).to.equal(2000); // 20% VAT on $100
         expect(order.totalAmount).to.equal(12000);
-        expect(order.data.tax.percentage).to.equal(20);
+        expect(order.data.tax!.percentage).to.equal(20);
       });
 
       it('recomputes the stored tax when marking as paid with a new amount but no tax', async () => {

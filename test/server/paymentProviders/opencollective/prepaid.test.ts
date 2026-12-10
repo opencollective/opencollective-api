@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import sinon from 'sinon';
+import sinon, { SinonSandbox } from 'sinon';
 import { v4 as uuid } from 'uuid';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
@@ -143,7 +143,7 @@ describe('server/paymentProviders/opencollective/prepaid', () => {
 });
 
 describe('server/paymentProviders/opencollective/prepaid (cross-currency)', () => {
-  let sandbox, user: User, hostCollective, targetCollective: Collective, prepaidPm: PaymentMethod;
+  let sandbox: SinonSandbox, user: User, hostCollective, targetCollective: Collective, prepaidPm: PaymentMethod;
 
   before(async () => {
     sandbox = sinon.createSandbox();
