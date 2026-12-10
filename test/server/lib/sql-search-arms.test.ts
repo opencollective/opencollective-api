@@ -5,12 +5,24 @@ import OrderStatuses from '../../../server/constants/order-status';
 import { compileToInlineSQL, getKysely } from '../../../server/lib/kysely';
 import { EntityShortIdPrefix } from '../../../server/lib/permalink/entity-map';
 import { buildSearchArms } from '../../../server/lib/sql-search';
-import { sequelize, User } from '../../../server/models';
-import { fakeCollective, fakeExpense, fakeOrder, fakeOrganization, fakeUser } from '../../test-helpers/fake-data';
+import { Collective, sequelize, User } from '../../../server/models';
+import {
+  fakeCollective,
+  fakeExpense,
+  FakeOrder,
+  fakeOrder,
+  fakeOrganization,
+  fakeUser,
+} from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
 describe('server/lib/sql-search (search arms)', () => {
-  let collective, otherCollective, contributor: User, order, otherOrder, deletedOrder;
+  let collective: Collective,
+    otherCollective: Collective,
+    contributor: User,
+    order: FakeOrder,
+    otherOrder: FakeOrder,
+    deletedOrder: FakeOrder;
 
   const search = async (searchTerm: string, options: Partial<Parameters<typeof buildSearchArms>[1]> = {}) => {
     const arms = await buildSearchArms(searchTerm, {

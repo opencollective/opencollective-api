@@ -1,4 +1,4 @@
-Subject: Open Collective subscription payment confirmation
+Subject: {{#if billPart}}Payment confirmation: {{{escapeForSubject expense.description}}}{{else}}Open Collective subscription payment confirmation{{/if}}
 
 {{> header noContentPadding=true}}
 
@@ -102,12 +102,12 @@ Subject: Open Collective subscription payment confirmation
   <div class="billing-container">
     <div class="email-header">
       <h1 class="success-indicator">✅ Payment Successful</h1>
-      <p>Your Open Collective platform subscription has been processed successfully.</p>
+      <p>{{#if billPart}}This bill ({{expense.description}}) has been processed successfully.{{else}}Your Open Collective platform subscription has been processed successfully.{{/if}}</p>
     </div>
     
 
 
-    <h3 class="subscription-title">Subscription Details</h3>
+    <h3 class="subscription-title">{{#if billPart}}{{expense.description}}{{else}}Subscription Details{{/if}}</h3>
 
     {{> subscription-details hideUtilization=true}}
 

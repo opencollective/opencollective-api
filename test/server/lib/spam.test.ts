@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { stub, useFakeTimers } from 'sinon';
+import { SinonFakeTimers, stub, useFakeTimers } from 'sinon';
 
 import slackLib from '../../../server/lib/slack';
 import {
@@ -22,7 +22,7 @@ const LEGIT_VALUES = {
 };
 
 describe('server/lib/spam', () => {
-  let clock;
+  let clock: SinonFakeTimers;
 
   before(() => {
     clock = useFakeTimers({ now: new Date('2020-01-01T00:00:00.000Z'), toFake: ['Date'] });

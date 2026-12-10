@@ -5,7 +5,7 @@ import ActivityTypes from '../../constants/activities';
 import ExpenseStatuses from '../../constants/expense-status';
 import MemberRoles from '../../constants/roles';
 import { mustBeLoggedInTo } from '../../lib/auth';
-import { assertCanSeeAccount } from '../../lib/private-accounts';
+import { assertCanSeeAccount, canSeePrivateAccount } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
 import models, { HostApplication, sequelize, User } from '../../models';
 import Comment, { CommentMainRole, CommentType } from '../../models/Comment';
@@ -467,16 +467,20 @@ async function createComment(commentData: CreateCommentData, req: express.Reques
   return comment;
 }
 
-function collectiveResolver({ CollectiveId }: { CollectiveId: number }, _: unknown, { loaders }: express.Request) {
-  return loaders.Collective.byId.load(CollectiveId);
+// The resolvers below return `null` for a profile that the user cannot see, rather than throwing, to still return
+// the other comments of the thread.
+async function collectiveResolver({ CollectiveId }: { CollectiveId: number }, _: unknown, req: express.Request) {
+  const collective = await req.loaders.Collective.byId.load(CollectiveId);
+  return (await canSeePrivateAccount(req, collective)) ? collective : null;
 }
 
-function fromCollectiveResolver(
+async function fromCollectiveResolver(
   { FromCollectiveId }: { FromCollectiveId: number },
   _: unknown,
-  { loaders }: express.Request,
+  req: express.Request,
 ) {
-  return loaders.Collective.byId.load(FromCollectiveId);
+  const fromCollective = await req.loaders.Collective.byId.load(FromCollectiveId);
+  return (await canSeePrivateAccount(req, fromCollective)) ? fromCollective : null;
 }
 
 export { editComment, deleteComment, createComment, collectiveResolver, fromCollectiveResolver };

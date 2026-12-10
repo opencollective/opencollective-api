@@ -4,6 +4,7 @@
  */
 
 /* Test libraries */
+import type { CreationAttributes } from 'sequelize';
 import { createSandbox } from 'sinon';
 import { v4 as uuid } from 'uuid';
 
@@ -13,7 +14,7 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../server/consta
 import MemberRoles from '../../server/constants/roles';
 import * as expenses from '../../server/graphql/common/expenses';
 import { executeOrder } from '../../server/lib/payments';
-import type { Collective, User } from '../../server/models';
+import type { Collective, ConnectedAccount, Member, Order, PaymentMethod, User } from '../../server/models';
 /* Libraries that create the objects */
 import models from '../../server/models';
 import { randStr } from '../test-helpers/fake-data';
@@ -79,7 +80,7 @@ export async function newUser(
 /**
  * Create a new incognito profile
  */
-export async function newIncognitoProfile(user) {
+export async function newIncognitoProfile(user: User | null) {
   if (!user) {
     throw new Error('newIncognitoProfile requires a User');
   }
@@ -92,13 +93,13 @@ export async function newIncognitoProfile(user) {
     type: CollectiveType.USER,
     name: 'incognito',
     slug: 'incognito-agefede29',
-  });
+  } as CreationAttributes<Collective>);
   await models.Member.create({
     CreatedByUserId: user.id,
     CollectiveId: incognitoCollective.id,
     MemberCollectiveId: user.CollectiveId,
     role: MemberRoles.ADMIN,
-  });
+  } as CreationAttributes<Member>);
   return incognitoCollective;
 }
 
@@ -112,11 +113,11 @@ export async function newIncognitoProfile(user) {
  *  `hostAdmin`.
  */
 export async function newHost(
-  name?: string,
+  name: string,
   currency?: SupportedCurrency,
   hostFee?: string | number,
   userData = {},
-  hostData = {},
+  hostData: Record<string, unknown> = {},
 ): Promise<{ hostAdmin: User; hostCollective: Collective } & Record<string, Collective>> {
   // Host Admin
   const slug = slugify(name);
@@ -132,7 +133,7 @@ export async function newHost(
     settings: { apply: true },
     hasHosting: true,
     ...hostData,
-  });
+  } as CreationAttributes<Collective>);
   await hostCollective.addUserWithRole(hostAdmin, 'ADMIN');
   return { hostAdmin, hostCollective, [slug]: hostCollective } as {
     hostAdmin: User;
@@ -150,13 +151,13 @@ export async function newHost(
  * @return {models.Collective} the newly created Organization
  *  collective instance.
  */
-export async function newOrganization(orgData, adminUser) {
+export async function newOrganization(orgData: Record<string, unknown>, adminUser: User) {
   const organization = await models.Collective.create({
     ...orgData,
     type: CollectiveType.ORGANIZATION,
     isActive: true,
     CreatedByUserId: adminUser.id,
-  });
+  } as CreationAttributes<Collective>);
   await organization.addUserWithRole(adminUser, MemberRoles.ADMIN);
   return organization;
 }
@@ -180,18 +181,18 @@ export async function newCollectiveWithHost(
   currency?: SupportedCurrency,
   hostCurrency?: SupportedCurrency,
   hostFee?: string | number,
-  user = null,
-  data = {},
+  user: User | null = null,
+  data: Record<string, unknown> = {},
 ): Promise<{ hostCollective: Collective; hostAdmin: User; collective: Collective } & Record<string, Collective>> {
   name = name || randStr();
   const { hostAdmin, hostCollective } = await newHost(`${name} Host`, hostCurrency, hostFee, { currency });
   const slug = slugify(name);
   const { hostFeePercent } = hostCollective;
-  const args = { ...data, name, slug, currency, hostFeePercent };
+  const args: Record<string, unknown> = { ...data, name, slug, currency, hostFeePercent };
   if (user) {
     args['CreatedByUserId'] = user.id;
   }
-  const collective = await models.Collective.create(args);
+  const collective = await models.Collective.create(args as CreationAttributes<Collective>);
   await collective.addHost(hostCollective, hostAdmin);
   // We activate the collective
   collective.isActive = true;
@@ -199,7 +200,7 @@ export async function newCollectiveWithHost(
   // when adding the host, the collective.currency becomes the currency of the host
   // so if we explicitly want a different currency for the collective, we need to update it again
   if (currency !== hostCurrency) {
-    collective.currency = currency;
+    collective.currency = currency!;
   }
   await collective.save();
   if (user) {
@@ -227,17 +228,17 @@ export async function newCollectiveWithHost(
 export async function newCollectiveInHost(
   name: string,
   currency: SupportedCurrency,
-  hostCollective,
-  user = null,
-  data = {},
+  hostCollective: Collective,
+  user: User | null = null,
+  data: Record<string, unknown> = {},
 ): Promise<{ collective: Collective } & Record<string, Collective>> {
   const slug = slugify(name);
   const { hostFeePercent } = hostCollective;
-  const args = { ...data, name, slug, currency, hostFeePercent };
+  const args: Record<string, unknown> = { ...data, name, slug, currency, hostFeePercent };
   if (user) {
     args['CreatedByUserId'] = user.id;
   }
-  const collective = await models.Collective.create(args);
+  const collective = await models.Collective.create(args as CreationAttributes<Collective>);
   user = user || (await models.User.createUserWithCollective({ email: randEmail(), name: 'Test' }));
   await collective.addUserWithRole(user, 'ADMIN');
   await collective.addHost(hostCollective, user, { shouldAutomaticallyApprove: true });
@@ -263,23 +264,25 @@ export async function newCollectiveInHost(
  *  `currency`, `description` and `paymentMethod`.
  * @return {models.Expense} newly created expense instance.
  */
-export async function createExpense(user, expenseData) {
-  return expenses.createExpense(utils.makeRequest(user), expenseData);
+type ExpenseData = Record<string, unknown>;
+
+export async function createExpense(user: User, expenseData: ExpenseData) {
+  return expenses.createExpense(utils.makeRequest(user), expenseData as Parameters<typeof expenses.createExpense>[1]);
 }
 
-export async function createApprovedExpense(user, expenseData) {
+export async function createApprovedExpense(user: User, expenseData: ExpenseData) {
   const expense = await createExpense(user, expenseData);
   await expense.update({ status: 'APPROVED' });
   return expense;
 }
 
-export async function createPaidExpense(user, expenseData) {
+export async function createPaidExpense(user: User, expenseData: ExpenseData) {
   const expense = await createExpense(user, expenseData);
   await expense.update({ status: 'PAID' });
   return expense;
 }
 
-export async function createRejectedExpense(user, expenseData) {
+export async function createRejectedExpense(user: User, expenseData: ExpenseData) {
   const expense = await createExpense(user, expenseData);
   await expense.update({ status: 'REJECTED' });
   return expense;
@@ -298,7 +301,15 @@ export async function createRejectedExpense(user, expenseData) {
  *  forward to the method `setPaymentMethod` of the newly created
  *  order.
  */
-export async function newOrder(opt) {
+export async function newOrder(
+  opt: Record<string, unknown> & {
+    from: Collective;
+    to: Collective;
+    amount: number;
+    currency: string;
+    paymentMethodData?: object;
+  },
+) {
   const { from, to, amount, currency, paymentMethodData } = opt;
   const order = await models.Order.create({
     ...opt,
@@ -308,7 +319,7 @@ export async function newOrder(opt) {
     CreatedByUserId: from.CreatedByUserId,
     FromCollectiveId: from.id,
     CollectiveId: to.id,
-  });
+  } as unknown as CreationAttributes<Order>);
   await order.setPaymentMethod(
     paymentMethodData || {
       token: 'tok_123456781234567812345678',
@@ -327,13 +338,13 @@ export async function newOrder(opt) {
  * @return {models.ConnectedAccount} the newly created connected
  *  account instance.
  */
-export async function stripeConnectedAccount(hostId) {
+export async function stripeConnectedAccount(hostId: number) {
   return models.ConnectedAccount.create({
     service: 'stripe',
     token: 'sk_test_XOFJ9lGbErcK5akcfdYM1D7j',
     username: 'acct_198T7jD8MNtzsDcg',
     CollectiveId: hostId,
-  });
+  } as CreationAttributes<ConnectedAccount>);
 }
 
 /** Create a one time donation.
@@ -356,7 +367,16 @@ export async function stripeConnectedAccount(hostId) {
  *  subtracted from the order's total amount. It must be the absolute
  *  value. Not a percentage.
  */
-export async function stripeOneTimeDonation(opt) {
+export async function stripeOneTimeDonation(opt: {
+  remoteUser?: User | null;
+  fromCollective?: Collective;
+  collective: Collective;
+  amount: number;
+  currency: string;
+  appFee?: number;
+  ppFee?: number;
+  createdAt?: string | number | Date;
+}) {
   const { remoteUser, collective, amount, currency, appFee, ppFee } = opt;
   const { createdAt } = opt; // Optional
 
@@ -401,7 +421,7 @@ export async function stripeOneTimeDonation(opt) {
 /**
  * Create a new test credit card (payment method)
  */
-export function createCreditCard(collectiveId, otherParams = {}) {
+export function createCreditCard(collectiveId: number, otherParams: Record<string, unknown> = {}) {
   return models.PaymentMethod.create(
     Object.assign(
       {
@@ -413,6 +433,6 @@ export function createCreditCard(collectiveId, otherParams = {}) {
         monthlyLimitPerMember: null,
       },
       otherParams,
-    ),
+    ) as unknown as CreationAttributes<PaymentMethod>,
   );
 }

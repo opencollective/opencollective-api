@@ -8,6 +8,7 @@ import POLICIES from '../../../constants/policies';
 import MemberRoles from '../../../constants/roles';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { getPolicy } from '../../../lib/policies';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { sequelize } from '../../../models';
 import type Collective from '../../../models/Collective';
@@ -223,6 +224,7 @@ const memberMutations: GraphQLFieldConfigMap<void, express.Request> = {
       });
 
       if (!members.length) {
+        await assertCanSeeAccount(req, memberAccount);
         throw new ValidationFailed(`Member ${memberAccount.slug} does not exist in Collective ${account.slug}`);
       }
 

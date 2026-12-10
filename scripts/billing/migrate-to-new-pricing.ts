@@ -259,9 +259,9 @@ export const SPECIAL_MIGRATION_LIST: MigrationEntry[] = [
  * Resolve the expected plan for a given migration entry from `SPECIAL_MIGRATION_LIST`.
  * If entry is null, we consider that there is no custom plan and default to `discover-1`.
  */
-export function resolvePlan(entry: MigrationEntry | null): Partial<PlatformSubscriptionPlan> {
+export function resolvePlan(entry: MigrationEntry | null | undefined): Partial<PlatformSubscriptionPlan> {
   if (!entry) {
-    return PlatformSubscriptionTiers.find(t => t.id === DEFAULT_TIER_ID);
+    return PlatformSubscriptionTiers.find(t => t.id === DEFAULT_TIER_ID)!;
   } else if (entry.plan === null) {
     return null;
   }
@@ -280,7 +280,9 @@ export function resolvePlan(entry: MigrationEntry | null): Partial<PlatformSubsc
   // Base plan + customization
   let basePlan;
   if ('basePlanId' in entry.plan) {
-    basePlan = PlatformSubscriptionTiers.find(t => t.id === entry.plan['basePlanId']);
+    basePlan = PlatformSubscriptionTiers.find(
+      t => t.id === (entry.plan as Pick<PlatformSubscriptionPlan, 'basePlanId'>)['basePlanId'],
+    );
     if (!basePlan) {
       throw new Error(`Base plan "${entry.plan.basePlanId}" not found in tier catalog.`);
     }

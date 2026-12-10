@@ -36,7 +36,7 @@ const parseInteger =
     return parsed;
   };
 
-const getIdsFromSlugs = async (slugs: string[]): Promise<number[]> => {
+const getIdsFromSlugs = async (slugs: string[]): Promise<number[] | undefined> => {
   if (!slugs.length) {
     return undefined;
   }
@@ -59,7 +59,15 @@ const program = new Command()
   .option('--ignore-dedup', 'Send even if already requested (requires --profile)')
   .option('--json', 'Print the full report as JSON');
 
-const main = async options => {
+const main = async (options: {
+  host: string[];
+  profile: string[];
+  year?: number;
+  limit?: number;
+  all?: boolean;
+  ignoreDedup?: boolean;
+  json?: boolean;
+}) => {
   if (options.ignoreDedup && !options.profile.length) {
     throw new Error('--ignore-dedup requires --profile');
   } else if (!DRY_RUN && !options.host.length && !options.profile.length && !options.limit && !options.all) {

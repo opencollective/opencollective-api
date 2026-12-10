@@ -91,7 +91,7 @@ async function checkAndRecordCharge(
     },
   });
 
-  if (order.fromCollective?.ParentCollectiveId !== order.collective.id) {
+  if (order.fromCollective?.ParentCollectiveId !== order.collective!.id) {
     await order.getOrCreateMembers();
   }
 

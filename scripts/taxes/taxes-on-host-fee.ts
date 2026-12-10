@@ -2,7 +2,7 @@ import '../../server/env';
 
 import { Command } from 'commander';
 import { groupBy, mapValues, pick, sumBy } from 'lodash';
-import { QueryTypes } from 'sequelize';
+import { QueryTypes, Transaction as SequelizeTransaction } from 'sequelize';
 
 import logger from '../../server/lib/logger';
 import { formatCurrency } from '../../server/lib/utils';
@@ -94,7 +94,11 @@ program
     }
   });
 
-const migrateHostFeeTransaction = (transaction, newValues, dbTransaction): Promise<Transaction> => {
+const migrateHostFeeTransaction = (
+  transaction: Transaction,
+  newValues: Partial<Pick<Transaction, 'amount' | 'netAmountInCollectiveCurrency' | 'amountInHostCurrency'>>,
+  dbTransaction: SequelizeTransaction,
+): Promise<Transaction> => {
   return transaction.update(
     {
       ...newValues,
@@ -104,7 +108,7 @@ const migrateHostFeeTransaction = (transaction, newValues, dbTransaction): Promi
           migratedAt: new Date(),
           previousValues: pick(transaction.dataValues, Object.keys(newValues)),
         },
-      },
+      } as Transaction['data'],
     },
     { transaction: dbTransaction },
   );
@@ -126,7 +130,7 @@ program
     for (const [hostSlug, transactions] of Object.entries(groupedByHost)) {
       logger.info(`==== Host ${hostSlug} ====`);
       for (const { exceptedHostFeeInHostCurrency, hostFeeCurrencyFxRate, hostFeeTransactionId } of transactions) {
-        const hostFeeCredit = await models.Transaction.findByPk(hostFeeTransactionId);
+        const hostFeeCredit = (await models.Transaction.findByPk(hostFeeTransactionId))!;
         const hostFeeDebit = await hostFeeCredit.getOppositeTransaction();
 
         // Update all values in a transaction to avoid inconsistencies if something fails in the middle

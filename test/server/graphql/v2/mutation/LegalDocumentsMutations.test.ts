@@ -2,7 +2,7 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSpy } from 'sinon';
 
 import {
   US_TAX_FORM_THRESHOLD_POST_2026,
@@ -13,7 +13,7 @@ import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/ide
 import emailLib from '../../../../../server/lib/email';
 import * as PDFLib from '../../../../../server/lib/pdf';
 import * as TaxFormLib from '../../../../../server/lib/tax-forms';
-import models, { LegalDocument, sequelize, User } from '../../../../../server/models';
+import models, { Collective, LegalDocument, sequelize, User } from '../../../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
@@ -30,7 +30,7 @@ import {
 import { graphqlQueryV2, oAuthGraphqlQueryV2, waitForCondition } from '../../../../utils';
 
 describe('LegalDocumentsMutations', () => {
-  let sandbox, sendEmailSpy, host, hostAdmin: User, collective, collectiveAdmin: User;
+  let sandbox, sendEmailSpy: SinonSpy, host, hostAdmin: User, collective: Collective, collectiveAdmin: User;
 
   const YEAR = moment().year();
   const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
@@ -52,7 +52,7 @@ describe('LegalDocumentsMutations', () => {
   });
 
   describe('submitLegalDocument', () => {
-    let validParams;
+    let validParams: { account: { legacyId: number }; type: string; formData: { formType: string } };
     const submitLegalDocumentMutation = gql`
       mutation SubmitLegalDocument($account: AccountReferenceInput!, $type: LegalDocumentType!, $formData: JSON!) {
         submitLegalDocument(account: $account, type: $type, formData: $formData) {
@@ -85,20 +85,20 @@ describe('LegalDocumentsMutations', () => {
     it('must be authenticated', async () => {
       const { errors } = await graphqlQueryV2(submitLegalDocumentMutation, validParams);
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('You need to be logged in to submit a legal document');
+      expect(errors![0].message).to.equal('You need to be logged in to submit a legal document');
     });
 
     it('must be an admin of collective', async () => {
       const randomUser = await fakeUser();
       const { errors } = await graphqlQueryV2(submitLegalDocumentMutation, validParams, randomUser);
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('You do not have permission to submit a legal document for this account');
+      expect(errors![0].message).to.equal('You do not have permission to submit a legal document for this account');
     });
 
     it('does not work if there is no request for this document', async () => {
       const { errors } = await graphqlQueryV2(submitLegalDocumentMutation, validParams, collectiveAdmin);
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('No tax form request found for this account');
+      expect(errors![0].message).to.equal('No tax form request found for this account');
     });
 
     it('does not work if we already have a valid tax form', async () => {
@@ -110,7 +110,7 @@ describe('LegalDocumentsMutations', () => {
       });
       const { errors } = await graphqlQueryV2(submitLegalDocumentMutation, validParams, collectiveAdmin);
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('A tax form has already been submitted for this account');
+      expect(errors![0].message).to.equal('A tax form has already been submitted for this account');
     });
 
     it('must provide a valid form type', async () => {
@@ -123,7 +123,7 @@ describe('LegalDocumentsMutations', () => {
         collectiveAdmin,
       );
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('Invalid form type');
+      expect(errors![0].message).to.equal('Invalid form type');
     });
 
     it('works if there is a request for this document', async () => {
@@ -152,12 +152,12 @@ describe('LegalDocumentsMutations', () => {
       ).to.deep.equal({ formType: 'W9' });
 
       // Check activity
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: {
           type: 'taxform.received',
           data: { document: { id: ld.id } },
         },
-      });
+      }))!;
 
       expect(activity).to.exist;
       expect(activity.CollectiveId).to.equal(collective.id);
@@ -191,10 +191,10 @@ describe('LegalDocumentsMutations', () => {
       const result = await oAuthGraphqlQueryV2(submitLegalDocumentMutation, validParams, userToken);
       expect(result.errors).to.not.exist;
 
-      const activity = await models.Activity.findOne({
+      const activity = (await models.Activity.findOne({
         where: { type: 'taxform.received', CollectiveId: collective.id },
         order: [['id', 'DESC']],
-      });
+      }))!;
       expect(activity).to.exist;
       expect(activity.UserId).to.equal(collectiveAdmin.id);
       expect(activity.UserTokenId).to.equal(userToken.id);
@@ -406,7 +406,7 @@ describe('LegalDocumentsMutations', () => {
         status: 'INVALID',
       });
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('You need to be logged in to manage hosted accounts.');
+      expect(errors![0].message).to.equal('You need to be logged in to manage hosted accounts.');
     });
 
     it('must be an admin of collective', async () => {
@@ -422,7 +422,7 @@ describe('LegalDocumentsMutations', () => {
         randomUser,
       );
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('You do not have permission to edit legal documents for this host');
+      expect(errors![0].message).to.equal('You do not have permission to edit legal documents for this host');
     });
 
     it('must exist', async () => {
@@ -436,7 +436,7 @@ describe('LegalDocumentsMutations', () => {
         hostAdmin,
       );
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('Legal document not found');
+      expect(errors![0].message).to.equal('Legal document not found');
     });
 
     it('must not be expired', async () => {
@@ -476,7 +476,7 @@ describe('LegalDocumentsMutations', () => {
         hostAdmin,
       );
       expect(errors).to.exist;
-      expect(errors[0].message).to.equal('Legal document is expired');
+      expect(errors![0].message).to.equal('Legal document is expired');
     });
 
     it('can invalidate', async () => {
@@ -532,7 +532,7 @@ describe('LegalDocumentsMutations', () => {
         amount: US_TAX_FORM_THRESHOLD + 100e2,
         PayoutMethodId: payoutMethod.id,
       });
-      const payeeCollective = await models.Collective.findByPk(expense.FromCollectiveId);
+      const payeeCollective = (await models.Collective.findByPk(expense.FromCollectiveId))!;
       await payeeCollective.update({ data: { ...payeeCollective.data, taxableCountry: 'FR' } });
       const legalDocument = await fakeLegalDocument({
         documentType: 'US_TAX_FORM',
@@ -571,7 +571,7 @@ describe('LegalDocumentsMutations', () => {
         amount: US_TAX_FORM_THRESHOLD + 100e2,
         PayoutMethodId: payoutMethod.id,
       });
-      const payeeCollective = await models.Collective.findByPk(expense.FromCollectiveId);
+      const payeeCollective = (await models.Collective.findByPk(expense.FromCollectiveId))!;
       await payeeCollective.update({ data: { taxableCountry: 'FR', privateInstructions: 'note' } });
       const legalDocument = await fakeLegalDocument({
         documentType: 'US_TAX_FORM',
@@ -624,12 +624,12 @@ describe('LegalDocumentsMutations', () => {
 
       // Load the document with its collective *before* the concurrent write,
       // so `document.collective.data` is a stale snapshot.
-      const document = await LegalDocument.findByPk(legalDocument.id, {
+      const document = (await LegalDocument.findByPk(legalDocument.id, {
         include: [{ association: 'collective', required: true }],
-      });
-      await document.collective.update({ data: { taxableCountry: 'FR' } });
-      await document.collective.reload();
-      expect(document.collective.data?.privateInstructions).to.be.undefined;
+      }))!;
+      await document.collective!.update({ data: { taxableCountry: 'FR' } });
+      await document.collective!.reload();
+      expect(document.collective!.data?.privateInstructions).to.be.undefined;
 
       // A concurrent writer commits another key behind the model's back
       await sequelize.query(
@@ -639,7 +639,7 @@ describe('LegalDocumentsMutations', () => {
 
       await document.markAsInvalid(hostAdmin, host, 'Bad Bad not Good');
 
-      const payeeCollective = await models.Collective.findByPk(document.CollectiveId);
+      const payeeCollective = (await models.Collective.findByPk(document.CollectiveId))!;
       expect(payeeCollective.data?.taxableCountry).to.be.undefined;
       expect(payeeCollective.data?.privateInstructions).to.equal('note');
       await waitForCondition(() => sendEmailSpy.callCount === 1);

@@ -51,6 +51,33 @@ async function checkDeletedUsers() {
 }
 
 /**
+ * `Users.CollectiveId` is the user's own profile: it grants admin access (`hasRole`, `isAdmin`), is returned
+ * as an `Individual` and is deleted along with the user. It must therefore always be a `USER` account, never an
+ * organization or any other type. Soft-deleted rows are included, since restoring them would bring the issue back.
+ * See https://github.com/opencollective/opencollective-api/pull/12844.
+ */
+export async function checkUsersLinkedToUserProfiles() {
+  const message = 'Users must be linked to a USER profile (no auto fix)';
+
+  const results = await sequelize.query<{ userId: number; collectiveId: number; type: string }>(
+    `
+     SELECT u."id" AS "userId", c."id" AS "collectiveId", c."type"
+     FROM "Users" u
+     INNER JOIN "Collectives" c ON c."id" = u."CollectiveId"
+     WHERE c."type" != 'USER'
+     ORDER BY u."id"
+    `,
+    { type: QueryTypes.SELECT, raw: true },
+  );
+
+  if (results.length > 0) {
+    // Not fixable: a new USER profile must be created and memberships moved (see migration 20261207120000)
+    const details = results.map(r => `User #${r.userId} -> ${r.type} #${r.collectiveId}`).join(', ');
+    throw new Error(`${message}: ${details}`);
+  }
+}
+
+/**
  * Each user must have at most one incognito USER collective linked via an ADMIN membership
  * from their main profile (same relationship as Collective.getIncognitoProfile).
  * Duplicates are merged into the lowest collective id using mergeAccounts.
@@ -108,7 +135,12 @@ export async function checkAtMostOneIncognitoProfilePerUser({ fix }: { fix: bool
   }
 }
 
-export const checks = [checkDeletedCollectives, checkDeletedUsers, checkAtMostOneIncognitoProfilePerUser];
+export const checks = [
+  checkDeletedCollectives,
+  checkDeletedUsers,
+  checkUsersLinkedToUserProfiles,
+  checkAtMostOneIncognitoProfilePerUser,
+];
 
 if (!module.parent) {
   runAllChecksThenExit(checks);

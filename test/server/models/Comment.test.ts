@@ -4,7 +4,17 @@ import { sleep } from '../../../server/lib/utils';
 import models from '../../../server/models';
 import { newCollectiveWithHost, randEmail } from '../../stores';
 
-let collective, user, validCommentParams, validConversationParams;
+let collective,
+  user,
+  validCommentParams: { CreatedByUserId: number; CollectiveId: number; FromCollectiveId: number; html: string },
+  validConversationParams: {
+    CreatedByUserId: number;
+    CollectiveId: number;
+    FromCollectiveId: number;
+    title: string;
+    summary: string;
+    tags: string[];
+  };
 
 describe('server/models/Comment', () => {
   before(async () => {

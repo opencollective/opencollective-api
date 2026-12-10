@@ -10,7 +10,7 @@ import {
   enableActivityDispatchTracking,
 } from '../../../../../server/lib/notifications/activity-dispatch-tracker';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models, { User } from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import PayoutMethod, { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../../../server/models/PayoutMethod';
 import {
   fakeCollective,
@@ -46,7 +46,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
     // Each test creates its own accounts, so they can share one clean database
     before(utils.resetTestDB);
 
-    let user: User, collective;
+    let user: User, collective: Collective;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective({
@@ -115,10 +115,10 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
 
       expect(result.errors, JSON.stringify(result.errors)).to.not.exist;
 
-      const created = await models.PayoutMethod.findOne({
+      const created = (await models.PayoutMethod.findOne({
         where: { CollectiveId: attackerCollective.id },
         order: [['id', 'DESC']],
-      });
+      }))!;
       expect(created?.data?.['connectedAccountId']).to.be.undefined;
       expect(created.ConnectedAccountId).to.be.null;
 
@@ -158,10 +158,10 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       );
       expect(createResult.errors).to.not.exist;
 
-      const created = await models.PayoutMethod.findOne({
+      const created = (await models.PayoutMethod.findOne({
         where: { CollectiveId: attackerCollective.id },
         order: [['id', 'DESC']],
-      });
+      }))!;
       expect(created?.type).to.equal(PayoutMethodTypes.PAYPAL);
       expect(created?.data?.['connectedAccountId']).to.be.undefined;
       expect(created.ConnectedAccountId).to.be.null;
@@ -192,7 +192,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
     `;
 
     let adminUser: User, randomUser: User, payoutMethod: PayoutMethod;
-    let mutationArgs;
+    let mutationArgs: { id: string };
 
     before(async () => {
       adminUser = await fakeUser();
@@ -204,14 +204,14 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
     it('Must be authenticated', async () => {
       const result = await graphqlQueryV2(removePayoutMethodMutation, mutationArgs, null);
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it("Must be admin of the payout method's collective", async () => {
       const result = await graphqlQueryV2(removePayoutMethodMutation, mutationArgs, randomUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('You are authenticated but forbidden to perform this action');
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].message).to.eq('You are authenticated but forbidden to perform this action');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
     });
 
     it('Archives the payout method if it was already used', async () => {
@@ -246,7 +246,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       expect(payoutMethod.isSaved).to.be.true;
       const result = await graphqlQueryV2(removePayoutMethodMutation, mutationArgs, adminUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eql('You are authenticated but forbidden to perform this action');
+      expect(result.errors![0].message).to.eql('You are authenticated but forbidden to perform this action');
       await payoutMethod.reload({ paranoid: false });
       expect(payoutMethod.deletedAt).to.be.null;
     });
@@ -393,7 +393,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
     `;
 
     let adminUser: User, randomUser: User, payoutMethod;
-    let mutationArgs;
+    let mutationArgs: { payoutMethod: { id: string; name: string } };
 
     before(async () => {
       adminUser = await fakeUser();
@@ -407,14 +407,14 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
     it('Must be authenticated', async () => {
       const result = await graphqlQueryV2(editPayoutMethodMutation, mutationArgs, null);
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it("Must be admin of the payout method's collective", async () => {
       const result = await graphqlQueryV2(editPayoutMethodMutation, mutationArgs, randomUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('You are authenticated but forbidden to perform this action');
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].message).to.eq('You are authenticated but forbidden to perform this action');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
     });
 
     it('Updates the payout method if it was never used', async () => {
@@ -487,7 +487,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       };
       const result = await graphqlQueryV2(editPayoutMethodMutation, mutationArgs, adminUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eql('You are authenticated but forbidden to perform this action');
+      expect(result.errors![0].message).to.eql('You are authenticated but forbidden to perform this action');
     });
 
     it('Rejects setting isSaved true on an archived payout method (restore via edit)', async () => {
@@ -505,7 +505,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       };
       const result = await graphqlQueryV2(editPayoutMethodMutation, mutationArgs, adminUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Archived payout methods cannot be restored');
+      expect(result.errors![0].message).to.include('Archived payout methods cannot be restored');
       await archivedPayoutMethod.reload();
       expect(archivedPayoutMethod.isSaved).to.be.false;
     });
@@ -614,7 +614,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
           adminUser,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include(
+        expect(result.errors![0].message).to.include(
           'Verified PayPal accounts can only be edited to change the name, saved status and currency',
         );
         await pm.reload();
@@ -643,7 +643,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
           adminUser,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.include(
+        expect(result.errors![0].message).to.include(
           'Verified PayPal accounts can only be edited to change the name, saved status and currency',
         );
       });
@@ -750,7 +750,7 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
         expect(result.errors, JSON.stringify(result.errors)).not.to.exist;
         await pm.reload();
         await pendingExpense.reload();
-        const replacement = await models.PayoutMethod.findByPk(pendingExpense.PayoutMethodId);
+        const replacement = (await models.PayoutMethod.findByPk(pendingExpense.PayoutMethodId))!;
         expect(pm.isSaved).to.be.false;
         expect(replacement.id).not.to.equal(pm.id);
         expect(replacement.ConnectedAccountId).to.equal(account.id);
@@ -970,9 +970,9 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       });
       expect(activitiesCount).to.equal(105);
 
-      const sampleActivity = await models.Activity.findOne({
+      const sampleActivity = (await models.Activity.findOne({
         where: { type: ActivityTypes.COLLECTIVE_EXPENSE_UPDATED, ExpenseId: expenseIds[0] },
-      });
+      }))!;
       expect(sampleActivity.data.previousData.payoutMethod.name).to.equal('Shared method');
       expect(sampleActivity.data.newData.payoutMethod.name).to.equal('Renamed method');
       expect(sampleActivity.data.notify).to.equal(false);
@@ -1025,17 +1025,17 @@ describe('server/graphql/v2/mutation/PayoutMethodMutations', () => {
       expect(newPayoutMethodId).to.not.equal(payoutMethod.id);
 
       // The pending expense moved to the new method: both snapshots are recorded
-      const pendingActivity = await models.Activity.findOne({
+      const pendingActivity = (await models.Activity.findOne({
         where: { type: ActivityTypes.COLLECTIVE_EXPENSE_UPDATED, ExpenseId: pendingExpense.id },
-      });
+      }))!;
       expect(pendingActivity.data.previousData.payoutMethod.data.email).to.equal('old-payee@example.com');
       expect(pendingActivity.data.newData.payoutMethod.name).to.equal('New method');
       expect(pendingActivity.data.newData.payoutMethod.data.email).to.equal('new-payee@example.com');
 
       // The paid expense stays on the archived method: the new one is only referenced
-      const paidActivity = await models.Activity.findOne({
+      const paidActivity = (await models.Activity.findOne({
         where: { type: ActivityTypes.COLLECTIVE_EXPENSE_UPDATED, ExpenseId: paidExpense.id },
-      });
+      }))!;
       expect(paidActivity.data.previousData.payoutMethod.data.email).to.equal('old-payee@example.com');
       expect(paidActivity.data.newData.payoutMethod).to.deep.equal({
         id: newPayoutMethodId,

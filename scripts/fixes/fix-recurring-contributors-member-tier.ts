@@ -25,7 +25,7 @@ const migrate = async () => {
   );
 
   for (const member of members) {
-    const newTierId = get(member.dataValues, 'NewTierId') as number;
+    const newTierId = get(member.dataValues, 'NewTierId') as unknown as number;
     if (process.env.DRY) {
       console.log(`Would fix Member #${member.id} with TierId ${newTierId}`);
     } else {

@@ -16,6 +16,7 @@ import { OrderItem, QueryTypes, WhereOptions } from 'sequelize';
 import type { CollectiveType } from '../../../constants/collectives';
 import type MemberRoles from '../../../constants/roles';
 import { filterContributors } from '../../../lib/contributors';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { Collective, sequelize } from '../../../models';
 import Tier, { AllTierTypes, TierType } from '../../../models/Tier';
 import { checkReceiveFinancialContributions } from '../../common/features';
@@ -41,7 +42,7 @@ export const AccountWithContributionsFields = {
       args: { accountType?: CollectiveType | 'INDIVIDUAL' },
       req: express.Request,
     ): Promise<number> {
-      if (!account.hasBudget()) {
+      if (!account.hasBudget() || !(await canSeePrivateAccount(req, account))) {
         return 0;
       }
 
@@ -72,7 +73,7 @@ export const AccountWithContributionsFields = {
       args: Record<string, unknown>,
       req: express.Request,
     ): Promise<Record<string, unknown>> {
-      if (!account.hasBudget()) {
+      if (!account.hasBudget() || !(await canSeePrivateAccount(req, account))) {
         return { nodes: [], totalCount: 0 };
       }
 
@@ -116,7 +117,7 @@ export const AccountWithContributionsFields = {
       args: { limit: number; offset: number; roles?: MemberRoles[] },
       req: express.Request,
     ): Promise<Record<string, unknown>> {
-      if (collective.isIncognito || collective.type === 'USER') {
+      if (collective.isIncognito || collective.type === 'USER' || !(await canSeePrivateAccount(req, collective))) {
         return { nodes: [], totalCount: 0, limit: args.limit, offset: args.offset };
       }
 
@@ -152,7 +153,12 @@ export const AccountWithContributionsFields = {
         dateTo?: Date;
         includeActiveRecurringContributions?: boolean;
       },
+      req: express.Request,
     ) {
+      if (!(await canSeePrivateAccount(req, account))) {
+        return { nodes: [], totalCount: 0, limit: args.limit, offset: args.offset };
+      }
+
       const collectiveIdsResult = await sequelize.query<{ id: number; slug: string; total_donated: number }>(
         `WITH "CollectiveDonations" AS (
             SELECT 

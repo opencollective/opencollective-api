@@ -28,7 +28,7 @@ import models, { sequelize } from '../server/models';
 
 const program = new Command();
 
-const exec = cmd => {
+const exec = (cmd: string) => {
   try {
     execSync(cmd, { stdio: 'inherit' });
   } catch (e) {
@@ -188,7 +188,7 @@ program.command('restore <file>').action(async file => {
       // Since we use `raw: true` in `Model.create`, we need to manually set default values when needed
       row = populateDefaultValues(row);
 
-      const model: ModelStatic<SequelizeModel> = models[row.model];
+      const model: ModelStatic<SequelizeModel> = models[row.model as keyof typeof models];
       await model.create(row, {
         transaction,
         validate: false,

@@ -3,7 +3,7 @@ import { times } from 'lodash';
 
 import PlatformConstants from '../../../server/constants/platform';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
-import models, { Op } from '../../../server/models';
+import models, { Collective, Op } from '../../../server/models';
 import TransactionSettlement, { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
 import {
   fakeCollective,
@@ -126,7 +126,7 @@ const SNAPSHOT_COLUMNS = [
 // ---- Test ----
 
 describe('server/models/TransactionSettlement', () => {
-  let host, collective;
+  let host: Collective, collective: Collective;
 
   before(async () => {
     await utils.resetTestDB();

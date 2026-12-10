@@ -3,14 +3,21 @@ import * as chai from 'chai';
 import config from 'config';
 import gqlV1 from 'fake-tag';
 import { describe, it } from 'mocha';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import roles from '../../../../server/constants/roles';
 import { createOrder } from '../../../../server/graphql/v1/mutations/orders';
 import models, { Collective, sequelize, User } from '../../../../server/models';
 import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
-import { fakeActiveHost, fakeCollective, fakeProject, fakeUser } from '../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeEvent,
+  fakeOrganization,
+  fakeProject,
+  fakeUser,
+} from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
 let host: User, user1: User, user2: User, user3: User, collective1: Collective;
@@ -62,7 +69,7 @@ describe('server/graphql/v1/mutation', () => {
       service: 'stripe',
       token: 'abc',
       username: 'stripeAccount',
-      CollectiveId: host.collective.id,
+      CollectiveId: host.collective!.id,
     });
   });
 
@@ -129,7 +136,7 @@ describe('server/graphql/v1/mutation', () => {
         const fiscalHost = await fakeActiveHost({ admin: user1 });
         const result = await createVendor(await user1.populateRoles(), fiscalHost.id);
         expect(result.errors).to.not.exist;
-        const vendor = await models.Collective.findByPk(result.data.createCollective.id);
+        const vendor = (await models.Collective.findByPk(result.data.createCollective.id))!;
         expect(vendor.ParentCollectiveId).to.eq(fiscalHost.id);
       });
     });
@@ -183,24 +190,24 @@ describe('server/graphql/v1/mutation', () => {
           collective: getEventData(collective1),
         });
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal('You need to be logged in to create a collective');
+        expect(result.errors![0].message).to.equal('You need to be logged in to create a collective');
       });
 
       it('fails if authenticated but cannot edit parent collective', async () => {
-        await host.collective.update({ settings: { apply: true } });
+        await host.collective!.update({ settings: { apply: true } });
         const result = await utils.graphqlQuery(
           createCollectiveMutation,
           { collective: getEventData(collective1) },
           user3,
         );
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           'You must be logged in as an admin of the scouts collective to create an account under it',
         );
       });
 
       it('fails if authenticated as a core contributor (MEMBER role) of the parent collective', async () => {
-        await host.collective.update({ settings: { apply: true } });
+        await host.collective!.update({ settings: { apply: true } });
         const coreContributor = await fakeUser();
         await collective1.addUserWithRole(coreContributor, roles.MEMBER);
 
@@ -210,7 +217,7 @@ describe('server/graphql/v1/mutation', () => {
           coreContributor,
         );
         expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal(
+        expect(result.errors![0].message).to.equal(
           'You must be logged in as an admin of the scouts collective to create an account under it',
         );
 
@@ -228,13 +235,13 @@ describe('server/graphql/v1/mutation', () => {
           coreContributor,
         );
         expect(resultProject.errors).to.have.length(1);
-        expect(resultProject.errors[0].message).to.equal(
+        expect(resultProject.errors![0].message).to.equal(
           'You must be logged in as an admin of the scouts collective to create an account under it',
         );
       });
 
       it('creates an event, uses the currency of parent collective and inherit fees', async () => {
-        await host.collective.update({
+        await host.collective!.update({
           currency: 'CAD',
           settings: { apply: true },
           hostFeePercent: 10,
@@ -269,13 +276,153 @@ describe('server/graphql/v1/mutation', () => {
 
         const r2 = await utils.graphqlQuery(updateQuery, { collective: event });
         expect(r2.errors).to.have.length(1);
-        expect(r2.errors[0].message).to.equal('You need to be logged in to edit a collective');
+        expect(r2.errors![0].message).to.equal('You need to be logged in to edit a collective');
 
         const r3 = await utils.graphqlQuery(updateQuery, { collective: event }, user3);
         expect(r3.errors).to.have.length(1);
-        expect(r3.errors[0].message).to.equal(
+        expect(r3.errors![0].message).to.equal(
           'You must be logged in as admin of the scouts collective to edit this Event.',
         );
+      });
+    });
+  });
+
+  describe('createCollective and editCollective with private accounts', () => {
+    const PRIVATE_ACCOUNT_MESSAGE = 'This account is private. You must be a member to view it.';
+    const createCollectiveMutation = gqlV1 /* GraphQL */ `
+      mutation CreateCollective($collective: CollectiveInputType!) {
+        createCollective(collective: $collective) {
+          id
+          slug
+        }
+      }
+    `;
+    const editCollectiveMutation = gqlV1 /* GraphQL */ `
+      mutation EditCollective($collective: CollectiveInputType!) {
+        editCollective(collective: $collective) {
+          id
+          tags
+        }
+      }
+    `;
+
+    let privateCollectiveAdmin, privateCollective, privateEvent;
+
+    beforeEach(async () => {
+      privateCollectiveAdmin = await fakeUser();
+      const privateHost = await fakeActiveHost({ isPrivate: true });
+      privateCollective = await fakeCollective({
+        HostCollectiveId: privateHost.id,
+        isPrivate: true,
+        approvedAt: new Date(),
+        admin: privateCollectiveAdmin,
+      });
+      privateEvent = await fakeEvent({ ParentCollectiveId: privateCollective.id, isPrivate: true });
+    });
+
+    describe('createCollective', () => {
+      const getProjectData = () => ({
+        name: 'A project',
+        type: 'PROJECT',
+        slug: 'a-project-slug',
+        ParentCollectiveId: privateCollective.id,
+      });
+
+      it('does not name a private parent account that the user cannot see', async () => {
+        const result = await utils.graphqlQuery(createCollectiveMutation, { collective: getProjectData() }, user3);
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('lets the admins of a private parent account create an account under it', async () => {
+        const result = await utils.graphqlQuery(
+          createCollectiveMutation,
+          { collective: getProjectData() },
+          privateCollectiveAdmin,
+        );
+        result.errors && console.error(result.errors[0]);
+        expect(result.errors).to.not.exist;
+        const project = await models.Collective.findByPk(result.data.createCollective.id);
+        expect(project.ParentCollectiveId).to.equal(privateCollective.id);
+        expect(project.isPrivate).to.be.true;
+      });
+    });
+
+    describe('editCollective', () => {
+      it('does not name the parent of a private account that the user cannot see', async () => {
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: privateEvent.id, tags: ['new'] } },
+          user3,
+        );
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('does not describe a private account that the user cannot see', async () => {
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: privateCollective.id, tags: ['new'] } },
+          user3,
+        );
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('does not name the parent of a private event to people who can see the event only', async () => {
+        const eventAccountant = await fakeUser();
+        await privateEvent.addUserWithRole(eventAccountant, roles.ACCOUNTANT);
+        const result = await utils.graphqlQuery(
+          editCollectiveMutation,
+          { collective: { id: privateEvent.id, tags: ['new'] } },
+          eventAccountant,
+        );
+        expect(result.errors).to.have.length(1);
+        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+      });
+
+      it('lets the admins of a private account edit it and its events', async () => {
+        for (const account of [privateCollective, privateEvent]) {
+          const result = await utils.graphqlQuery(
+            editCollectiveMutation,
+            { collective: { id: account.id, tags: ['new'] } },
+            privateCollectiveAdmin,
+          );
+          result.errors && console.error(result.errors[0]);
+          expect(result.errors).to.not.exist;
+          expect(result.data.editCollective.tags).to.deep.eq(['new']);
+        }
+      });
+
+      describe('with a private account as the new host', () => {
+        let collectiveWithoutHost, privateOrganization;
+
+        const applyToPrivateOrganization = () =>
+          utils.graphqlQuery(
+            editCollectiveMutation,
+            { collective: { id: collectiveWithoutHost.id, HostCollectiveId: privateOrganization.id } },
+            user1,
+          );
+
+        beforeEach(async () => {
+          collectiveWithoutHost = await fakeCollective({ HostCollectiveId: null, admin: user1 });
+          privateOrganization = await fakeOrganization({ isPrivate: true });
+        });
+
+        it('does not name it when the user cannot see it', async () => {
+          const result = await applyToPrivateOrganization();
+          expect(result.errors).to.have.length(1);
+          expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
+        });
+
+        it('goes on with the usual checks when the user can see it', async () => {
+          await privateOrganization.addUserWithRole(user1, roles.ACCOUNTANT);
+          const result = await applyToPrivateOrganization();
+          expect(result.errors).to.have.length(1);
+          expect(result.errors[0].message).to.equal(
+            `You need to be an admin of ${privateOrganization.name} to turn it into a host`,
+          );
+        });
       });
     });
   });
@@ -320,7 +467,7 @@ describe('server/graphql/v1/mutation', () => {
           admin,
         );
         expect(v2Result.errors).to.exist;
-        expect(v2Result.errors[0].message).to.match(/two factor/i);
+        expect(v2Result.errors![0].message).to.match(/two factor/i);
 
         await testHost.reload();
         const v1Result = await utils.graphqlQuery(
@@ -338,9 +485,9 @@ describe('server/graphql/v1/mutation', () => {
         );
 
         expect(v1Result.errors).to.exist;
-        expect(v1Result.errors[0].message).to.match(/payoutsTwoFactorAuth.*cannot be edited via GraphQL v1/i);
+        expect(v1Result.errors![0].message).to.match(/payoutsTwoFactorAuth.*cannot be edited via GraphQL v1/i);
         await testHost.reload();
-        expect(testHost.settings.payoutsTwoFactorAuth.rollingLimit).to.eq(10_000_00);
+        expect(testHost.settings.payoutsTwoFactorAuth!.rollingLimit).to.eq(10_000_00);
       });
 
       it('rejects payoutsTwoFactorAuth removal', async () => {
@@ -359,7 +506,7 @@ describe('server/graphql/v1/mutation', () => {
           admin,
         );
         expect(resultRemove.errors).to.exist;
-        expect(resultRemove.errors[0].message).to.match(/payoutsTwoFactorAuth.*cannot be edited via GraphQL v1/i);
+        expect(resultRemove.errors![0].message).to.match(/payoutsTwoFactorAuth.*cannot be edited via GraphQL v1/i);
 
         // Can't nullify
         const resultNull = await utils.graphqlQuery(
@@ -368,10 +515,10 @@ describe('server/graphql/v1/mutation', () => {
           admin,
         );
         expect(resultNull.errors).to.exist;
-        expect(resultNull.errors[0].message).to.match(/payoutsTwoFactorAuth.*cannot be edited via GraphQL v1/i);
+        expect(resultNull.errors![0].message).to.match(/payoutsTwoFactorAuth.*cannot be edited via GraphQL v1/i);
 
         await testHost.reload();
-        expect(testHost.settings.payoutsTwoFactorAuth.rollingLimit).to.eq(10_000_00);
+        expect(testHost.settings.payoutsTwoFactorAuth!.rollingLimit).to.eq(10_000_00);
       });
 
       it('still allows unrelated settings edits', async () => {
@@ -480,7 +627,7 @@ describe('server/graphql/v1/mutation', () => {
   });
 
   describe('createOrder tests', () => {
-    let localSandbox: SinonSandbox, metricsCountStub;
+    let localSandbox: SinonSandbox, metricsCountStub: SinonStub;
 
     // Enough card data for the fraud-protection card fingerprinting
     const fakeCreditCardPaymentMethodInput = () => ({
@@ -530,7 +677,7 @@ describe('server/graphql/v1/mutation', () => {
         { attributes: { flow: 'contribution', method: 'creditcard', error_type: 'card_declined' } },
       ]);
 
-      const order = await models.Order.findOne({ where: { CollectiveId: collective.id } });
+      const order = (await models.Order.findOne({ where: { CollectiveId: collective.id } }))!;
       expect(order.status).to.eq('ERROR');
     });
 
@@ -558,7 +705,7 @@ describe('server/graphql/v1/mutation', () => {
 
       expect(result.stripeError).to.exist;
       expect(metricsCountStub.called).to.be.false;
-      const order = await models.Order.findOne({ where: { CollectiveId: collective.id } });
+      const order = (await models.Order.findOne({ where: { CollectiveId: collective.id } }))!;
       expect(order.status).to.eq('REQUIRE_CLIENT_CONFIRMATION');
     });
 

@@ -24,6 +24,7 @@ import { getBudgetVersion } from '../../../lib/budget';
 import { getSupportedExpenseTypes } from '../../../lib/expenses';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeePrivateAccount, getVisibleLinkedAccount, hasRoleOnPrivateAccount } from '../../../lib/private-accounts';
 import { buildSearchConditions } from '../../../lib/sql-search';
 import { getCollectiveFeed } from '../../../lib/timeline';
 import { getAccountReportNodesFromQueryResult } from '../../../lib/transaction-reports';
@@ -404,7 +405,8 @@ const accountFieldsDefinition = () => ({
       if (!collective.ParentCollectiveId) {
         return null;
       } else {
-        return req.loaders.Collective.byId.load(collective.ParentCollectiveId);
+        const parent = await req.loaders.Collective.byId.load(collective.ParentCollectiveId);
+        return getVisibleLinkedAccount(req, collective, parent);
       }
     },
   },
@@ -701,8 +703,11 @@ const accountFieldsDefinition = () => ({
   },
   stats: {
     type: GraphQLAccountStats,
-    resolve(collective: Collective) {
-      return collective;
+    resolve(collective: Collective, _: void, req: express.Request) {
+      // A private account can be returned to people who cannot see it (e.g. as the payee of an expense they manage)
+      return collective.isPrivate
+        ? canSeePrivateAccount(req, collective).then(canSee => (canSee ? collective : null))
+        : collective;
     },
   },
   canHaveChangelogUpdates: {
@@ -761,6 +766,10 @@ const accountFieldsDefinition = () => ({
       },
       req: express.Request,
     ) {
+      if (!(await canSeePrivateAccount(req, collective))) {
+        return { nodes: [], totalCount: 0, limit, offset };
+      }
+
       let collectiveIds: number | { [Op.in]: number[] } = collective.id;
       if (includeChildren) {
         const childIds = await collective.getChildren({ attributes: ['id'] }).then(children => children.map(c => c.id));
@@ -1018,9 +1027,13 @@ const accountFieldsDefinition = () => ({
         searchTerm?: string;
         orderBy?: { field: ORDER_BY_PSEUDO_FIELDS; direction: string };
       },
+      req: express.Request,
     ) {
       if (args.limit > 100) {
         throw new BadRequest('Cannot fetch more than 100 accounts at the same time, please adjust the limit');
+      } else if (!hasRoleOnPrivateAccount(req, account)) {
+        // The children of a private account (projects, events, vendors) are for the people who manage it
+        return { nodes: [], totalCount: 0, limit: args.limit, offset: args.offset };
       }
 
       const where: {
@@ -1203,7 +1216,8 @@ const accountFieldsDefinition = () => ({
     description: 'If created by duplication, the account from which this one was duplicated',
     async resolve(collective: Collective, _: unknown, req: express.Request) {
       if (collective.data?.duplicatedFromCollectiveId) {
-        return req.loaders.Collective.byId.load(collective.data.duplicatedFromCollectiveId as number);
+        const source = await req.loaders.Collective.byId.load(collective.data.duplicatedFromCollectiveId as number);
+        return getVisibleLinkedAccount(req, collective, source);
       }
     },
   },
@@ -1214,9 +1228,9 @@ const accountFieldsDefinition = () => ({
       limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 100 },
       offset: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 0 },
     },
-    async resolve(collective: Collective, args: { limit: number; offset: number }) {
+    async resolve(collective: Collective, args: { limit: number; offset: number }, req: express.Request) {
       const { limit, offset } = args;
-      if (!collective.data?.duplicatedToCollectiveIds) {
+      if (!collective.data?.duplicatedToCollectiveIds || !(await canSeePrivateAccount(req, collective))) {
         return { nodes: [], totalCount: 0, limit, offset };
       } else {
         const where = { id: collective.data.duplicatedToCollectiveIds };
@@ -1245,9 +1259,15 @@ const accountFieldsDefinition = () => ({
         type: GraphQLDateTime,
       },
     },
-    resolve: async (collective: Collective, args: { timeUnit: TimeUnit; dateFrom?: Date; dateTo?: Date }) => {
+    resolve: async (
+      collective: Collective,
+      args: { timeUnit: TimeUnit; dateFrom?: Date; dateTo?: Date },
+      req: express.Request,
+    ) => {
       if (args.timeUnit !== 'MONTH' && args.timeUnit !== 'QUARTER' && args.timeUnit !== 'YEAR') {
         throw new Error('Only monthly, quarterly and yearly reports are supported.');
+      } else if (!(await canSeePrivateAccount(req, collective))) {
+        return null;
       }
       const budgetVersion = getBudgetVersion(collective);
 
@@ -1672,7 +1692,15 @@ export const AccountFields = {
         description: 'Only return conversations matching this tag',
       },
     },
-    async resolve(collective: Collective, { limit, offset, tag }: { limit: number; offset: number; tag?: string }) {
+    async resolve(
+      collective: Collective,
+      { limit, offset, tag }: { limit: number; offset: number; tag?: string },
+      req: express.Request,
+    ) {
+      if (!(await canSeePrivateAccount(req, collective))) {
+        return { nodes: [], totalCount: 0, limit, offset };
+      }
+
       const query: {
         where: { CollectiveId: number; tags?: { [Op.contains]: string[] } };
         order: Order;
@@ -1698,7 +1726,11 @@ export const AccountFields = {
     args: {
       limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 30 },
     },
-    async resolve(collective: Collective, { limit }: { limit: number }) {
+    async resolve(collective: Collective, { limit }: { limit: number }, req: express.Request) {
+      if (!(await canSeePrivateAccount(req, collective))) {
+        return [];
+      }
+
       return models.Conversation.getMostPopularTagsForCollective(collective.id, limit);
     },
   },
@@ -1709,7 +1741,11 @@ export const AccountFields = {
     args: {
       limit: { type: new GraphQLNonNull(GraphQLInt), defaultValue: 30 },
     },
-    async resolve(collective: Collective, { limit }: { limit: number }) {
+    async resolve(collective: Collective, { limit }: { limit: number }, req: express.Request) {
+      if (!(await canSeePrivateAccount(req, collective))) {
+        return [];
+      }
+
       return models.Expense.getMostPopularExpenseTagsForCollective(collective.id, limit);
     },
   },

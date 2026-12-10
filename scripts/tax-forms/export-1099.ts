@@ -119,6 +119,13 @@ type Recipient = {
   documentPath: string;
   paid: number;
   data: string;
+  document_id?: number | null;
+};
+
+/** Like `TaxFormCSVRow`, with the values that are not strings before the CSV is generated */
+type ExportRow = Omit<TaxFormCSVRow, TaxFormCSVColumns.DROPBOX_FORM_INSTANCE | TaxFormCSVColumns.PLATFORM_ID> & {
+  [TaxFormCSVColumns.DROPBOX_FORM_INSTANCE]?: string | null;
+  [TaxFormCSVColumns.PLATFORM_ID]?: string | number | null;
 };
 
 /**
@@ -164,7 +171,7 @@ const canExportDocumentFile = async (documentId: number | null): Promise<boolean
   }
 
   const legalDocument = await LegalDocument.findByPk(documentId);
-  return Boolean(legalDocument) && (await legalDocument.canDownload());
+  return Boolean(legalDocument) && (await legalDocument!.canDownload());
 };
 
 const parseCommandLine = () => {
@@ -187,7 +194,8 @@ const parseCommandLine = () => {
 };
 
 // Setting the `fields` argument to enforce columns order
-const generateCSVFromData = data => new Parser({ header: true, fields: Object.values(TaxFormCSVColumns) }).parse(data);
+const generateCSVFromData = (data: ExportRow[]) =>
+  new Parser({ header: true, fields: Object.values(TaxFormCSVColumns) }).parse(data);
 
 const parseCountryFromHelloWorks = (country: string | undefined) => {
   if (!country) {
@@ -246,10 +254,14 @@ export const generateExport = async (
   hostSlug: string,
   year: number | string,
   recipients: Recipient[],
-  { outputDir = null, filesDir = null, initialWarnings = [] },
+  {
+    outputDir = null,
+    filesDir = null,
+    initialWarnings = [],
+  }: { outputDir?: string | null; filesDir?: string | null; initialWarnings?: string[] },
 ) => {
   const warnings: string[] = [...initialWarnings];
-  const preparedData: TaxFormCSVRow[] = [];
+  const preparedData: ExportRow[] = [];
   for (const recipient of recipients) {
     const data = JSON.parse(recipient.data);
 
@@ -384,7 +396,7 @@ export const generateExport = async (
       markdownTable([
         Object.keys(preparedData[0]).map(key => truncate(key, { length: 30 })),
         ...preparedData.map(recipient =>
-          Object.entries(recipient).map(([key, value]) => {
+          (Object.entries(recipient) as [string, string | null][]).map(([key, value]) => {
             if (key === 'File') {
               return value;
             } else {
@@ -416,7 +428,7 @@ const main = async () => {
 
     if (!host) {
       throw new Error(`${hostSlug} not found`);
-    } else if (!host.RequiredLegalDocuments.length) {
+    } else if (!host.RequiredLegalDocuments!.length) {
       throw new Error(`${hostSlug} is not connected to the tax form system`);
     }
 

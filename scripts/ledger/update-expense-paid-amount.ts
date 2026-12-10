@@ -9,10 +9,8 @@ import { Command } from 'commander';
 import models from '../../server/models';
 import { confirm } from '../common/helpers';
 
-const IS_DRY = process.env.DRY !== 'false';
-
 /** Parse command-line arguments */
-const getProgram = argv => {
+const getProgram = (argv: string[]) => {
   const program = new Command();
 
   // Misc options
@@ -26,7 +24,7 @@ const getProgram = argv => {
 };
 
 // Main
-const main = async (argv = process.argv) => {
+export const main = async (argv = process.argv) => {
   const program = getProgram(argv);
   const [ExpenseId, newTotalAmountStr] = program.args;
   const transactions = await models.Transaction.findAll({ where: { ExpenseId } });
@@ -75,15 +73,18 @@ const main = async (argv = process.argv) => {
     (transaction.changed() as string[]).forEach(field => {
       console.log(
         `${ExpenseId} ; ${transaction.id} ; ${field} ; ${JSON.stringify(
-          transaction['_previousDataValues'][field],
-        )} ; ${JSON.stringify(transaction[field])}`,
+          (transaction as unknown as { _previousDataValues: Record<string, unknown> })['_previousDataValues'][field],
+        )} ; ${JSON.stringify(transaction[field as keyof typeof transaction])}`,
       );
     });
   });
 
   // Save
-  if (!IS_DRY) {
-    await confirm('Do you want to proceed?');
+  if (process.env.DRY === 'false') {
+    if (!(await confirm('Do you want to proceed?'))) {
+      console.log('Aborted, nothing was saved');
+      return;
+    }
     await Promise.all(transactions.map(t => t.save()));
     console.log(`Processed ${transactions.length}/${transactions.length} transactions...`);
   } else {

@@ -26,7 +26,7 @@ const fromCollectiveIds = process.env.FROM_COLLECTIVE_IDS ? process.env.FROM_COL
 
 const debugRefund = debug('refundTransactions');
 
-async function refundTransaction(transaction: Transaction): Promise<Transaction> {
+async function refundTransaction(transaction: Transaction): Promise<Transaction | null> {
   // find the kind of payment method type
   const paymentMethod = findPaymentMethodProvider(transaction.PaymentMethod);
   // look for the Stripe Connected Account
@@ -48,7 +48,7 @@ async function refundTransaction(transaction: Transaction): Promise<Transaction>
       // Error means stripe has already refunded
       debugRefund(`STRIPE error meaning it was already refund...trying to refund only on our database`);
       try {
-        const refundTransactions = await paymentMethod.refundTransactionOnlyInDatabase(transaction, {
+        const refundTransactions = await paymentMethod.refundTransactionOnlyInDatabase!(transaction, {
           id: UPDATER_USER_ID,
         } as User);
         debugRefund(`Database ONLY refundTransactions: ${JSON.stringify(refundTransactions, null, 2)}`);

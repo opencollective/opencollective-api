@@ -8,6 +8,7 @@ import { CollectiveType } from '../../../constants/collectives';
 import FEATURE from '../../../constants/feature';
 import POLICIES from '../../../constants/policies';
 import MemberRoles from '../../../constants/roles';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { stripHTML } from '../../../lib/sanitize-html';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models from '../../../models';
@@ -85,6 +86,7 @@ const memberInvitationMutations: GraphQLFieldConfigMap<void, express.Request> = 
       let { memberAccount, account } = args;
 
       memberAccount = await fetchAccountWithReference(memberAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req, memberAccount);
       account = await fetchAccountWithReference(account, { throwIfMissing: true });
 
       const isCollectiveAdmin = req.remoteUser.isAdminOfCollective(account);

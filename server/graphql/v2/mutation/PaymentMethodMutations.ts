@@ -7,6 +7,7 @@ import { Service } from '../../../constants/connected-account';
 import FEATURE_STATUS from '../../../constants/feature-status';
 import OrderStatuses from '../../../constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import stripe, { sanitizeStripeError } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
@@ -91,6 +92,7 @@ const addCreditCard = {
     checkRemoteUserCanUseOrders(req);
 
     const collective = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+    await assertCanSeeAccount(req, collective);
     if (!req.remoteUser?.isAdminOfCollective(collective)) {
       throw new Forbidden(`Must be an admin of ${collective.name}`);
     } else if ((await checkCanUsePaymentMethods(collective)) === FEATURE_STATUS.UNSUPPORTED) {
@@ -226,6 +228,7 @@ const paymentMethodMutations = {
       checkRemoteUserCanUseOrders(req);
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
+      await assertCanSeeAccount(req, host);
       const [hostStripeAccount] = await host.getConnectedAccounts({
         limit: 1,
         where: {
@@ -305,6 +308,7 @@ const paymentMethodMutations = {
       checkRemoteUserCanUseOrders(req);
 
       const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
+      await assertCanSeeAccount(req, account);
       if (!req.remoteUser?.isAdminOfCollective(account)) {
         throw new Forbidden(`Must be an admin of ${account.name}`);
       } else if ((await checkCanUsePaymentMethods(account)) === FEATURE_STATUS.UNSUPPORTED) {
