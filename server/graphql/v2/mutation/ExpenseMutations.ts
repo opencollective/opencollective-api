@@ -22,6 +22,7 @@ import { Service } from '../../../constants/connected-account';
 import expenseStatus from '../../../constants/expense-status';
 import logger from '../../../lib/logger';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit from '../../../lib/rate-limit';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import stripe, { CANCELLABLE_PAYMENT_INTENT_STATUSES, convertToStripeAmount } from '../../../lib/stripe';
@@ -34,6 +35,7 @@ import { checkIsValidBalanceAccountingCategory } from '../../common/balance-acco
 import { createComment } from '../../common/comment';
 import {
   approveExpense,
+  assertCanUseAsDraftPayee,
   canDeleteExpense,
   canEditExpenseAccountingCategory,
   canEditPaidBy,
@@ -151,6 +153,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       const fromCollective = await fetchAccountWithReference(args.expense.payee, { throwIfMissing: true });
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      await assertCanSeeAccount(req, collective);
       const host = await collective.getHostCollective({ loaders: req.loaders });
       const accountsFor2FA = [fromCollective, collective, host].filter(Boolean) as Collective[];
       await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA as Collective[]);
@@ -727,6 +730,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       if (!collective) {
         throw new ValidationFailed('Collective not found');
       }
+      await assertCanSeeAccount(req, collective);
 
       collective = (await models.Collective.findByPk(collective.id, {
         include: [
@@ -764,15 +768,24 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const attachedFiles = await prepareAttachedFiles(req, expenseData.attachedFiles);
       const invoiceFile = await prepareInvoiceFile(req, expenseData.invoiceFile);
 
+      const assertCanUseAsPayee = (payeeAccount: Collective): Promise<void> =>
+        assertCanUseAsDraftPayee(req, payeeAccount, collective, expenseData.type);
+
       let payee;
       if (expenseData.payee?.legacyId || expenseData.payee?.id) {
-        payee = (
-          await fetchAccountWithReference(
-            { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
-            { throwIfMissing: true },
-          )
-        )?.minimal;
+        const payeeAccount = await fetchAccountWithReference(
+          { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
+          { throwIfMissing: true },
+        );
+        await assertCanUseAsPayee(payeeAccount);
+        payee = payeeAccount.minimal;
       } else {
+        // An existing account can also be referenced by its slug
+        const payeeAccount =
+          expenseData.payee?.slug && (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()));
+        if (payeeAccount) {
+          await assertCanUseAsPayee(payeeAccount);
+        }
         payee = expenseData.payee;
       }
 

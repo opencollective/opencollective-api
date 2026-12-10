@@ -2,8 +2,10 @@ import express from 'express';
 import { GraphQLError, GraphQLInt, GraphQLNonNull, GraphQLString } from 'graphql';
 import { pick } from 'lodash';
 
-import { assertCanSeeAccount } from '../../../../lib/private-accounts';
+import { MemberRolesForPrivateAccounts } from '../../../../constants/roles';
+import { assertCanSeeAccount, canSeeAllHostedAccounts } from '../../../../lib/private-accounts';
 import { getExpenseTagFrequencies } from '../../../../lib/sql-search';
+import { isRemoteUserRoot } from '../../../common/scope-check';
 import { CostTier } from '../../../cost/extensions';
 import { GraphQLTagStatsCollection } from '../../collection/TagStatsCollection';
 import {
@@ -53,10 +55,26 @@ const ExpenseTagStatsCollectionQuery = {
     } else if (args.host) {
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
       await assertCanSeeAccount(req, host);
+      // The tags of a host are aggregated from all its hosted accounts
+      if (!canSeeAllHostedAccounts(req, host)) {
+        return { nodes: [], limit: args.limit, offset: args.offset };
+      }
+
       hostCollectiveId = host.id;
     } else if (args.account) {
       const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
       await assertCanSeeAccount(req, account);
+      // The tags of a private account are for the admins and accountants of the account, of its parent or of its host
+      const canSeeTags =
+        !account.isPrivate ||
+        isRemoteUserRoot(req) ||
+        [account.id, account.ParentCollectiveId, account.HostCollectiveId].some(
+          id => id && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, id),
+        );
+      if (!canSeeTags) {
+        return { nodes: [], limit: args.limit, offset: args.offset };
+      }
+
       accountId = account.id;
     }
 

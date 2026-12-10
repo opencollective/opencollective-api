@@ -7,7 +7,7 @@ import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
 import type MemberRoles from '../../../constants/roles';
 import { MemberRolesForPrivateAccounts } from '../../../constants/roles';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
-import { assertCanSeeAccount } from '../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeePrivateAccount } from '../../../lib/private-accounts';
 import { buildSearchConditions } from '../../../lib/sql-search';
 import models, { type Collective, type Member, Op, sequelize } from '../../../models';
 import { checkScope, isRemoteUserRoot } from '../../common/scope-check';
@@ -133,6 +133,10 @@ export const IsMemberOfFields = {
       }
       if (isNil(args.offset) || args.offset < 0) {
         args.offset = 0;
+      }
+
+      if (!(await canSeePrivateAccount(req, collective))) {
+        return { nodes: [], totalCount: 0, limit: args.limit, offset: args.offset, roles: [] };
       }
       if (args.limit > 1000 && !isRemoteUserRoot(req)) {
         throw new ValidationFailed('Cannot fetch more than 1,000 members at the same time, please adjust the limit');

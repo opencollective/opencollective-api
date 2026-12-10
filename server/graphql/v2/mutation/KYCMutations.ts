@@ -3,6 +3,7 @@ import { GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 
 import { checkFeatureAccess, FEATURE } from '../../../lib/allowed-features';
 import { getKYCProvider } from '../../../lib/kyc';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { Collective } from '../../../models';
 import { KYCVerification } from '../../../models/KYCVerification';
 import { checkRemoteUserCanUseKYC } from '../../common/scope-check';
@@ -47,6 +48,7 @@ const KYCMutations: GraphQLFieldConfigMap<void, express.Request> = {
       await checkFeatureAccess(requestedByAccount, FEATURE.KYC);
 
       const verifyAccount = await fetchAccountWithReference(args.verifyAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req as express.Request, verifyAccount);
 
       const provider = getKYCProvider(args.provider);
       const providerRequest = args.request[provider.providerName];
@@ -92,6 +94,7 @@ const KYCMutations: GraphQLFieldConfigMap<void, express.Request> = {
       await checkFeatureAccess(requestedByAccount, FEATURE.KYC);
 
       const verifyAccount = await fetchAccountWithReference(args.verifyAccount, { throwIfMissing: true });
+      await assertCanSeeAccount(req as express.Request, verifyAccount);
 
       const provider = getKYCProvider(args.provider);
       const providerRequest = args.request[provider.providerName];

@@ -68,7 +68,7 @@ import { areNamesMatching } from '../../lib/name-matching';
 import { createRefundTransaction } from '../../lib/payments';
 import { isBlockedForUnpaidPlatformBilling } from '../../lib/platform-subscriptions';
 import { getPolicy } from '../../lib/policies';
-import { canSeeAllPrivateAccounts } from '../../lib/private-accounts';
+import { assertCanSeeAccount, canSeeAllPrivateAccounts } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
 import { notifyTeamAboutSpamExpense } from '../../lib/spam';
 import { deepJSONBSet } from '../../lib/sql';
@@ -438,6 +438,25 @@ export const canSeeExpenseAttachments: ExpensePermissionEvaluator = async (req, 
 };
 
 /**
+ * Whether the remote user manages the expense on the side of the account that pays it: the admins and accountants of
+ * this account, of its parent and of its fiscal host. They review and pay the expense, so they can open it and see
+ * who the payee is even when the payee is a private account they have no other access to.
+ */
+export const isManagedByRemoteUser = async (req: express.Request, expense: Expense): Promise<boolean> => {
+  if (!req.remoteUser) {
+    return false;
+  }
+
+  for (const hasRole of [isCollectiveAdmin, isCollectiveOrHostAccountant, isHostAdmin]) {
+    if (await hasRole(req, expense)) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/**
  * Throws when the expense's account is private and the viewer cannot access it, unless they have an
  * expense-level role (submitter, host, draft invitee, etc.).
  */
@@ -451,6 +470,8 @@ export async function assertExpenseAccessibleForPrivateCollective(
   if (!collectives.some(collective => collective.isPrivate)) {
     return;
   } else if (await canSeeAllPrivateAccounts(req, collectives)) {
+    return;
+  } else if (await isManagedByRemoteUser(req, expense)) {
     return;
   } else if (
     expense.status === expenseStatus.DRAFT &&
@@ -2557,6 +2578,58 @@ const checkCanUseAccountingCategory = (
   }
 };
 
+const MIXED_PRIVACY_EXPENSE_MESSAGE = 'Expenses between a private account and a public account are not allowed.';
+
+/**
+ * Private and public accounts don't exchange expenses: a private account is only paid by private accounts, and a
+ * public account by public ones. Individuals can be paid by any account, and the platform bills private accounts.
+ */
+export const assertPayeeHasSamePrivacyAsAccount = (
+  fromCollective: Collective,
+  collective: Collective,
+  expenseType: ExpenseType | `${ExpenseType}`,
+): void => {
+  const isPlatformBilling =
+    expenseType === ExpenseType.PLATFORM_BILLING && fromCollective.id === PlatformConstants.PlatformCollectiveId;
+  if (fromCollective.type === CollectiveType.USER || isPlatformBilling) {
+    return;
+  } else if (Boolean(fromCollective.isPrivate) !== Boolean(collective.isPrivate)) {
+    throw new ValidationFailed(MIXED_PRIVACY_EXPENSE_MESSAGE);
+  }
+};
+
+/**
+ * An existing account set as the payee of a draft must be visible to the user. The only other accepted payee is a
+ * vendor of the account's fiscal host that the user is allowed to use on this account.
+ *
+ * @param collective - the account that pays the expense, with its `host` loaded
+ */
+export const assertCanUseAsDraftPayee = async (
+  req: express.Request,
+  payeeAccount: Collective,
+  collective: Collective,
+  expenseType: ExpenseType | `${ExpenseType}`,
+): Promise<void> => {
+  const host = collective.host;
+  const isHostVendorUsableByUser =
+    payeeAccount.isPrivate &&
+    payeeAccount.type === CollectiveType.VENDOR &&
+    Boolean(host) &&
+    payeeAccount.ParentCollectiveId === host!.id &&
+    (await canUserUseVendor({
+      remoteUser: req.remoteUser!,
+      vendor: payeeAccount,
+      collective,
+      host: host!,
+      loaders: req.loaders,
+    }));
+  if (!isHostVendorUsableByUser) {
+    await assertCanSeeAccount(req, payeeAccount);
+  }
+
+  assertPayeeHasSamePrivacyAsAccount(payeeAccount, collective, expenseType);
+};
+
 /** Private fiscal profiles cannot submit expenses where the payee's fiscal host differs from the collective's host. */
 const assertPrivateOrganizationNoCrossHostExpense = (fromCollective: Collective, collective: Collective): void => {
   const collectiveHostId = collective.HostCollectiveId;
@@ -2979,6 +3052,7 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
   // Check payee
   await checkFromCollective(fromCollective, remoteUser, collective);
   assertPrivateOrganizationNoCrossHostExpense(fromCollective, collective);
+  assertPayeeHasSamePrivacyAsAccount(fromCollective, collective, expenseData.type!);
 
   // Update payee's location
   const existingLocation = await fromCollective.getLocation();
@@ -3266,6 +3340,10 @@ export async function submitExpenseDraft(
   });
   checkCanReceiveExpense(collective!);
   const fromCollective = expenseData.fromCollective || requestedPayee || existingExpense.fromCollective;
+  if (fromCollective) {
+    assertPayeeHasSamePrivacyAsAccount(fromCollective, collective!, expenseData.type || existingExpense.type);
+  }
+
   await checkExpenseType(
     expenseData.type || existingExpense.type,
     fromCollective!,
@@ -3297,6 +3375,11 @@ export async function submitExpenseDraft(
     }
   } else {
     const { organization: organizationData, ...payee } = args!.expense.payee!;
+    if (organizationData && collective!.isPrivate) {
+      // Organizations are created with a public profile
+      throw new ValidationFailed(MIXED_PRIVACY_EXPENSE_MESSAGE);
+    }
+
     const { user, organization } = await createUser(
       {
         ...pick(payee, ['email', 'name', 'legalName', 'newsletterOptIn']),
@@ -3551,10 +3634,24 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
     isDifferentInvitedPayee(existingExpense, args.expense.payee) &&
     !existingExpense.RecurringExpenseId
   ) {
-    const payee = args.expense.payee as { email: string; name?: string };
+    const payee = args.expense.payee as { email: string; name?: string; slug?: string };
     if (payee.email) {
       payee.email = payee.email.toLowerCase();
     }
+
+    // The payee can be an existing account, given by reference or by slug
+    const payeeAccount =
+      expenseData.fromCollective ||
+      (payee.slug ? await req.loaders.Collective.bySlug.load(payee.slug.toLowerCase()) : null);
+    if (payeeAccount) {
+      await assertCanUseAsDraftPayee(
+        req,
+        payeeAccount,
+        existingExpense.collective!,
+        expenseData.type || existingExpense.type,
+      );
+    }
+
     newExpenseValues.data['payee'] = payee;
     newExpenseValues.data['draftKey'] = uuid();
   }
@@ -3930,6 +4027,7 @@ export async function editExpense(
       skipPermissionCheck: options?.skipPermissionCheck,
     });
     assertPrivateOrganizationNoCrossHostExpense(expenseData.fromCollective, collective!);
+    assertPayeeHasSamePrivacyAsAccount(expenseData.fromCollective, collective!, expenseType);
   }
 
   await checkLockedFields(expense, {

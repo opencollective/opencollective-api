@@ -4,6 +4,7 @@ import { get, omit, pick } from 'lodash';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import { checkScope } from '../../common/scope-check';
 import { GraphQLOrderCollection } from '../collection/OrderCollection';
 import { getLegacyPaymentMethodType, GraphQLPaymentMethodLegacyType } from '../enum/PaymentMethodLegacyType';
@@ -58,6 +59,16 @@ export const GraphQLPaymentMethod: GraphQLObjectType = new GraphQLObjectType({
           ];
 
           const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
+
+          // The name of a balance payment method includes the name of its account
+          if (
+            paymentMethod.service === PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE &&
+            paymentMethod.type === PAYMENT_METHOD_TYPE.COLLECTIVE &&
+            !(await canSeePrivateAccount(req, collective))
+          ) {
+            return null;
+          }
+
           if (
             (paymentMethod.CollectiveId &&
               req.remoteUser?.isAdminOfCollective(collective) &&
@@ -106,6 +117,8 @@ export const GraphQLPaymentMethod: GraphQLObjectType = new GraphQLObjectType({
               return collective;
             }
           }
+
+          return null;
         },
       },
       sourcePaymentMethod: {

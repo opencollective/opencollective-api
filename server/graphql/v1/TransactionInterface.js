@@ -9,6 +9,7 @@ import {
 import { get, round } from 'lodash';
 
 import roles from '../../constants/roles';
+import { canSeePrivateAccount } from '../../lib/private-accounts';
 import models from '../../models';
 import { getContextPermission, PERMISSION_TYPE } from '../common/context-permissions';
 import { GraphQLTaxInfo } from '../v2/object/TaxInfo';
@@ -365,7 +366,14 @@ const TransactionFields = () => {
           }
         }
 
-        return req.loaders.User.byId.load(transaction.CreatedByUserId);
+        // Only return the user to people who can see their profile
+        const user = await req.loaders.User.byId.load(transaction.CreatedByUserId);
+        const userCollective = user?.CollectiveId && (await req.loaders.Collective.byId.load(user.CollectiveId));
+        if (userCollective && !(await canSeePrivateAccount(req, userCollective))) {
+          return {};
+        }
+
+        return user;
       },
     },
     fromCollective: {
@@ -376,9 +384,10 @@ const TransactionFields = () => {
     },
     usingGiftCardFromCollective: {
       type: CollectiveInterfaceType,
-      resolve(transaction, args, req) {
+      async resolve(transaction, args, req) {
         if (transaction && transaction.UsingGiftCardFromCollectiveId) {
-          return req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId);
+          const emitter = await req.loaders.Collective.byId.load(transaction.UsingGiftCardFromCollectiveId);
+          return (await canSeePrivateAccount(req, emitter)) ? emitter : null;
         }
         return null;
       },

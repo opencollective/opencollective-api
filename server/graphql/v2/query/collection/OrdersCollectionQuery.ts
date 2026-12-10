@@ -466,6 +466,19 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
     await assertCanSeeAllAccounts(req, allAccounts);
   }
 
+  // Seeing a private host does not give access to the orders of all the accounts it hosts
+  if (
+    account?.isPrivate &&
+    account.hasMoneyManagement &&
+    (hostContext === 'ALL' || hostContext === 'HOSTED' || !isEmpty(hostedAccounts)) &&
+    !isRemoteUserRoot(req) &&
+    !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, account.id)
+  ) {
+    throw new Forbidden(
+      'You need to be an admin or an accountant of the host to list the orders of its hosted accounts',
+    );
+  }
+
   // Resolve scope for oppositeAccountScope filtering.
   // For fiscal host accounts: scope is all accounts under the host (HostCollectiveId check).
   // For regular accounts: scope is the account + its children (parent/child check).
@@ -603,7 +616,9 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
         publicIdFields: [{ field: 'Orders.publicId', prefix: EntityShortIdPrefix.Order }],
       });
 
-  const shouldApplyPrivateRecipientVisibilityFilter = !isRemoteUserRoot(req) && !host;
+  // Passing `host` only skips this filter for the admins and accountants of that host
+  const shouldApplyPrivateRecipientVisibilityFilter =
+    !isRemoteUserRoot(req) && !(host && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id));
   const kysely = getKysely();
   const query = kysely
     .with('filterByAccounts', db => {

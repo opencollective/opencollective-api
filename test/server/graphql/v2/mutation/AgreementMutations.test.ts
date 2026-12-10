@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
 import Agreement from '../../../../../server/models/Agreement';
-import { fakeCollective, fakeHost, fakeUser } from '../../../../test-helpers/fake-data';
+import { fakeCollective, fakeHost, fakeOrganization, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2 } from '../../../../utils';
 
 const AddAgreementMutation = gql`
@@ -163,6 +163,35 @@ describe('server/graphql/v2/mutation/AgreementMutations', () => {
 
       expect(result.errors).to.exist;
       expect(result.errors[0].message).to.include('is not currently hosted by Test Host');
+    });
+
+    it('does not name a private account that the host admin cannot see', async () => {
+      const adminUser = await fakeUser();
+      const host = await fakeHost({ admin: adminUser });
+      const privateOrganization = await fakeOrganization({ isPrivate: true });
+      const result = await graphqlQueryV2(
+        AddAgreementMutation,
+        { host: { legacyId: host.id }, account: { legacyId: privateOrganization.id }, title: 'Test agreement' },
+        adminUser,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
+    });
+
+    it('adds an agreement to a private account hosted by the host', async () => {
+      const adminUser = await fakeUser();
+      const host = await fakeHost({ plan: 'start-plan-2021', hasHosting: true, isPrivate: true, admin: adminUser });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, isPrivate: true });
+      const result = await graphqlQueryV2(
+        AddAgreementMutation,
+        { host: { legacyId: host.id }, account: { legacyId: collective.id }, title: 'Test agreement' },
+        adminUser,
+      );
+
+      result.errors && console.log(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.addAgreement.account.id).to.eq(idEncode(collective.id, IDENTIFIER_TYPES.ACCOUNT));
     });
   });
 

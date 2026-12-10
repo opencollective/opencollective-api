@@ -8,11 +8,13 @@ import { expenseStatus } from '../../../../server/constants';
 import { CollectiveType } from '../../../../server/constants/collectives';
 import FEATURE from '../../../../server/constants/feature';
 import { EXPENSE_PERMISSION_ERROR_CODES } from '../../../../server/constants/permissions';
+import PlatformConstants from '../../../../server/constants/platform';
 import POLICIES from '../../../../server/constants/policies';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { allowContextPermission, PERMISSION_TYPE } from '../../../../server/graphql/common/context-permissions';
 import {
   approveExpense,
+  assertPayeeHasSamePrivacyAsAccount,
   canApprove,
   canAttachReceipts,
   canComment,
@@ -2834,6 +2836,56 @@ describe('server/graphql/common/expenses', () => {
       expect(isAccountHolderNameAndLegalNameMatch('Sudharaka Palamakumbura', 'Sudharaka Palamakumbura')).to.be.true;
       expect(isAccountHolderNameAndLegalNameMatch('JHipster Inc.', 'JHipster Inc. 501(c)(3)')).to.be.true;
       expect(isAccountHolderNameAndLegalNameMatch('JHipster Inc. 501(c)(3)', 'JHipster Inc.')).to.be.true;
+    });
+  });
+
+  describe('assertPayeeHasSamePrivacyAsAccount', () => {
+    const MESSAGE = 'Expenses between a private account and a public account are not allowed.';
+    const build = (type: CollectiveType, isPrivate: boolean, id = 4242) =>
+      models.Collective.build({ id, type, isPrivate });
+    const privateOrganization = build(CollectiveType.ORGANIZATION, true);
+    const publicOrganization = build(CollectiveType.ORGANIZATION, false);
+    const privateCollective = build(CollectiveType.COLLECTIVE, true);
+    const publicCollective = build(CollectiveType.COLLECTIVE, false);
+
+    it('accepts payees with the same privacy as the account', () => {
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicOrganization, publicCollective, 'INVOICE')).to.not.throw();
+      expect(() =>
+        assertPayeeHasSamePrivacyAsAccount(privateOrganization, privateCollective, 'INVOICE'),
+      ).to.not.throw();
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicCollective, publicOrganization, 'GRANT')).to.not.throw();
+    });
+
+    it('refuses to mix private and public accounts', () => {
+      expect(() => assertPayeeHasSamePrivacyAsAccount(privateOrganization, publicCollective, 'INVOICE')).to.throw(
+        MESSAGE,
+      );
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicOrganization, privateCollective, 'INVOICE')).to.throw(
+        MESSAGE,
+      );
+      expect(() => assertPayeeHasSamePrivacyAsAccount(privateCollective, publicCollective, 'RECEIPT')).to.throw(
+        MESSAGE,
+      );
+      expect(() => assertPayeeHasSamePrivacyAsAccount(publicCollective, privateCollective, 'GRANT')).to.throw(MESSAGE);
+    });
+
+    it('accepts individuals on any account', () => {
+      for (const isPrivate of [true, false]) {
+        const individual = build(CollectiveType.USER, isPrivate);
+        expect(() => assertPayeeHasSamePrivacyAsAccount(individual, publicCollective, 'INVOICE')).to.not.throw();
+        expect(() => assertPayeeHasSamePrivacyAsAccount(individual, privateCollective, 'INVOICE')).to.not.throw();
+      }
+    });
+
+    it('lets the platform bill private accounts, and nothing else', () => {
+      const platform = build(CollectiveType.ORGANIZATION, false, PlatformConstants.PlatformCollectiveId);
+      expect(() =>
+        assertPayeeHasSamePrivacyAsAccount(platform, privateOrganization, 'PLATFORM_BILLING'),
+      ).to.not.throw();
+      expect(() => assertPayeeHasSamePrivacyAsAccount(platform, privateOrganization, 'INVOICE')).to.throw(MESSAGE);
+      expect(() =>
+        assertPayeeHasSamePrivacyAsAccount(publicOrganization, privateOrganization, 'PLATFORM_BILLING'),
+      ).to.throw(MESSAGE);
     });
   });
 

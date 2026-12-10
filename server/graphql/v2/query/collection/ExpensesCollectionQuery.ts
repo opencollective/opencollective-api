@@ -280,6 +280,86 @@ const buildExpenseCanCommentRoleSqlLiteral = (req: express.Request): ReturnType<
   );
 };
 
+let hasSeenPrivateAccounts = false;
+
+/**
+ * Whether there are private accounts on the platform. Without any, the condition on private payees is left out of the
+ * queries: the planner assumes that it removes half of the expenses, which changes the plan of some lists (measured on
+ * a host with 500k expenses: 33 ms to 42 ms for its pending expenses, 36 ms to 90 ms to count the pending expenses of
+ * the platform). Looking for a private account is a single index probe. Once there is one we stop looking: assuming
+ * that there are private accounts is always safe.
+ */
+const hasPrivateAccounts = async (): Promise<boolean> => {
+  if (!hasSeenPrivateAccounts) {
+    const [result] = await sequelize.query<{ exists: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM "Collectives" WHERE "isPrivate" = TRUE AND "deletedAt" IS NULL) AS "exists"`,
+      { type: QueryTypes.SELECT },
+    );
+    hasSeenPrivateAccounts = result.exists;
+  }
+
+  return hasSeenPrivateAccounts;
+};
+
+/** The rules on private accounts that apply to a query, for `payees` to list the payees of the same expenses */
+type PrivateAccountsFilters = {
+  /** Expenses paid by a private account are only listed to the viewers who have access to it, or who submitted them */
+  payers: boolean;
+  /** With `payers`: whether all the expenses received by the accounts of the query are listed */
+  includeReceivedSide: boolean;
+  /** Expenses with a private payee are only listed to the viewers who have access to the payee or to the paying account */
+  payees: boolean;
+  /** The profile of the viewer and the accounts they are an admin or accountant of */
+  viewerAccountIds: number[];
+  /** The accounts the viewer is an admin or accountant of */
+  directAccess: number[];
+};
+
+/**
+ * SQL condition to only list the expenses with a private payee to the viewers who have access to the payee (it is their
+ * own profile, or they are an admin or accountant of the payee, its host or its parent) or to the paying account (admin
+ * or accountant of the collective, its parent or its host).
+ *
+ * Very few accounts are private. Looking them up once per query (with the "collectives_is_private" index) costs less
+ * than joining the payee of every expense: on a collective with 28k expenses, counting takes the same time with this
+ * condition and twice as long with the join.
+ *
+ * @param expense - alias of the expenses table in the query
+ * @param collective - alias of the paying account, when the query joins it
+ * @param scopedAccountIds - the paying accounts of the query, when it is on specific accounts and does not join them
+ */
+const getPrivatePayeesSqlCondition = (
+  { viewerAccountIds, directAccess }: PrivateAccountsFilters,
+  { expense, collective, scopedAccountIds }: { expense: string; collective?: string; scopedAccountIds?: number[] },
+): string => {
+  const viewerHasAccess = `"id" IN (:viewerAccountIds) OR "HostCollectiveId" IN (:viewerAccountIds) OR "ParentCollectiveId" IN (:viewerAccountIds)`;
+  const orConditions = [
+    `${expense}."FromCollectiveId" NOT IN (
+      SELECT "id" FROM "Collectives" WHERE "isPrivate" = TRUE AND "deletedAt" IS NULL
+      ${viewerAccountIds.length > 0 ? `AND (${viewerHasAccess}) IS NOT TRUE` : ''}
+    )`,
+  ];
+
+  const payerAccess = `"id" IN (:directAccess) OR "ParentCollectiveId" IN (:directAccess) OR "HostCollectiveId" IN (:directAccess)`;
+  if (directAccess.length > 0 && collective) {
+    orConditions.push(
+      `${expense}."CollectiveId" IN (:directAccess)`,
+      `${collective}."ParentCollectiveId" IN (:directAccess)`,
+      `${collective}."HostCollectiveId" IN (:directAccess)`,
+    );
+  } else if (directAccess.length > 0 && scopedAccountIds?.length) {
+    orConditions.push(
+      `${expense}."CollectiveId" IN (SELECT "id" FROM "Collectives" WHERE "id" IN (:scopedAccountIds) AND (${payerAccess}))`,
+    );
+  }
+
+  return SequelizeUtils.formatNamedParameters(
+    `(${orConditions.join(' OR ')})`.replace(/\s+/g, ' '),
+    { viewerAccountIds, directAccess, scopedAccountIds } as unknown as { [key: string]: string | number | boolean },
+    'postgres',
+  );
+};
+
 export const ExpensesCollectionQueryArgs = {
   ...CollectionArgs,
   fromAccount: {
@@ -745,15 +825,47 @@ export const ExpensesCollectionQueryResolver = async (
     }
   }
 
-  // Restrict expenses whose payer collective is private unless the viewer may see that account (or submitted the expense).
-  // When `accounts` / `account` / `host` is set, visibility was already enforced via assertCanSeeAllAccounts on those collectives.
-  // With `includeSubmittedByAccount`, only the received side was checked: submitted expenses still go through this filter,
-  // even when `host` is set.
-  if (!isRemoteUserRoot(req) && (args.includeSubmittedByAccount || (accounts.length === 0 && !host))) {
+  // Whether the viewer is an admin or accountant of the given account, its parent or its host
+  const hasPrivateAccountRole = (account: Collective): boolean =>
+    [account.id, account.ParentCollectiveId, account.HostCollectiveId].some(
+      id => id && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, id),
+    );
+  const isHostAdminOrAccountant = Boolean(host && req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id));
+  // Seeing a private account (e.g. the host of an account one administers) does not give access to its expenses
+  const hasPrivateAccountWithoutRole = accounts.some(account => account.isPrivate && !hasPrivateAccountRole(account));
+
+  const viewerDirectAccess = req.remoteUser
+    ? Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts))
+    : [];
+  const privateAccountsFilters: PrivateAccountsFilters = {
+    // Restrict expenses whose payer collective is private unless the viewer may see that account (or submitted the expense).
+    // When `accounts` / `account` is set, visibility was already enforced via assertCanSeeAllAccounts on those collectives.
+    // Passing `host` only skips this filter for the admins and accountants of that host.
+    // With `includeSubmittedByAccount`, only the received side was checked: submitted expenses still go through this filter,
+    // even when `host` is set.
+    payers:
+      !isRemoteUserRoot(req) &&
+      (args.includeSubmittedByAccount ||
+        (accounts.length === 0 && !isHostAdminOrAccountant) ||
+        hasPrivateAccountWithoutRole),
+    includeReceivedSide: Boolean(args.includeSubmittedByAccount && !hasPrivateAccountWithoutRole),
+    // Restrict expenses whose payee is private unless the viewer has access to the payee or to the paying account.
+    // Admins and accountants of the host, or of all the accounts of the query, have access to every paying account:
+    // the filter is skipped for them.
+    payees:
+      !isRemoteUserRoot(req) &&
+      !isHostAdminOrAccountant &&
+      !(accounts.length > 0 && accounts.every(hasPrivateAccountRole)) &&
+      (await hasPrivateAccounts()),
+    viewerAccountIds: req.remoteUser ? uniq([req.remoteUser.CollectiveId, ...viewerDirectAccess]) : [],
+    directAccess: viewerDirectAccess,
+  };
+
+  if (privateAccountsFilters.payers) {
     ensureInclude('collective', { required: true });
 
     const orConditions: WhereOptions[] = [{ '$collective.isPrivate$': false }];
-    if (args.includeSubmittedByAccount) {
+    if (privateAccountsFilters.includeReceivedSide) {
       // Received side (account and its children when `includeChildrenExpenses` is set), same as `direction: RECEIVED`
       orConditions.push({ CollectiveId: scopedAccountIds });
     }
@@ -775,6 +887,18 @@ export const ExpensesCollectionQueryResolver = async (
     }
 
     where[Op.and].push({ [Op.or]: orConditions });
+  }
+
+  if (privateAccountsFilters.payees) {
+    where[Op.and].push(
+      sequelize.literal(
+        getPrivatePayeesSqlCondition(privateAccountsFilters, {
+          expense: '"Expense"',
+          collective: include.some(item => item.association === 'collective') ? '"collective"' : undefined,
+          scopedAccountIds,
+        }),
+      ),
+    );
   }
 
   if (createdByAccount) {
@@ -1336,7 +1460,18 @@ export const ExpensesCollectionQueryResolver = async (
     limit: args.limit,
     offset: args.offset,
     payees: (subArgs: { limit?: number; offset?: number; searchTerm?: string } = {}) =>
-      fetchExpensesPayees({ args, host, fromHost, collectiveIds: scopedAccountIds }, subArgs),
+      fetchExpensesPayees(
+        {
+          args,
+          host,
+          fromHost,
+          collectiveIds: scopedAccountIds,
+          fromCollectiveIds: where.FromCollectiveId,
+          createdByUserId: where.UserId,
+          privateAccountsFilters,
+        },
+        subArgs,
+      ),
   };
 };
 
@@ -1346,11 +1481,17 @@ const fetchExpensesPayees = async (
     host,
     fromHost,
     collectiveIds,
+    fromCollectiveIds,
+    createdByUserId,
+    privateAccountsFilters,
   }: {
     args: Record<string, unknown>;
     host: Collective | undefined;
     fromHost: Collective | undefined;
     collectiveIds: number[] | undefined;
+    fromCollectiveIds: number[] | undefined;
+    createdByUserId: number | undefined;
+    privateAccountsFilters: PrivateAccountsFilters;
   },
   subArgs: { limit?: number; offset?: number; searchTerm?: string } = {},
 ) => {
@@ -1362,6 +1503,42 @@ const fetchExpensesPayees = async (
 
   const expenseConditions: string[] = ['e."FromCollectiveId" = "Collective"."id"', 'e."deletedAt" IS NULL'];
   let collectiveJoin = '';
+
+  // Submitter filter (`createdByAccount`)
+  if (createdByUserId) {
+    expenseConditions.push('e."UserId" = :createdByUserId');
+    replacements.createdByUserId = createdByUserId;
+  }
+
+  // Same rules as the main query on private accounts
+  const { viewerAccountIds, directAccess } = privateAccountsFilters;
+  if (privateAccountsFilters.payers || (privateAccountsFilters.payees && directAccess.length > 0)) {
+    collectiveJoin = 'INNER JOIN "Collectives" AS ec ON ec."id" = e."CollectiveId"';
+  }
+
+  if (privateAccountsFilters.payers) {
+    const orConditions = ['ec."isPrivate" = FALSE'];
+    if (privateAccountsFilters.includeReceivedSide) {
+      orConditions.push('e."CollectiveId" IN (:collectiveIds)');
+    }
+    if (viewerAccountIds.length > 0) {
+      orConditions.push('e."FromCollectiveId" IN (:viewerAccountIds)');
+      replacements.viewerAccountIds = viewerAccountIds;
+    }
+    if (directAccess.length > 0) {
+      orConditions.push(
+        'e."CollectiveId" IN (:directAccess)',
+        'ec."ParentCollectiveId" IN (:directAccess)',
+        'ec."HostCollectiveId" IN (:directAccess)',
+      );
+      replacements.directAccess = directAccess;
+    }
+    expenseConditions.push(`(${orConditions.join(' OR ')})`);
+  }
+
+  if (privateAccountsFilters.payees) {
+    expenseConditions.push(getPrivatePayeesSqlCondition(privateAccountsFilters, { expense: 'e', collective: 'ec' }));
+  }
 
   // Account filter (collectiveIds already includes children when includeChildrenExpenses is set)
   if ((collectiveIds?.length as number) > 0) {
@@ -1454,6 +1631,12 @@ const fetchExpensesPayees = async (
 
   // --- Main WHERE on Collectives ---
   let whereConditions = '"Collective"."deletedAt" IS NULL';
+
+  // Payee filter (`fromAccount` / `fromAccounts`, with their children when includeChildrenExpenses is set)
+  if ((fromCollectiveIds?.length as number) > 0) {
+    whereConditions += ' AND "Collective"."id" IN (:fromCollectiveIds)';
+    replacements.fromCollectiveIds = fromCollectiveIds;
+  }
 
   // Search term (full-text search on Collective)
   const searchTermConditions = getSearchTermSQLConditions(searchTerm, '"Collective"');

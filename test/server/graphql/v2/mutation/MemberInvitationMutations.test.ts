@@ -1098,4 +1098,31 @@ describe('MemberInvitationMutations', () => {
       expect(invitation.deletedAt).to.be.null;
     });
   });
+
+  describe('inviteMember with a private profile', () => {
+    it('only invites people whose profile the admin can see', async () => {
+      const admin = await fakeUser();
+      const account = await fakeCollective({ admin });
+      const userWithPrivateProfile = await fakeUser({}, { isPrivate: true });
+      const variables = {
+        memberAccount: { legacyId: userWithPrivateProfile.CollectiveId },
+        account: { legacyId: account.id },
+        role: roles.ADMIN,
+      };
+
+      const result = await utils.graphqlQueryV2(inviteMemberMutation, variables, admin);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
+      expect(
+        await models.MemberInvitation.count({ where: { MemberCollectiveId: userWithPrivateProfile.CollectiveId } }),
+      ).to.equal(0);
+
+      // A teammate from another account can be invited
+      const otherCollective = await fakeCollective({ admin: admin });
+      await otherCollective.addUserWithRole(userWithPrivateProfile, roles.ADMIN);
+      await admin.populateRoles({ force: true });
+      const resultForTeammate = await utils.graphqlQueryV2(inviteMemberMutation, variables, admin);
+      expect(resultForTeammate.errors).to.not.exist;
+    });
+  });
 });

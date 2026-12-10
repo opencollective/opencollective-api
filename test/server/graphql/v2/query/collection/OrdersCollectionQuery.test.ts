@@ -4,6 +4,7 @@ import moment from 'moment';
 import sinon, { SinonSandbox } from 'sinon';
 
 import OrderStatuses from '../../../../../../server/constants/order-status';
+import MemberRoles from '../../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../../server/graphql/v2/identifiers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
@@ -21,6 +22,7 @@ import {
   fakeEvent,
   fakeIncognitoProfile,
   fakeManualPaymentProvider,
+  fakeMember,
   FakeOrder,
   fakeOrder,
   fakePrivateHost,
@@ -2588,6 +2590,138 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
           node => node?.legacyId === privateFromAccountOrder.id,
         );
         expect(orderFromPrivateOrg?.fromAccount).to.be.null;
+      });
+    });
+
+    describe('when listing the orders of a host', () => {
+      let privateHostAccountantUser: User;
+      let privateCollectiveAccountantUser: User;
+
+      before(async () => {
+        privateHostAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: privateHostAccountantUser.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+        privateCollectiveAccountantUser = await fakeUser();
+        await fakeMember({
+          CollectiveId: privateCollective.id,
+          MemberCollectiveId: privateCollectiveAccountantUser.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+      });
+
+      it('only host admins and accountants can list the orders of every hosted account', async () => {
+        for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+          const result = await graphqlQueryV2(ordersPrivateOrgQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include.members(['Order to private collective 1', 'Order to private collective 2']);
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
+      });
+
+      it('admins and accountants of a hosted account only list the orders of their own account', async () => {
+        for (const user of [privateCollectiveAdminUser, privateCollectiveAccountantUser]) {
+          const result = await graphqlQueryV2(ordersPrivateOrgQuery, { host: { legacyId: privateHost.id } }, user);
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include('Order to private collective 1');
+          expect(descriptions).to.not.include('Order to private collective 2');
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
+      });
+
+      describe('through the host account, with the orders of its hosted accounts', () => {
+        const hostedAccountsOrdersQuery = gql`
+          query HostedAccountsOrders(
+            $account: AccountReferenceInput!
+            $hostContext: HostContext
+            $hostedAccounts: [AccountReferenceInput!]
+          ) {
+            orders(account: $account, filter: OUTGOING, hostContext: $hostContext, hostedAccounts: $hostedAccounts) {
+              totalCount
+              nodes {
+                description
+              }
+            }
+          }
+        `;
+
+        before(async () => {
+          await fakeOrder({
+            FromCollectiveId: privateCollective2.id,
+            CollectiveId: publicCollective.id,
+            description: 'Order from private collective 2',
+          });
+        });
+
+        const getVariables = () => [
+          { account: { legacyId: privateHost.id }, hostContext: 'ALL' },
+          { account: { legacyId: privateHost.id }, hostContext: 'HOSTED' },
+          {
+            account: { legacyId: privateHost.id },
+            hostContext: 'HOSTED',
+            hostedAccounts: [{ legacyId: privateCollective2.id }],
+          },
+        ];
+
+        it('is only available to the admins and accountants of a private host', async () => {
+          for (const variables of getVariables()) {
+            for (const user of [privateCollectiveAdminUser, privateCollectiveAccountantUser]) {
+              const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+              expect(result.errors).to.exist;
+              expect(result.errors[0].extensions.code).to.eq('Forbidden');
+              expect(result.data?.orders ?? null).to.be.null;
+            }
+
+            for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+              const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+              expect(result.errors).to.not.exist;
+              const descriptions = result.data.orders.nodes.map(n => n.description);
+              expect(descriptions).to.include('Order from private collective 2');
+            }
+          }
+        });
+
+        it('does not apply to an account that is not a host', async () => {
+          const variables = { account: { legacyId: privateCollective2.id }, hostContext: 'ALL' };
+          for (const user of [privateHostAdminUser, privateHostAccountantUser]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.not.exist;
+            const descriptions = result.data.orders.nodes.map(n => n.description);
+            expect(descriptions).to.include('Order from private collective 2');
+          }
+
+          for (const user of [privateCollectiveAdminUser, randomUser, null]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.exist;
+            expect(result.data?.orders ?? null).to.be.null;
+          }
+        });
+
+        it('is available to everyone for a public host', async () => {
+          const variables = { account: { legacyId: publicCollective.HostCollectiveId }, hostContext: 'ALL' };
+          for (const user of [null, randomUser]) {
+            const result = await graphqlQueryV2(hostedAccountsOrdersQuery, variables, user);
+            expect(result.errors).to.not.exist;
+          }
+        });
+      });
+
+      it('lists the orders of a public host to everyone', async () => {
+        for (const user of [null, randomUser, privateCollectiveAdminUser]) {
+          const result = await graphqlQueryV2(
+            ordersPrivateOrgQuery,
+            { host: { legacyId: publicCollective.HostCollectiveId } },
+            user,
+          );
+          expect(result.errors).to.not.exist;
+          const descriptions = result.data.orders.nodes.map(n => n.description);
+          expect(descriptions).to.include('Order to public collective');
+          expect(result.data.orders.totalCount).to.eq(descriptions.length);
+        }
       });
     });
 

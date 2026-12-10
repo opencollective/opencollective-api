@@ -11,7 +11,10 @@ import {
   fakeCollective,
   FakeOrder,
   fakeOrder,
+  fakeOrganization,
   fakePaymentMethod,
+  fakePrivateOrganization,
+  fakeTransaction,
   fakeUser,
 } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
@@ -259,5 +262,126 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
     expect(strangerPm.initialBalance).to.equal(null);
     expect(strangerPm.monthlyLimitPerMember).to.equal(null);
     expect(strangerPm.orders).to.equal(null);
+  });
+
+  describe('collective and emitter', () => {
+    const paymentMethodAccountsQuery = gqlV1 /* GraphQL */ `
+      query AllTransactions($collectiveId: Int!) {
+        allTransactions(CollectiveId: $collectiveId, type: "CREDIT") {
+          id
+          description
+          ... on Order {
+            paymentMethod {
+              id
+              collective {
+                id
+                slug
+              }
+              emitter {
+                id
+                slug
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    let privateOrgAdmin: User, claimant: User, privateOrg, publicOrg, publicCollective;
+
+    beforeEach(async () => {
+      privateOrgAdmin = await fakeUser();
+      claimant = await fakeUser();
+      const publicHost = await fakeActiveHost();
+      publicCollective = await fakeCollective({ HostCollectiveId: publicHost.id });
+      privateOrg = await fakePrivateOrganization({ admin: privateOrgAdmin });
+      publicOrg = await fakeOrganization();
+
+      for (const organization of [privateOrg, publicOrg]) {
+        const sourcePaymentMethod = await fakePaymentMethod({
+          CollectiveId: organization.id,
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.CREDITCARD,
+        });
+        const giftCard = await fakePaymentMethod({
+          CollectiveId: claimant.CollectiveId,
+          SourcePaymentMethodId: sourcePaymentMethod.id,
+          service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+          type: PAYMENT_METHOD_TYPE.GIFTCARD,
+          confirmedAt: new Date(),
+        });
+
+        // A fee between public accounts for a contribution paid by the organization
+        await fakeTransaction({
+          description: `Paid by ${organization.slug}`,
+          amount: 100,
+          CollectiveId: publicHost.id,
+          FromCollectiveId: publicCollective.id,
+          HostCollectiveId: publicHost.id,
+          PaymentMethodId: sourcePaymentMethod.id,
+        });
+        // A contribution between public accounts paid with a gift card emitted by the organization
+        await fakeTransaction({
+          description: `Gift card from ${organization.slug}`,
+          amount: 2500,
+          CollectiveId: publicCollective.id,
+          FromCollectiveId: claimant.CollectiveId,
+          HostCollectiveId: publicHost.id,
+          PaymentMethodId: giftCard.id,
+        });
+      }
+    });
+
+    const fetchPaymentMethods = async (remoteUser = undefined) => {
+      const getPaymentMethod = async (collectiveId, description) => {
+        const result = await utils.graphqlQuery(paymentMethodAccountsQuery, { collectiveId }, remoteUser);
+        expect(result.errors).to.not.exist;
+        const transaction = result.data.allTransactions.find(t => t.description === description);
+        expect(transaction.paymentMethod).to.exist;
+        return transaction.paymentMethod;
+      };
+
+      const hostId = publicCollective.HostCollectiveId;
+      return {
+        ofPrivateOrg: await getPaymentMethod(hostId, `Paid by ${privateOrg.slug}`),
+        ofPublicOrg: await getPaymentMethod(hostId, `Paid by ${publicOrg.slug}`),
+        giftCardFromPrivateOrg: await getPaymentMethod(publicCollective.id, `Gift card from ${privateOrg.slug}`),
+        giftCardFromPublicOrg: await getPaymentMethod(publicCollective.id, `Gift card from ${publicOrg.slug}`),
+      };
+    };
+
+    it('are only returned to people who can see them', async () => {
+      for (const remoteUser of [undefined, stranger]) {
+        const paymentMethods = await fetchPaymentMethods(remoteUser);
+        expect(paymentMethods.ofPrivateOrg.collective).to.be.null;
+        expect(paymentMethods.giftCardFromPrivateOrg.emitter).to.be.null;
+        expect(paymentMethods.giftCardFromPrivateOrg.collective).to.be.null;
+      }
+    });
+
+    it('are returned to their admins', async () => {
+      const paymentMethods = await fetchPaymentMethods(privateOrgAdmin);
+      expect(paymentMethods.ofPrivateOrg.collective.slug).to.eq(privateOrg.slug);
+      expect(paymentMethods.giftCardFromPrivateOrg.emitter.slug).to.eq(privateOrg.slug);
+      expect(paymentMethods.giftCardFromPrivateOrg.collective).to.be.null;
+
+      const paymentMethodsForClaimant = await fetchPaymentMethods(claimant);
+      expect(paymentMethodsForClaimant.ofPrivateOrg.collective).to.be.null;
+      expect(paymentMethodsForClaimant.giftCardFromPrivateOrg.emitter).to.be.null;
+      expect(paymentMethodsForClaimant.giftCardFromPrivateOrg.collective.slug).to.eq(claimant.collective.slug);
+    });
+
+    it('the emitter is returned to everyone when it is public, the collective only to its admins', async () => {
+      for (const remoteUser of [undefined, stranger]) {
+        const paymentMethods = await fetchPaymentMethods(remoteUser);
+        expect(paymentMethods.ofPublicOrg.collective).to.be.null;
+        expect(paymentMethods.giftCardFromPublicOrg.emitter.slug).to.eq(publicOrg.slug);
+        expect(paymentMethods.giftCardFromPublicOrg.collective).to.be.null;
+      }
+
+      const paymentMethodsForClaimant = await fetchPaymentMethods(claimant);
+      expect(paymentMethodsForClaimant.giftCardFromPublicOrg.emitter.slug).to.eq(publicOrg.slug);
+      expect(paymentMethodsForClaimant.giftCardFromPublicOrg.collective.slug).to.eq(claimant.collective.slug);
+    });
   });
 });

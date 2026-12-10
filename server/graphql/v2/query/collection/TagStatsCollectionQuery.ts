@@ -2,7 +2,7 @@ import express from 'express';
 import { GraphQLInt, GraphQLNonNull, GraphQLString } from 'graphql';
 import { pick } from 'lodash';
 
-import { assertCanSeeAccount } from '../../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeeAllHostedAccounts } from '../../../../lib/private-accounts';
 import { getColletiveTagFrequencies } from '../../../../lib/sql-search';
 import { getTagStatsWeight } from '../../../cost/argument-costs';
 import { GraphQLTagStatsCollection } from '../../collection/TagStatsCollection';
@@ -41,6 +41,11 @@ const TagStatsCollectionQuery = {
     if (args.host) {
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
       await assertCanSeeAccount(req, host);
+      // The tags of a host are aggregated from all its hosted accounts
+      if (!canSeeAllHostedAccounts(req, host)) {
+        return { nodes: [], limit: args.limit, offset: args.offset };
+      }
+
       hostCollectiveId = host.id;
     }
     const tagFrequencies = await getColletiveTagFrequencies({

@@ -21,6 +21,7 @@ import { isCollectiveDeletable } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
 import { getSupportedExpenseTypes } from '../../lib/expenses';
 import logger from '../../lib/logger';
+import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { canSeeLegalName } from '../../lib/user-permissions';
 import models, { Op } from '../../models';
 import Tier, { AllTierTypes } from '../../models/Tier';
@@ -860,9 +861,10 @@ const CollectiveFields = () => {
     hostCollective: {
       description: 'A host might have a collective attached to it',
       type: CollectiveInterfaceType,
-      resolve(collective, args, req) {
+      async resolve(collective, args, req) {
         if (has(collective.settings, 'hostCollective.id')) {
-          return req.loaders.Collective.byId.load(get(collective.settings, 'hostCollective.id'));
+          const account = await req.loaders.Collective.byId.load(get(collective.settings, 'hostCollective.id'));
+          return (await canSeePrivateAccount(req, account)) ? account : null;
         }
         if (collective.id === collective.HostCollectiveId) {
           return collective;

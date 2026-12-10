@@ -3,8 +3,17 @@ import gqlV1 from 'fake-tag';
 import { before, describe, it } from 'mocha';
 
 import OrderStatuses from '../../../../server/constants/order-status';
+import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { Collective } from '../../../../server/models';
-import { fakeCollective, fakeOrder, fakePrivateOrganization, fakeUser } from '../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeOrder,
+  fakeOrganization,
+  fakePrivateOrganization,
+  fakeTransaction,
+  fakeUser,
+} from '../../../test-helpers/fake-data';
 import { createPrivateAccountFixture } from '../../../test-helpers/private-account-fixture';
 import * as utils from '../../../utils';
 
@@ -186,6 +195,129 @@ describe('server/graphql/v1/orders', () => {
         expect(result.errors).to.be.undefined;
         expect(result.data.Collective.orders).to.eql([]);
       });
+    });
+  });
+
+  describe('Order accounts', () => {
+    const transactionsOrdersQuery = gqlV1 /* GraphQL */ `
+      query AllTransactions($collectiveId: Int!) {
+        allTransactions(CollectiveId: $collectiveId) {
+          id
+          kind
+          ... on Order {
+            order {
+              id
+              fromCollective {
+                id
+                slug
+              }
+              collective {
+                id
+                slug
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    let privateOrgAdmin, contributorUser, randomUser;
+    let host, publicCollective, privateOrg, tipRecipient;
+    let orderFromPrivateOrg, orderToPrivateOrg, publicOrder;
+
+    before(async () => {
+      privateOrgAdmin = await fakeUser();
+      contributorUser = await fakeUser();
+      randomUser = await fakeUser();
+      host = await fakeActiveHost();
+      publicCollective = await fakeCollective({ HostCollectiveId: host.id });
+      privateOrg = await fakePrivateOrganization({ admin: privateOrgAdmin });
+      tipRecipient = await fakeOrganization();
+
+      // A contribution from the private organization to the public collective: the host fee is between public accounts
+      orderFromPrivateOrg = await fakeOrder({
+        CollectiveId: publicCollective.id,
+        FromCollectiveId: privateOrg.id,
+        CreatedByUserId: privateOrgAdmin.id,
+      });
+      await fakeTransaction({
+        OrderId: orderFromPrivateOrg.id,
+        kind: TransactionKind.HOST_FEE,
+        amount: 100,
+        CollectiveId: host.id,
+        FromCollectiveId: publicCollective.id,
+        HostCollectiveId: host.id,
+      });
+
+      // Contributions from a public profile, with a tip: one to the private organization, one to the public collective
+      orderToPrivateOrg = await fakeOrder({
+        CollectiveId: privateOrg.id,
+        FromCollectiveId: contributorUser.CollectiveId,
+        CreatedByUserId: contributorUser.id,
+      });
+      publicOrder = await fakeOrder({
+        CollectiveId: publicCollective.id,
+        FromCollectiveId: contributorUser.CollectiveId,
+        CreatedByUserId: contributorUser.id,
+      });
+      for (const order of [orderToPrivateOrg, publicOrder]) {
+        await fakeTransaction({
+          OrderId: order.id,
+          kind: TransactionKind.PLATFORM_TIP,
+          amount: 150,
+          CollectiveId: tipRecipient.id,
+          FromCollectiveId: contributorUser.CollectiveId,
+          HostCollectiveId: tipRecipient.id,
+        });
+      }
+    });
+
+    const fetchOrders = async (collectiveId, remoteUser = null) => {
+      const result = await utils.graphqlQuery(transactionsOrdersQuery, { collectiveId }, remoteUser);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      return result.data.allTransactions.map(transaction => transaction.order);
+    };
+
+    it('only returns fromCollective to people who can see it', async () => {
+      for (const remoteUser of [null, randomUser]) {
+        const orders = await fetchOrders(host.id, remoteUser);
+        const order = orders.find(order => order.id === orderFromPrivateOrg.id);
+        expect(order.fromCollective).to.be.null;
+        expect(order.collective.slug).to.eq(publicCollective.slug);
+      }
+    });
+
+    it('returns fromCollective to its admins', async () => {
+      const orders = await fetchOrders(host.id, privateOrgAdmin);
+      const order = orders.find(order => order.id === orderFromPrivateOrg.id);
+      expect(order.fromCollective.slug).to.eq(privateOrg.slug);
+      expect(order.collective.slug).to.eq(publicCollective.slug);
+    });
+
+    it('only returns collective to people who can see it', async () => {
+      for (const remoteUser of [null, randomUser]) {
+        const orders = await fetchOrders(tipRecipient.id, remoteUser);
+        const order = orders.find(order => order.id === orderToPrivateOrg.id);
+        expect(order.collective).to.be.null;
+        expect(order.fromCollective.slug).to.eq(contributorUser.collective.slug);
+      }
+    });
+
+    it('returns collective to its admins', async () => {
+      const orders = await fetchOrders(tipRecipient.id, privateOrgAdmin);
+      const order = orders.find(order => order.id === orderToPrivateOrg.id);
+      expect(order.collective.slug).to.eq(privateOrg.slug);
+      expect(order.fromCollective.slug).to.eq(contributorUser.collective.slug);
+    });
+
+    it('returns both accounts to everyone when they are public', async () => {
+      for (const remoteUser of [null, randomUser]) {
+        const orders = await fetchOrders(tipRecipient.id, remoteUser);
+        const order = orders.find(order => order.id === publicOrder.id);
+        expect(order.collective.slug).to.eq(publicCollective.slug);
+        expect(order.fromCollective.slug).to.eq(contributorUser.collective.slug);
+      }
     });
   });
 });

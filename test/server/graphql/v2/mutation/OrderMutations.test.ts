@@ -16,6 +16,7 @@ import PlatformConstants from '../../../../../server/constants/platform';
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../../../server/constants/transactions';
+import { createOrder as createOrderLegacy } from '../../../../../server/graphql/v1/mutations/orders';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import * as applyContributionAccountingCategoryRules from '../../../../../server/lib/accounting/categorization/contribution-rules';
 import emailLib from '../../../../../server/lib/email';
@@ -50,6 +51,7 @@ import {
   fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
+  fakeProject,
   fakeTier,
   fakeTransaction,
   fakeTransactionsImport,
@@ -61,6 +63,7 @@ import {
 import {
   generateValid2FAHeader,
   graphqlQueryV2,
+  makeRequest,
   resetTestDB,
   stubStripeBalanceSyncWithPaymentIntent,
   stubStripeCreate,
@@ -2384,6 +2387,237 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         expect(await collective1.getBalance()).to.equal(collective1InitialBalance - 1000);
         expect(await collective2.getBalance()).to.equal(collective2InitialBalance + 1000);
+      });
+    });
+
+    describe('Private accounts', () => {
+      const PRIVATE_ACCOUNT_MESSAGE = 'This account is private. You must be a member to view it.';
+      let sandbox,
+        randomUser,
+        hostAdmin,
+        collectiveAdmin,
+        projectAdmin,
+        privateHost,
+        privateCollective,
+        otherPrivateCollective,
+        privateEvent,
+        privateProject,
+        freeTier,
+        freeTicket;
+
+      const getFreeOrder = (fromUser, tier) => ({
+        tier: { legacyId: tier.id },
+        toAccount: { legacyId: tier.CollectiveId },
+        fromAccount: fromUser && { legacyId: fromUser.CollectiveId },
+        frequency: 'ONETIME',
+        amount: { valueInCents: 0 },
+      });
+
+      const getBalanceTransfer = (fromAccount, toAccount) => ({
+        fromAccount: { legacyId: fromAccount.id },
+        toAccount: { legacyId: toAccount.id },
+        amount: { valueInCents: 1000, currency: 'USD' },
+        frequency: 'ONETIME',
+        isBalanceTransfer: true,
+      });
+
+      const expectPrivateAccountError = result => {
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(PRIVATE_ACCOUNT_MESSAGE);
+        expect(result.data).to.be.null;
+      };
+
+      before(async () => {
+        sandbox = createSandbox();
+        sandbox.stub(OrderSecurityLib, 'orderFraudProtection').callsFake(() => Promise.resolve());
+
+        randomUser = await fakeUser(undefined, { legalName: 'Random User Legal Name' });
+        hostAdmin = await fakeUser(undefined, { legalName: 'Host Admin Legal Name' });
+        collectiveAdmin = await fakeUser(undefined, { legalName: 'Collective Admin Legal Name' });
+        projectAdmin = await fakeUser(undefined, { legalName: 'Project Admin Legal Name' });
+        privateHost = await fakeActiveHost({ isPrivate: true, currency: 'USD', admin: hostAdmin.collective });
+        const privateAccountParams = {
+          isPrivate: true,
+          isActive: true,
+          approvedAt: new Date(),
+          currency: 'USD' as const,
+        };
+        privateCollective = await fakeCollective({
+          ...privateAccountParams,
+          HostCollectiveId: privateHost.id,
+          admin: collectiveAdmin.collective,
+        });
+        otherPrivateCollective = await fakeCollective({ ...privateAccountParams, HostCollectiveId: privateHost.id });
+        privateEvent = await fakeEvent({ ...privateAccountParams, ParentCollectiveId: privateCollective.id });
+        privateProject = await fakeProject({
+          ...privateAccountParams,
+          ParentCollectiveId: privateCollective.id,
+          admin: projectAdmin.collective,
+        });
+        const freeTierParams = { amount: 0, amountType: 'FIXED', currency: 'USD' } as const;
+        freeTier = await fakeTier({ ...freeTierParams, CollectiveId: privateCollective.id, type: 'TIER' });
+        freeTicket = await fakeTier({ ...freeTierParams, CollectiveId: privateEvent.id, type: 'TICKET' });
+        await fakeTransaction({
+          type: 'CREDIT',
+          CollectiveId: privateProject.id,
+          HostCollectiveId: privateHost.id,
+          amount: 10000,
+          currency: 'USD',
+        });
+      });
+
+      after(() => {
+        sandbox.restore();
+      });
+
+      it('only people who can see a private account can contribute to it', async () => {
+        for (const tier of [freeTier, freeTicket]) {
+          const result = await callCreateOrder({ order: getFreeOrder(randomUser, tier) }, randomUser);
+          expectPrivateAccountError(result);
+        }
+
+        expect(await models.Order.count({ where: { CollectiveId: [privateCollective.id, privateEvent.id] } })).to.eq(0);
+        expect(await models.Member.count({ where: { MemberCollectiveId: randomUser.CollectiveId } })).to.eq(0);
+      });
+
+      it('checks that the user can see the private account before anything else', async () => {
+        const order = { ...getFreeOrder(randomUser, freeTier), amount: { valueInCents: 0, currency: 'EUR' } };
+        const result = await callCreateOrder({ order }, randomUser);
+
+        expectPrivateAccountError(result);
+      });
+
+      it('guests cannot contribute to a private account', async () => {
+        const guestInfo = {
+          email: randEmail(),
+          name: 'A Guest',
+          captcha: { token: '10000000-aaaa-bbbb-cccc-000000000001', provider: 'HCAPTCHA' },
+        };
+        const result = await callCreateOrder({ order: { ...getFreeOrder(null, freeTicket), guestInfo } });
+
+        expectPrivateAccountError(result);
+        expect(await models.Order.count({ where: { CollectiveId: privateEvent.id } })).to.eq(0);
+        expect(await models.User.count({ where: { email: guestInfo.email } })).to.eq(0);
+      });
+
+      it('does not name a contributing profile that the user cannot see', async () => {
+        const privateOrganization = await fakeOrganization({ isPrivate: true });
+        const publicCollective = await fakeCollective({ HostCollectiveId: (await fakeHost()).id });
+        const order = {
+          fromAccount: { legacyId: privateOrganization.id },
+          toAccount: { legacyId: publicCollective.id },
+          frequency: 'ONETIME',
+          amount: { valueInCents: 0 },
+        };
+        const result = await callCreateOrder({ order }, randomUser);
+
+        expectPrivateAccountError(result);
+      });
+
+      it('lets the admins of a private account and of its fiscal host contribute to it', async () => {
+        const resultForCollectiveAdmin = await callCreateOrder(
+          { order: getFreeOrder(collectiveAdmin, freeTier) },
+          collectiveAdmin,
+        );
+        resultForCollectiveAdmin.errors && console.error(resultForCollectiveAdmin.errors);
+        expect(resultForCollectiveAdmin.errors).to.not.exist;
+        expect(resultForCollectiveAdmin.data.createOrder.order.status).to.eq('PAID');
+        expect(resultForCollectiveAdmin.data.createOrder.order.toAccount.legacyId).to.eq(privateCollective.id);
+
+        const resultForHostAdmin = await callCreateOrder({ order: getFreeOrder(hostAdmin, freeTicket) }, hostAdmin);
+        resultForHostAdmin.errors && console.error(resultForHostAdmin.errors);
+        expect(resultForHostAdmin.errors).to.not.exist;
+        expect(resultForHostAdmin.data.createOrder.order.toAccount.legacyId).to.eq(privateEvent.id);
+      });
+
+      describe('balance transfer to the parent account', () => {
+        it('is available to the admins of a project, even if they cannot see the parent account', async () => {
+          const projectBalance = await privateProject.getBalance();
+          const parentBalance = await privateCollective.getBalance();
+          const order = getBalanceTransfer(privateProject, privateCollective);
+          const result = await callCreateOrder({ order }, projectAdmin);
+
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.createOrder.order.status).to.eq('PAID');
+          expect(await privateProject.getBalance()).to.eq(projectBalance - 1000);
+          expect(await privateCollective.getBalance()).to.eq(parentBalance + 1000);
+        });
+
+        it('is not available to people who do not administer the project', async () => {
+          const order = getBalanceTransfer(privateProject, privateCollective);
+          const result = await callCreateOrder({ order }, randomUser);
+
+          expectPrivateAccountError(result);
+        });
+
+        it('does not let the project admin send the balance to another private account', async () => {
+          const order = getBalanceTransfer(privateProject, otherPrivateCollective);
+          const result = await callCreateOrder({ order }, projectAdmin);
+
+          expectPrivateAccountError(result);
+        });
+
+        it('does not let the project admin contribute to the parent account in another way', async () => {
+          const resultFromOwnProfile = await callCreateOrder(
+            { order: getFreeOrder(projectAdmin, freeTier) },
+            projectAdmin,
+          );
+          expectPrivateAccountError(resultFromOwnProfile);
+
+          const resultFromOwnProfileAsTransfer = await callCreateOrder(
+            { order: { ...getFreeOrder(projectAdmin, freeTier), isBalanceTransfer: true } },
+            projectAdmin,
+          );
+          expectPrivateAccountError(resultFromOwnProfileAsTransfer);
+
+          const resultFromProject = await callCreateOrder(
+            { order: { ...getBalanceTransfer(privateProject, privateCollective), isBalanceTransfer: false } },
+            projectAdmin,
+          );
+          expectPrivateAccountError(resultFromProject);
+        });
+      });
+
+      describe('legacy order creation', () => {
+        const callCreateOrderLegacy = async (order, remoteUser): Promise<Error | undefined> => {
+          await remoteUser?.populateRoles();
+          try {
+            await createOrderLegacy(order, makeRequest(remoteUser));
+          } catch (e) {
+            return e as Error;
+          }
+        };
+
+        it('only people who can see a private account can contribute to it', async () => {
+          const order = { collective: { id: privateCollective.id }, tier: { id: freeTier.id }, totalAmount: 0 };
+          const ordersCount = await models.Order.count({ where: { CollectiveId: privateCollective.id } });
+
+          for (const user of [randomUser, projectAdmin, null]) {
+            const error = await callCreateOrderLegacy(
+              { ...order, fromCollective: user && { id: user.CollectiveId }, guestInfo: { email: randEmail() } },
+              user,
+            );
+            expect(error?.message).to.eq(PRIVATE_ACCOUNT_MESSAGE);
+          }
+
+          expect(await models.Order.count({ where: { CollectiveId: privateCollective.id } })).to.eq(ordersCount);
+        });
+
+        it('lets the admins of a private account contribute to it', async () => {
+          const order = {
+            collective: { id: privateCollective.id },
+            fromCollective: { id: collectiveAdmin.CollectiveId },
+            tier: { id: freeTier.id },
+            totalAmount: 0,
+            amount: 0,
+          };
+          const ordersCount = await models.Order.count({ where: { CollectiveId: privateCollective.id } });
+          const error = await callCreateOrderLegacy(order, collectiveAdmin);
+
+          expect(error).to.not.exist;
+          expect(await models.Order.count({ where: { CollectiveId: privateCollective.id } })).to.eq(ordersCount + 1);
+        });
       });
     });
   });
@@ -4787,6 +5021,57 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data).to.have.nested.property('processPendingOrder.status').equal('EXPIRED');
+      });
+
+      describe('on a private account', () => {
+        let privateHostAdmin, privateCollective, privateCollectiveOrder;
+
+        const markAsExpired = remoteUser =>
+          graphqlQueryV2(
+            processPendingOrderMutation,
+            { order: { id: idEncode(privateCollectiveOrder.id, 'order') }, action: 'MARK_AS_EXPIRED' },
+            remoteUser,
+          );
+
+        beforeEach(async () => {
+          privateHostAdmin = await fakeUser();
+          const privateHost = await fakeActiveHost({ isPrivate: true, admin: privateHostAdmin.collective });
+          privateCollective = await fakeCollective({
+            HostCollectiveId: privateHost.id,
+            isPrivate: true,
+            approvedAt: new Date(),
+          });
+          privateCollectiveOrder = await fakeOrder({
+            CollectiveId: privateCollective.id,
+            status: OrderStatuses.PENDING,
+            totalAmount: 10000,
+            currency: 'USD',
+          });
+        });
+
+        it('does not name an archived account that the user cannot see', async () => {
+          await privateCollective.update({ deactivatedAt: new Date() });
+          const result = await markAsExpired(randomUser);
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
+        });
+
+        it('names an archived account for people who can see it', async () => {
+          await privateCollective.update({ deactivatedAt: new Date() });
+          const result = await markAsExpired(privateHostAdmin);
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal(`${privateCollective.name} has been archived`);
+        });
+
+        it('can be processed by the admins of the fiscal host', async () => {
+          const result = await markAsExpired(privateHostAdmin);
+
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.processPendingOrder.status).to.equal('EXPIRED');
+        });
       });
 
       it('rejects marking as paid when the tier does not belong to the destination collective', async () => {
