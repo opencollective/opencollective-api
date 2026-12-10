@@ -24,7 +24,7 @@ import logger from '../../../lib/logger';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import RateLimit from '../../../lib/rate-limit';
 import { reportErrorToSentry } from '../../../lib/sentry';
-import stripe, { convertToStripeAmount } from '../../../lib/stripe';
+import stripe, { CANCELLABLE_PAYMENT_INTENT_STATUSES, convertToStripeAmount } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication/lib';
 import models, { sequelize } from '../../../models';
 import type Collective from '../../../models/Collective';
@@ -916,13 +916,6 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
           expense.data = lockedExpense!.data;
         });
 
-      const cancellableStatuses = [
-        'requires_payment_method',
-        'requires_confirmation',
-        'requires_action',
-        'requires_capture',
-      ];
-
       // Archived intents can still be confirmed (e.g. after a decline, or a failure once processing): list them
       // before touching the stored one, so they can be cancelled before a new intent is created.
       const archivedStripePaymentIntentIds = uniq(
@@ -955,7 +948,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         // The stored intent is outdated (e.g. the expense amount changed): cancel it so that only one
         // intent can be confirmed for this expense.
         // Archive the intent as cancelled, so it isn't fetched again on the next call.
-        const archivedStripePaymentIntent = cancellableStatuses.includes(stripePaymentIntent.status)
+        const archivedStripePaymentIntent = CANCELLABLE_PAYMENT_INTENT_STATUSES.includes(stripePaymentIntent.status)
           ? await stripe.paymentIntents.cancel(stripePaymentIntent.id, undefined, stripeRequestOptions)
           : stripePaymentIntent;
 
@@ -975,7 +968,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
           );
           refreshedStripePaymentIntents.set(
             archivedStripePaymentIntentId,
-            cancellableStatuses.includes(archivedStripePaymentIntent.status)
+            CANCELLABLE_PAYMENT_INTENT_STATUSES.includes(archivedStripePaymentIntent.status)
               ? await stripe.paymentIntents.cancel(archivedStripePaymentIntentId, undefined, stripeRequestOptions)
               : archivedStripePaymentIntent,
           );
