@@ -3808,6 +3808,51 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(user).to.exist;
       });
 
+      describe('with a new organization whose slug is taken', () => {
+        const submitDraftWithOrganizationSlug = async (slug: string) => {
+          const expense = await fakeExpense({
+            type: ExpenseTypes.INVOICE,
+            data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+            status: expenseStatus.DRAFT,
+          });
+          const email = randEmail();
+          const result = await graphqlQueryV2(editExpenseMutation, {
+            expense: {
+              id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+              payee: { name: 'New Folk', email, organization: { name: 'Patchwork', slug } },
+            },
+            draftKey: 'fake-key',
+          });
+          return { result, email };
+        };
+
+        it('returns a readable error and does not create the user', async () => {
+          const existingAccount = await fakeCollective({ slug: randStr('patchwork-') });
+          const { result, email } = await submitDraftWithOrganizationSlug(existingAccount.slug);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.eq(
+            `The URL "${existingAccount.slug}" is already used by another account. Please choose another one.`,
+          );
+          expect(result.errors[0].extensions.code).to.eq('SLUG_USED');
+          expect(await models.User.findOne({ where: { email: email.toLowerCase() } })).to.not.exist;
+        });
+
+        it('normalizes the slug before checking it', async () => {
+          const existingAccount = await fakeCollective({ slug: randStr('patchwork-') });
+          const { result } = await submitDraftWithOrganizationSlug(` ${existingAccount.slug.toUpperCase()} `);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].extensions.code).to.eq('SLUG_USED');
+        });
+
+        it('rejects the slug of a deleted account', async () => {
+          const deletedAccount = await fakeCollective({ slug: randStr('patchwork-') });
+          await deletedAccount.update({ deletedAt: new Date() }); // Not `destroy`, which would rename the slug
+          const { result } = await submitDraftWithOrganizationSlug(deletedAccount.slug);
+          expect(result.errors).to.exist;
+          expect(result.errors[0].extensions.code).to.eq('SLUG_USED');
+        });
+      });
+
       it('it automatically verifies the expense if the draft is submitted with key and the same email used to be invited', async () => {
         const email = randEmail();
         const expense = await fakeExpense({
@@ -9420,6 +9465,27 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       expect(result.errors).to.exist;
       expect(result.errors![0].message).to.eq('Expenses can only be submitted to active entities.');
+    });
+
+    it('should fail if the new organization slug is already taken', async () => {
+      const existingAccount = await fakeCollective({ slug: randStr('patchwork-') });
+      const result = await graphqlQueryV2(
+        draftExpenseAndInviteUserMutation,
+        {
+          expense: {
+            ...invoice,
+            payee: { ...invoice.payee, organization: { name: 'Patchwork', slug: existingAccount.slug.toUpperCase() } },
+          },
+          account: { legacyId: collective.id },
+        },
+        await fakeUser(),
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq(
+        `The URL "${existingAccount.slug}" is already used by another account. Please choose another one.`,
+      );
+      expect(result.errors[0].extensions.code).to.eq('SLUG_USED');
     });
 
     it('should accept protected file upload url', async () => {

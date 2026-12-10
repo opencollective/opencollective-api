@@ -231,6 +231,15 @@ describe('server/models/Collective', () => {
     });
   });
 
+  it('normalizes the slug', async () => {
+    const slug = randStr('slug-');
+    const collective = await models.Collective.create({
+      name: 'Slug test',
+      slug: `  ${slug.toUpperCase()}.org `,
+    } as CreationAttributes<CollectiveModel>);
+    expect(collective.slug).to.eq(`${slug}org`);
+  });
+
   it('validates name', async () => {
     await expect(models.Collective.create({ name: 'joe', slug: randStr() } as CreationAttributes<CollectiveModel>)).to
       .be.eventually.fulfilled;
