@@ -12,7 +12,6 @@ import { checkCaptcha } from '../../../lib/check-captcha';
 import { canUseSlug } from '../../../lib/collectivelib';
 import { isUniqueConstraintError } from '../../../lib/data';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
-import { reportMessageToSentry } from '../../../lib/sentry';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { Collective, sequelize } from '../../../models';
 import { MEMBER_INVITATION_SUPPORTED_ROLES } from '../../../models/MemberInvitation';
@@ -114,13 +113,10 @@ export default {
         throw new RateLimitExceeded();
       }
 
+      // Only the signup flow sends a captcha. The caller is always logged in and rate limited above, so a
+      // request without one (e.g. creating a payee organization while submitting an expense) is legitimate.
       if (args.captcha) {
         await checkCaptcha(args.captcha, req.ip as string);
-      } else if (!['test', 'e2e', 'ci'].includes(config.env)) {
-        reportMessageToSentry('createOrganization request without captcha', {
-          severity: 'warning',
-          extra: { args },
-        });
       }
 
       // Validate now to avoid uploading images if the collective is invalid

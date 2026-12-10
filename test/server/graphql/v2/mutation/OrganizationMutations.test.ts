@@ -12,6 +12,7 @@ import { TransactionKind } from '../../../../../server/constants/transaction-kin
 import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
 import { notify } from '../../../../../server/lib/notifications/email';
+import * as sentryLib from '../../../../../server/lib/sentry';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
 import models, { Collective, PlatformSubscription, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
@@ -91,6 +92,24 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       const invitation = (await models.MemberInvitation.findOne({ where: { CollectiveId: createdOrg.id } }))!;
       expect(invitation).to.exist;
       expect(invitation.CreatedByUserId).to.equal(user.id);
+    });
+
+    // Creating a payee organization from the expense flow sends no captcha (OC-API-89Y)
+    it('does not report to Sentry when a logged-in user creates an organization without captcha', async () => {
+      const sandbox = sinon.createSandbox();
+      try {
+        sandbox.stub(config, 'env').value('production');
+        const reportMessageSpy = sandbox.spy(sentryLib, 'reportMessageToSentry');
+        const user = await fakeUser();
+        const variables = { organization: { name: 'Payee Organization', slug: randStr('payee-org-') } };
+
+        const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createOrganization.slug).to.equal(variables.organization.slug);
+        expect(reportMessageSpy).to.not.have.been.called;
+      } finally {
+        sandbox.restore();
+      }
     });
 
     // oficonsortium/opencollective-security#457 (create mutations spread the input settings)

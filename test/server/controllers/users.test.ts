@@ -1101,15 +1101,16 @@ describe('server/controllers/users', () => {
       expect(call.args[1].route).to.equal('resend-otp');
     });
 
-    it('emits otp_rate_limited to the logger and to Sentry when a limit is hit', async () => {
+    it('emits otp_rate_limited to the logger, but not to Sentry, when a limit is hit', async () => {
       sandbox.stub(emailLib, 'send').resolves();
       const email = randEmail();
       const ip = randIPV4();
       const otpResponse = await makeSignupRequest(email, randIPV4());
       const sessionId = otpResponse._getData().sessionId;
 
+      // Keep hammering an exhausted bucket: every rejection is logged
       let verifyResponse;
-      for (let i = 0; i < OTP_RATE_LIMIT_MAX_ATTEMPTS + 1; i++) {
+      for (let i = 0; i < OTP_RATE_LIMIT_MAX_ATTEMPTS + 3; i++) {
         verifyResponse = await makeVerifyOtpRequest(email, '023456', sessionId, ip);
       }
       expect(verifyResponse._getData()).to.eql({
@@ -1120,25 +1121,11 @@ describe('server/controllers/users', () => {
       expect(call, 'the rate limit must be logged').to.exist;
       expect(call.args[1].route).to.equal('verify-email');
       expect(call.args[1].email).to.not.equal(email);
-      expect(sentryLib.reportMessageToSentry).to.have.been.called;
-    });
-
-    it('reports rate-limit hits to Sentry once per bucket per window', async () => {
-      sandbox.stub(emailLib, 'send').resolves();
-      const email = randEmail();
-      const ip = randIPV4();
-      const otpResponse = await makeSignupRequest(email, randIPV4());
-      const sessionId = otpResponse._getData().sessionId;
-
-      // Sentry quota is finite and any caller can trigger this: keep hammering an exhausted bucket
-      // and every rejection is logged, but Sentry must only see the first one for that bucket.
-      for (let i = 0; i < OTP_RATE_LIMIT_MAX_ATTEMPTS + 3; i++) {
-        await makeVerifyOtpRequest(email, '023456', sessionId, ip);
-      }
-
       const rejections = (logger.warn as sinon.SinonStub).getCalls().filter(c => c.args[0] === 'otp_rate_limited');
-      expect(rejections.length, 'every rejection must still be logged').to.be.greaterThan(1);
-      expect(sentryLib.reportMessageToSentry, 'Sentry must only see the first rejection').to.have.been.calledOnce;
+      expect(rejections.length, 'every rejection must be logged').to.be.greaterThan(1);
+
+      // A rate-limit hit is the limiter working as intended and any caller can trigger it (OC-API-8A5)
+      expect(sentryLib.reportMessageToSentry).to.not.have.been.called;
     });
 
     it('stays silent for a wrong code that leaves the session alive', async () => {
