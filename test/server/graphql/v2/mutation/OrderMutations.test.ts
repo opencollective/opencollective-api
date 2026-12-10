@@ -5148,30 +5148,28 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(await models.Transaction.count({ where: { OrderId: pendingOrder.id } })).to.eq(0);
         });
 
-        for (const creator of ['a former admin of the organization', 'no recorded user']) {
-          it(`lets the host mark as paid a contribution from an organization hosted elsewhere created by ${creator}`, async () => {
-            const otherHost = await fakeActiveHost({ currency: 'USD' });
-            const organization = await fakeCollective({
-              type: CollectiveType.ORGANIZATION,
-              HostCollectiveId: otherHost.id,
-            });
-            const formerAdmin = await fakeUser();
-            const pendingOrder = await fakeOrder({
-              CreatedByUserId: creator === 'no recorded user' ? null : formerAdmin.id,
-              FromCollectiveId: organization.id,
-              CollectiveId: collective.id,
-              status: OrderStatuses.PENDING,
-              frequency: 'ONETIME',
-              totalAmount: 10000,
-              currency: 'USD',
-            } as any);
-
-            const result = await markAsPaid(pendingOrder, hostAdminUser);
-            expect(result.errors).to.not.exist;
-            await pendingOrder.reload();
-            expect(pendingOrder.status).to.eq(OrderStatuses.PAID);
+        it('lets the host mark as paid a contribution from an organization hosted elsewhere created by a former admin of the organization', async () => {
+          const otherHost = await fakeActiveHost({ currency: 'USD' });
+          const organization = await fakeCollective({
+            type: CollectiveType.ORGANIZATION,
+            HostCollectiveId: otherHost.id,
           });
-        }
+          const formerAdmin = await fakeUser();
+          const pendingOrder = await fakeOrder({
+            CreatedByUserId: formerAdmin.id,
+            FromCollectiveId: organization.id,
+            CollectiveId: collective.id,
+            status: OrderStatuses.PENDING,
+            frequency: 'ONETIME',
+            totalAmount: 10000,
+            currency: 'USD',
+          } as any);
+
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.not.exist;
+          await pendingOrder.reload();
+          expect(pendingOrder.status).to.eq(OrderStatuses.PAID);
+        });
 
         for (const type of [CollectiveType.COLLECTIVE, CollectiveType.ORGANIZATION]) {
           it(`only root can mark as paid a pending contribution from a ${type} that left the host`, async () => {

@@ -1010,7 +1010,7 @@ describe('server/models/Collective', () => {
         });
 
       it('cannot add a host to an account that holds a balance', async () => {
-        const host = await fakeHost({ settings: { apply: true } });
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
         const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
         await creditWithoutHost(collective, 10000);
 
@@ -1022,7 +1022,7 @@ describe('server/models/Collective', () => {
       });
 
       it('cannot add a host when a child holds a balance, and leaves the whole family unhosted', async () => {
-        const host = await fakeHost({ settings: { apply: true } });
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
         const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
         const event = await fakeEvent({ ParentCollectiveId: collective.id });
         const project = await fakeProject({ ParentCollectiveId: collective.id, currency: 'USD' });
@@ -1041,8 +1041,24 @@ describe('server/models/Collective', () => {
         expect(hostMembers).to.eq(0);
       });
 
+      it('cannot add a host when a nested project holds a balance, and leaves the whole family unhosted', async () => {
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
+        const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, currency: 'USD' });
+        const nestedProject = await fakeProject({ ParentCollectiveId: project.id, currency: 'USD' });
+        await creditWithoutHost(nestedProject, 10000);
+
+        await expect(collective.addHost(host, user2)).to.be.rejectedWith(
+          `Unable to add host: ${nestedProject.name} still has a balance of $100.00`,
+        );
+        await Promise.all([collective, project, nestedProject].map(account => account.reload()));
+        for (const account of [collective, project, nestedProject]) {
+          expect(account.HostCollectiveId).to.be.null;
+        }
+      });
+
       it('adds a host to an account and its children with zero or negative balances', async () => {
-        const host = await fakeHost({ settings: { apply: true } });
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
         const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
         const project = await fakeProject({ ParentCollectiveId: collective.id, currency: 'USD' });
         await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: null, amount: -5000 });

@@ -2694,11 +2694,15 @@ class Collective extends ModelWithPublicId<
     }
 
     // Like when leaving a host, an account (or one of its children) cannot join one with a balance
-    for (const account of [this, ...(await this.getChildren())]) {
-      const balance = await account.getBalance();
+    const accounts: Collective[] = [this];
+    for (let i = 0; i < accounts.length; i++) {
+      accounts.push(...(await accounts[i].getChildren())); // Children at every depth, like the cascade below
+    }
+    for (const account of accounts) {
+      const balance = await account.getBalance({ currency: hostCollective.currency });
       if (balance > 0) {
         throw new Error(
-          `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, account.currency)}`,
+          `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, hostCollective.currency)}`,
         );
       }
     }

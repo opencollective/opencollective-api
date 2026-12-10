@@ -426,7 +426,7 @@ const approveApplication = async (host: Collective, collective: Collective, req:
 
   // Like when leaving a host, an account (or one of its children) cannot join one with a balance
   for (const account of [collective, ...(await collective.getChildren())]) {
-    if ((await account.getBalance()) > 0) {
+    if ((await account.getBalance({ currency: host.currency })) > 0) {
       throw new ValidationFailed(`${account.name} (@${account.slug}) has a balance and cannot be approved`);
     }
   }
