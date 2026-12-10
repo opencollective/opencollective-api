@@ -3398,11 +3398,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
 
       describe('keeps the files provided by the inviter', () => {
-        const createDraftWithFiles = async () => {
-          const inviter = await fakeUser();
+        const createDraftWithFiles = async ({ inviter = undefined, invoiceFile = undefined } = {}) => {
+          inviter = inviter || (await fakeUser());
           const invitee = await fakeUser();
           const collective = await fakeCollective({ currency: 'USD' });
-          const invoiceFile = await fakeUploadedFile({ kind: 'EXPENSE_INVOICE', CreatedByUserId: inviter.id });
+          invoiceFile =
+            invoiceFile || (await fakeUploadedFile({ kind: 'EXPENSE_INVOICE', CreatedByUserId: inviter.id }));
           const attachedFile = await fakeUploadedFile({ kind: 'EXPENSE_ATTACHED_FILE', CreatedByUserId: inviter.id });
           const expense = await fakeExpense({
             status: expenseStatus.DRAFT,
@@ -3422,8 +3423,21 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             },
           });
 
-          return { invitee, expense, invoiceFile, attachedFile };
+          return { inviter, invitee, expense, invoiceFile, attachedFile };
         };
+
+        const submitWithoutFiles = (expense, invitee) =>
+          graphqlQueryV2(
+            editExpenseMutation,
+            {
+              expense: {
+                id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+                payee: { legacyId: invitee.collective.id },
+                payoutMethod: { type: 'OTHER', data: { content: 'Send cash', currency: 'USD' } },
+              },
+            },
+            invitee,
+          );
 
         it('when the submission does not include them (e.g. the inline payout method dialog)', async () => {
           const { invitee, expense, invoiceFile, attachedFile } = await createDraftWithFiles();
@@ -3447,6 +3461,23 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           expect(expense.InvoiceFileId).to.equal(invoiceFile.id);
           expect(expense.reference).to.equal('INV 042');
           expect(expense.attachedFiles!.map(f => f.url)).to.deep.equal([attachedFile.getDataValue('url')]);
+        });
+
+        it('but never links an invoice file that another expense already uses', async () => {
+          // An inviter can attach the same uploaded file to two invites: both drafts point to it
+          const first = await createDraftWithFiles();
+          const second = await createDraftWithFiles({ inviter: first.inviter, invoiceFile: first.invoiceFile });
+
+          const firstResult = await submitWithoutFiles(first.expense, first.invitee);
+          expect(firstResult.errors).to.not.exist;
+          expect((await first.expense.reload()).InvoiceFileId).to.equal(first.invoiceFile.id);
+
+          const secondResult = await submitWithoutFiles(second.expense, second.invitee);
+          expect(secondResult.errors).to.exist;
+          expect(secondResult.errors[0].message).to.match(/already used by another expense/);
+          await second.expense.reload();
+          expect(second.expense.status).to.equal(expenseStatus.DRAFT);
+          expect(second.expense.InvoiceFileId).to.be.null;
         });
 
         it('unless the payee explicitly removes them', async () => {
