@@ -624,6 +624,34 @@ describe('server/lib/budget', () => {
       }
     });
 
+    it('sums the children of one currency before converting them', async () => {
+      const sandbox = createSandbox();
+      sandbox.stub(libcurrency, 'getFxRate').callsFake(async (from, to) => (from === to ? 1 : 0.6));
+      try {
+        const parent = await fakeCollective();
+        const event = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+        const otherEvent = await fakeCollective({ type: CollectiveType.EVENT, ParentCollectiveId: parent.id });
+        await addFunds(event, 1, 10, 'EUR');
+        await addFunds(otherEvent, 1, 9, 'EUR');
+        await addFunds(parent, 100, 8);
+        await refreshBalanceViews();
+
+        // 100 + round(2 * 0.6) = 101, where rounding each child would give 100 + 1 + 1
+        const balances = await getBalances([parent.id], { includeChildren: true });
+        expect(balances[parent.id]).to.deep.eq({ CollectiveId: parent.id, currency: 'USD', value: 101 });
+        expect(balances).to.deep.eq(await getBalancesFromTransactions([parent.id]));
+      } finally {
+        sandbox.restore();
+      }
+    });
+
+    it('returns zero for a vendor, which has no members', async () => {
+      const vendor = await fakeCollective({ type: CollectiveType.VENDOR });
+      const balances = await getBalances([vendor.id], { includeChildren: true });
+      expect(balances).to.deep.eq({ [vendor.id]: { CollectiveId: vendor.id, currency: 'USD', value: 0 } });
+      expect(balances).to.deep.eq(await getBalancesFromTransactions([vendor.id]));
+    });
+
     it('goes through the loaders', async () => {
       const parent = await fakeCollective();
       const project = await fakeCollective({ type: CollectiveType.PROJECT, ParentCollectiveId: parent.id });

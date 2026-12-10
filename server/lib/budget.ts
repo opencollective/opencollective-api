@@ -439,29 +439,35 @@ async function getCurrentBalancesIncludingChildren(
     ...members.filter(member => getTotalId(member) !== member.id),
   ];
 
-  const memberBalances = await getBalances(
-    sortedMembers.map(member => member.id),
-    { version, loaders, transaction, includeChildren: false },
-  );
+  const memberBalances: TotalsByCollective = sortedMembers.length
+    ? await getBalances(
+        sortedMembers.map(member => member.id),
+        { version, loaders, transaction, includeChildren: false },
+      )
+    : {};
+
+  // Sum per currency first, then convert each subtotal once, like the per-currency groups of `sumCollectivesTransactions`
+  const amountsByCurrency: Record<number, Map<SupportedCurrency, number>> = {};
+  for (const member of sortedMembers) {
+    const balance = memberBalances[member.id];
+    if (balance) {
+      const amounts = (amountsByCurrency[getTotalId(member)] ??= new Map());
+      amounts.set(balance.currency, (amounts.get(balance.currency) || 0) + balance.value);
+    }
+  }
 
   const totals: TotalsByCollective = {};
   for (const CollectiveId of requestedIds) {
-    totals[CollectiveId] = { CollectiveId, currency: 'USD', value: 0 };
-  }
+    const total: CollectiveTotal = { CollectiveId, currency: 'USD', value: 0 };
+    for (const [currency, value] of amountsByCurrency[CollectiveId] || []) {
+      if (total.value === 0) {
+        total.currency = currency;
+      }
 
-  for (const member of sortedMembers) {
-    const balance = memberBalances[member.id];
-    if (!balance) {
-      continue;
+      const fxRate = await getFxRate(currency, total.currency);
+      total.value += roundCentsAmount(value * fxRate, total.currency);
     }
-
-    const total = totals[getTotalId(member)];
-    if (total.value === 0) {
-      total.currency = balance.currency;
-    }
-
-    const fxRate = await getFxRate(balance.currency, total.currency);
-    total.value += roundCentsAmount(balance.value * fxRate, total.currency);
+    totals[CollectiveId] = total;
   }
 
   return totals;
