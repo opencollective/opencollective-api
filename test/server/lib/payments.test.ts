@@ -650,7 +650,7 @@ describe('server/lib/payments', () => {
       });
 
       // Simulate inconsistent data: the debt exists but its settlement row is missing
-      // (see scripts/ledger/create-debts-for-platform-tips.js)
+      // (legacy data from debt backfills)
       const originalTransactions = await order.getTransactions();
       const tipDebtTransaction = originalTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT)!;
       expect(tipDebtTransaction).to.exist;
