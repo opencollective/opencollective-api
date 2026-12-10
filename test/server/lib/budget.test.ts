@@ -613,6 +613,17 @@ describe('server/lib/budget', () => {
       await expectSameAsTransactions([parent.id]);
     });
 
+    it('falls back to the transactions when the host currency changed since the checkpoint', async () => {
+      const eurHost = await fakeHost({ currency: 'EUR' });
+      for (const account of [parent, project, event]) {
+        await account.update({ HostCollectiveId: eurHost.id, currency: 'EUR' });
+      }
+      await addTransaction(project, { amount: 30e2, currency: 'EUR', hostCurrency: 'EUR', createdAt: new Date() });
+
+      expect(await getCurrentConsolidatedBalances([parent.id])).to.be.empty;
+      await expectSameAsTransactions([parent.id]);
+    });
+
     it('keys a requested child under its parent when both are requested, like the transactions path', async () => {
       const otherCollective = await fakeCollective({ HostCollectiveId: host.id });
       await addTransaction(otherCollective, { amount: 11e2 });

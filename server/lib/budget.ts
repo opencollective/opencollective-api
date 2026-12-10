@@ -1457,12 +1457,15 @@ export async function getCurrentConsolidatedBalances(
   }
 
   // Same accounts and same roll-up as `sumCollectivesTransactions` with `includeChildren`
-  const accounts = await sequelize.query<{ id: number; rootId: number }>(
-    `SELECT "id", CASE WHEN "ParentCollectiveId" IN (:requestedIds) THEN "ParentCollectiveId" ELSE "id" END AS "rootId"
-     FROM "Collectives"
-     WHERE "deletedAt" IS NULL
-     AND ("id" IN (:requestedIds) OR "ParentCollectiveId" IN (:requestedIds))
-     AND "type" != :vendorType`,
+  const accounts = await sequelize.query<{ id: number; rootId: number; currentHostCurrency: SupportedCurrency | null }>(
+    `SELECT c."id",
+       CASE WHEN c."ParentCollectiveId" IN (:requestedIds) THEN c."ParentCollectiveId" ELSE c."id" END AS "rootId",
+       h."currency" AS "currentHostCurrency"
+     FROM "Collectives" c
+     LEFT JOIN "Collectives" h ON h."id" = c."HostCollectiveId"
+     WHERE c."deletedAt" IS NULL
+     AND (c."id" IN (:requestedIds) OR c."ParentCollectiveId" IN (:requestedIds))
+     AND c."type" != :vendorType`,
     { replacements: { requestedIds, vendorType: CollectiveType.VENDOR }, type: QueryTypes.SELECT, raw: true },
   );
 
@@ -1473,6 +1476,16 @@ export async function getCurrentConsolidatedBalances(
   // sum their own transactions, so that the rest of the tree stays on the checkpoints
   const accountsWithoutCheckpoint = accountIds.filter(id => !balances[id]);
   const accountsWithUnknownBalance = new Set<number>();
+
+  // A checkpoint taken before a host change is labelled with the previous host currency, and the
+  // transactions added since are summed onto it without conversion: leave these to the slow path
+  for (const account of accounts) {
+    const balance = balances[account.id];
+    if (balance && account.currentHostCurrency && balance.currency !== account.currentHostCurrency) {
+      accountsWithUnknownBalance.add(Number(account.id));
+    }
+  }
+
   if (accountsWithoutCheckpoint.length) {
     const rows = await sequelize.query<{ CollectiveId: number; hostCurrency: SupportedCurrency; value: number }>(
       `SELECT t."CollectiveId", t."hostCurrency",
