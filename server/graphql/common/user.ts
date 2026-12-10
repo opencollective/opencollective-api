@@ -16,6 +16,7 @@ import emailLib from '../../lib/email';
 import logger from '../../lib/logger';
 import RateLimit from '../../lib/rate-limit';
 import { reportErrorToSentry } from '../../lib/sentry';
+import { normalizeSlug } from '../../lib/string-utils';
 import models, { Collective, Op, sequelize } from '../../models';
 import User from '../../models/User';
 import { InvalidToken, RateLimitExceeded, Unauthorized, ValidationFailed } from '../errors';
@@ -41,9 +42,6 @@ type CreateUserOptions = {
   };
   transaction?: Sequelize.Transaction;
 };
-
-/** Applies the same normalization as the `Collective.slug` setter, so we check the slug that would be saved */
-const normalizeSlug = (slug: string): string => slug.trim().toLowerCase().replace(/ /g, '-').replace(/\./g, '');
 
 const getSlugUsedMessage = (slug: string) =>
   `The URL "${slug}" is already used by another account. Please choose another one.`;

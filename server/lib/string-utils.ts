@@ -23,6 +23,13 @@ const convertCommonNumberSubstitutions = (str: string) => {
     .replace(/9/g, 'g');
 };
 
+/**
+ * Normalizes a user-provided slug the way it's stored: trimmed, lowercased, spaces turned into hyphens
+ * and dots removed. Used by the `Collective.slug` setter, so checking the result of this function against
+ * the database checks the slug that would be saved.
+ */
+export const normalizeSlug = (slug: string): string => slug.trim().toLowerCase().replace(/ /g, '-').replace(/\./g, '');
+
 export const containsProtectedBrandName = (str: string): boolean => {
   if (!str) {
     return false;

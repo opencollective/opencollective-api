@@ -1,8 +1,22 @@
 import { expect } from 'chai';
 
-import { containsProtectedBrandName } from '../../../server/lib/string-utils';
+import { containsProtectedBrandName, normalizeSlug } from '../../../server/lib/string-utils';
 
 describe('server/lib/string-utils', () => {
+  describe('normalizeSlug', () => {
+    it('trims, lowercases, turns spaces into hyphens and removes dots', () => {
+      expect(normalizeSlug('patchwork')).to.eq('patchwork');
+      expect(normalizeSlug('  PatchWork ')).to.eq('patchwork');
+      expect(normalizeSlug('patch work')).to.eq('patch-work');
+      expect(normalizeSlug('patch.work.org')).to.eq('patchworkorg');
+    });
+
+    it('is idempotent', () => {
+      const normalized = normalizeSlug(' Patch Work.Org ');
+      expect(normalizeSlug(normalized)).to.eq(normalized);
+    });
+  });
+
   describe('containsProtectedBrandName', () => {
     it('detects protected brand names in slugs', () => {
       expect(containsProtectedBrandName('opencollective')).to.be.true;
