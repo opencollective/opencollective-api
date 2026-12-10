@@ -1463,6 +1463,22 @@ describe('server/lib/payments', () => {
       expect(emailData.account).to.include('John Malkovich');
       expect(emailData.account).to.include('DE893219828398123');
     });
+
+    it('resolves {reference} from the provider referenceTemplate', async () => {
+      const provider = await models.ManualPaymentProvider.findByPk(order!.ManualPaymentProviderId);
+      await provider!.update({
+        instructions: '<p>Reference: {reference} / ID: {contributionId}</p>',
+        referenceTemplate: '{collective} donation {contributionId}',
+      });
+
+      await sendOrderPendingEmail(order!);
+      await utils.waitForCondition(() => emailSendSpy.callCount > 0);
+
+      const emailData = emailSendSpy.lastCall.args[2];
+      const collective = await models.Collective.findByPk(order!.CollectiveId);
+      expect(emailData.instructions).to.include(`Reference: ${collective!.slug} donation ${order!.id}`);
+      expect(emailData.instructions).to.include(`ID: ${order!.id}`);
+    });
   });
 
   describe('pause and resume orders', () => {

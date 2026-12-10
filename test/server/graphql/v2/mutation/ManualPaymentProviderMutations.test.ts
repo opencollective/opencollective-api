@@ -28,6 +28,7 @@ const CREATE_MANUAL_PAYMENT_PROVIDER_MUTATION = gql`
       instructions
       icon
       accountDetails
+      referenceTemplate
       isArchived
       balanceAccountingCategory {
         id
@@ -49,6 +50,7 @@ const UPDATE_MANUAL_PAYMENT_PROVIDER_MUTATION = gql`
       instructions
       icon
       accountDetails
+      referenceTemplate
       isArchived
       balanceAccountingCategory {
         id
@@ -333,6 +335,79 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
     });
   });
 
+  describe('referenceTemplate', () => {
+    it('defaults to {contributionId}, can be set at creation, updated and reset', async () => {
+      const createResult = await graphqlQueryV2(
+        CREATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        {
+          host: { legacyId: host.id },
+          manualPaymentProvider: {
+            type: 'BANK_TRANSFER',
+            name: 'Bank with reference',
+            instructions: '<p>Reference: {reference}</p>',
+            referenceTemplate: ' {collective} donation <b>{contributionId}</b> ',
+          },
+        },
+        hostAdmin,
+      );
+
+      createResult.errors && console.error(createResult.errors);
+      expect(createResult.errors).to.not.exist;
+      expect(createResult.data.createManualPaymentProvider.referenceTemplate).to.eq(
+        '{collective} donation {contributionId}',
+      );
+
+      const providerId = createResult.data.createManualPaymentProvider.id;
+      const updateResult = await graphqlQueryV2(
+        UPDATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        { manualPaymentProvider: { id: providerId }, input: { referenceTemplate: 'OC-{contributionId}' } },
+        hostAdmin,
+      );
+      updateResult.errors && console.error(updateResult.errors);
+      expect(updateResult.errors).to.not.exist;
+      expect(updateResult.data.updateManualPaymentProvider.referenceTemplate).to.eq('OC-{contributionId}');
+
+      // Updating other fields keeps the template
+      const otherUpdateResult = await graphqlQueryV2(
+        UPDATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        { manualPaymentProvider: { id: providerId }, input: { name: 'Renamed' } },
+        hostAdmin,
+      );
+      expect(otherUpdateResult.errors).to.not.exist;
+      expect(otherUpdateResult.data.updateManualPaymentProvider.referenceTemplate).to.eq('OC-{contributionId}');
+
+      // Reset to default
+      const resetResult = await graphqlQueryV2(
+        UPDATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        { manualPaymentProvider: { id: providerId }, input: { referenceTemplate: null } },
+        hostAdmin,
+      );
+      expect(resetResult.errors).to.not.exist;
+      expect(resetResult.data.updateManualPaymentProvider.referenceTemplate).to.eq('{contributionId}');
+      const dbProvider = await models.ManualPaymentProvider.findOne({ where: { name: 'Renamed' } });
+      expect(dbProvider!.referenceTemplate).to.be.null;
+    });
+
+    it('rejects templates that use {reference}', async () => {
+      const result = await graphqlQueryV2(
+        CREATE_MANUAL_PAYMENT_PROVIDER_MUTATION,
+        {
+          host: { legacyId: host.id },
+          manualPaymentProvider: {
+            type: 'OTHER',
+            name: 'Recursive',
+            instructions: '<p>Pay us</p>',
+            referenceTemplate: 'REF {reference}',
+          },
+        },
+        hostAdmin,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.include('cannot contain the {reference} variable');
+    });
+  });
+
   describe('updateManualPaymentProvider', () => {
     let provider;
 
@@ -429,6 +504,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
           instructions: '<p>Original instructions</p>',
           icon: 'Landmark',
           data: null,
+          referenceTemplate: null,
           order: 0,
           archivedAt: null,
         },
@@ -439,6 +515,7 @@ describe('server/graphql/v2/mutation/ManualPaymentProviderMutations', () => {
           instructions: '<p>Updated instructions</p>',
           icon: 'CreditCard',
           data: { accountDetails: { newField: 'newValue' } },
+          referenceTemplate: null,
           order: 0,
           archivedAt: null,
         },

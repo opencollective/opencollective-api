@@ -21,7 +21,11 @@ import type { Loaders } from '../graphql/loaders';
 import { ManualPaymentProvider, Op, sequelize } from '../models';
 import Activity from '../models/Activity';
 import type Collective from '../models/Collective';
-import { ManualPaymentProviderTypes, sanitizeManualPaymentProviderInstructions } from '../models/ManualPaymentProvider';
+import {
+  ManualPaymentProviderTypes,
+  resolveManualPaymentReference,
+  sanitizeManualPaymentProviderInstructions,
+} from '../models/ManualPaymentProvider';
 import Order from '../models/Order';
 import PaymentMethod from '../models/PaymentMethod';
 import Subscription from '../models/Subscription';
@@ -1331,9 +1335,14 @@ export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
   if (providerInstructions) {
     const formatValues = {
       account: providerAccount,
-      reference: order.id,
+      reference: resolveManualPaymentReference(manualPaymentProvider.referenceTemplate, {
+        orderId: order.id,
+        amount: formatCurrency(order.totalAmount, order.currency, 2),
+        collectiveSlug: collective.slug,
+      }),
       amount: formatCurrency(order.totalAmount, order.currency, 2),
       collective: order.collective!.name,
+      contributionId: order.id,
       // @deprecated but we still have some entries in the DB
       OrderId: order.id,
     };

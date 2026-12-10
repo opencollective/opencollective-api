@@ -54,7 +54,7 @@ export const GraphQLManualPaymentProviderCreateInput = new GraphQLInputObjectTyp
     referenceTemplate: {
       type: GraphQLString,
       description:
-        'Plain-text template for the payment reference (e.g. {contributionId}). Variables: amount, collective, OrderId, contributionId, account. Do not use {reference} here.',
+        'Plain-text template for the payment reference (e.g. {contributionId}). Variables: contributionId, amount, collective. Do not use {reference} here.',
     },
     balanceAccountingCategory: {
       type: GraphQLAccountingCategoryReferenceInput,
@@ -88,7 +88,7 @@ export const GraphQLManualPaymentProviderUpdateInput = new GraphQLInputObjectTyp
     referenceTemplate: {
       type: GraphQLString,
       description:
-        'Plain-text template for the payment reference (e.g. {contributionId}). Variables: amount, collective, OrderId, contributionId, account. Do not use {reference} here.',
+        'Plain-text template for the payment reference (e.g. {contributionId}). Variables: contributionId, amount, collective. Do not use {reference} here.',
     },
     balanceAccountingCategory: {
       type: GraphQLAccountingCategoryReferenceInput,

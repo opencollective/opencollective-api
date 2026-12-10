@@ -36,6 +36,7 @@ type ProviderFields = {
   instructions?: string;
   icon?: string;
   accountDetails?: ManualPaymentProviderData['accountDetails'];
+  referenceTemplate?: string | null;
   balanceAccountingCategory?: GraphQLAccountingCategoryReferenceInputFields | null;
 };
 
