@@ -31,7 +31,7 @@ const SKIP_BILLING_FOR_ORGANIZATIONS = process.env.SKIP_BILLING_FOR_ORGANIZATION
 const SKIP_ORGANIZATIONS_WITHOUT_TRANSACTIONS = parseToBoolean(process.env.SKIP_ORGANIZATIONS_WITHOUT_TRANSACTIONS);
 /** Organizations billed the crowdfunding fee in its own expense, apart from the subscription (asked by their accountants) */
 const SEPARATE_CROWDFUNDING_FEE_BILL_FOR_ORGANIZATIONS =
-  process.env.SEPARATE_CROWDFUNDING_FEE_BILL_FOR_ORGANIZATIONS?.split(',') ?? [];
+  process.env.SEPARATE_CROWDFUNDING_FEE_BILL_FOR_ORGANIZATIONS?.split(',').map(slug => slug.trim()) ?? [];
 
 /** Which part of the monthly bill an expense holds, stored as `data.billPart`. Absent when the expense holds the whole bill */
 enum BillPart {
@@ -298,11 +298,12 @@ async function submitBillExpense({
   settlementBankAccountPayoutMethod: PayoutMethod;
 }): Promise<void> {
   const totalAmountCharged = sumBy(items, 'amount');
+  // Chosen from the whole bill, not the part: splitting must not bring a bill under the Stripe maximum
   const payoutMethod = await PlatformSubscription.getPreferredPlatformPayout(
     organization,
     payoutMethods,
     settlementBankAccountPayoutMethod,
-    totalAmountCharged, // bills are in USD
+    bill.totalAmount, // bills are in USD
   );
 
   if (!payoutMethod) {

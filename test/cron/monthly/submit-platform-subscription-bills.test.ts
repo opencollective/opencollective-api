@@ -438,6 +438,7 @@ describe('submit-platform-subscription-bills', () => {
         order: [['id', 'ASC']],
       });
 
+    const getPreferredPlatformPayoutSpy = sandbox.spy(PlatformSubscription, 'getPreferredPlatformPayout');
     await run(date, options);
     const bills = await findBills();
     expect(bills).to.have.length(2);
@@ -450,6 +451,13 @@ describe('submit-platform-subscription-bills', () => {
     expect(feeBill.amount).to.equal(5000);
     expect(feeBill.items.map(item => item.description)).to.deep.equal(['Crowdfunding Fee: 5% of $1000.00']);
     expect(subscriptionBill.amount + feeBill.amount).to.equal(subscriptionBill.data.bill.totalAmount);
+    // The payout method of each part is chosen from the whole bill's amount (Stripe maximum)
+    const orgPayoutCalls = getPreferredPlatformPayoutSpy.getCalls().filter(call => call.args[0].id === org.id);
+    expect(orgPayoutCalls.map(call => call.args[3])).to.deep.equal([
+      subscriptionBill.data.bill.totalAmount,
+      subscriptionBill.data.bill.totalAmount,
+    ]);
+    getPreferredPlatformPayoutSpy.restore();
 
     // A part that is missing (e.g. it failed) is submitted on the next run, the other one is not billed twice
     await feeBill.destroy();
