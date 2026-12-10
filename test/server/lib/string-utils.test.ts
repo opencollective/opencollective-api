@@ -12,8 +12,11 @@ describe('server/lib/string-utils', () => {
     });
 
     it('is idempotent', () => {
-      const normalized = normalizeSlug(' Patch Work.Org ');
-      expect(normalizeSlug(normalized)).to.eq(normalized);
+      for (const input of [' Patch Work.Org ', '.\tpatchwork\t.', '. patchwork .', ' .. Patch.Work .. ']) {
+        const normalized = normalizeSlug(input);
+        expect(normalizeSlug(normalized), JSON.stringify(input)).to.eq(normalized);
+      }
+      expect(normalizeSlug('.\tpatchwork\t.')).to.eq('patchwork');
     });
   });
 
