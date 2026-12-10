@@ -8,7 +8,7 @@ import { expect } from 'chai';
 import config from 'config';
 import debug from 'debug';
 import { Request } from 'express';
-import { ExecutionResult, graphql, GraphQLSchema } from 'graphql';
+import { ExecutionResult, graphql, GraphQLSchema, parse } from 'graphql';
 import Upload from 'graphql-upload/Upload.mjs';
 import { cloneDeep, get, groupBy, isArray, omit, values } from 'lodash';
 import { markdownTable } from 'markdown-table';
@@ -19,6 +19,8 @@ import type Stripe from 'stripe';
 
 import * as dbRestore from '../scripts/db_restore';
 import PlatformConstants from '../server/constants/platform';
+import { getQueryCost } from '../server/graphql/cost';
+import { getQueryCostSettings } from '../server/graphql/cost/settings';
 import { generateLoaders, Loaders } from '../server/graphql/loaders';
 import schemaV1 from '../server/graphql/v1/schema';
 import schemaV2 from '../server/graphql/v2/schema';
@@ -411,6 +413,33 @@ export const waitForEmail = async (
 };
 
 /**
+ * Fails when a query run through the GraphQL test helpers costs more than the maximum of production
+ * (`config.graphql.cost.max`), so that enabling the rejection cannot break a tested query. See
+ * opencollective/opencollective#9086.
+ */
+const assertQueryCostUnderMax = (schema: GraphQLSchema, query: string, variables: Record<string, unknown> | null) => {
+  let document;
+  try {
+    document = parse(query);
+  } catch {
+    return; // Syntax errors are returned by the execution
+  }
+
+  const result = getQueryCost(schema, document, { variables });
+  if (result.error) {
+    return; // Nothing to execute (several operations, no operation...), the execution fails the same way
+  }
+
+  const { max } = getQueryCostSettings();
+  if (result.cost > max) {
+    throw new Error(
+      `Query cost of ${result.cost} (${result.operationName || 'anonymous operation'}) exceeds the maximum of ${max}. ` +
+        'Lower the limits of the query, or fix the cost of its fields (see server/graphql/cost).',
+    );
+  }
+};
+
+/**
  * This function allows to test queries and mutations against a specific schema.
  * @param {string} query - Queries and Mutations to serve against the type schema. Example: `query Expense($id: Int!) { Expense(id: $id) { description } }`
  * @param {object} variables - Variables to use in the queries and mutations. Example: { id: 1 }
@@ -442,6 +471,7 @@ export const graphqlQuery = async (
     debug('graphql')('context', remoteUser);
   }
 
+  assertQueryCostUnderMax(schema, query, variables);
   return prepare().then(() =>
     graphql({
       schema,
