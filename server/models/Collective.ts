@@ -2694,6 +2694,24 @@ class Collective extends ModelWithPublicId<
       throw new Error(`This collective already is a host`);
     }
 
+    // Like when leaving a host, an account (or one of its children) cannot join one with a balance
+    const accounts: Collective[] = [this];
+    for (let i = 0; i < accounts.length; i++) {
+      accounts.push(...(await accounts[i].getChildren())); // Children at every depth, like the cascade below
+    }
+    for (const account of accounts) {
+      // Collectives and funds take the currency of the host below, events and projects keep theirs
+      const currency = [CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(account.type)
+        ? hostCollective.currency
+        : account.currency;
+      const balance = await account.getBalance({ currency });
+      if (balance > 0) {
+        throw new Error(
+          `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, currency)}`,
+        );
+      }
+    }
+
     if (options?.message && options?.message.length > 3000) {
       throw new Error('The message is too long');
     }

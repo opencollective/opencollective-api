@@ -1394,7 +1394,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
 
         // There should be no email sent to the user, we only notify after a few days from the
-        // `cron/hourly/40-send-tax-form-requests.ts` job in case the user hasn't filled the form yet.
+        // `cron/hourly/45-send-tax-form-reminders.ts` job in case the user hasn't filled the form yet.
         expect(emailSendMessageSpy.callCount).to.equal(0);
       });
 
@@ -2880,6 +2880,39 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(returnedItems.find((i: { id: unknown }) => i.id === initialItems[1].id)).to.exist;
       expect(returnedItems.find((i: { id: unknown }) => i.id === initialItems[2].id)).to.not.exist;
       expect(returnedItems.find((i: { id: unknown }) => i.id === initialItems[1].id).amount).to.equal(7000);
+    });
+
+    it('rejects items without a date', async () => {
+      const expense = await fakeExpense({ status: 'PENDING', amount: 2000, items: [] });
+      const item = await fakeExpenseItem({ ExpenseId: expense.id, amount: 2000, description: 'An item' });
+      const id = idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE);
+      const itemInput = (fields: string[], values = {}) =>
+        convertExpenseItemId({ ...pick(item.dataValues, fields), ...values });
+
+      // Updating an existing item
+      let items: unknown[] = [itemInput(['id', 'url', 'amount', 'description'], { incurredAt: null })];
+      let result = await graphqlQueryV2(editExpenseMutation, { expense: { id, items } }, expense.User);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('Date not set for item "An item"');
+
+      // Adding a new item
+      items = [
+        itemInput(['id', 'url', 'amount']),
+        { ...convertExpenseItemId({ amount: 1000, url: randUrl() }), incurredAt: null },
+      ];
+      result = await graphqlQueryV2(editExpenseMutation, { expense: { id, items } }, expense.User);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.eq('Date not set for item number 1');
+
+      // Omitting the date keeps the existing one
+      const initialIncurredAt = item.incurredAt;
+      items = [itemInput(['id', 'url', 'description'], { amount: 2500 })];
+      result = await graphqlQueryV2(editExpenseMutation, { expense: { id, items } }, expense.User);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      await item.reload();
+      expect(item.amount).to.eq(2500);
+      expect(item.incurredAt.toISOString()).to.eq(initialIncurredAt.toISOString());
     });
 
     it('adding VAT updates the amount', async () => {

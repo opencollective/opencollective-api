@@ -173,6 +173,33 @@ describe('server/lib/transferwise', () => {
         expect(stub.firstCall.lastArg).to.not.have.property('isUserInput');
       });
 
+      it('exposes the fields Wise rejected in the error extensions', async () => {
+        stub.rejects({
+          response: {
+            status: 422,
+            data: {
+              errors: [
+                { code: 'NOT_VALID', message: 'Please select a country.', path: 'address.country', arguments: ['XX'] },
+                { code: 'NOT_VALID', message: 'Please enter a city.', path: 'address.city' },
+                { code: 'NOT_VALID', message: 'Something without a path.' },
+                { code: 'NOT_VALID', path: 'IBAN' },
+              ],
+            },
+          },
+        });
+        const p = transferwise.requestDataAndThrowParsedError(stub, 'fake-url', { data: {}, isUserInput: true });
+        const error = await expect(p).to.eventually.be.rejectedWith(
+          Error,
+          'Validation error: Please select a country. Please enter a city. Something without a path.',
+        );
+        expect(error.extensions.code).to.equal('transferwise.error.validation');
+        expect(error.extensions.fields).to.deep.equal([
+          { path: 'address.country', message: 'Please select a country.' },
+          { path: 'address.city', message: 'Please enter a city.' },
+          { path: 'IBAN', message: 'Invalid value' },
+        ]);
+      });
+
       it('reports validation errors when the request is not user input', async () => {
         stub.rejects(validationError);
         const p = transferwise.requestDataAndThrowParsedError(stub, 'fake-url', { data: {} });
