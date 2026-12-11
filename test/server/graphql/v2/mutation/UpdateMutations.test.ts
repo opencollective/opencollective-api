@@ -326,6 +326,44 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.publishUpdate.slug).to.equal('public-id-update');
     });
+
+    it('emails the audience passed to publishUpdate, not the one stored on the draft', async () => {
+      const admin = await fakeUser();
+      const backer = await fakeUser();
+      const collective = await fakeCollective({ admin });
+      await collective.addUserWithRole(backer, roles.BACKER);
+
+      const createDraft = (title: string, notificationAudience: 'ALL' | 'NO_ONE') =>
+        models.Update.create({
+          CollectiveId: collective.id,
+          FromCollectiveId: admin.CollectiveId,
+          CreatedByUserId: admin.id,
+          notificationAudience,
+          title,
+          html: 'text',
+        });
+
+      sendEmailSpy.resetHistory();
+      const storedAll = await createDraft('stored-all-published-no-one', 'ALL');
+      const noOneResult = await utils.graphqlQueryV2(
+        publishUpdateMutation,
+        { id: idEncode(storedAll.id, IDENTIFIER_TYPES.UPDATE), notificationAudience: 'NO_ONE' },
+        admin,
+      );
+      expect(noOneResult.errors).to.not.exist;
+      await utils.sleep(1000);
+      assert.neverCalledWithMatch(sendEmailSpy, backer.email);
+
+      sendEmailSpy.resetHistory();
+      const storedNoOne = await createDraft('stored-no-one-published-all', 'NO_ONE');
+      const allResult = await utils.graphqlQueryV2(
+        publishUpdateMutation,
+        { id: idEncode(storedNoOne.id, IDENTIFIER_TYPES.UPDATE), notificationAudience: 'ALL' },
+        admin,
+      );
+      expect(allResult.errors).to.not.exist;
+      await utils.waitForCondition(() => sendEmailSpy.getCalls().some(call => call.args[0] === backer.email));
+    });
   });
 
   describe('edit an update', () => {
