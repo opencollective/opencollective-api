@@ -2268,12 +2268,14 @@ const checkExpenseItems = (
     throw new ValidationFailed('Expenses cannot have more than 300 items');
   }
 
-  // Check amounts
+  // Check amounts and dates
   items.forEach((item, idx) => {
+    const itemLabel = item.description ? `"${item.description}"` : `number ${idx}`;
     if (isNil(item.amount)) {
-      throw new ValidationFailed(
-        `Amount not set for item ${item.description ? `"${item.description}"` : `number ${idx}`}`,
-      );
+      throw new ValidationFailed(`Amount not set for item ${itemLabel}`);
+    } else if (item.incurredAt === null) {
+      // `undefined` is fine: it keeps the current date on update and defaults to now on create
+      throw new ValidationFailed(`Date not set for item ${itemLabel}`);
     }
   });
 
