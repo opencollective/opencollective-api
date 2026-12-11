@@ -6,6 +6,7 @@ import config from 'config';
 import type express from 'express';
 import {
   cloneDeep,
+  compact,
   find,
   first,
   flatten,
@@ -3285,6 +3286,56 @@ export const isAccountHolderNameAndLegalNameMatch = (accountHolderName: string, 
   return areNamesMatching(accountHolderName, legalName);
 };
 
+/**
+ * Clients that only change part of a draft (e.g. the inline payout method dialog) don't resend the invoice
+ * and attached files the inviter provided. Fall back to the draft's files so that submitting doesn't drop
+ * them: only an explicit `invoiceFile: null` or `attachedFiles: []` removes them. Files are passed as protected
+ * URLs scoped to the draft, so they go through the same permission checks as the ones sent by the form.
+ */
+async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData): Promise<ExpenseData> {
+  const getDraftFileUrl = (uploadedFile: UploadedFile) =>
+    UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(uploadedFile, {
+      expenseId: draft.id,
+      draftKey: draft.data?.draftKey as string,
+    });
+
+  const toDraftFileInput = async <T extends { url: string }>(file: T): Promise<T | null> => {
+    if (!file?.url || !UploadedFile.isUploadedFileURL(file.url)) {
+      return file?.url ? file : null;
+    }
+
+    const uploadedFile = await UploadedFile.getFromURL(file.url);
+    return uploadedFile ? { ...file, url: getDraftFileUrl(uploadedFile) } : null;
+  };
+
+  const draftInvoiceFile = draft.data?.invoiceFile as { url: string } | null | undefined;
+  const draftAttachedFiles = draft.data?.attachedFiles as ExpenseData['attachedFiles'] | null | undefined;
+  const result = { ...expenseData };
+  if (
+    isUndefined(expenseData.invoiceFile) &&
+    draftInvoiceFile?.url &&
+    UploadedFile.isUploadedFileURL(draftInvoiceFile.url)
+  ) {
+    const uploadedFile = await UploadedFile.getFromURL(draftInvoiceFile.url);
+    if (uploadedFile) {
+      // Replacing or deleting the invoice of an expense destroys its file: never link one file to two expenses
+      // (e.g. when the inviter attached the same uploaded file to several invites)
+      if (await models.Expense.count({ where: { InvoiceFileId: uploadedFile.id } })) {
+        throw new ValidationFailed(
+          'The invoice file provided with this invitation is already used by another expense. Please upload the invoice again.',
+        );
+      }
+
+      result.invoiceFile = { url: getDraftFileUrl(uploadedFile) };
+    }
+  }
+  if (isNil(expenseData.attachedFiles) && size(draftAttachedFiles) > 0) {
+    result.attachedFiles = compact(await Promise.all(draftAttachedFiles!.map(toDraftFileInput)));
+  }
+
+  return result;
+}
+
 export async function submitExpenseDraft(
   req: express.Request,
   expenseData: ExpenseData,
@@ -3412,7 +3463,7 @@ export async function submitExpenseDraft(
     status = ExpenseStatus.UNVERIFIED;
   }
 
-  existingExpense = await editExpense(req, expenseData, options);
+  existingExpense = await editExpense(req, await withDraftFilesFallback(existingExpense, expenseData), options);
 
   await existingExpense.update({
     status,
