@@ -99,7 +99,7 @@ import { getPolicy, POLICIES_EDITABLE_BY_HOST_ONLY } from '../lib/policies';
 import queries from '../lib/queries';
 import { buildSanitizerOptions, optsSanitizeHtmlForSimplified, sanitizeHTML, stripHTML } from '../lib/sanitize-html';
 import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
-import sequelize, { DataTypes, Op, Sequelize, Transaction as SequelizeTransaction } from '../lib/sequelize';
+import sequelize, { DataTypes, Op, QueryTypes, Sequelize, Transaction as SequelizeTransaction } from '../lib/sequelize';
 import Temporal from '../lib/sequelize-temporal';
 import { collectiveSpamCheck, notifyTeamAboutSuspiciousCollective, SpamAnalysisReport } from '../lib/spam';
 import { normalizeSlug } from '../lib/string-utils';
@@ -1410,6 +1410,7 @@ class Collective extends ModelWithPublicId<
           paymentProviderAction: 'PAUSE',
           transaction,
           createActivity: false, // We try to keep the freeze/unfreeze behavior as invisible as possible for most people
+          pausedByFreezeOfHostId: host!.id,
         });
       }
 
@@ -1438,6 +1439,7 @@ class Collective extends ModelWithPublicId<
     messageForCollectiveAdmins: string,
     messageForContributors: string,
     user: User | null = null,
+    { resumeContributions = true }: { resumeContributions?: boolean } = {},
   ) {
     if (!this.isFrozen()) {
       throw new Error('This account is already unfrozen');
@@ -1448,13 +1450,15 @@ class Collective extends ModelWithPublicId<
       // Unblock all features for this collective and its children
       await this.enableFeature(FEATURE.ALL, { transaction });
 
-      // Unpause all recurring contributions
-      await Order.resumePausedSubscriptions(this.id, {
-        messageForContributors,
-        messageSource: 'HOST',
-        transaction,
-        createActivity: false, // We try to keep the freeze/unfreeze behavior as invisible as possible for most people
-      });
+      // Unpause the recurring contributions paused by this host's freeze
+      if (resumeContributions) {
+        await Order.resumePausedSubscriptions(this.id, host!.id, {
+          messageForContributors,
+          messageSource: 'HOST',
+          transaction,
+          createActivity: false, // We try to keep the freeze/unfreeze behavior as invisible as possible for most people
+        });
+      }
 
       // Create the notification
       await Activity.create(
@@ -3003,6 +3007,18 @@ class Collective extends ModelWithPublicId<
         includeChildren: false, // children are handled recursively
       });
 
+      // Contributions already paused (e.g. by a freeze) must not be resumed by this host later, nor by a pending
+      // reactivation once the collective is approved elsewhere: only their contributors can resume them now.
+      await sequelize.query(
+        `UPDATE "Orders"
+        SET "data" = "data" - 'pausedByFreezeOfHostId' - 'needsAsyncReactivation'
+        WHERE "CollectiveId" = :collectiveId
+        AND "status" = 'PAUSED'
+        AND "deletedAt" IS NULL
+        AND ("data" ? 'pausedByFreezeOfHostId' OR "data" ? 'needsAsyncReactivation')`,
+        { type: QueryTypes.UPDATE, replacements: { collectiveId: this.id } },
+      );
+
       // Delete all virtual cards
       const virtualCards = await VirtualCard.findAll({ where: { CollectiveId: this.id } });
       await Promise.all(
@@ -3052,10 +3068,11 @@ class Collective extends ModelWithPublicId<
       },
     );
 
-    // If frozen, unfreeze
+    // If frozen, unfreeze. Contributions paused by the freeze stay paused: only their contributors can resume them
+    // under the new host.
     if (this.isFrozen()) {
       const message = 'Leaving current Fiscal Host';
-      await this.unfreeze(message, message, remoteUser);
+      await this.unfreeze(message, message, remoteUser, { resumeContributions: false });
     }
 
     // When leaving a host that has not approved the collective yet, close the pending application
