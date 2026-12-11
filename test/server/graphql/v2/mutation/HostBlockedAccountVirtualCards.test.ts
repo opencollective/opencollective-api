@@ -1,0 +1,290 @@
+import { expect } from 'chai';
+import gql from 'fake-tag';
+import { createSandbox, SinonStub } from 'sinon';
+
+import ActivityTypes from '../../../../../server/constants/activities';
+import roles from '../../../../../server/constants/roles';
+import VirtualCardProviders from '../../../../../server/constants/virtual-card-providers';
+import { blockAccount } from '../../../../../server/lib/moderation/blocked-accounts';
+import models from '../../../../../server/models';
+import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
+import * as stripeVirtualCards from '../../../../../server/paymentProviders/stripe/virtual-cards';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeOrganization,
+  fakeUser,
+  fakeVirtualCard,
+} from '../../../../test-helpers/fake-data';
+import { graphqlQueryV2, resetTestDB } from '../../../../utils';
+
+const blockMutation = gql`
+  mutation Block(
+    $host: AccountReferenceInput!
+    $account: AccountReferenceInput!
+    $relatedAccounts: [AccountReferenceInput!]
+    $freezeVirtualCards: Boolean
+  ) {
+    blockAccountForHost(
+      host: $host
+      account: $account
+      reason: "Fraud"
+      relatedAccounts: $relatedAccounts
+      freezeVirtualCards: $freezeVirtualCards
+    ) {
+      id
+    }
+  }
+`;
+
+const unblockMutation = gql`
+  mutation Unblock($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
+    unblockAccountForHost(host: $host, account: $account)
+  }
+`;
+
+const countQuery = gql`
+  query Count($slug: String!, $host: AccountReferenceInput!) {
+    account(slug: $slug) {
+      activeVirtualCardsCount(host: $host)
+    }
+  }
+`;
+
+const requestCardMutation = gql`
+  mutation RequestCard($account: AccountReferenceInput!) {
+    requestVirtualCard(account: $account, purpose: "Supplies", spendingLimitAmount: { valueInCents: 5000 })
+  }
+`;
+
+const createCardMutation = gql`
+  mutation CreateCard($account: AccountReferenceInput!, $assignee: AccountReferenceInput!) {
+    createVirtualCard(
+      name: "Card"
+      account: $account
+      assignee: $assignee
+      limitAmount: { valueInCents: 5000 }
+      limitInterval: MONTHLY
+    ) {
+      id
+    }
+  }
+`;
+
+const assignCardMutation = gql`
+  mutation AssignCard($account: AccountReferenceInput!, $assignee: AccountReferenceInput!) {
+    assignNewVirtualCard(
+      virtualCard: { name: "Card", privateData: { cardNumber: "4242", expiryDate: "01/30", cvv: "123" } }
+      account: $account
+      assignee: $assignee
+    ) {
+      id
+    }
+  }
+`;
+
+const editCardMutation = gql`
+  mutation EditCard($virtualCard: VirtualCardReferenceInput!, $name: String, $assignee: AccountReferenceInput) {
+    editVirtualCard(virtualCard: $virtualCard, name: $name, assignee: $assignee) {
+      id
+    }
+  }
+`;
+
+const HOST_MESSAGE = 'This account is blocked by the fiscal host';
+
+describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', () => {
+  let host, hostAdmin, collective, collectiveAdmin, user;
+  let pauseOnStripe: SinonStub;
+  const sandbox = createSandbox();
+
+  beforeEach(async () => {
+    await resetTestDB();
+    hostAdmin = await fakeUser();
+    host = await fakeActiveHost({ admin: hostAdmin });
+    collectiveAdmin = await fakeUser();
+    collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+    user = await fakeUser();
+    await collective.addUserWithRole(user, roles.ADMIN);
+    pauseOnStripe = sandbox.stub(stripeVirtualCards, 'pauseCard').resolves();
+  });
+
+  afterEach(() => sandbox.restore());
+
+  const card = (values: Record<string, unknown> = {}) =>
+    fakeVirtualCard({
+      HostCollectiveId: host.id,
+      CollectiveId: collective.id,
+      UserId: user.id,
+      provider: VirtualCardProviders.STRIPE,
+      data: { status: VirtualCardStatus.ACTIVE },
+      ...values,
+    });
+
+  const status = async virtualCard => (await virtualCard.reload()).data.status;
+
+  const hostAndAccount = (account = user.collective) => ({
+    host: { legacyId: host.id },
+    account: { legacyId: account.id },
+  });
+
+  const block = async (variables = {}, account = user.collective) => {
+    const result = await graphqlQueryV2(
+      blockMutation,
+      { ...hostAndAccount(account), freezeVirtualCards: true, ...variables },
+      hostAdmin,
+    );
+    expect(result.errors).to.not.exist;
+  };
+
+  describe('when blocking', () => {
+    it('leaves their cards active unless asked to freeze them', async () => {
+      const virtualCard = await card();
+      await block({ freezeVirtualCards: undefined });
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+      expect(pauseOnStripe.called).to.be.false;
+    });
+
+    it('freezes their cards, the same way a host admin would', async () => {
+      const virtualCard = await card();
+      await block();
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+      expect(virtualCard.data.pauseReason).to.eq('MANUAL');
+      expect(pauseOnStripe.calledOnce).to.be.true;
+      const activity = await models.Activity.findOne({
+        where: { type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_SUSPENDED },
+      });
+      expect(activity.CollectiveId).to.eq(collective.id);
+      expect(JSON.stringify(activity.data)).to.not.include('Fraud');
+    });
+
+    it('only touches their cards from this host', async () => {
+      const otherHost = await fakeActiveHost();
+      const elsewhere = await card({
+        HostCollectiveId: otherHost.id,
+        CollectiveId: (await fakeCollective({ HostCollectiveId: otherHost.id })).id,
+      });
+      const someoneElses = await card({ UserId: collectiveAdmin.id });
+      const canceled = await card({ data: { status: VirtualCardStatus.CANCELED } });
+      await block();
+
+      expect(await status(elsewhere)).to.eq(VirtualCardStatus.ACTIVE);
+      expect(await status(someoneElses)).to.eq(VirtualCardStatus.ACTIVE);
+      expect(await status(canceled)).to.eq(VirtualCardStatus.CANCELED);
+    });
+
+    it('includes the cards of related accounts blocked with them', async () => {
+      const organization = await fakeOrganization({ admin: user, HostCollectiveId: host.id });
+      const virtualCard = await card({ CollectiveId: organization.id, UserId: collectiveAdmin.id });
+      await block({ relatedAccounts: [{ legacyId: organization.id }] });
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+    });
+
+    it('stops cards paused for missing receipts from being reactivated automatically', async () => {
+      const virtualCard = await card({
+        data: { status: VirtualCardStatus.INACTIVE, pauseReason: 'MISSING_RECEIPTS' },
+      });
+      await block();
+
+      await virtualCard.reload();
+      expect(virtualCard.data.pauseReason).to.eq('MANUAL');
+    });
+
+    it('still blocks if Stripe fails', async () => {
+      pauseOnStripe.rejects(new Error('Stripe is down'));
+      const virtualCard = await card();
+      await block();
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+      expect(await models.FiscalHostBlockedAccount.count()).to.eq(1);
+    });
+
+    it('leaves the cards frozen after unblocking', async () => {
+      const resumeOnStripe = sandbox.stub(stripeVirtualCards, 'resumeCard').resolves();
+      const virtualCard = await card();
+      await block();
+      const result = await graphqlQueryV2(unblockMutation, hostAndAccount(), hostAdmin);
+
+      expect(result.errors).to.not.exist;
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+      expect(resumeOnStripe.called).to.be.false;
+    });
+  });
+
+  describe('Account.activeVirtualCardsCount', () => {
+    const count = async remoteUser => {
+      const result = await graphqlQueryV2(
+        countQuery,
+        { slug: user.collective.slug, host: { legacyId: host.id } },
+        remoteUser,
+      );
+      expect(result.errors).to.not.exist;
+      return result.data.account.activeVirtualCardsCount;
+    };
+
+    it('counts the cards that blocking the account would freeze, for host admins only', async () => {
+      await card();
+      await card({ data: { status: VirtualCardStatus.INACTIVE, pauseReason: 'MANUAL' } });
+
+      expect(await count(hostAdmin)).to.eq(1);
+      expect(await count(user)).to.be.null;
+    });
+  });
+
+  describe('while blocked', () => {
+    beforeEach(async () => {
+      await blockAccount(host, user.collective, 'Fraud', hostAdmin);
+    });
+
+    const errorOf = async (mutation, variables, remoteUser) => {
+      const result = await graphqlQueryV2(mutation, variables, remoteUser);
+      return result.errors?.[0]?.message;
+    };
+
+    it('refuses their card requests, without saying why', async () => {
+      const message = await errorOf(requestCardMutation, { account: { legacyId: collective.id } }, user);
+
+      expect(message).to.eq('This fiscal host cannot accept this transaction');
+      expect(await models.VirtualCardRequest.count()).to.eq(0);
+    });
+
+    const newCard = () => ({ account: { legacyId: collective.id }, assignee: { legacyId: user.CollectiveId } });
+
+    it('refuses to create a card for them', async () => {
+      const createOnStripe = sandbox.stub(stripeVirtualCards, 'createVirtualCard');
+      expect(await errorOf(createCardMutation, newCard(), hostAdmin)).to.eq(HOST_MESSAGE);
+      expect(createOnStripe.called).to.be.false;
+    });
+
+    it('refuses to assign an existing card to them', async () => {
+      const assignOnStripe = sandbox.stub(stripeVirtualCards, 'assignCardToCollective');
+      expect(await errorOf(assignCardMutation, newCard(), hostAdmin)).to.eq(HOST_MESSAGE);
+      expect(assignOnStripe.called).to.be.false;
+    });
+
+    it('refuses to hand them a card, without telling collective admins why', async () => {
+      const virtualCard = await card({ UserId: collectiveAdmin.id });
+      const variables = { virtualCard: { id: virtualCard.id }, assignee: { legacyId: user.CollectiveId } };
+
+      expect(await errorOf(editCardMutation, variables, hostAdmin)).to.eq(HOST_MESSAGE);
+      expect(await errorOf(editCardMutation, variables, collectiveAdmin)).to.eq(
+        'This fiscal host cannot accept this transaction',
+      );
+      expect((await virtualCard.reload()).UserId).to.eq(collectiveAdmin.id);
+    });
+
+    it('still lets their card be renamed', async () => {
+      const virtualCard = await card();
+      const variables = {
+        virtualCard: { id: virtualCard.id },
+        name: 'Renamed',
+        assignee: { legacyId: user.CollectiveId },
+      };
+
+      expect(await errorOf(editCardMutation, variables, hostAdmin)).to.not.exist;
+    });
+  });
+});

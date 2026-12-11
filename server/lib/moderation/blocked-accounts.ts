@@ -11,6 +11,7 @@ import { notify } from '../notifications/email';
 import { reportErrorToSentry } from '../sentry';
 
 import { findOrdersPausedByHost, pausePaypalSubscriptions, resumePaypalSubscription } from './blocked-subscriptions';
+import { freezeVirtualCards } from './blocked-virtual-cards';
 
 /** Deliberately generic: it must not tell the user that they are blocked */
 const REFUSAL_MESSAGE = 'This fiscal host cannot accept this transaction';
@@ -84,6 +85,16 @@ export const hasBlockFromAnyHost = async (account: Collective): Promise<boolean>
     where: { [Op.or]: [{ CollectiveId: ids }, { SourceCollectiveId: ids }] },
   });
   return count > 0;
+};
+
+/**
+ * For giving a virtual card to someone. Host admins are told that the account is blocked, anyone else gets the generic
+ * refusal.
+ */
+export const assertCanHoldVirtualCard = async (hostId: number, { user, accounts }: BlockSubject, remoteUser: User) => {
+  if (await isBlockedByHost(hostId, { user, accounts })) {
+    throw new Forbidden(remoteUser.isAdmin(hostId) ? 'This account is blocked by the fiscal host' : REFUSAL_MESSAGE);
+  }
 };
 
 /** The current and invited admins of an account, including those of its parent */
@@ -232,7 +243,8 @@ export const blockAccount = async (
     relatedAccountIds = [],
     notificationMessage,
     pausePaypal = false,
-  }: { relatedAccountIds?: number[]; notificationMessage?: string; pausePaypal?: boolean } = {},
+    freezeCards = false,
+  }: { relatedAccountIds?: number[]; notificationMessage?: string; pausePaypal?: boolean; freezeCards?: boolean } = {},
 ): Promise<Collective[]> => {
   const message = notificationMessage?.trim() || undefined;
   if (message && message.length > NOTIFICATION_MAX_LENGTH) {
@@ -287,6 +299,10 @@ export const blockAccount = async (
       });
       await addPausedOrders(block!, pausedIds);
     }
+  }
+
+  if (freezeCards) {
+    await freezeVirtualCards(host.id, targets, remoteUser);
   }
 
   if (message) {

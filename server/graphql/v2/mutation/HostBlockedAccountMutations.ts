@@ -22,6 +22,7 @@ type Args = {
   relatedAccounts?: AccountReferenceInput[];
   notificationMessage?: string;
   pausePaypalSubscriptions?: boolean;
+  freezeVirtualCards?: boolean;
 };
 
 const loadHostAndAccount = async (args: Args, req: express.Request) => {
@@ -62,6 +63,12 @@ const hostBlockedAccountMutations = {
         description:
           'Pause the active PayPal subscriptions of the blocked accounts to this host. They are resumed on unblock.',
       },
+      freezeVirtualCards: {
+        type: GraphQLBoolean,
+        defaultValue: false,
+        description:
+          'Pause the virtual cards of the blocked accounts issued by this host. They stay paused after an unblock.',
+      },
       notificationMessage: {
         type: GraphQLString,
         description:
@@ -89,6 +96,7 @@ const hostBlockedAccountMutations = {
           relatedAccountIds: related.map(a => a.id),
           notificationMessage: args.notificationMessage,
           pausePaypal: args.pausePaypalSubscriptions,
+          freezeCards: args.freezeVirtualCards,
         });
       }
       const visible = await Promise.all(targets.map(target => canSeePrivateAccount(req, target)));

@@ -25,6 +25,7 @@ import { getBudgetVersion } from '../../../lib/budget';
 import { getSupportedExpenseTypes } from '../../../lib/expenses';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
 import { findPaypalSubscriptions } from '../../../lib/moderation/blocked-subscriptions';
+import { findFreezableVirtualCards } from '../../../lib/moderation/blocked-virtual-cards';
 import { getConsolidatedInvoicesData } from '../../../lib/pdf';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import {
@@ -1411,6 +1412,26 @@ const accountFieldsDefinition = () => ({
       }
 
       return account.isIncognito ? 0 : (await findPaypalSubscriptions(host.id, [account])).length;
+    },
+  },
+  activeVirtualCardsCount: {
+    type: GraphQLInt,
+    description:
+      'Virtual cards of the given fiscal host held by this account, that blocking it can freeze. Only visible to the host admins.',
+    args: {
+      host: {
+        type: new GraphQLNonNull(GraphQLAccountReferenceInput),
+        description: 'The fiscal host that issued the cards',
+      },
+    },
+    extensions: { cost: { weight: CostTier.Query } },
+    async resolve(account: Collective, args, req: express.Request) {
+      const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
+      if (!checkScope(req, 'host') || !req.remoteUser?.isAdminOfCollective(host)) {
+        return null;
+      }
+
+      return (await findFreezableVirtualCards(host.id, [account])).length;
     },
   },
   hostBlocks: {
