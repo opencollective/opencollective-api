@@ -7,7 +7,7 @@ import { CollectiveType } from '../../constants/collectives';
 import roles from '../../constants/roles';
 import { isRemoteUserRoot } from '../../graphql/common/scope-check';
 import { Forbidden, ValidationFailed } from '../../graphql/errors';
-import { Activity, Collective, Member, MemberInvitation, Op, sequelize, User } from '../../models';
+import { Activity, Collective, Member, MemberInvitation, Op, Order, sequelize, User } from '../../models';
 import FiscalHostBlockedAccount from '../../models/FiscalHostBlockedAccount';
 import { notify } from '../notifications/email';
 import { reportErrorToSentry } from '../sentry';
@@ -101,6 +101,29 @@ export const assertNotBlockedByHostForRequester = async (
   if (hostId && (await isBlockedByHost(hostId, subject))) {
     const canKnow = isRemoteUserRoot(req) || req.remoteUser!.isAdmin(hostId);
     throw new Forbidden(canKnow ? 'This account is blocked by the fiscal host' : REFUSAL_MESSAGE);
+  }
+};
+
+/**
+ * Host admins can record contributions from blocked accounts, such as added funds. This keeps a trace of it, visible to
+ * host admins only like the other block activities.
+ */
+export const logContributionFromBlockedAccount = async (
+  order: Order,
+  fromAccount: Collective,
+  host: Collective,
+  user: User,
+) => {
+  if (await isBlockedByHost(host.id, { accounts: [fromAccount] })) {
+    await Activity.create({
+      type: ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
+      CollectiveId: host.id,
+      FromCollectiveId: fromAccount.id,
+      HostCollectiveId: host.id,
+      OrderId: order.id,
+      UserId: user.id,
+      data: { notify: false, order: order.info },
+    });
   }
 };
 

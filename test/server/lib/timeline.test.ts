@@ -316,6 +316,7 @@ describe('server/lib/timeline', () => {
       ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
       ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
       ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+      ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
     ]);
     expect(noteBranch.HostCollectiveId).to.equal(collective.id);
     expect(noteBranch.CollectiveId).to.be.undefined;

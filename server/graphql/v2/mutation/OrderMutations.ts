@@ -37,7 +37,11 @@ import { purgeAllCachesForAccount, purgeCacheForCollective } from '../../../lib/
 import { checkCaptcha } from '../../../lib/check-captcha';
 import { roundCentsAmount } from '../../../lib/currency';
 import logger from '../../../lib/logger';
-import { assertNotBlockedByHost, assertNotBlockedByHostForRequester } from '../../../lib/moderation/blocked-accounts';
+import {
+  assertNotBlockedByHost,
+  assertNotBlockedByHostForRequester,
+  logContributionFromBlockedAccount,
+} from '../../../lib/moderation/blocked-accounts';
 import {
   createOrderUpdatedActivity,
   moveBackerMembership,
@@ -1878,6 +1882,7 @@ const orderMutations = {
           tierName: tier?.name,
         },
       });
+      await logContributionFromBlockedAccount(order, fromAccount, host, req.remoteUser);
 
       // Update VENDOR contact info if needed
       if (

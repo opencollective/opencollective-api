@@ -104,6 +104,7 @@ const makeTimelineQuery = async (collective: Collective, classes: ActivityClasse
           ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
           ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
           ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+          ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
         ],
       },
       HostCollectiveId: collective.id,

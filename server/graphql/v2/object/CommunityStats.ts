@@ -261,6 +261,7 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
                   ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
                   ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
                   ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+                  ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
                   ActivityTypes.CONTRIBUTOR_INFO_REQUESTED,
                 ],
               },
