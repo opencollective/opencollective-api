@@ -641,6 +641,64 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     });
   });
 
+  describe('comments on private updates of an account with a pending host application', () => {
+    const createCommentMutation = gql`
+      mutation CreateComment($comment: CommentCreateInput!) {
+        createComment(comment: $comment) {
+          id
+        }
+      }
+    `;
+
+    it('only admins of an approved host can comment on private updates', async () => {
+      const host = await fakeActiveHost();
+      const hostAdmin = await fakeUser();
+      await fakeMember({ CollectiveId: host.id, MemberCollectiveId: hostAdmin.CollectiveId, role: roles.ADMIN });
+      const collectiveAdmin = await fakeUser();
+      const pendingCollective = await fakeCollective({
+        HostCollectiveId: host.id,
+        admin: collectiveAdmin,
+        isActive: false,
+        approvedAt: null,
+      });
+      const approvedCollective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+
+      for (const audience of [
+        UPDATE_NOTIFICATION_AUDIENCE.FINANCIAL_CONTRIBUTORS,
+        UPDATE_NOTIFICATION_AUDIENCE.COLLECTIVE_ADMINS,
+        UPDATE_NOTIFICATION_AUDIENCE.ALL,
+      ]) {
+        for (const [account, canComment] of [
+          [pendingCollective, false],
+          [approvedCollective, true],
+        ] as const) {
+          const update = await fakeUpdate({
+            CollectiveId: account.id,
+            FromCollectiveId: collectiveAdmin.CollectiveId,
+            CreatedByUserId: collectiveAdmin.id,
+            publishedAt: new Date(),
+            isPrivate: true,
+            notificationAudience: audience,
+          });
+          const comment = { html: '<p>comment</p>', update: { id: idEncode(update.id, 'update') } };
+          const hostAdminResult = await utils.graphqlQueryV2(createCommentMutation, { comment }, hostAdmin);
+          if (canComment) {
+            utils.expectNoErrorsFromResult(hostAdminResult);
+          } else {
+            expect(hostAdminResult.errors, audience).to.exist;
+            expect(hostAdminResult.errors[0].message).to.equal(
+              'You do not have the permission to post comments on this update',
+            );
+          }
+
+          // Collective admins can always comment
+          const adminResult = await utils.graphqlQueryV2(createCommentMutation, { comment }, collectiveAdmin);
+          utils.expectNoErrorsFromResult(adminResult);
+        }
+      }
+    });
+  });
+
   describe('mainCommenterRole on createComment (snapshot at creation)', () => {
     const createCommentMutation = gql`
       mutation CreateCommentForRoleTest($comment: CommentCreateInput!) {
