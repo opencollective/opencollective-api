@@ -393,6 +393,20 @@ async function createComment(commentData: CreateCommentData, req: express.Reques
     throw error;
   }
 
+  // Private notes are only allowed on expenses, orders and host applications
+  if (
+    type === CommentType.PRIVATE_NOTE &&
+    !(
+      commentedEntity instanceof Expense ||
+      commentedEntity instanceof Order ||
+      commentedEntity instanceof HostApplication
+    )
+  ) {
+    throw new ValidationFailed(
+      `Private notes are not allowed on ${commentedEntity instanceof Update ? 'updates' : 'conversations'}`,
+    );
+  }
+
   // Create comment
   const mainCommenterRole = computeMainCommenterRole(remoteUser!, commentedEntity);
 

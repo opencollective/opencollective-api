@@ -514,6 +514,133 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     });
   });
 
+  describe('comment types per entity', () => {
+    const createCommentMutation = gql`
+      mutation CreateComment($comment: CommentCreateInput!) {
+        createComment(comment: $comment) {
+          id
+          type
+        }
+      }
+    `;
+
+    let typesHost: Collective, typesHostAdmin: User, typesCollective: Collective, typesCollectiveAdmin: User;
+
+    before(async () => {
+      typesHostAdmin = await fakeUser();
+      typesHost = await fakeActiveHost({ admin: typesHostAdmin });
+      typesCollectiveAdmin = await fakeUser();
+      typesCollective = await fakeCollective({ HostCollectiveId: typesHost.id, admin: typesCollectiveAdmin });
+    });
+
+    describe('private notes are only allowed on expenses, orders and host applications', () => {
+      it('cannot create a private note on an update', async () => {
+        const update = await fakeUpdate({
+          CollectiveId: typesCollective.id,
+          FromCollectiveId: typesCollectiveAdmin.CollectiveId,
+          CreatedByUserId: typesCollectiveAdmin.id,
+          publishedAt: new Date(),
+          isPrivate: false,
+        });
+
+        for (const user of [await fakeUser(), typesCollectiveAdmin, typesHostAdmin]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            {
+              comment: {
+                html: '<p>note</p>',
+                type: CommentType.PRIVATE_NOTE,
+                update: { id: idEncode(update.id, 'update') },
+              },
+            },
+            user,
+          );
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('Private notes are not allowed on updates');
+        }
+
+        expect(await models.Comment.count({ where: { UpdateId: update.id } })).to.equal(0);
+      });
+
+      it('cannot create a private note on a conversation', async () => {
+        const conversation = await fakeConversation({ CollectiveId: typesCollective.id });
+        const commentsBefore = await models.Comment.count({ where: { ConversationId: conversation.id } });
+
+        for (const user of [await fakeUser(), typesCollectiveAdmin, typesHostAdmin]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            {
+              comment: {
+                html: '<p>note</p>',
+                type: CommentType.PRIVATE_NOTE,
+                conversation: { legacyId: conversation.id },
+              },
+            },
+            user,
+          );
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('Private notes are not allowed on conversations');
+        }
+
+        expect(await models.Comment.count({ where: { ConversationId: conversation.id } })).to.equal(commentsBefore);
+      });
+
+      it('can still create a private note on an expense, an order and a host application', async () => {
+        const expense = await fakeExpense({ CollectiveId: typesCollective.id });
+        const order = await fakeOrder({ CollectiveId: typesCollective.id });
+        const applyingCollective = await fakeCollective({
+          HostCollectiveId: typesHost.id,
+          isActive: false,
+          approvedAt: null,
+        });
+        const hostApplication = await fakeHostApplication({
+          CollectiveId: applyingCollective.id,
+          HostCollectiveId: typesHost.id,
+        });
+
+        for (const target of [
+          { expense: { legacyId: expense.id } },
+          { order: { legacyId: order.id } },
+          { hostApplication: { id: idEncode(hostApplication.id, 'host-application') } },
+        ]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            { comment: { html: '<p>note</p>', type: CommentType.PRIVATE_NOTE, ...target } },
+            typesHostAdmin,
+          );
+          utils.expectNoErrorsFromResult(result);
+          expect(result.data.createComment.type).to.equal(CommentType.PRIVATE_NOTE);
+        }
+      });
+    });
+
+    it('can still create regular comments on updates and conversations', async () => {
+      const update = await fakeUpdate({
+        CollectiveId: typesCollective.id,
+        FromCollectiveId: typesCollectiveAdmin.CollectiveId,
+        CreatedByUserId: typesCollectiveAdmin.id,
+        publishedAt: new Date(),
+        isPrivate: false,
+      });
+      const conversation = await fakeConversation({ CollectiveId: typesCollective.id });
+
+      for (const target of [
+        { update: { id: idEncode(update.id, 'update') } },
+        { conversation: { legacyId: conversation.id } },
+      ]) {
+        for (const type of [undefined, CommentType.COMMENT]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            { comment: { html: '<p>comment</p>', type, ...target } },
+            await fakeUser(),
+          );
+          utils.expectNoErrorsFromResult(result);
+          expect(result.data.createComment.type).to.equal(CommentType.COMMENT);
+        }
+      }
+    });
+  });
+
   describe('mainCommenterRole on createComment (snapshot at creation)', () => {
     const createCommentMutation = gql`
       mutation CreateCommentForRoleTest($comment: CommentCreateInput!) {
