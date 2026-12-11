@@ -378,6 +378,15 @@ export async function createOrder(order, req) {
       }
     }
 
+    // Free contributions are only possible through a free tier: without a tier, the contribution amount
+    // (excluding taxes and platform tip) must be positive
+    if (!tier) {
+      const contributionAmount = order.totalAmount - order.taxAmount - (order.platformTipAmount || 0);
+      if (contributionAmount <= 0) {
+        throw new ValidationFailed('Contributions without a tier must have an amount');
+      }
+    }
+
     const paymentRequired = (order.totalAmount > 0 || tier?.requiresPayment()) && collective.isActive;
     debug('paymentRequired', paymentRequired, 'total amount:', order.totalAmount, 'isActive', collective.isActive);
     if (paymentRequired && !hasPaymentMethod(order)) {

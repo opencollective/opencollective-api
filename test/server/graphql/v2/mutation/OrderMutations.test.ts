@@ -814,6 +814,206 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(email[3].attachments[0].content).to.contain('DESCRIPTION:Short description\\n\\nLonger description');
           expect(email[3].attachments[0].content).to.contain('ORGANIZER;CN="Test Collective');
         });
+
+        describe('contributions without a tier', () => {
+          const makeUpcomingEvent = (data: Record<string, unknown> = {}) =>
+            fakeEvent({
+              ParentCollectiveId: toCollective.id,
+              isActive: true,
+              approvedAt: new Date(),
+              startsAt: moment().add(7, 'days').toDate(),
+              endsAt: moment().add(8, 'days').toDate(),
+              ...data,
+            });
+
+          it('need a positive amount on an event', async () => {
+            const event = await makeUpcomingEvent({ settings: { disableCustomContributions: true } });
+            await fakeTier({
+              CollectiveId: event.id,
+              type: 'TICKET',
+              amount: 5000,
+              amountType: 'FIXED',
+              interval: null,
+            });
+            const user = await fakeUser();
+            const result = await callCreateOrder(
+              {
+                order: {
+                  toAccount: { legacyId: event.id },
+                  amount: { valueInCents: 0, currency: event.currency },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+
+            expect(result.errors).to.exist;
+            expect(result.errors![0].message).to.eq('Contributions without a tier must have an amount');
+            expect(await models.Order.count({ where: { CollectiveId: event.id } })).to.eq(0);
+            expect(
+              await models.Member.count({ where: { CollectiveId: event.id, MemberCollectiveId: user.CollectiveId } }),
+            ).to.eq(0);
+            const activity = await models.Activity.findOne({
+              where: { type: activities.TICKET_CONFIRMED, CollectiveId: event.id, UserId: user.id },
+            });
+            expect(activity).to.not.exist;
+          });
+
+          it('need a positive amount on a collective, the platform tip does not count', async () => {
+            const user = await fakeUser();
+            const ordersCount = await models.Order.count({ where: { CollectiveId: toCollective.id } });
+            const result = await callCreateOrder(
+              {
+                order: {
+                  toAccount: { legacyId: toCollective.id },
+                  amount: { valueInCents: 0 },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+            expect(result.errors).to.exist;
+            expect(result.errors![0].message).to.eq('Contributions without a tier must have an amount');
+
+            const resultWithTip = await callCreateOrder(
+              {
+                order: {
+                  ...validOrderParams,
+                  fromAccount: { legacyId: user.CollectiveId },
+                  amount: { valueInCents: 0 },
+                  platformTipAmount: { valueInCents: 500 },
+                },
+              },
+              user,
+            );
+            expect(resultWithTip.errors).to.exist;
+            expect(resultWithTip.errors![0].message).to.eq('Contributions without a tier must have an amount');
+            expect(await models.Order.count({ where: { CollectiveId: toCollective.id } })).to.eq(ordersCount);
+            expect(
+              await models.Member.count({
+                where: { CollectiveId: toCollective.id, MemberCollectiveId: user.CollectiveId },
+              }),
+            ).to.eq(0);
+          });
+
+          it('still work with a positive amount', async () => {
+            const user = await fakeUser(undefined, { legalName: 'Contributor Legal Name' });
+            const result = await callCreateOrder(
+              {
+                order: {
+                  ...validOrderParams,
+                  fromAccount: { legacyId: user.CollectiveId },
+                  amount: { valueInCents: 1000 },
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+            expect(result.data.createOrder.order.amount.valueInCents).to.eq(1000);
+            const member = await models.Member.findOne({
+              where: { CollectiveId: toCollective.id, MemberCollectiveId: user.CollectiveId, role: roles.BACKER },
+            });
+            expect(member).to.exist;
+          });
+
+          it('free ticket tiers still register the contributor as an attendee', async () => {
+            const event = await makeUpcomingEvent();
+            const freeTicket = await fakeTier({
+              CollectiveId: event.id,
+              type: 'TICKET',
+              amount: 0,
+              amountType: 'FIXED',
+              interval: null,
+            });
+            const user = await fakeUser();
+            const result = await callCreateOrder(
+              {
+                order: {
+                  tier: { legacyId: freeTicket.id },
+                  toAccount: { legacyId: event.id },
+                  amount: { valueInCents: 0 },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+
+            const member = await models.Member.findOne({
+              where: { CollectiveId: event.id, MemberCollectiveId: user.CollectiveId, role: roles.ATTENDEE },
+            });
+            expect(member).to.exist;
+            expect(member!.TierId).to.eq(freeTicket.id);
+            const activity = await models.Activity.findOne({
+              where: { type: activities.TICKET_CONFIRMED, CollectiveId: event.id, UserId: user.id },
+            });
+            expect(activity).to.exist;
+          });
+
+          it('free tiers that are not tickets still accept a zero amount', async () => {
+            const flexibleTier = await fakeTier({
+              CollectiveId: toCollective.id,
+              type: 'TIER',
+              amountType: 'FLEXIBLE',
+              amount: 0,
+              minimumAmount: 0,
+              presets: [0, 1000],
+              interval: null,
+            });
+            const user = await fakeUser();
+            const result = await callCreateOrder(
+              {
+                order: {
+                  tier: { legacyId: flexibleTier.id },
+                  toAccount: { legacyId: toCollective.id },
+                  amount: { valueInCents: 0 },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+            expect(result.data.createOrder.order.amount.valueInCents).to.eq(0);
+          });
+
+          it('paid tickets still work', async () => {
+            const event = await makeUpcomingEvent();
+            const paidTicket = await fakeTier({
+              CollectiveId: event.id,
+              type: 'TICKET',
+              amount: 2000,
+              amountType: 'FIXED',
+              interval: null,
+            });
+            const user = await fakeUser(undefined, { legalName: 'Contributor Legal Name' });
+            const result = await callCreateOrder(
+              {
+                order: {
+                  ...validOrderParams,
+                  fromAccount: { legacyId: user.CollectiveId },
+                  tier: { legacyId: paidTicket.id },
+                  toAccount: { legacyId: event.id },
+                  amount: { valueInCents: 2000 },
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+            const member = await models.Member.findOne({
+              where: { CollectiveId: event.id, MemberCollectiveId: user.CollectiveId, role: roles.ATTENDEE },
+            });
+            expect(member).to.exist;
+            expect(member!.TierId).to.eq(paidTicket.id);
+          });
+        });
       });
 
       describe('Guest', () => {
@@ -2056,7 +2256,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
       it('refuses a free contribution from an unrelated user', async () => {
         const user = await fakeUser();
-        const order = { ...manualOrderInput(mainHost, user.collective!), amount: { valueInCents: 0 } };
+        const freeTier = await fakeTier({ CollectiveId: mainHost.collective.id, amount: 0, amountType: 'FIXED' });
+        const order = {
+          ...manualOrderInput(mainHost, user.collective!),
+          amount: { valueInCents: 0 },
+          tier: { legacyId: freeTier.id },
+        };
         delete order.paymentMethod;
         await expectRefused(await callCreateOrder({ order }, mainHost.admin), user.collective!);
       });
@@ -2622,9 +2827,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       it('does not name a contributing profile that the user cannot see', async () => {
         const privateOrganization = await fakeOrganization({ isPrivate: true });
         const publicCollective = await fakeCollective({ HostCollectiveId: (await fakeHost()).id });
+        const publicFreeTier = await fakeTier({
+          CollectiveId: publicCollective.id,
+          type: 'TIER',
+          amount: 0,
+          amountType: 'FIXED',
+          currency: publicCollective.currency,
+        });
         const order = {
           fromAccount: { legacyId: privateOrganization.id },
           toAccount: { legacyId: publicCollective.id },
+          tier: { legacyId: publicFreeTier.id },
           frequency: 'ONETIME',
           amount: { valueInCents: 0 },
         };
