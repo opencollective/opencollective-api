@@ -2256,7 +2256,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
       it('refuses a free contribution from an unrelated user', async () => {
         const user = await fakeUser();
-        const order = { ...manualOrderInput(mainHost, user.collective!), amount: { valueInCents: 0 } };
+        const freeTier = await fakeTier({ CollectiveId: mainHost.collective.id, amount: 0, amountType: 'FIXED' });
+        const order = {
+          ...manualOrderInput(mainHost, user.collective!),
+          amount: { valueInCents: 0 },
+          tier: { legacyId: freeTier.id },
+        };
         delete order.paymentMethod;
         await expectRefused(await callCreateOrder({ order }, mainHost.admin), user.collective!);
       });
