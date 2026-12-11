@@ -157,6 +157,16 @@ export function hasUpdatesScopeForNonPublicUpdate(req: express.Request, update: 
   }
 }
 
+/**
+ * Whether the remote user is an admin of the collective, or an admin of its host once the host has approved it.
+ */
+const isAdminOfCollectiveOrApprovedHost = (req: express.Request, collective: Collective): boolean => {
+  return (
+    req.remoteUser!.isAdminOfCollective(collective) ||
+    (collective.hasActiveHost() && req.remoteUser!.isAdmin(collective.HostCollectiveId))
+  );
+};
+
 const canSeeUpdateForFinancialContributors = (
   req: express.Request,
   collective: Collective,
@@ -168,7 +178,7 @@ const canSeeUpdateForFinancialContributors = (
     MemberRoles.BACKER,
   ];
   return (
-    req.remoteUser!.isAdminOfCollectiveOrHost(collective) ||
+    isAdminOfCollectiveOrApprovedHost(req, collective) ||
     req.remoteUser!.hasRole(allowedNonAdminRoles, collective.id) ||
     req.remoteUser!.hasRole(allowedNonAdminRoles, collective.ParentCollectiveId!) ||
     req.loaders.Member.remoteUserIsIndirectFinancialContributor.load(collective.id)
@@ -177,11 +187,11 @@ const canSeeUpdateForFinancialContributors = (
 
 const canSeeUpdateForCollectiveAdmins = async (req: express.Request, collective: Collective): Promise<boolean> => {
   if (!collective.hasMoneyManagement) {
-    return req.remoteUser!.isAdminOfCollectiveOrHost(collective);
+    return isAdminOfCollectiveOrApprovedHost(req, collective);
   }
 
   return (
-    req.remoteUser!.isAdminOfCollectiveOrHost(collective) ||
+    isAdminOfCollectiveOrApprovedHost(req, collective) ||
     (await req.loaders.Member.remoteUserIdAdminOfHostedAccount.load(collective.id))
   );
 };
@@ -212,8 +222,8 @@ export async function canSeeUpdate(req: express.Request, update: Update): Promis
     return true;
   } else if (!update.publishedAt) {
     return false; // Only admins can see drafts
-  } else if (req.remoteUser.isAdmin(update.collective.HostCollectiveId)) {
-    return true; // Host admins can always see their collective's published updates
+  } else if (isAdminOfCollectiveOrApprovedHost(req, update.collective)) {
+    return true; // Admins of the approved host can always see their collective's published updates
   }
 
   // If it's a private published update, we need to look at the audience
