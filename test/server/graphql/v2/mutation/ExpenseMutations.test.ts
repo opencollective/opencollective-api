@@ -614,6 +614,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const otherCollective = await fakeCollective();
@@ -669,6 +670,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       const payee = await fakeCollective({
         type: CollectiveType.ORGANIZATION,
         admin: user.collective,
+        HostCollectiveId: null,
         location: { address: null },
       });
       const expenseData = {
@@ -843,7 +845,11 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         currency: 'USD',
         admin: user.collective,
       });
-      const expenseData = { ...getValidExpenseData(), payee: { legacyId: payeeOrg.id } };
+      const expenseData = {
+        ...getValidExpenseData(),
+        payee: { legacyId: payeeOrg.id },
+        payoutMethod: { type: 'ACCOUNT_BALANCE', data: {} },
+      };
 
       const result = await graphqlQueryV2(
         createExpenseMutation,
@@ -1036,6 +1042,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       const payee = await fakeCollective({
         type: CollectiveType.ORGANIZATION,
         admin: user.collective,
+        HostCollectiveId: null,
         address: null,
       } as Parameters<typeof fakeCollective>[0]);
       const expenseData = { ...getValidExpenseData(), payee: { legacyId: payee.id }, customData };
@@ -1888,6 +1895,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const expenseData = {
@@ -1925,6 +1933,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const expenseData = {
@@ -1963,6 +1972,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const expenseData = {
@@ -2004,6 +2014,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const expenseData = {
@@ -2052,6 +2063,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const expenseData = {
@@ -2100,6 +2112,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const expenseData = {
@@ -2148,6 +2161,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: user.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const expenseData = {
@@ -2179,6 +2193,60 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
         const expense = (await Expense.findByPk(result.data.createExpense.legacyId))!;
         expect(expense.InvoiceFileId).to.be.null;
+      });
+    });
+
+    describe('with a hosted payee', () => {
+      let host, collective, payeeAdmin, payee;
+
+      before(async () => {
+        host = await fakeActiveHost();
+        collective = await fakeCollective({ HostCollectiveId: host.id });
+        payeeAdmin = await fakeUser();
+        payee = await fakeCollective({ HostCollectiveId: host.id, admin: payeeAdmin });
+      });
+
+      const createWithPayoutMethod = (account, payoutMethod) =>
+        graphqlQueryV2(
+          createExpenseMutation,
+          {
+            expense: { ...getValidExpenseData(), payee: { legacyId: payee.id }, payoutMethod },
+            account: { legacyId: account.id },
+          },
+          payeeAdmin,
+        );
+
+      it('must be paid on its balance when on the same host', async () => {
+        const result = await createWithPayoutMethod(collective, { type: 'OTHER', data: { content: 'My bank' } });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          'This payee is on the same fiscal host: the expense must be paid on its balance.',
+        );
+
+        const balanceResult = await createWithPayoutMethod(collective, { type: 'ACCOUNT_BALANCE', data: {} });
+        expect(balanceResult.errors).to.not.exist;
+        expect(balanceResult.data.createExpense.payoutMethod.type).to.eq('ACCOUNT_BALANCE');
+      });
+
+      it('must be paid with a payout method of its host when on another host', async () => {
+        const otherHostCollective = await fakeCollective();
+        const result = await createWithPayoutMethod(otherHostCollective, {
+          type: 'OTHER',
+          data: { content: 'My bank' },
+        });
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
+        );
+
+        const hostPayoutMethod = await fakePayoutMethod({
+          type: PayoutMethodTypes.BANK_ACCOUNT,
+          CollectiveId: host.id,
+        });
+        const hostPayoutMethodResult = await createWithPayoutMethod(otherHostCollective, {
+          id: idEncode(hostPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD),
+        });
+        expect(hostPayoutMethodResult.errors).to.not.exist;
       });
     });
   });
@@ -2228,6 +2296,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const payee = await fakeCollective({
           type: CollectiveType.ORGANIZATION,
           admin: submitter.collective,
+          HostCollectiveId: null,
           location: { address: null },
         });
         const originalPm = await fakePayoutMethod({
@@ -3358,7 +3427,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const hostAdminUser = await fakeUser();
         const host = await fakeHost({ admin: hostAdminUser });
         const collective = await fakeCollective({ HostCollectiveId: host.id });
-        const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+        const vendor = await fakeVendor({ ParentCollectiveId: host.id, isActive: false });
 
         const archivedPayoutMethod = await fakePayoutMethod({
           CollectiveId: vendor.id,
@@ -6978,6 +7047,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           name: 'Heroku',
           ParentCollectiveId: collective.HostCollectiveId,
           HostCollectiveId: collective.HostCollectiveId,
+          isActive: false,
         });
         const expense = await fakeExpense({
           amount: expenseAmount,
@@ -7550,6 +7620,30 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         await models.Transaction.validate(creditTransaction);
       });
 
+      it('cannot pay a payee hosted on the same host outside of its balance', async () => {
+        const amount = 10000;
+        await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount });
+        const payee = await fakeCollective({ HostCollectiveId: host.id });
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payee.id });
+        const expense = await fakeExpense({
+          amount,
+          CollectiveId: collective.id,
+          FromCollectiveId: payee.id,
+          PayoutMethodId: payoutMethod.id,
+          status: 'APPROVED',
+        });
+
+        const paymentParams = { forceManual: true, totalAmountPaidInHostCurrency: amount };
+        const mutationParams = { expenseId: expense.id, action: 'PAY', paymentParams };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          'This payee is on the same fiscal host: the expense must be paid on its balance.',
+        );
+        expect(await expense.reload()).to.have.property('status', 'APPROVED');
+        expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
+      });
+
       it('can only put fees on the payee for bank account', async () => {
         // Updates the collective balance and pay the expense
         const amount = 10000;
@@ -7557,7 +7651,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const testWithPayoutMethodType = async (type: PayoutMethodTypes) => {
           const paymentProcessorFee = 100;
           const payoutMethod = await fakePayoutMethod({ type });
-          const fromCollective = type === 'ACCOUNT_BALANCE' && (await fakeCollective());
+          const fromCollective = type === 'ACCOUNT_BALANCE' && (await fakeCollective({ HostCollectiveId: host.id }));
           const expense = await fakeExpense({
             amount,
             CollectiveId: collective.id,
@@ -7707,11 +7801,16 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           await expectPaid(await payManually(expense), expense);
         });
 
-        it('pays a payee on the same host to its own payout method', async () => {
+        it('refuses a manual payment of a payee on the same host to its own payout method', async () => {
           const payee = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
           const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payee.id });
           const expense = await prepareExpense(payee, payoutMethod);
-          await expectPaid(await payManually(expense), expense);
+          const result = await payManually(expense);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            'This payee is on the same fiscal host: the expense must be paid on its balance.',
+          );
+          expect(await payee.getBalance()).to.eq(0);
         });
       });
 
