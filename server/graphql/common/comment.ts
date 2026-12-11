@@ -208,7 +208,9 @@ async function assertCanEditOrDeleteComment(
     } else if (comment.ExpenseId) {
       const expense = await req.loaders.Expense.byId.load(comment.ExpenseId);
       const collective = expense && (await req.loaders.Collective.byId.load(expense.CollectiveId));
-      const hostCollectiveId = expense?.HostCollectiveId || collective?.HostCollectiveId;
+      // The host that processed the expense, otherwise the account's host once it has approved the account
+      const isApproved = collective && (await req.loaders.Collective.isApproved.load(collective.id));
+      const hostCollectiveId = expense?.HostCollectiveId || (isApproved ? collective.HostCollectiveId : null);
       if (!hostCollectiveId || !req.remoteUser.isAdmin(hostCollectiveId)) {
         throw new Unauthorized('You need to be a host admin to edit or delete this comment');
       }
@@ -216,7 +218,9 @@ async function assertCanEditOrDeleteComment(
     } else if (comment.OrderId) {
       const order = await req.loaders.Order.byId.load(comment.OrderId);
       const collective = order && (await req.loaders.Collective.byId.load(order.CollectiveId));
-      if (!collective?.HostCollectiveId || !req.remoteUser.isAdmin(collective.HostCollectiveId)) {
+      // Only the admins of the account's host, once it has approved the account
+      const isApproved = collective && (await req.loaders.Collective.isApproved.load(collective.id));
+      if (!isApproved || !collective.HostCollectiveId || !req.remoteUser.isAdmin(collective.HostCollectiveId)) {
         throw new Unauthorized('You need to be a host admin to edit or delete this comment');
       }
       return;
