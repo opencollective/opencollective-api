@@ -1429,14 +1429,23 @@ const accountFieldsDefinition = () => ({
         return null;
       }
 
-      // Incognito profiles never report the blocks of their main profile, as that would link the two
-      return account.isIncognito
-        ? []
-        : req.loaders.HostBlock.byHostAndAccount.load({
-            hostId: host.id,
-            accountId: account.id,
-            parentId: account.ParentCollectiveId,
-          });
+      // Incognito profiles are transparent to host admins: they report the blocks of the person behind them
+      let blockedAccount = account;
+      if (account.isIncognito) {
+        if (!checkScope(req, 'incognito')) {
+          return null;
+        }
+        blockedAccount = await req.loaders.Collective.mainProfileFromIncognito.load(account.id);
+        if (!blockedAccount) {
+          return [];
+        }
+      }
+
+      return req.loaders.HostBlock.byHostAndAccount.load({
+        hostId: host.id,
+        accountId: blockedAccount.id,
+        parentId: blockedAccount.ParentCollectiveId,
+      });
     },
   },
   fiscalHostNote: {

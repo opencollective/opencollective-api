@@ -35,6 +35,19 @@ const getMainProfileIds = async (incognitoIds: number[]): Promise<number[]> => {
   return members.map(m => m.MemberCollectiveId);
 };
 
+/** Blocks are set on people: picking an incognito profile means picking whoever is behind it */
+const getBlockTarget = async (account: Collective): Promise<Collective> => {
+  if (!account.isIncognito) {
+    return account;
+  }
+  const [mainProfileId] = await getMainProfileIds([account.id]);
+  const mainProfile = mainProfileId ? await Collective.findByPk(mainProfileId) : null;
+  if (!mainProfile) {
+    throw new ValidationFailed('The person behind this incognito profile cannot be found');
+  }
+  return mainProfile;
+};
+
 export const findHostBlocks = async (
   hostId: number | null | undefined,
   { user, accounts }: BlockSubject,
@@ -102,16 +115,14 @@ const assertCanBlock = async (host: Collective, accountIds: number[]) => {
 };
 
 /**
- * The picked account, followed by the related accounts that can be blocked with it, one step away. Events and
+ * The picked account (or the person behind it, if incognito), followed by the related accounts that can be blocked with it, one step away. Events and
  * projects are not listed: they are covered through their parent when checking.
  */
-export const getBlockableAccounts = async (host: Collective, account: Collective): Promise<Collective[]> => {
-  if (![CollectiveType.USER, CollectiveType.ORGANIZATION].includes(account.type)) {
+export const getBlockableAccounts = async (host: Collective, pickedAccount: Collective): Promise<Collective[]> => {
+  if (![CollectiveType.USER, CollectiveType.ORGANIZATION].includes(pickedAccount.type)) {
     throw new ValidationFailed('Only individuals and organizations can be blocked');
-  } else if (account.isIncognito) {
-    // TODO: blocking the main profile behind it would reveal the link to the host
-    throw new ValidationFailed('Blocking incognito profiles is not supported yet');
   }
+  const account = await getBlockTarget(pickedAccount);
 
   let related: Collective[];
   if (account.type === CollectiveType.USER) {
@@ -230,7 +241,7 @@ export const blockAccount = async (
   );
 
   await sequelize.transaction(async transaction => {
-    const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
+    const where = { HostCollectiveId: host.id, SourceCollectiveId: picked.id };
     if (await FiscalHostBlockedAccount.count({ where, transaction })) {
       throw new ValidationFailed('This account is already blocked');
     }
@@ -263,7 +274,7 @@ export const blockAccount = async (
     const pausedIds = await pausePaypalSubscriptions(host.id, targets);
     if (pausedIds.length) {
       const block = await FiscalHostBlockedAccount.findOne({
-        where: { HostCollectiveId: host.id, SourceCollectiveId: account.id, CollectiveId: account.id },
+        where: { HostCollectiveId: host.id, SourceCollectiveId: picked.id, CollectiveId: picked.id },
       });
       await addPausedOrders(block!, pausedIds);
     }
@@ -276,7 +287,8 @@ export const blockAccount = async (
   return targets;
 };
 
-export const unblockAccount = async (host: Collective, account: Collective, remoteUser: User): Promise<void> => {
+export const unblockAccount = async (host: Collective, pickedAccount: Collective, remoteUser: User): Promise<void> => {
+  const account = await getBlockTarget(pickedAccount);
   const lifted = await sequelize.transaction(async transaction => {
     const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
     const blocks = await FiscalHostBlockedAccount.findAll({ where, transaction, lock: true });

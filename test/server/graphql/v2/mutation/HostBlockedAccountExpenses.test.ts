@@ -353,12 +353,18 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
       expect(results.map(r => r.data.account.hostBlocks.length)).to.deep.eq([1, 0, 1]);
     });
 
-    it('never links an incognito profile to a block', async () => {
+    it('shows host admins the blocks of the person behind an incognito profile', async () => {
       const incognito = await user.collective.getOrCreateIncognitoProfile();
       await block();
-      const result = await query(incognito.slug, hostAdmin);
-      expect(result.errors?.[0]?.message).to.not.exist;
-      expect(result.data.account.hostBlocks).to.deep.eq([]);
+
+      const asHostAdmin = await query(incognito.slug, hostAdmin);
+      expect(asHostAdmin.errors?.[0]?.message).to.not.exist;
+      expect(asHostAdmin.data.account.hostBlocks).to.deep.eq([
+        { reason: 'Fraud', sourceAccount: { legacyId: user.CollectiveId } },
+      ]);
+
+      const asOther = await query(incognito.slug, collectiveAdmin);
+      expect(asOther.data.account.hostBlocks).to.be.null;
     });
   });
 

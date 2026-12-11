@@ -123,11 +123,20 @@ describe('server/lib/moderation/blocked-accounts', () => {
     expect(await isBlocked(coAdmin.collective)).to.be.false;
   });
 
-  it('refuses incognito profiles and unsupported account types', async () => {
+  it('blocks and unblocks the person behind an incognito profile', async () => {
     const incognito = await user.collective.getOrCreateIncognitoProfile();
-    await expect(blockAccount(host, incognito, 'Fraud', hostAdmin)).to.be.rejectedWith(
-      'Blocking incognito profiles is not supported yet',
+    const blocked = await blockAccount(host, incognito, 'Fraud', hostAdmin);
+    expect(blocked.map(a => a.id)).to.deep.eq([user.CollectiveId]);
+    expect(await isBlocked(user.collective)).to.be.true;
+    await expect(blockAccount(host, user.collective, 'Fraud', hostAdmin)).to.be.rejectedWith(
+      'This account is already blocked',
     );
+
+    await unblockAccount(host, incognito, hostAdmin);
+    expect(await isBlocked(user.collective)).to.be.false;
+  });
+
+  it('refuses unsupported account types', async () => {
     await expect(blockAccount(host, await fakeCollective(), 'Fraud', hostAdmin)).to.be.rejectedWith(
       'Only individuals and organizations can be blocked',
     );
