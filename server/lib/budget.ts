@@ -1590,19 +1590,19 @@ export async function getCurrentConsolidatedBalances(
   const accountIds = accounts.map(account => account.id);
   const balances = accountIds.length ? await getCurrentCollectiveBalances(accountIds, { loaders }) : {};
 
-  // Accounts without a checkpoint (archived events and projects, new or other budget versions):
+  // A checkpoint taken before a host change (or before the account lost its host) is labelled with the previous
+  // host currency, and the transactions added since are summed onto it without conversion: don't trust it
+  for (const account of accounts) {
+    const balance = balances[account.id];
+    if (balance && balance.currency !== account.currentHostCurrency) {
+      delete balances[account.id];
+    }
+  }
+
+  // Accounts without a (trusted) checkpoint (archived events and projects, new or other budget versions, host changes):
   // sum their own transactions, so that the rest of the tree stays on the checkpoints
   const accountsWithoutCheckpoint = accountIds.filter(id => !balances[id]);
   const accountsWithUnknownBalance = new Set<number>();
-
-  // A checkpoint taken before a host change is labelled with the previous host currency, and the
-  // transactions added since are summed onto it without conversion: leave these to the slow path
-  for (const account of accounts) {
-    const balance = balances[account.id];
-    if (balance && account.currentHostCurrency && balance.currency !== account.currentHostCurrency) {
-      accountsWithUnknownBalance.add(Number(account.id));
-    }
-  }
 
   if (accountsWithoutCheckpoint.length) {
     const rows = await sequelize.query<{ CollectiveId: number; hostCurrency: SupportedCurrency; value: number }>(
