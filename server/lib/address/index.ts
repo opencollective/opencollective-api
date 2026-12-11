@@ -62,7 +62,18 @@ const REQUIRABLE_FIELDS = {
 } as const;
 
 /**
- * Throws if the address is missing a required field, has a zip that doesn't match the country's (or sub-region's)
+ * Thrown when an address does not match its country's format (missing required field, invalid zip or state).
+ * This is expected with user input, unlike the plain `Error` thrown for unknown countries.
+ */
+export class AddressValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AddressValidationError';
+  }
+}
+
+/**
+ * Throws an `AddressValidationError` if the address is missing a required field, has a zip that doesn't match the country's (or sub-region's)
  * format, or has an unknown state in a country where the state is required.
  */
 const validateAddress = (address: Address): void => {
@@ -95,7 +106,7 @@ const validateAddress = (address: Address): void => {
   }
 
   if (errors.length) {
-    throw new Error(`Address validation failed: ${errors.join(', ')}`);
+    throw new AddressValidationError(`Address validation failed: ${errors.join(', ')}`);
   }
 };
 
@@ -103,7 +114,7 @@ const validateAddress = (address: Address): void => {
  * Formats an address following the country's conventions, one line per `\n`. The casing of the input is preserved
  * and the state code is replaced by its local name.
  *
- * @throws if the address is not valid for the country (see `validateAddress`)
+ * @throws AddressValidationError if the address is not valid for the country (see `validateAddress`)
  */
 export const formatAddress = (
   address: Address,
