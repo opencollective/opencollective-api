@@ -29763,7 +29763,7 @@ type Mutation {
     pausePaypalSubscriptions: Boolean = false
 
     """
-    Pause the virtual cards of the blocked accounts issued by this host. They stay paused after an unblock.
+    Pause the virtual cards of the blocked accounts issued by this host. They are resumed on unblock.
     """
     freezeVirtualCards: Boolean = false
 
@@ -29774,9 +29774,9 @@ type Mutation {
   ): [Account!]!
 
   """
-  Lift a block set with `blockAccountForHost`. The account is emailed if it was told about the block. Scope: "host".
+  Lift a block set with `blockAccountForHost`, resuming what it paused. The account is emailed if it was told about the block. Scope: "host".
   """
-  unblockAccountForHost(host: AccountReferenceInput!, account: AccountReferenceInput!): Boolean!
+  unblockAccountForHost(host: AccountReferenceInput!, account: AccountReferenceInput!): UnblockAccountForHostResult!
 
   """
   Create a new vendor for given host
@@ -32686,6 +32686,18 @@ input RemoveFiscalHostNoteInput {
   The account the note is about
   """
   account: AccountReferenceInput!
+}
+
+type UnblockAccountForHostResult {
+  """
+  PayPal subscriptions paused by the block that could not be resumed
+  """
+  notResumedPaypalSubscriptionsCount: Int!
+
+  """
+  Virtual cards frozen by the block that could not be resumed
+  """
+  notResumedVirtualCardsCount: Int!
 }
 
 input VendorCreateInput {

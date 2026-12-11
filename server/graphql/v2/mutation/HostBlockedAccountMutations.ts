@@ -1,5 +1,5 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 
 import { blockAccount, getBlockableAccounts, unblockAccount } from '../../../lib/moderation/blocked-accounts';
 import { canSeePrivateAccount } from '../../../lib/private-accounts';
@@ -42,6 +42,20 @@ const hostAndAccountArgs = {
   account: { type: new GraphQLNonNull(GraphQLAccountReferenceInput) },
 };
 
+const GraphQLUnblockAccountForHostResult = new GraphQLObjectType({
+  name: 'UnblockAccountForHostResult',
+  fields: () => ({
+    notResumedPaypalSubscriptionsCount: {
+      type: new GraphQLNonNull(GraphQLInt),
+      description: 'PayPal subscriptions paused by the block that could not be resumed',
+    },
+    notResumedVirtualCardsCount: {
+      type: new GraphQLNonNull(GraphQLInt),
+      description: 'Virtual cards frozen by the block that could not be resumed',
+    },
+  }),
+});
+
 const hostBlockedAccountMutations = {
   blockAccountForHost: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLAccount))),
@@ -67,7 +81,7 @@ const hostBlockedAccountMutations = {
         type: GraphQLBoolean,
         defaultValue: false,
         description:
-          'Pause the virtual cards of the blocked accounts issued by this host. They stay paused after an unblock.',
+          'Pause the virtual cards of the blocked accounts issued by this host. They are resumed on unblock.',
       },
       notificationMessage: {
         type: GraphQLString,
@@ -104,15 +118,14 @@ const hostBlockedAccountMutations = {
     },
   },
   unblockAccountForHost: {
-    type: new GraphQLNonNull(GraphQLBoolean),
+    type: new GraphQLNonNull(GraphQLUnblockAccountForHostResult),
     description:
-      'Lift a block set with `blockAccountForHost`. The account is emailed if it was told about the block. Scope: "host".',
+      'Lift a block set with `blockAccountForHost`, resuming what it paused. The account is emailed if it was told about the block. Scope: "host".',
     args: hostAndAccountArgs,
-    async resolve(_: void, args: Args, req: express.Request): Promise<boolean> {
+    async resolve(_: void, args: Args, req: express.Request) {
       checkRemoteUserCanUseHost(req);
       const { host, account } = await loadHostAndAccount(args, req);
-      await unblockAccount(host, account, req.remoteUser);
-      return true;
+      return unblockAccount(host, account, req.remoteUser);
     },
   },
 };

@@ -81,10 +81,13 @@ export const findOrdersPausedByHost = async (orderIds: number[]): Promise<Order[
   return orders.filter(order => order.data?.pausedBy === 'HOST');
 };
 
-export const resumePaypalSubscription = async (order: Order): Promise<void> => {
+/** Returns false if PayPal could not resume it */
+export const resumePaypalSubscription = async (order: Order): Promise<boolean> => {
   try {
     await resumeOrder(order, RESUME_REASON);
+    return true;
   } catch (error) {
     reportErrorToSentry(error as Error, { extra: { OrderId: order.id } });
+    return false;
   }
 };

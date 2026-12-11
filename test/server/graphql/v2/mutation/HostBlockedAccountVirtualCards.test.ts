@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import { createSandbox, SinonStub } from 'sinon';
@@ -39,7 +40,10 @@ const blockMutation = gql`
 
 const unblockMutation = gql`
   mutation Unblock($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
-    unblockAccountForHost(host: $host, account: $account)
+    unblockAccountForHost(host: $host, account: $account) {
+      notResumedPaypalSubscriptionsCount
+      notResumedVirtualCardsCount
+    }
   }
 `;
 
@@ -201,16 +205,95 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', (
       expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
       expect(await models.FiscalHostBlockedAccount.count()).to.eq(1);
     });
+  });
 
-    it('leaves the cards frozen after unblocking', async () => {
-      const resumeOnStripe = sandbox.stub(stripeVirtualCards, 'resumeCard').resolves();
+  describe('when unblocking', () => {
+    let resumeOnStripe: SinonStub;
+
+    beforeEach(() => {
+      resumeOnStripe = sandbox.stub(stripeVirtualCards, 'resumeCard').resolves();
+    });
+
+    const unblock = async (account = user.collective) => {
+      const result = await graphqlQueryV2(unblockMutation, hostAndAccount(account), hostAdmin);
+      expect(result.errors).to.not.exist;
+      return result.data.unblockAccountForHost;
+    };
+
+    const pausedForReceipts = () =>
+      card({ data: { status: VirtualCardStatus.INACTIVE, pauseReason: 'MISSING_RECEIPTS' } });
+
+    it('resumes the cards that the block froze', async () => {
       const virtualCard = await card();
       await block();
-      const result = await graphqlQueryV2(unblockMutation, hostAndAccount(), hostAdmin);
 
-      expect(result.errors).to.not.exist;
+      expect(await unblock()).to.deep.eq({ notResumedPaypalSubscriptionsCount: 0, notResumedVirtualCardsCount: 0 });
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+      expect(virtualCard.data.pauseReason).to.not.exist;
+      expect(await models.Activity.count({ where: { type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED } })).to.eq(1);
+    });
+
+    it('leaves the cards that were paused before the block', async () => {
+      const virtualCard = await card({ data: { status: VirtualCardStatus.INACTIVE, pauseReason: 'MANUAL' } });
+      await block();
+      await unblock();
+
       expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
       expect(resumeOnStripe.called).to.be.false;
+    });
+
+    it('leaves the cards that the host paused again since', async () => {
+      const virtualCard = await card();
+      await block();
+      await virtualCard.reload();
+      await virtualCard.resume();
+      await virtualCard.pause({ pauseReason: 'MANUAL' });
+      resumeOnStripe.resetHistory();
+      await unblock();
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+      expect(resumeOnStripe.called).to.be.false;
+    });
+
+    it('puts cards back to waiting for receipts, so that uploading them reactivates the card', async () => {
+      const virtualCard = await pausedForReceipts();
+      // A charge older than 30 days is still missing its receipt
+      sandbox.stub(models.Expense, 'findPendingCardCharges').resolves([{ id: 1 } as any]);
+      await block();
+      await unblock();
+
+      await virtualCard.reload();
+      expect(virtualCard.data).to.include({ status: VirtualCardStatus.INACTIVE, pauseReason: 'MISSING_RECEIPTS' });
+      expect(resumeOnStripe.called).to.be.false;
+    });
+
+    it('resumes them if the receipts are no longer missing', async () => {
+      const virtualCard = await pausedForReceipts();
+      await block();
+      await unblock();
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+    });
+
+    it('waits for the last block that applies to be lifted', async () => {
+      const organization = await fakeOrganization({ admin: user, HostCollectiveId: host.id });
+      const virtualCard = await card({ CollectiveId: organization.id });
+      await block();
+      await block({}, organization);
+
+      await unblock();
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+      await unblock(organization);
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+    });
+
+    it('says how many cards Stripe could not resume', async () => {
+      const virtualCard = await card();
+      await block();
+      resumeOnStripe.rejects(new Error('Stripe is down'));
+
+      expect(await unblock()).to.include({ notResumedVirtualCardsCount: 1 });
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
     });
   });
 

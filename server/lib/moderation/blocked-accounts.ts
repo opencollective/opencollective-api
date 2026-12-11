@@ -1,5 +1,5 @@
 import type express from 'express';
-import { compact, uniq } from 'lodash';
+import { compact, uniq, uniqBy } from 'lodash';
 import type { Transaction } from 'sequelize';
 
 import ActivityTypes from '../../constants/activities';
@@ -13,7 +13,12 @@ import { notify } from '../notifications/email';
 import { reportErrorToSentry } from '../sentry';
 
 import { findOrdersPausedByHost, pausePaypalSubscriptions, resumePaypalSubscription } from './blocked-subscriptions';
-import { freezeVirtualCards } from './blocked-virtual-cards';
+import {
+  findStillFrozenVirtualCards,
+  freezeVirtualCards,
+  FrozenVirtualCard,
+  unfreezeVirtualCard,
+} from './blocked-virtual-cards';
 
 /** Deliberately generic: it must not tell the user that they are blocked */
 const REFUSAL_MESSAGE = 'This fiscal host cannot accept this transaction';
@@ -252,16 +257,40 @@ const addPausedOrders = async (block: FiscalHostBlockedAccount, orderIds: number
   await block.update({ data: { ...block.data, pausedOrderIds } });
 };
 
-/** Resumes the subscriptions paused by blocks that are now lifted, unless another block still applies to them */
-const resumeSubscriptions = async (hostId: number, orderIds: number[]) => {
+const addFrozenCards = async (block: FiscalHostBlockedAccount, cards: FrozenVirtualCard[]) => {
+  const frozenCards = uniqBy([...(block.data?.frozenCards ?? []), ...cards], 'id');
+  await block.update({ data: { ...block.data, frozenCards } });
+};
+
+/**
+ * Resumes the subscriptions paused by blocks that are now lifted, unless another block still applies to them. Returns
+ * how many could not be resumed.
+ */
+const resumeSubscriptions = async (hostId: number, orderIds: number[]): Promise<number> => {
+  let failures = 0;
   for (const order of await findOrdersPausedByHost(orderIds)) {
     const [remaining] = await findHostBlocks(hostId, { user: order.createdByUser, accounts: [order.fromCollective] });
     if (remaining) {
       await addPausedOrders(remaining, [order.id]);
-    } else {
-      await resumePaypalSubscription(order);
+    } else if (!(await resumePaypalSubscription(order))) {
+      failures++;
     }
   }
+  return failures;
+};
+
+/** Same as `resumeSubscriptions`, for virtual cards */
+const unfreezeCards = async (hostId: number, frozen: FrozenVirtualCard[], remoteUser: User): Promise<number> => {
+  let failures = 0;
+  for (const { card, entry } of await findStillFrozenVirtualCards(frozen)) {
+    const [remaining] = await findHostBlocks(hostId, { user: card.user, accounts: [card.collective] });
+    if (remaining) {
+      await addFrozenCards(remaining, [entry]);
+    } else if (!(await unfreezeVirtualCard(card, entry, remoteUser))) {
+      failures++;
+    }
+  }
+  return failures;
 };
 
 export const blockAccount = async (
@@ -321,18 +350,23 @@ export const blockAccount = async (
     );
   });
 
+  const findPickedBlock = () =>
+    FiscalHostBlockedAccount.findOne({
+      where: { HostCollectiveId: host.id, SourceCollectiveId: picked.id, CollectiveId: picked.id },
+    });
+
   if (pausePaypal) {
     const pausedIds = await pausePaypalSubscriptions(host.id, targets);
     if (pausedIds.length) {
-      const block = await FiscalHostBlockedAccount.findOne({
-        where: { HostCollectiveId: host.id, SourceCollectiveId: picked.id, CollectiveId: picked.id },
-      });
-      await addPausedOrders(block!, pausedIds);
+      await addPausedOrders((await findPickedBlock())!, pausedIds);
     }
   }
 
   if (freezeCards) {
-    await freezeVirtualCards(host.id, targets, remoteUser);
+    const frozen = await freezeVirtualCards(host.id, targets, remoteUser);
+    if (frozen.length) {
+      await addFrozenCards((await findPickedBlock())!, frozen);
+    }
   }
 
   if (message) {
@@ -342,7 +376,11 @@ export const blockAccount = async (
   return targets;
 };
 
-export const unblockAccount = async (host: Collective, pickedAccount: Collective, remoteUser: User): Promise<void> => {
+export const unblockAccount = async (
+  host: Collective,
+  pickedAccount: Collective,
+  remoteUser: User,
+): Promise<{ notResumedPaypalSubscriptionsCount: number; notResumedVirtualCardsCount: number }> => {
   const account = await getBlockTarget(pickedAccount);
   const lifted = await sequelize.transaction(async transaction => {
     const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
@@ -358,9 +396,14 @@ export const unblockAccount = async (host: Collective, pickedAccount: Collective
     return blocks;
   });
 
-  await resumeSubscriptions(
+  const notResumedPaypalSubscriptionsCount = await resumeSubscriptions(
     host.id,
     lifted.flatMap(block => block.data?.pausedOrderIds ?? []),
+  );
+  const notResumedVirtualCardsCount = await unfreezeCards(
+    host.id,
+    lifted.flatMap(block => block.data?.frozenCards ?? []),
+    remoteUser,
   );
 
   // Not while another block still applies to the account, it would be wrong to say it is unblocked
@@ -368,4 +411,6 @@ export const unblockAccount = async (host: Collective, pickedAccount: Collective
   if (wasNotified && !(await isBlockedByHost(host.id, { accounts: [account] }))) {
     await sendNotification(ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED, host, account);
   }
+
+  return { notResumedPaypalSubscriptionsCount, notResumedVirtualCardsCount };
 };

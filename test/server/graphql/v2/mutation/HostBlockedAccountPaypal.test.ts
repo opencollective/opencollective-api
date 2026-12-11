@@ -39,7 +39,10 @@ const blockMutation = gql`
 
 const unblockMutation = gql`
   mutation Unblock($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
-    unblockAccountForHost(host: $host, account: $account)
+    unblockAccountForHost(host: $host, account: $account) {
+      notResumedPaypalSubscriptionsCount
+      notResumedVirtualCardsCount
+    }
   }
 `;
 
@@ -229,6 +232,20 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, PayPal subscripti
       resumeOnPaypal.resolves({ resumed: false, shouldCancel: true });
       await unblock();
       expect(await status(order)).to.eq(OrderStatuses.PAUSED);
+    });
+
+    it('says how many subscriptions PayPal could not resume', async () => {
+      await subscription();
+      await block();
+      resumeOnPaypal.rejects(new Error('PayPal is down'));
+      const result = await graphqlQueryV2(
+        unblockMutation,
+        { host: { legacyId: host.id }, account: { legacyId: user.CollectiveId } },
+        hostAdmin,
+      );
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.unblockAccountForHost).to.include({ notResumedPaypalSubscriptionsCount: 1 });
     });
 
     it('waits for the last block that applies to be lifted', async () => {

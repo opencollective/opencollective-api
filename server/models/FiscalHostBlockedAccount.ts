@@ -1,5 +1,6 @@
 import type { CreationOptional, ForeignKey, InferAttributes, InferCreationAttributes } from 'sequelize';
 
+import type { FrozenVirtualCard } from '../lib/moderation/blocked-virtual-cards';
 import sequelize, { DataTypes, Model } from '../lib/sequelize';
 
 import type Collective from './Collective';
@@ -25,8 +26,13 @@ class FiscalHostBlockedAccount extends Model<
    * To undo what came with the block:
    * - `isNotified`: the account was emailed about it, so it is told when it is lifted
    * - `pausedOrderIds`: the PayPal subscriptions it paused, to be resumed
+   * - `frozenCards`: the virtual cards it froze, to be put back as they were
    */
-  declare public data: CreationOptional<{ isNotified?: boolean; pausedOrderIds?: number[] } | null>;
+  declare public data: CreationOptional<{
+    isNotified?: boolean;
+    pausedOrderIds?: number[];
+    frozenCards?: FrozenVirtualCard[];
+  } | null>;
 
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;

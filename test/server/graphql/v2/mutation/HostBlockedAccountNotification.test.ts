@@ -33,7 +33,10 @@ const blockMutation = gql`
 
 const unblockMutation = gql`
   mutation Unblock($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
-    unblockAccountForHost(host: $host, account: $account)
+    unblockAccountForHost(host: $host, account: $account) {
+      notResumedPaypalSubscriptionsCount
+      notResumedVirtualCardsCount
+    }
   }
 `;
 
