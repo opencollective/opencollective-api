@@ -2,11 +2,13 @@ import { expect } from 'chai';
 import config from 'config';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
+import sinon from 'sinon';
 
 import PlatformConstants from '../../../../../../server/constants/platform';
-import { Collective, User } from '../../../../../../server/models';
+import { Collective, sequelize, User } from '../../../../../../server/models';
 import {
   fakeActiveHost,
+  fakeCollective,
   fakeOrganization,
   fakePersonalToken,
   fakeUser,
@@ -199,11 +201,53 @@ describe('server/graphql/v2/query/collection/AccountsCollectionQuery', () => {
   });
 
   describe('totalCount', () => {
-    it('is returned when requested', async () => {
-      const result = await graphqlQueryV2(query, { searchTerm: target.collective.slug }, null);
+    const isCountQuery = (sql: unknown) => typeof sql === 'string' && sql.includes('SELECT COUNT(*)::int AS total');
+    const keyword = `Countuniq${uniq}`;
+    const nodesOnlyQuery = gql`
+      query AccountsWithoutTotalCount($searchTerm: String) {
+        accounts(searchTerm: $searchTerm) {
+          nodes {
+            legacyId
+          }
+        }
+      }
+    `;
+    let collectives, querySpy: sinon.SinonSpy;
+
+    before(async () => {
+      collectives = await Promise.all(
+        [1, 2, 3].map(() => fakeCollective({ description: `A common keyword: ${keyword}` })),
+      );
+    });
+
+    beforeEach(() => {
+      querySpy = sinon.spy(sequelize, 'query');
+    });
+
+    afterEach(() => {
+      querySpy.restore();
+    });
+
+    it('is not counted when the field is not requested', async () => {
+      const result = await graphqlQueryV2(nodesOnlyQuery, { searchTerm: keyword }, null);
       expect(result.errors).to.not.exist;
+      expect(ids(result)).to.have.members(collectives.map(c => c.id));
+      expect(querySpy.getCalls().filter(call => isCountQuery(call.args[0]))).to.be.empty;
+    });
+
+    it('is counted once when requested', async () => {
+      const result = await graphqlQueryV2(query, { searchTerm: keyword }, null);
+      expect(result.errors).to.not.exist;
+      expect(ids(result)).to.have.members(collectives.map(c => c.id));
+      expect(result.data.accounts.totalCount).to.equal(3);
+      expect(querySpy.getCalls().filter(call => isCountQuery(call.args[0]))).to.have.length(1);
+    });
+
+    it('is 1 for a search by public id', async () => {
+      const result = await graphqlQueryV2(query, { searchTerm: collectives[0].publicId }, null);
+      expect(result.errors).to.not.exist;
+      expect(ids(result)).to.eql([collectives[0].id]);
       expect(result.data.accounts.totalCount).to.equal(1);
-      expect(ids(result)).to.eql([target.collective.id]);
     });
   });
 });
