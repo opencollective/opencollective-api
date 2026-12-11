@@ -26,6 +26,7 @@ import { get, isEmpty, isEqual, pick } from 'lodash';
 import { ENGINEERING_DOMAINS } from '../../constants/engineering-domains';
 import FEATURE from '../../constants/feature';
 import { User } from '../../models';
+import { getUniqueConstraintPublicError } from '../database-errors';
 import logger from '../logger';
 import { safeJsonStringify, sanitizeObjectForJSON } from '../safe-json-stringify';
 
@@ -465,7 +466,8 @@ export const SentryGraphQLPlugin: ApolloServerPlugin = {
 
         for (const err of ctx.errors) {
           // Only report internal server errors, all errors extending ApolloError should be user-facing
-          if (err.extensions?.code || isIgnoredGQLError(err)) {
+          // Unique violations are returned to the user as validation errors (see `formatGraphQLError`)
+          if (err.extensions?.code || isIgnoredGQLError(err) || getUniqueConstraintPublicError(err)) {
             debug('Ignoring GraphQL error:', err.message);
             continue;
           }

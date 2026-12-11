@@ -2,7 +2,7 @@ import config from 'config';
 import type { GraphQLFormattedError } from 'graphql';
 import { get, pick } from 'lodash';
 
-import { DATABASE_ERROR_PUBLIC_MESSAGE, isDatabaseError } from '../lib/database-errors';
+import { DATABASE_ERROR_PUBLIC_MESSAGE, getUniqueConstraintPublicError, isDatabaseError } from '../lib/database-errors';
 import logger from '../lib/logger';
 import { parseToBoolean } from '../lib/utils';
 
@@ -42,6 +42,16 @@ export const formatGraphQLError = (formattedError: GraphQLFormattedError, error:
       message: DATABASE_ERROR_PUBLIC_MESSAGE,
       ...pick(formattedError, ['locations', 'path']),
       extensions: { code: 'INTERNAL_SERVER_ERROR' },
+    };
+  }
+
+  // Unique violations come with a bare "Validation error" message, give the user something they can act on
+  const uniqueConstraintError = getUniqueConstraintPublicError(error);
+  if (uniqueConstraintError) {
+    return {
+      message: uniqueConstraintError.message,
+      ...pick(formattedError, ['locations', 'path']),
+      extensions: { code: uniqueConstraintError.code },
     };
   }
 

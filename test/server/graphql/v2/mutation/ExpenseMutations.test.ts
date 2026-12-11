@@ -3886,6 +3886,48 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
       });
 
+      it('does not leave the new account behind if the expense cannot be submitted', async () => {
+        const expense = await fakeExpense({
+          type: ExpenseTypes.INVOICE,
+          data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+          status: expenseStatus.DRAFT,
+        });
+        const email = randEmail();
+        const organizationSlug = randStr('patchwork-');
+        const otherPayoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+        const submitDraft = (payoutMethod?: Record<string, unknown>) =>
+          graphqlQueryV2(editExpenseMutation, {
+            expense: {
+              id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+              payee: { name: 'New Folk', email, organization: { name: 'Patchwork', slug: organizationSlug } },
+              payoutMethod,
+            },
+            draftKey: 'fake-key',
+          });
+
+        // Fails in `editExpense`, once the user and the organization have been created
+        const failedResult = await submitDraft({ id: idEncode(otherPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) });
+        expect(failedResult.errors).to.exist;
+        expect(failedResult.errors[0].message).to.eq("You don't have the permission to use this payout method.");
+        expect(await models.User.findOne({ where: { email: email.toLowerCase() } })).to.not.exist;
+        expect(await models.Collective.findOne({ where: { slug: organizationSlug }, paranoid: false })).to.not.exist;
+        await expense.reload();
+        expect(expense.status).to.eq(expenseStatus.DRAFT);
+
+        // The payee can then fix the expense and submit it again
+        const result = await submitDraft({ type: 'OTHER', data: { content: 'Pay me', currency: 'USD' } });
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editExpense.status).to.eq(expenseStatus.UNVERIFIED);
+        expect(result.data.editExpense.payee.slug).to.eq(organizationSlug);
+        const user = await models.User.findOne({ where: { email: email.toLowerCase() } });
+        const organization = await models.Collective.findOne({ where: { slug: organizationSlug } });
+        const adminMembership = await models.Member.findOne({
+          where: { CollectiveId: organization!.id, MemberCollectiveId: user!.CollectiveId, role: 'ADMIN' },
+        });
+        expect(adminMembership).to.exist;
+      });
+
       it('it automatically verifies the expense if the draft is submitted with key and the same email used to be invited', async () => {
         const email = randEmail();
         const expense = await fakeExpense({

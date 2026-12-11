@@ -95,7 +95,7 @@ import paymentProviders from '../../paymentProviders';
 import { estimatePaypalPayoutFeeInExpenseCurrency } from '../../paymentProviders/paypal/payouts';
 import { Location } from '../../types/Location';
 import { RecipientAccount as BankAccountPayoutMethodData } from '../../types/transferwise';
-import { createUser } from '../common/user';
+import { createUser, sendLoginEmail } from '../common/user';
 import {
   BadRequest,
   FeatureNotAllowedForUser,
@@ -3362,6 +3362,32 @@ export async function submitExpenseDraft(
     skipPermissionCheck: true,
     skipActivity: true,
   };
+
+  const getSubmittedStatus = () => {
+    if (
+      options.overrideRemoteUser &&
+      existingExpense!.data?.draftKey === args!.draftKey &&
+      existingExpense!.data?.payee?.email === options.overrideRemoteUser.email
+    ) {
+      return ExpenseStatus.PENDING;
+    } else if (options.overrideRemoteUser?.id) {
+      return ExpenseStatus.UNVERIFIED;
+    }
+  };
+
+  const updateSubmittedExpense = async (transaction?: SequelizeTransaction) => {
+    const status = getSubmittedStatus();
+    const updatedExpense = await editExpense(req, expenseData, { ...options, transaction });
+    return updatedExpense.update(
+      {
+        status,
+        lastEditedById: options.overrideRemoteUser?.id || req.remoteUser?.id,
+        UserId: options.overrideRemoteUser?.id || req.remoteUser?.id,
+      },
+      { transaction },
+    );
+  };
+
   if (requestedPayee) {
     if (!req.remoteUser) {
       // Logged-out visitors can't see private accounts, so don't leak their name
@@ -3375,6 +3401,8 @@ export async function submitExpenseDraft(
         'User needs to be an admin of the payee (or its fiscal host) to submit an expense on their behalf',
       );
     }
+
+    existingExpense = await updateSubmittedExpense();
   } else {
     const { organization: organizationData, ...payee } = args!.expense.payee!;
     if (organizationData && collective!.isPrivate) {
@@ -3382,45 +3410,49 @@ export async function submitExpenseDraft(
       throw new ValidationFailed(MIXED_PRIVACY_EXPENSE_MESSAGE);
     }
 
-    const { user, organization } = await createUser(
-      {
-        ...pick(payee, ['email', 'name', 'legalName', 'newsletterOptIn']),
-        location: expenseData.payeeLocation,
-      },
-      {
-        organizationData,
-        throwIfExists: true,
-        sendSignInLink: true,
-        redirect: `/${existingExpense.collective!.slug}/expenses/${expenseData.id}`,
-        creationRequest: {
-          ip: req.ip,
-          userAgent: req.get('user-agent'),
+    // The payee account is created in the same transaction as the expense update: if the expense can't be
+    // submitted, no account is left behind (which would make every retry fail with "email already exists").
+    let invitee: User;
+    existingExpense = await sequelize.transaction(async transaction => {
+      const { user, organization } = await createUser(
+        {
+          ...pick(payee, ['email', 'name', 'legalName', 'newsletterOptIn']),
+          location: expenseData.payeeLocation,
         },
-      },
-    );
-    expenseData.fromCollective = organization || user.collective;
-    options.overrideRemoteUser = user;
-    options.skipPermissionCheck = true;
+        {
+          organizationData,
+          throwIfExists: true,
+          sendSignInLink: false, // Sent below, once the transaction is committed
+          creationRequest: {
+            ip: req.ip,
+            userAgent: req.get('user-agent'),
+          },
+          transaction,
+        },
+      );
+
+      invitee = user;
+      expenseData.fromCollective = organization || user.collective;
+      options.overrideRemoteUser = user;
+      options.skipPermissionCheck = true;
+      return updateSubmittedExpense(transaction);
+    });
+
+    // The expense is submitted at this point, so a failure to send the email must not fail the request.
+    // The payee can still request a new sign-in link from the sign-in page.
+    try {
+      await sendLoginEmail(invitee!, {
+        redirect: `/${collective!.slug}/expenses/${expenseData.id}`,
+      });
+    } catch (e) {
+      reportErrorToSentry(e as Error, {
+        req,
+        user: invitee!,
+        feature: FEATURE.USE_EXPENSES,
+        extra: { expenseId: expenseData.id },
+      });
+    }
   }
-
-  let status = undefined;
-  if (
-    options.overrideRemoteUser &&
-    existingExpense.data?.draftKey === args!.draftKey &&
-    existingExpense.data?.payee?.email === options.overrideRemoteUser.email
-  ) {
-    status = ExpenseStatus.PENDING;
-  } else if (options.overrideRemoteUser?.id) {
-    status = ExpenseStatus.UNVERIFIED;
-  }
-
-  existingExpense = await editExpense(req, expenseData, options);
-
-  await existingExpense.update({
-    status,
-    lastEditedById: options.overrideRemoteUser?.id || req.remoteUser?.id,
-    UserId: options.overrideRemoteUser?.id || req.remoteUser?.id,
-  });
 
   await existingExpense.createActivity(
     activities.COLLECTIVE_EXPENSE_CREATED,
@@ -3476,6 +3508,7 @@ const checkLockedFields = async (
   updated: ExpenseData & {
     payee?: Collective | { legacyId?: number; id?: string } | { email: string; name: string };
   },
+  { transaction }: { transaction?: SequelizeTransaction } = {},
 ): Promise<void> => {
   const lockedFields = existing?.data?.lockedFields;
   if (!lockedFields) {
@@ -3508,7 +3541,7 @@ const checkLockedFields = async (
         assert(expectedPayee.email === updated.payee.email, new Forbidden('Payee cannot be edited'));
       } else {
         const updatedId = updatedPayeeId;
-        const user = await models.User.findOne({ where: { CollectiveId: updatedId } });
+        const user = await models.User.findOne({ where: { CollectiveId: updatedId }, transaction });
         assert(user && expectedPayee.email === user.email, new Forbidden('Payee cannot be edited'));
       }
     }
@@ -3887,6 +3920,12 @@ export async function editExpense(
     overrideRemoteUser?: User;
     skipPermissionCheck?: boolean;
     draftKey?: string;
+    /**
+     * Runs the edit in this transaction instead of a new one, for callers that must commit the edit together
+     * with their own changes (e.g. `submitExpenseDraft` creating the payee account). Side effects that happen
+     * after the update (activities, tax forms, payout method change hooks...) then run once it's committed.
+     */
+    transaction?: SequelizeTransaction;
   } = {},
 ): Promise<Expense> {
   const remoteUser = options?.overrideRemoteUser || req.remoteUser;
@@ -4032,20 +4071,24 @@ export async function editExpense(
     assertPayeeHasSamePrivacyAsAccount(expenseData.fromCollective, collective!, expenseType);
   }
 
-  await checkLockedFields(expense, {
-    ...expenseData,
-    items: updatedItemsData,
-    amount: models.Expense.computeTotalAmountForExpense(updatedItemsData, taxes),
-    payee: options?.overrideRemoteUser?.collective || expenseData.fromCollective,
-  });
+  await checkLockedFields(
+    expense,
+    {
+      ...expenseData,
+      items: updatedItemsData,
+      amount: models.Expense.computeTotalAmountForExpense(updatedItemsData, taxes),
+      payee: options?.overrideRemoteUser?.collective || expenseData.fromCollective,
+    },
+    { transaction: options.transaction },
+  );
 
   // Let's take the opportunity to update collective's location
-  const existingLocation = await fromCollective!.getLocation();
+  const existingLocation = await fromCollective!.getLocation({ transaction: options.transaction });
   if (
     (expenseData.payeeLocation?.address || expenseData.payeeLocation?.structured) &&
     (!existingLocation?.address || !existingLocation?.structured)
   ) {
-    await fromCollective!.setLocation(expenseData.payeeLocation);
+    await fromCollective!.setLocation(expenseData.payeeLocation, options.transaction);
   }
 
   const cleanExpenseData: Pick<ExpenseData, ExpenseEditableFieldsUnion> & {
@@ -4098,7 +4141,10 @@ export async function editExpense(
   let newPayoutMethodId = null;
   let oldPayoutMethodId = null;
 
-  const updatedExpense: Expense = await sequelize.transaction(async transaction => {
+  const runInTransaction = <T>(callback: (transaction: SequelizeTransaction) => Promise<T>): Promise<T> =>
+    options.transaction ? callback(options.transaction) : sequelize.transaction(callback);
+
+  const updatedExpense: Expense = await runInTransaction(async transaction => {
     // The lock/status checks above run before this transaction opens, so a payout that starts in
     // between would be overwritten by this edit. Take the row lock and re-read to serialize with
     // `lockExpense`, which holds the same lock while flagging the expense as being processed.
@@ -4127,7 +4173,7 @@ export async function editExpense(
           remoteUser,
           fromCollective!,
           collective!,
-          null,
+          transaction,
         );
       }
 
@@ -4278,55 +4324,68 @@ export async function editExpense(
     return expense.update(updatedExpenseProps, { transaction });
   });
 
-  if (isPaidChargeExpense) {
-    if (cleanExpenseData.description) {
-      await models.Transaction.update(
-        { description: cleanExpenseData.description },
-        { where: { ExpenseId: updatedExpense.id } },
-      );
-    }
+  const runSideEffects = async () => {
+    if (isPaidChargeExpense) {
+      if (cleanExpenseData.description) {
+        await models.Transaction.update(
+          { description: cleanExpenseData.description },
+          { where: { ExpenseId: updatedExpense.id } },
+        );
+      }
 
-    // Auto Resume Virtual Card (only when pause was automatic, e.g. missing receipts - not host manual pause)
-    if (host?.settings?.virtualcards?.autopause) {
-      const virtualCard = await expense.getVirtualCard();
-      if (virtualCard) {
-        const expensesMissingReceipts = await virtualCard.getExpensesMissingDetails();
-        if (
-          virtualCard.isPaused() &&
-          virtualCard.data?.pauseReason !== 'MANUAL' &&
-          expensesMissingReceipts.length === 0
-        ) {
-          await virtualCard.resume();
+      // Auto Resume Virtual Card (only when pause was automatic, e.g. missing receipts - not host manual pause)
+      if (host?.settings?.virtualcards?.autopause) {
+        const virtualCard = await expense.getVirtualCard();
+        if (virtualCard) {
+          const expensesMissingReceipts = await virtualCard.getExpensesMissingDetails();
+          if (
+            virtualCard.isPaused() &&
+            virtualCard.data?.pauseReason !== 'MANUAL' &&
+            expensesMissingReceipts.length === 0
+          ) {
+            await virtualCard.resume();
+          }
         }
       }
     }
-  }
 
-  if (!options?.skipActivity) {
-    const notifyCollective = previousStatus === 'INCOMPLETE' && updatedExpense.status === 'PENDING';
-    await updatedExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, remoteUser, {
-      notifyCollective,
-      previousData: { status: previousStatus },
-    });
-  }
-
-  try {
-    if (hasPayoutMethodChanges) {
-      await handleExpensePayoutMethodChange(
-        updatedExpense,
-        await models.PayoutMethod.findByPk(oldPayoutMethodId),
-        await models.PayoutMethod.findByPk(newPayoutMethodId),
-      );
+    if (!options?.skipActivity) {
+      const notifyCollective = previousStatus === 'INCOMPLETE' && updatedExpense.status === 'PENDING';
+      await updatedExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, remoteUser, {
+        notifyCollective,
+        previousData: { status: previousStatus },
+      });
     }
-  } catch (e) {
-    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
-  }
 
-  try {
-    await expense.updateTaxFormStatus(host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
-  } catch (e) {
-    // We don't want to block the expense creation if the tax form fails
-    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    try {
+      if (hasPayoutMethodChanges) {
+        await handleExpensePayoutMethodChange(
+          updatedExpense,
+          await models.PayoutMethod.findByPk(oldPayoutMethodId),
+          await models.PayoutMethod.findByPk(newPayoutMethodId),
+        );
+      }
+    } catch (e) {
+      reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    }
+
+    try {
+      await expense.updateTaxFormStatus(host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
+    } catch (e) {
+      // We don't want to block the expense creation if the tax form fails
+      reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    }
+  };
+
+  if (options.transaction) {
+    // Failures here must not be reported to the caller as the changes are already committed
+    options.transaction.afterCommit(() =>
+      runSideEffects().catch(e =>
+        reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } }),
+      ),
+    );
+  } else {
+    await runSideEffects();
   }
 
   return updatedExpense;
