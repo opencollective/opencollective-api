@@ -1,21 +1,25 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import nock from 'nock';
+import sinon from 'sinon';
 
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
-import { Collective, User } from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
+import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeActivity,
   fakeCollective,
+  fakeEvent,
   fakeExpense,
   fakeIncognitoProfile,
   fakeKYCVerification,
   fakeMember,
   fakeOrder,
   fakeOrganization,
+  fakePayoutMethod,
   fakePrivateHost,
   fakeProject,
   fakeTier,
@@ -1223,6 +1227,162 @@ describe('server/graphql/v2/interface/Account', () => {
       const result = await graphqlQueryV2(feedQuery, { slug: collective.slug, classes: [] }, admin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.feed).to.deep.equal([]);
+    });
+  });
+
+  describe('payoutMethods', () => {
+    const query = gql`
+      query AccountPayoutMethods($slug: String!) {
+        account(slug: $slug) {
+          id
+          payoutMethods {
+            id
+            publicId
+            type
+            name
+            data
+          }
+        }
+      }
+    `;
+
+    let host, otherHost, hostAdmin, bankAccount, paypal, other;
+
+    before(async () => {
+      await resetTestDB();
+      hostAdmin = await fakeUser();
+      host = await fakeActiveHost({ admin: hostAdmin });
+      otherHost = await fakeActiveHost();
+      const bankData = {
+        accountHolderName: 'Host Inc',
+        currency: 'USD',
+        type: 'aba',
+        details: { accountNumber: '123' },
+      };
+      bankAccount = await fakePayoutMethod({
+        CollectiveId: host.id,
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+        currency: 'USD',
+        data: bankData,
+      });
+      paypal = await fakePayoutMethod({
+        CollectiveId: host.id,
+        type: PayoutMethodTypes.PAYPAL,
+        currency: 'USD',
+        data: { email: 'host@example.com' },
+      });
+      other = await fakePayoutMethod({
+        CollectiveId: host.id,
+        type: PayoutMethodTypes.OTHER,
+        data: { content: 'Cash' },
+      });
+      await fakePayoutMethod({
+        // Archived, never returned
+        CollectiveId: host.id,
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+        isSaved: false,
+        currency: 'USD',
+        data: bankData,
+      });
+    });
+
+    const getPayoutMethods = async user => {
+      const result = await graphqlQueryV2(query, { slug: host.slug }, user);
+      expect(result.errors).to.not.exist;
+      return result.data.account.payoutMethods;
+    };
+
+    it('returns all saved payout methods with their details to host admins', async () => {
+      const payoutMethods = await getPayoutMethods(hostAdmin);
+      expect(payoutMethods.map(pm => pm.publicId)).to.deep.equal([
+        bankAccount.publicId,
+        paypal.publicId,
+        other.publicId,
+      ]);
+      expect(payoutMethods[0].data).to.exist;
+    });
+
+    it('returns null for unauthenticated users and users without a hosted account', async () => {
+      expect(await getPayoutMethods(null)).to.be.null;
+      expect(await getPayoutMethods(await fakeUser())).to.be.null;
+    });
+
+    it('returns null for admins of accounts hosted by another host', async () => {
+      const user = await fakeUser();
+      await fakeCollective({ admin: user, HostCollectiveId: otherHost.id });
+      expect(await getPayoutMethods(user)).to.be.null;
+    });
+
+    it('returns null for admins of accounts that are not approved yet', async () => {
+      const user = await fakeUser();
+      await fakeCollective({ admin: user, HostCollectiveId: host.id, isActive: false, approvedAt: null });
+      expect(await getPayoutMethods(user)).to.be.null;
+    });
+
+    describe('for admins of hosted accounts (expenses across hosts)', () => {
+      const expectCrossHostPayoutMethods = payoutMethods => {
+        expect(payoutMethods.map(pm => pm.publicId)).to.deep.equal([bankAccount.publicId, paypal.publicId]);
+        payoutMethods.forEach(pm => {
+          expect(pm.data).to.be.null;
+          expect(pm.name).to.be.null;
+        });
+      };
+
+      it('returns saved bank accounts and PayPal, without details, to collective admins', async () => {
+        const user = await fakeUser();
+        await fakeCollective({ admin: user, HostCollectiveId: host.id });
+        expectCrossHostPayoutMethods(await getPayoutMethods(user));
+      });
+
+      it('works for admins of a project whose parent is hosted', async () => {
+        const user = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: host.id });
+        await fakeProject({ admin: user, ParentCollectiveId: collective.id });
+        expectCrossHostPayoutMethods(await getPayoutMethods(user));
+      });
+
+      it('works for admins of an event whose parent is the host', async () => {
+        const user = await fakeUser();
+        await fakeEvent({ admin: user, ParentCollectiveId: host.id });
+        expectCrossHostPayoutMethods(await getPayoutMethods(user));
+      });
+
+      it('only returns the payout methods of the hosts that approved the user accounts, with one query for all hosts', async () => {
+        const user = await fakeUser();
+        await fakeCollective({ admin: user, HostCollectiveId: host.id });
+        await fakeCollective({ admin: user, HostCollectiveId: otherHost.id, isActive: false, approvedAt: null });
+        await fakePayoutMethod({ CollectiveId: otherHost.id, type: PayoutMethodTypes.PAYPAL });
+        const findAllSpy = sinon.spy(models.Member, 'findAll');
+        const result = await graphqlQueryV2(
+          gql`
+            query AccountsPayoutMethods($slug: String!, $otherSlug: String!) {
+              host: account(slug: $slug) {
+                payoutMethods {
+                  publicId
+                }
+              }
+              otherHost: account(slug: $otherSlug) {
+                payoutMethods {
+                  publicId
+                }
+              }
+            }
+          `,
+          { slug: host.slug, otherSlug: otherHost.slug },
+          user,
+        );
+        const approvedHostQueries = findAllSpy
+          .getCalls()
+          .filter(call => (call.args[0]?.include as { where?: Record<string, unknown> })?.where?.approvedAt);
+        findAllSpy.restore();
+        expect(approvedHostQueries).to.have.length(1);
+        expect(result.errors).to.not.exist;
+        expect(result.data.host.payoutMethods.map(pm => pm.publicId)).to.deep.equal([
+          bankAccount.publicId,
+          paypal.publicId,
+        ]);
+        expect(result.data.otherHost.payoutMethods).to.be.null;
+      });
     });
   });
 });

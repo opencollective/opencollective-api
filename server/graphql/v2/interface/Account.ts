@@ -1535,6 +1535,9 @@ const accountWebhooks = {
   },
 };
 
+/** Payout method types that can be borrowed from the payee's host, see `getPayoutMethodFromExpenseData` */
+const CROSS_HOST_PAYOUT_METHOD_TYPES = [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL];
+
 export const AccountFields = {
   ...accountFieldsDefinition(),
   id: {
@@ -1762,7 +1765,25 @@ export const AccountFields = {
       },
     },
     async resolve(collective: Collective, args: { includeArchived?: boolean }, req: express.Request) {
-      if (!req.remoteUser?.isAdminOfCollective(collective) || !checkScope(req, 'expenses')) {
+      if (!req.remoteUser || !checkScope(req, 'expenses')) {
+        return null;
+      } else if (!req.remoteUser.isAdminOfCollective(collective)) {
+        // Expenses across hosts: admins of hosted accounts can submit expenses paid to their host's bank account or
+        // PayPal (see `getPayoutMethodFromExpenseData`), so they need to see these payout methods to pick one.
+        // `PayoutMethod.data`, `name` and `isSaved` keep their own admin checks, so this list only exposes ids, type,
+        // currency, `isVerified` and timestamps. `includeArchived` is ignored here.
+        if (
+          collective.hasMoneyManagement &&
+          (await req.loaders.Member.remoteUserIsAdminOfAccountApprovedByHost.load(collective.id))
+        ) {
+          const payoutMethods: PayoutMethod[] = await req.loaders.PayoutMethod.byCollectiveId.load(collective.id);
+          return orderBy(
+            payoutMethods.filter(pm => CROSS_HOST_PAYOUT_METHOD_TYPES.includes(pm.type)),
+            'id',
+            'asc',
+          );
+        }
+
         return null;
       }
 
