@@ -2219,7 +2219,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       it('must be paid on its balance when on the same host', async () => {
         const result = await createWithPayoutMethod(collective, { type: 'OTHER', data: { content: 'My bank' } });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('This payee can only be paid on its Open Collective balance.');
+        expect(result.errors[0].message).to.eq(
+          'This payee is on the same fiscal host: the expense must be paid on its balance.',
+        );
 
         const balanceResult = await createWithPayoutMethod(collective, { type: 'ACCOUNT_BALANCE', data: {} });
         expect(balanceResult.errors).to.not.exist;
@@ -2233,7 +2235,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           data: { content: 'My bank' },
         });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('This payee can only be paid with a payout method of its Fiscal Host.');
+        expect(result.errors[0].message).to.eq(
+          'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
+        );
 
         const hostPayoutMethod = await fakePayoutMethod({
           type: PayoutMethodTypes.BANK_ACCOUNT,
@@ -7633,7 +7637,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const mutationParams = { expenseId: expense.id, action: 'PAY', paymentParams };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('This payee can only be paid on its Open Collective balance.');
+        expect(result.errors[0].message).to.eq(
+          'This payee is on the same fiscal host: the expense must be paid on its balance.',
+        );
         expect(await expense.reload()).to.have.property('status', 'APPROVED');
         expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
       });
@@ -7795,11 +7801,16 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           await expectPaid(await payManually(expense), expense);
         });
 
-        it('pays a payee on the same host to its own payout method', async () => {
+        it('refuses a manual payment of a payee on the same host to its own payout method', async () => {
           const payee = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
           const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payee.id });
           const expense = await prepareExpense(payee, payoutMethod);
-          await expectPaid(await payManually(expense), expense);
+          const result = await payManually(expense);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            'This payee is on the same fiscal host: the expense must be paid on its balance.',
+          );
+          expect(await payee.getBalance()).to.eq(0);
         });
       });
 
