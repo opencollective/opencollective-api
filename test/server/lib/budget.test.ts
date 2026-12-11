@@ -716,6 +716,26 @@ describe('server/lib/budget', () => {
       await expectSameAsTransactions([parent.id]);
     });
 
+    it('keeps the roll-up of the transactions path when a nested requested account falls back', async () => {
+      // parent > project > grandchild, with the grandchild in several currencies
+      const eurHost = await fakeHost({ currency: 'EUR' });
+      const grandchild = await fakeCollective({
+        type: CollectiveType.EVENT,
+        ParentCollectiveId: project.id,
+        HostCollectiveId: host.id,
+      });
+      await addTransaction(grandchild, { amount: 6e2 });
+      await addTransaction(grandchild, {
+        amount: 8e2,
+        currency: 'EUR',
+        hostCurrency: 'EUR',
+        HostCollectiveId: eurHost.id,
+      });
+
+      const balances = await expectSameAsTransactions([parent.id, project.id]);
+      expect(balances[project.id].value).to.not.eq(0);
+    });
+
     it('keys a requested child under its parent when both are requested, like the transactions path', async () => {
       const otherCollective = await fakeCollective({ HostCollectiveId: host.id });
       await addTransaction(otherCollective, { amount: 11e2 });

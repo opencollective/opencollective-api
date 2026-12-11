@@ -1642,6 +1642,22 @@ export async function getCurrentConsolidatedBalances(
     totals[CollectiveId] = { CollectiveId, currency, value: roundCentsAmount(value, currency) };
   }
 
+  // A requested account nested under another requested account is rolled up into it by the transactions path,
+  // which only sees the accounts it's given: when the nested one falls back, its parent must fall back with it
+  const nestedRequestedAccounts = accounts.filter(
+    account => Number(account.rootId) !== Number(account.id) && requestedIds.includes(Number(account.id)),
+  );
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const account of nestedRequestedAccounts) {
+      if (!totals[account.id] && totals[account.rootId]) {
+        delete totals[account.rootId];
+        changed = true;
+      }
+    }
+  }
+
   return totals;
 }
 
