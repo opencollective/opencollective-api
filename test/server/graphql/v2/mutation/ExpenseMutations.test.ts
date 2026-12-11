@@ -3476,6 +3476,64 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(result.data.editExpense.payeeLocation).to.deep.equal(updatedExpenseData.payeeLocation);
     });
 
+    describe('when the payee changes', () => {
+      const changePayee = async ({ newPayeeLocation = null, payeeLocation = undefined, expenseValues = {} } = {}) => {
+        const user = await fakeUser();
+        const newPayee = await fakeCollective({ type: CollectiveType.ORGANIZATION, admin: user.collective });
+        if (newPayeeLocation) {
+          await newPayee.setLocation(newPayeeLocation);
+        }
+        const expense = await fakeExpense({
+          UserId: user.id,
+          FromCollectiveId: user.CollectiveId,
+          payeeLocation: { address: 'Previous payee address', country: 'FR' },
+          ...expenseValues,
+        });
+        const expenseData = {
+          id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+          payee: { legacyId: newPayee.id },
+          payeeLocation,
+        };
+        const result = await graphqlQueryV2(editExpenseMutation, { expense: expenseData }, user);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        await expense.reload();
+        return expense;
+      };
+
+      it("replaces the address with the new payee's", async () => {
+        const newPayeeLocation = { address: 'New payee address', country: 'BE' };
+        const expense = await changePayee({ newPayeeLocation });
+        expect(expense.payeeLocation).to.deep.include(newPayeeLocation);
+      });
+
+      it('removes the address if the new payee has none', async () => {
+        const expense = await changePayee();
+        expect(expense.payeeLocation).to.be.null;
+      });
+
+      it('keeps a country provided without an address', async () => {
+        const payeeLocation = { country: 'US' };
+        const newPayeeLocation = { address: 'New payee address', country: 'BE' };
+        const expense = await changePayee({ newPayeeLocation, payeeLocation });
+        expect(expense.payeeLocation).to.deep.equal(payeeLocation);
+      });
+
+      it('uses the address provided with the change on a paid card charge', async () => {
+        const payeeLocation = { address: 'Provided address', country: 'US' };
+        const expenseValues = { type: ExpenseTypes.CHARGE, status: expenseStatus.PAID };
+        const expense = await changePayee({ payeeLocation, expenseValues });
+        expect(expense.payeeLocation).to.deep.equal(payeeLocation);
+      });
+
+      it('uses the address provided with the change', async () => {
+        const payeeLocation = { address: 'Provided address', country: 'US' };
+        const newPayeeLocation = { address: 'New payee address', country: 'BE' };
+        const expense = await changePayee({ newPayeeLocation, payeeLocation });
+        expect(expense.payeeLocation).to.deep.equal(payeeLocation);
+      });
+    });
+
     it('updates the reference', async () => {
       const expense = await fakeExpense({ reference: 'Base reference' });
       const updatedExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), reference: 'Edited reference' };
