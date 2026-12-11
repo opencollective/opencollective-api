@@ -1,7 +1,8 @@
 // Jest Snapshot v1, https://goo.gl/fbAQLP
 
 exports[`server/graphql/cost weights matches the snapshot of every weighted field and its tier 1`] = `
-"Account.communityStats: Query
+"Account.activePaypalSubscriptionsCount: Query
+Account.communityStats: Query
 Account.expensesTags: Aggregate
 Account.paymentReceipts: Aggregate
 Account.hostBlocks: Query

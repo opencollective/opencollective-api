@@ -24,6 +24,7 @@ import MemberRoles from '../../../constants/roles';
 import { getBudgetVersion } from '../../../lib/budget';
 import { getSupportedExpenseTypes } from '../../../lib/expenses';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
+import { findPaypalSubscriptions } from '../../../lib/moderation/blocked-subscriptions';
 import { getConsolidatedInvoicesData } from '../../../lib/pdf';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
 import {
@@ -1390,6 +1391,26 @@ const accountFieldsDefinition = () => ({
         dateTo: args.dateTo,
         nodes,
       };
+    },
+  },
+  activePaypalSubscriptionsCount: {
+    type: GraphQLInt,
+    description:
+      'Active PayPal subscriptions of this account to the given fiscal host, that blocking it can pause. Only visible to the host admins.',
+    args: {
+      host: {
+        type: new GraphQLNonNull(GraphQLAccountReferenceInput),
+        description: 'The fiscal host receiving the subscriptions',
+      },
+    },
+    extensions: { cost: { weight: CostTier.Query } },
+    async resolve(account: Collective, args, req: express.Request) {
+      const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
+      if (!checkScope(req, 'host') || !req.remoteUser?.isAdminOfCollective(host)) {
+        return null;
+      }
+
+      return account.isIncognito ? 0 : (await findPaypalSubscriptions(host.id, [account])).length;
     },
   },
   hostBlocks: {

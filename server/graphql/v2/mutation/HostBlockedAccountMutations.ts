@@ -21,6 +21,7 @@ type Args = {
   dryRun?: boolean;
   relatedAccounts?: AccountReferenceInput[];
   notificationMessage?: string;
+  pausePaypalSubscriptions?: boolean;
 };
 
 const loadHostAndAccount = async (args: Args, req: express.Request) => {
@@ -55,6 +56,12 @@ const hostBlockedAccountMutations = {
         description:
           'Related accounts to block as well, among those returned by a dry run. Only `account` is blocked by default.',
       },
+      pausePaypalSubscriptions: {
+        type: GraphQLBoolean,
+        defaultValue: false,
+        description:
+          'Pause the active PayPal subscriptions of the blocked accounts to this host. They are resumed on unblock.',
+      },
       notificationMessage: {
         type: GraphQLString,
         description:
@@ -81,6 +88,7 @@ const hostBlockedAccountMutations = {
         targets = await blockAccount(host, account, reason, req.remoteUser, {
           relatedAccountIds: related.map(a => a.id),
           notificationMessage: args.notificationMessage,
+          pausePaypal: args.pausePaypalSubscriptions,
         });
       }
       const visible = await Promise.all(targets.map(target => canSeePrivateAccount(req, target)));

@@ -10,6 +10,8 @@ import FiscalHostBlockedAccount from '../../models/FiscalHostBlockedAccount';
 import { notify } from '../notifications/email';
 import { reportErrorToSentry } from '../sentry';
 
+import { findOrdersPausedByHost, pausePaypalSubscriptions, resumePaypalSubscription } from './blocked-subscriptions';
+
 /** Deliberately generic: it must not tell the user that they are blocked */
 const REFUSAL_MESSAGE = 'This fiscal host cannot accept this transaction';
 const APPLICATION_REFUSAL_MESSAGE = 'This fiscal host cannot accept this application';
@@ -183,12 +185,34 @@ const sendNotification = async (
   }
 };
 
+/** Keeps the orders on a block, so they are resumed when it is lifted */
+const addPausedOrders = async (block: FiscalHostBlockedAccount, orderIds: number[]) => {
+  const pausedOrderIds = uniq([...(block.data?.pausedOrderIds ?? []), ...orderIds]);
+  await block.update({ data: { ...block.data, pausedOrderIds } });
+};
+
+/** Resumes the subscriptions paused by blocks that are now lifted, unless another block still applies to them */
+const resumeSubscriptions = async (hostId: number, orderIds: number[]) => {
+  for (const order of await findOrdersPausedByHost(orderIds)) {
+    const [remaining] = await findHostBlocks(hostId, { user: order.createdByUser, accounts: [order.fromCollective] });
+    if (remaining) {
+      await addPausedOrders(remaining, [order.id]);
+    } else {
+      await resumePaypalSubscription(order);
+    }
+  }
+};
+
 export const blockAccount = async (
   host: Collective,
   account: Collective,
   reason: string,
   remoteUser: User,
-  { relatedAccountIds = [], notificationMessage }: { relatedAccountIds?: number[]; notificationMessage?: string } = {},
+  {
+    relatedAccountIds = [],
+    notificationMessage,
+    pausePaypal = false,
+  }: { relatedAccountIds?: number[]; notificationMessage?: string; pausePaypal?: boolean } = {},
 ): Promise<Collective[]> => {
   const message = notificationMessage?.trim() || undefined;
   if (message && message.length > NOTIFICATION_MAX_LENGTH) {
@@ -235,6 +259,16 @@ export const blockAccount = async (
     );
   });
 
+  if (pausePaypal) {
+    const pausedIds = await pausePaypalSubscriptions(host.id, targets);
+    if (pausedIds.length) {
+      const block = await FiscalHostBlockedAccount.findOne({
+        where: { HostCollectiveId: host.id, SourceCollectiveId: account.id, CollectiveId: account.id },
+      });
+      await addPausedOrders(block!, pausedIds);
+    }
+  }
+
   if (message) {
     await sendNotification(ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED, host, picked, { message });
   }
@@ -243,7 +277,7 @@ export const blockAccount = async (
 };
 
 export const unblockAccount = async (host: Collective, account: Collective, remoteUser: User): Promise<void> => {
-  const wasNotified = await sequelize.transaction(async transaction => {
+  const lifted = await sequelize.transaction(async transaction => {
     const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
     const blocks = await FiscalHostBlockedAccount.findAll({ where, transaction, lock: true });
     if (!blocks.length) {
@@ -254,10 +288,16 @@ export const unblockAccount = async (host: Collective, account: Collective, remo
     const accountIds = blocks.map(block => block.CollectiveId);
     await logActivities(ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED, host, accountIds, remoteUser, { transaction });
 
-    return blocks.some(block => block.data?.isNotified);
+    return blocks;
   });
 
+  await resumeSubscriptions(
+    host.id,
+    lifted.flatMap(block => block.data?.pausedOrderIds ?? []),
+  );
+
   // Not while another block still applies to the account, it would be wrong to say it is unblocked
+  const wasNotified = lifted.some(block => block.data?.isNotified);
   if (wasNotified && !(await isBlockedByHost(host.id, { accounts: [account] }))) {
     await sendNotification(ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED, host, account);
   }

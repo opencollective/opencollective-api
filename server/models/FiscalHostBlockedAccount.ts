@@ -21,8 +21,12 @@ class FiscalHostBlockedAccount extends Model<
   declare public SourceCollectiveId: ForeignKey<Collective['id']>;
   declare public CreatedByUserId: ForeignKey<User['id']> | null;
   declare public reason: string;
-  /** `isNotified`: the account was emailed about this block, so it is told when it is lifted */
-  declare public data: CreationOptional<{ isNotified?: boolean } | null>;
+  /**
+   * To undo what came with the block:
+   * - `isNotified`: the account was emailed about it, so it is told when it is lifted
+   * - `pausedOrderIds`: the PayPal subscriptions it paused, to be resumed
+   */
+  declare public data: CreationOptional<{ isNotified?: boolean; pausedOrderIds?: number[] } | null>;
 
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
