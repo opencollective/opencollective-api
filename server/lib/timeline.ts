@@ -232,19 +232,20 @@ const EMPTY_FLAG = 'EMPTY';
 debug('Cache TTL: %d (%d days)', TTL, config.timeline.daysCached);
 
 /**
- * Generates a cache key that includes the collective slug and activity classes.
+ * Generates a cache key from the account id and the activity classes. The id (not the slug, which can change and be
+ * reused by another account) ties the cached feed to the account it was built for.
  * Classes are sorted to ensure consistent cache keys regardless of input order.
  */
-const getCacheKey = (collectiveSlug: string, classes: ActivityClasses[]): string => {
+const getCacheKey = (collective: Collective, classes: ActivityClasses[]): string => {
   const sortedClasses = [...classes].sort().join('-');
-  return `timeline-v3-${collectiveSlug}-${sortedClasses || 'none'}`;
+  return `timeline-v4-${collective.id}-${sortedClasses || 'none'}`;
 };
 
 /**
  * Updates an existing cached timeline feed and trim it to the limit.
  */
 const updateFeed = async (collective: Collective, classes: ActivityClasses[], sinceId: number) => {
-  const cacheKey = getCacheKey(collective.slug, classes);
+  const cacheKey = getCacheKey(collective, classes);
   const redis = await createRedisClient(RedisInstanceType.TIMELINE);
   const where = await makeTimelineQuery(collective, classes);
   where['id'] = { [Op.gt]: sinceId };
@@ -276,7 +277,7 @@ const updateFeed = async (collective: Collective, classes: ActivityClasses[], si
 };
 
 const createNewFeed = async (collective: Collective, classes: ActivityClasses[]) => {
-  const cacheKey = getCacheKey(collective.slug, classes);
+  const cacheKey = getCacheKey(collective, classes);
   const redis = await createRedisClient(RedisInstanceType.TIMELINE);
 
   const where = await makeTimelineQuery(collective, classes);
@@ -353,7 +354,7 @@ export const getCollectiveFeed = async ({
 
   const cache = await makeRedisProvider(RedisInstanceType.TIMELINE);
   // Check if timeline cache exists
-  const cacheKey = getCacheKey(collective.slug, classes);
+  const cacheKey = getCacheKey(collective, classes);
   const cacheExists = await redis.exists(cacheKey);
   if (!cacheExists) {
     const lockKey = `${cacheKey}-semaphore`;
