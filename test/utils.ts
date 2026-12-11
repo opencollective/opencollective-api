@@ -8,16 +8,19 @@ import { expect } from 'chai';
 import config from 'config';
 import debug from 'debug';
 import { Request } from 'express';
-import { ExecutionResult, graphql, GraphQLSchema } from 'graphql';
+import { ExecutionResult, graphql, GraphQLSchema, parse } from 'graphql';
 import Upload from 'graphql-upload/Upload.mjs';
 import { cloneDeep, get, groupBy, isArray, omit, values } from 'lodash';
 import { markdownTable } from 'markdown-table';
 import nock from 'nock';
 import { generateSync } from 'otplib';
 import sinon, { assert } from 'sinon';
+import type Stripe from 'stripe';
 
 import * as dbRestore from '../scripts/db_restore';
 import PlatformConstants from '../server/constants/platform';
+import { getQueryCost } from '../server/graphql/cost';
+import { getQueryCostSettings } from '../server/graphql/cost/settings';
 import { generateLoaders, Loaders } from '../server/graphql/loaders';
 import schemaV1 from '../server/graphql/v1/schema';
 import schemaV2 from '../server/graphql/v2/schema';
@@ -27,18 +30,18 @@ import logger from '../server/lib/logger';
 /* Server code being used */
 import stripe, { convertToStripeAmount } from '../server/lib/stripe';
 import { formatCurrency } from '../server/lib/utils';
-import models, { PersonalToken, sequelize, User, UserToken } from '../server/models';
+import models, { PersonalToken, sequelize, Transaction, User, UserToken } from '../server/models';
 
 /* Test data */
 import jsonData from './mocks/data';
 import { fakeActiveHost, randStr } from './test-helpers/fake-data';
 
-jsonData.application = {
+(jsonData as { application: { name: string; api_key: string } | null }).application = {
   name: 'client',
   api_key: config.keys.opencollective.apiKey,
 };
 
-export const data = path => {
+export const data = (path: string) => {
   const copy = cloneDeep(get(jsonData, path)); // to avoid changing these data
   return isArray(get(jsonData, path)) ? values(copy) : copy;
 };
@@ -48,27 +51,117 @@ export const resetCaches = async () => {
   await sessionCache.clear();
 };
 
-export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) => {
-  const resetFn = async () => {
-    // Using a manual query rather than `await sequelize.truncate({ cascade: true,  restartIdentity: true });`
-    // for performance reasons: https://github.com/sequelize/sequelize/issues/15865
-    const tableNames = values(sequelize.models).map(m => `"${m.tableName}"`);
-    if (groupedTruncate) {
-      await sequelize.query(`TRUNCATE TABLE ${tableNames.join(', ')} RESTART IDENTITY CASCADE`);
-    } else {
-      // It was noted that using this syntax could avoid deadlocks
-      for (const tableName of tableNames) {
-        await sequelize.query(`TRUNCATE TABLE ${tableName} RESTART IDENTITY CASCADE`);
-      }
+/** Materialized views refreshed by `resetTestDB`, in dependency order */
+const MATERIALIZED_VIEWS_TO_RESET = [
+  'TransactionBalances',
+  'CollectiveBalanceCheckpoint', // depends on TransactionBalances
+  'CollectiveOrderStats',
+  'CollectiveTagStats',
+  'ExpenseTagStats',
+  'CollectiveTransactionStats',
+  'HostedCollectivesDailyFinancialActivity',
+];
+
+let hasDoneFullReset = false;
+
+const getModelTableNames = (): string[] => values(sequelize.models).map(m => m.tableName);
+
+/**
+ * The historical reset: truncate all the tables and refresh all the materialized views. Slow (~1-2s with fsync
+ * on, as `TRUNCATE` creates new files for every table, index and toast table), so we only run it once per process.
+ */
+const fullResetTestDB = async ({ groupedTruncate }: { groupedTruncate: boolean }) => {
+  // Using a manual query rather than `await sequelize.truncate({ cascade: true,  restartIdentity: true });`
+  // for performance reasons: https://github.com/sequelize/sequelize/issues/15865
+  const tableNames = getModelTableNames().map(name => `"${name}"`);
+  if (groupedTruncate) {
+    await sequelize.query(`TRUNCATE TABLE ${tableNames.join(', ')} RESTART IDENTITY CASCADE`);
+  } else {
+    // It was noted that using this syntax could avoid deadlocks
+    for (const tableName of tableNames) {
+      await sequelize.query(`TRUNCATE TABLE ${tableName} RESTART IDENTITY CASCADE`);
     }
-    // TODO: Do we really want to refresh all materialized views? That sounds expensive
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "TransactionBalances"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveBalanceCheckpoint"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveOrderStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTagStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "ExpenseTagStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "CollectiveTransactionStats"`);
-    await sequelize.query(`REFRESH MATERIALIZED VIEW "HostedCollectivesDailyFinancialActivity"`);
+  }
+  for (const view of MATERIALIZED_VIEWS_TO_RESET) {
+    await sequelize.query(`REFRESH MATERIALIZED VIEW "${view}"`);
+  }
+};
+
+/**
+ * Brings the DB to the same state as `fullResetTestDB` (all model tables empty, their identity sequences restarted,
+ * materialized views consistent with the empty tables) in a single round trip, only touching what changed:
+ * - only the non-empty tables get truncated, in a single statement. Truncating every table is what makes the full
+ *   reset slow; truncating a handful is cheap. We don't use `DELETE`: it leaves free space that later inserts can
+ *   reuse, so rows would stop coming back in insertion order and break snapshots of queries without `ORDER BY`.
+ * - sequences that were used get restarted with `setval`.
+ * - materialized views get refreshed only if they're not empty: their sources are all model tables, and they
+ *   return no rows when these are empty.
+ */
+const incrementalResetTestDB = async () => {
+  const tablesArray = `ARRAY[${getModelTableNames()
+    .map(name => `'${name}'`)
+    .join(', ')}]::text[]`;
+  const viewsArray = `ARRAY[${MATERIALIZED_VIEWS_TO_RESET.map(name => `'${name}'`).join(', ')}]::text[]`;
+  await sequelize.query(`
+    DO $$
+    DECLARE
+      tbl text;
+      seq record;
+      has_rows boolean;
+      to_truncate text[] := '{}';
+    BEGIN
+      FOREACH tbl IN ARRAY ${tablesArray} LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_rows;
+        IF has_rows THEN
+          to_truncate := to_truncate || format('%I', tbl);
+        END IF;
+      END LOOP;
+
+      IF array_length(to_truncate, 1) > 0 THEN
+        EXECUTE format('TRUNCATE TABLE %s RESTART IDENTITY CASCADE', array_to_string(to_truncate, ', '));
+      END IF;
+
+      FOR seq IN
+        SELECT s.schemaname, s.sequencename, s.start_value
+        FROM pg_sequences s
+        INNER JOIN pg_class seq_class ON seq_class.relname = s.sequencename
+        INNER JOIN pg_namespace ns ON ns.oid = seq_class.relnamespace AND ns.nspname = s.schemaname
+        INNER JOIN pg_depend dep ON dep.objid = seq_class.oid AND dep.classid = 'pg_class'::regclass AND dep.deptype IN ('a', 'i')
+        INNER JOIN pg_class tbl_class ON tbl_class.oid = dep.refobjid
+        WHERE s.schemaname = current_schema()
+        AND tbl_class.relname = ANY(${tablesArray})
+        AND s.last_value IS NOT NULL
+      LOOP
+        PERFORM setval(format('%I.%I', seq.schemaname, seq.sequencename), seq.start_value, false);
+      END LOOP;
+
+      FOREACH tbl IN ARRAY ${viewsArray} LOOP
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I)', tbl) INTO has_rows;
+        IF has_rows THEN
+          EXECUTE format('REFRESH MATERIALIZED VIEW %I', tbl);
+        END IF;
+      END LOOP;
+    END
+    $$;
+  `);
+};
+
+/**
+ * Empties all the tables, restarts their identity sequences (snapshots rely on IDs starting at 1) and resets the
+ * materialized views. The first call in a process does a full `TRUNCATE`; the next ones only clean what changed.
+ *
+ * @param groupedTruncate - when falling back on the full truncate, whether to truncate all tables in a single statement
+ */
+export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) => {
+  let isRetry = false;
+  const resetFn = async () => {
+    if (!hasDoneFullReset || isRetry || process.env.TEST_DB_FULL_RESET) {
+      // Nothing else runs on the first reset of the process, so there's no deadlock risk in grouping the truncate
+      await fullResetTestDB({ groupedTruncate: groupedTruncate || !hasDoneFullReset });
+      hasDoneFullReset = true;
+    } else {
+      await incrementalResetTestDB();
+    }
   };
 
   let t = 1;
@@ -84,7 +177,10 @@ export const resetTestDB = async ({ groupedTruncate = true, retries = 5 } = {}) 
       console.error(
         `Error while resetting the DB for connection ${JSON.stringify(config.database)}. Error: ${JSON.stringify(e)}\nRetrying...`,
       );
-      await sleep(1000 * t);
+      // Retry the incremental reset once (e.g. after a deadlock with a query left running by the previous test),
+      // then fall back on the full reset
+      isRetry = t >= 2;
+      await sleep(100 * t);
       t++;
     }
   }
@@ -105,11 +201,11 @@ export const seedDefaultVendors = async () => {
   `);
 };
 
-export async function loadDB(dbname) {
+export async function loadDB(dbname: string) {
   await dbRestore.main({ force: true, file: dbname });
 }
 
-export const stringify = json => {
+export const stringify = (json: unknown) => {
   return JSON.stringify(json, null, '>>>>')
     .replace(/\n>>>>+"([^"]+)"/g, '$1')
     .replace(/\n|>>>>+/g, '');
@@ -144,8 +240,8 @@ export const makeRequest = (
     body: { query },
     headers,
     header: () => null,
-    get: a => {
-      return headers[a];
+    get: (a: string) => {
+      return headers![a];
     },
     setTimeout: () => {}, // Express `req.setTimeout` - the timeout itself is not relevant in tests
     userToken,
@@ -202,7 +298,7 @@ export const makeGenericRequest = ({
   } as unknown as Request;
 };
 
-export const inspectSpy = (spy, argsCount) => {
+export const inspectSpy = (spy: sinon.SinonSpy, argsCount: number) => {
   for (let i = 0; i < spy.callCount; i++) {
     console.log(`>>> spy.args[${i}]`, { ...spy.args[i].slice(0, argsCount) });
   }
@@ -230,8 +326,8 @@ export const getResumableSleep = () => {
  * @param {*} options: { timeout, delay }
  * @returns {Promise}
  */
-export const waitForCondition = async (
-  cond,
+export const waitForCondition = async <T>(
+  cond: () => T | Promise<T>,
   options: {
     timeout?: number;
     delay?: number;
@@ -242,7 +338,9 @@ export const waitForCondition = async (
   let time = 0;
   while (time < timeout) {
     const condReturn = cond();
-    const result = typeof condReturn?.then === 'function' ? await condReturn : condReturn;
+    const result = (
+      typeof (condReturn as PromiseLike<T> | null | undefined)?.then === 'function' ? await condReturn : condReturn
+    ) as T;
     if (result) {
       return result;
     } else {
@@ -253,7 +351,7 @@ export const waitForCondition = async (
 
   options.onFailure?.();
   assert.fail(`Timeout waiting for condition: ${cond.toString()}`);
-  throw new Error('Timeout waiting for condition', cond);
+  throw new Error('Timeout waiting for condition', cond as unknown as ErrorOptions);
 };
 
 type EmailMatcher = {
@@ -282,7 +380,7 @@ export const waitForEmail = async (
         return matchersArray[matcherStrategy](matcher => {
           const [to, subject, html, meta] = email;
           const { text, bcc, listId } = meta;
-          const allValues = { to, subject, text, html, bcc, listId };
+          const allValues: Record<string, unknown> = { to, subject, text, html, bcc, listId };
           const valueKeys = Object.keys(matcher).filter(k => k !== 'op');
           return valueKeys.every(valueKey => {
             const value = allValues[valueKey];
@@ -292,13 +390,13 @@ export const waitForEmail = async (
 
             switch (matcher.op) {
               case 'contains':
-                return value.includes(matcher[valueKey]);
+                return value.includes((matcher as Record<string, string>)[valueKey]);
               case 'startsWith':
-                return value.startsWith(matcher[valueKey]);
+                return value.startsWith((matcher as Record<string, string>)[valueKey]);
               case 'endsWith':
-                return value.endsWith(matcher[valueKey]);
+                return value.endsWith((matcher as Record<string, string>)[valueKey]);
               default:
-                return value === matcher[valueKey];
+                return value === (matcher as Record<string, string>)[valueKey];
             }
           });
         });
@@ -312,6 +410,33 @@ export const waitForEmail = async (
       },
     },
   );
+};
+
+/**
+ * Fails when a query run through the GraphQL test helpers costs more than the maximum of production
+ * (`config.graphql.cost.max`), so that enabling the rejection cannot break a tested query. See
+ * opencollective/opencollective#9086.
+ */
+const assertQueryCostUnderMax = (schema: GraphQLSchema, query: string, variables: Record<string, unknown> | null) => {
+  let document;
+  try {
+    document = parse(query);
+  } catch {
+    return; // Syntax errors are returned by the execution
+  }
+
+  const result = getQueryCost(schema, document, { variables });
+  if (result.error) {
+    return; // Nothing to execute (several operations, no operation...), the execution fails the same way
+  }
+
+  const { max } = getQueryCostSettings();
+  if (result.cost > max) {
+    throw new Error(
+      `Query cost of ${result.cost} (${result.operationName || 'anonymous operation'}) exceeds the maximum of ${max}. ` +
+        'Lower the limits of the query, or fix the cost of its fields (see server/graphql/cost).',
+    );
+  }
 };
 
 /**
@@ -346,6 +471,7 @@ export const graphqlQuery = async (
     debug('graphql')('context', remoteUser);
   }
 
+  assertQueryCostUnderMax(schema, query, variables);
   return prepare().then(() =>
     graphql({
       schema,
@@ -420,7 +546,7 @@ export const getTerminalCols = () => {
   return length;
 };
 
-export const separator = length => {
+export const separator = (length?: number) => {
   const terminalCols = length || getTerminalCols();
 
   let separator = '';
@@ -438,7 +564,7 @@ export const separator = length => {
  *  and the one that *must* be reset after the test is done.
  */
 export function stubStripeCreate(
-  sandbox,
+  sandbox: sinon.SinonSandbox,
   overloadDefaults = {},
   { skipPaymentIntents = false }: { skipPaymentIntents?: boolean } = {},
 ) {
@@ -454,7 +580,7 @@ export function stubStripeCreate(
   };
   /* Little helper function that returns the stub with a given
    * value. */
-  const factory = name => async () => values[name];
+  const factory = <F>(name: keyof typeof values) => (async () => values[name]) as unknown as F;
   sandbox.stub(stripe.tokens, 'create').callsFake(factory('token'));
 
   sandbox.stub(stripe.customers, 'create').callsFake(factory('customer'));
@@ -467,8 +593,14 @@ export function stubStripeCreate(
   sandbox.stub(stripe.paymentMethods, 'attach').callsFake(factory('paymentMethod'));
 }
 
-export function stubStripeBalance(sandbox, amount, currency, applicationFee = 0, stripeFee = 0) {
-  const feeDetails = [];
+export function stubStripeBalance(
+  sandbox: sinon.SinonSandbox,
+  amount: number,
+  currency: string,
+  applicationFee = 0,
+  stripeFee = 0,
+) {
+  const feeDetails: Array<{ type: string; amount: number }> = [];
   const fee = applicationFee + stripeFee;
   if (applicationFee && applicationFee > 0) {
     feeDetails.push({ type: 'application_fee', amount: applicationFee });
@@ -488,7 +620,9 @@ export function stubStripeBalance(sandbox, amount, currency, applicationFee = 0,
     status: 'pending',
     type: 'charge',
   };
-  sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(balanceTransaction));
+  sandbox
+    .stub(stripe.balanceTransactions, 'retrieve')
+    .callsFake(() => Promise.resolve(balanceTransaction as unknown as Stripe.Response<Stripe.BalanceTransaction>));
 }
 
 /**
@@ -499,7 +633,7 @@ export function stubStripeBalance(sandbox, amount, currency, applicationFee = 0,
  * @warning This function is not concurrent-safe! It uses global state to track the last stripe amount and currency. Do not use it in parallel tests.
  */
 export function stubStripeBalanceSyncWithPaymentIntent(
-  sandbox,
+  sandbox: sinon.SinonSandbox,
   {
     applicationFee = 0,
     stripeFee = 0,
@@ -523,10 +657,13 @@ export function stubStripeBalanceSyncWithPaymentIntent(
     feeDetails.push({ type: 'stripe_fee', amount: stripeFee });
   }
 
-  sandbox.stub(stripe.paymentIntents, 'create').callsFake((params: { amount: number; currency: string }) => {
+  sandbox.stub(stripe.paymentIntents, 'create').callsFake((params: Stripe.PaymentIntentCreateParams) => {
     lastStripeAmount = params.amount;
     lastCurrency = params.currency;
-    return Promise.resolve({ id: 'pi_test', status: 'requires_confirmation' });
+    return Promise.resolve({
+      id: 'pi_test',
+      status: 'requires_confirmation',
+    } as unknown as Stripe.Response<Stripe.PaymentIntent>);
   });
   sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
     Promise.resolve({
@@ -535,7 +672,7 @@ export function stubStripeBalanceSyncWithPaymentIntent(
       charges: {
         data: [{ id: 'ch_id', balance_transaction: 'txn_id' }],
       },
-    }),
+    } as unknown as Stripe.Response<Stripe.PaymentIntent>),
   );
   sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => {
     const amount = lastStripeAmount ?? defaultStripeAmount;
@@ -550,11 +687,11 @@ export function stubStripeBalanceSyncWithPaymentIntent(
       net: amount - fee,
       status: 'pending',
       type: 'charge',
-    });
+    } as unknown as Stripe.Response<Stripe.BalanceTransaction>);
   });
 }
 
-export function expectNoErrorsFromResult(res) {
+export function expectNoErrorsFromResult(res: { errors?: unknown }) {
   res.errors && console.error(res.errors);
   expect(res.errors).to.not.exist;
 }
@@ -574,19 +711,23 @@ export function expectNoErrorsFromResult(res) {
  * @param {object} obj - Object to traverse.
  * @param {PropertyCallback} cb - Callback function to be called for every property of obj.
  */
-export function traverse(obj, cb) {
+export function traverse<T extends object>(obj: T, cb: (key: string, value: unknown) => void) {
   for (const key in obj) {
     if (obj[key] && typeof obj[key] === 'object') {
-      traverse(obj[key], cb);
+      traverse(obj[key] as object, cb);
     } else {
       cb(key, obj[key]);
     }
   }
 }
 
-export const prettifyTransactionsData = (transactions, columns, opts = null) => {
+export const prettifyTransactionsData = (
+  transactions: Transaction[],
+  columns?: string[] | null,
+  opts: { prettyAmounts?: boolean } | null = null,
+) => {
   // Alias some columns for a simpler output
-  const TRANSACTION_KEY_ALIASES = {
+  const TRANSACTION_KEY_ALIASES: Record<string, string> = {
     HostCollectiveId: 'Host',
     FromCollectiveId: 'From',
     CollectiveId: 'To',
@@ -598,13 +739,13 @@ export const prettifyTransactionsData = (transactions, columns, opts = null) => 
   };
 
   // Prettify values
-  const aliasDBId = value => (value ? `#${value}` : 'NULL');
-  const prettifyValue = (key, value, transaction) => {
+  const aliasDBId = (value: unknown) => (value ? `#${value}` : 'NULL');
+  const prettifyValue = (key: string, value: unknown, transaction: Transaction) => {
     if (opts?.prettyAmounts) {
       if (['amount', 'taxAmount'].includes(key)) {
-        return formatCurrency(value, transaction.currency);
+        return formatCurrency(value as number, transaction.currency);
       } else if (key === 'netAmountInCollectiveCurrency' && transaction.collective?.currency) {
-        return formatCurrency(value, transaction.collective.currency);
+        return formatCurrency(value as number, transaction.collective.currency);
       } else if (
         [
           'paymentProcessorFeeInHostCurrency',
@@ -613,7 +754,7 @@ export const prettifyTransactionsData = (transactions, columns, opts = null) => 
           'amountInHostCurrency',
         ].includes(key)
       ) {
-        return formatCurrency(value, transaction.hostCurrency);
+        return formatCurrency(value as number, transaction.hostCurrency);
       }
     }
 
@@ -625,7 +766,7 @@ export const prettifyTransactionsData = (transactions, columns, opts = null) => 
       case 'FromCollectiveId':
         return transaction.fromCollective?.name || aliasDBId(value);
       case 'TransactionGroup':
-        return `#${value.split('-')[0]}`; // No need to display the full UUID
+        return `#${(value as string).split('-')[0]}`; // No need to display the full UUID
       default:
         return value;
     }
@@ -633,7 +774,7 @@ export const prettifyTransactionsData = (transactions, columns, opts = null) => 
 
   if (columns) {
     return transactions.map(transaction => {
-      const cleanDataValues = {};
+      const cleanDataValues: Record<string, unknown> = {};
       columns.forEach(key => {
         const label = TRANSACTION_KEY_ALIASES[key] || key;
         const value = get(transaction.dataValues, key);
@@ -644,7 +785,7 @@ export const prettifyTransactionsData = (transactions, columns, opts = null) => 
     });
   } else {
     return transactions.map(transaction => {
-      const cleanDataValues = {};
+      const cleanDataValues: Record<string, unknown> = {};
       Object.entries(transaction.dataValues).forEach(([key, value]) => {
         const label = TRANSACTION_KEY_ALIASES[key] || key;
         cleanDataValues[label] = prettifyValue(key, value, transaction);
@@ -676,13 +817,13 @@ export const seedCachedRates = async (
   }
 };
 
-export const nockFixerRates = ratesConfig => {
+export const nockFixerRates = (ratesConfig: Record<string, Record<string, number>>) => {
   nock('https://data.fixer.io')
     .persist()
     .get(/.*/)
     .query(({ base, symbols }: { base: string; symbols: string }) => {
       const splitSymbols = symbols.split(',');
-      if (splitSymbols.every(symbol => Boolean(ratesConfig[base][symbol]))) {
+      if (splitSymbols.every(symbol => Boolean(ratesConfig[base]?.[symbol]))) {
         logger.debug(`Fixer: Returning mock value for ${base} -> ${symbols}`);
         return true;
       } else {
@@ -700,8 +841,8 @@ export const nockFixerRates = ratesConfig => {
         {
           base,
           date: '2021-06-01',
-          rates: symbols.split(',').reduce((rates, symbol) => {
-            rates[symbol] = ratesConfig[base][symbol];
+          rates: symbols!.split(',').reduce<Record<string, number>>((rates, symbol) => {
+            rates[symbol] = ratesConfig[base!][symbol];
             return rates;
           }, {}),
         },
@@ -713,23 +854,25 @@ export const nockFixerRates = ratesConfig => {
  * Preload associations for Transactions to produce prettier snapshots.
  * Only support loading collectives at the moment.
  */
-export const preloadAssociationsForTransactions = async (transactions, columns) => {
+type PreloadableField = 'CollectiveId' | 'FromCollectiveId' | 'HostCollectiveId';
+
+export const preloadAssociationsForTransactions = async (transactions: Transaction[], columns: string[]) => {
   // Define the fields to preload
-  const mapOfFieldsToPreload = {
+  const mapOfFieldsToPreload: Partial<Record<PreloadableField, 'collective' | 'fromCollective' | 'host'>> = {
     CollectiveId: 'collective',
     FromCollectiveId: 'fromCollective',
     HostCollectiveId: 'host',
   };
 
-  Object.keys(mapOfFieldsToPreload).forEach(key => {
+  (Object.keys(mapOfFieldsToPreload) as PreloadableField[]).forEach(key => {
     if (!columns.includes(key)) {
       delete mapOfFieldsToPreload[key];
     }
   });
 
   // Aggregate association IDs
-  const fieldsToPreload = Object.keys(mapOfFieldsToPreload);
-  const collectiveIds = new Set([]);
+  const fieldsToPreload = Object.keys(mapOfFieldsToPreload) as PreloadableField[];
+  const collectiveIds = new Set<number>([]);
   transactions.forEach(transaction => {
     fieldsToPreload.forEach(field => {
       const primaryKey = transaction.getDataValue(field);
@@ -748,7 +891,7 @@ export const preloadAssociationsForTransactions = async (transactions, columns) 
     fieldsToPreload.forEach(field => {
       const primaryKey = transaction.getDataValue(field);
       if (primaryKey && groupedCollectives[primaryKey]) {
-        const targetFieldName = mapOfFieldsToPreload[field];
+        const targetFieldName = mapOfFieldsToPreload[field]!;
         transaction[targetFieldName] = groupedCollectives[primaryKey][0];
       }
     });
@@ -758,17 +901,20 @@ export const preloadAssociationsForTransactions = async (transactions, columns) 
 /**
  * An helper to display a list of transactions on the console in a pretty markdown table.
  */
-export const printTransactions = async (transactions, columns = ['type', 'amount', 'CollectiveId', 'kind']) => {
+export const printTransactions = async (
+  transactions: Transaction[],
+  columns: string[] = ['type', 'amount', 'CollectiveId', 'kind'],
+) => {
   await preloadAssociationsForTransactions(transactions, columns);
   const prettyTransactions = prettifyTransactionsData(transactions, columns, { prettyAmounts: true });
   const headers = Object.keys(prettyTransactions[0]);
-  console.log(markdownTable([headers, ...prettyTransactions.map(Object.values)]));
+  console.log(markdownTable([headers, ...(prettyTransactions.map(Object.values) as string[][])]));
 };
 
 /**
  * An helper to display the ledger content on the console in a pretty markdown table.
  */
-export const printLedger = async (columns = ['type', 'amount', 'CollectiveId', 'kind']) => {
+export const printLedger = async (columns: string[] = ['type', 'amount', 'CollectiveId', 'kind']) => {
   const allTransactions = await models.Transaction.findAll();
   await printTransactions(allTransactions, columns);
 };
@@ -778,7 +924,7 @@ export const printLedger = async (columns = ['type', 'amount', 'CollectiveId', '
  * If associations (collective, host, ...etc) are loaded, their names will be used for the output.
  */
 export const snapshotTransactions = (
-  transactions,
+  transactions: Transaction[],
   params: {
     columns?: string[];
     prettyAmounts?: boolean;
@@ -795,13 +941,13 @@ export const snapshotTransactions = (
  * Makes a full snapshot of the ledger
  */
 export const snapshotLedger = async (
-  columns,
+  columns: string[],
   {
-    where = null,
+    where = null!,
     order = [['id', 'DESC']],
   }: {
-    where?: Parameters<typeof models.Transaction.findAll>[0]['where'];
-    order?: Parameters<typeof models.Transaction.findAll>[0]['order'];
+    where?: NonNullable<Parameters<typeof models.Transaction.findAll>[0]>['where'];
+    order?: NonNullable<Parameters<typeof models.Transaction.findAll>[0]>['order'];
   } = {},
 ) => {
   const transactions = await models.Transaction.findAll({ where, order });
@@ -813,9 +959,10 @@ export const snapshotLedger = async (
   snapshotTransactions(transactions, { columns: columns });
 };
 
-export const getApolloErrorCode = call => call.catch(e => e?.extensions?.code);
+export const getApolloErrorCode = (call: Promise<unknown>) =>
+  call.catch((e: { extensions?: { code?: unknown } } | null | undefined) => e?.extensions?.code);
 
-export const generateValid2FAHeader = user => {
+export const generateValid2FAHeader = (user: User) => {
   if (!user.twoFactorAuthToken) {
     return null;
   }
@@ -830,7 +977,12 @@ export const generateValid2FAHeader = user => {
   return `totp ${twoFactorAuthenticatorCode}`;
 };
 
-export const useIntegrationTestRecorder = (baseUrl, testFileName, preProcessNocks = x => x, sanitizeNocks = x => x) => {
+export const useIntegrationTestRecorder = (
+  baseUrl: string,
+  testFileName: string,
+  preProcessNocks: (definition: nock.Definition) => nock.Definition = x => x,
+  sanitizeNocks: (definition: nock.Definition) => nock.Definition = x => x,
+) => {
   if (process.env.RECORD) {
     console.log(`Recording integration test for ${baseUrl} to ${testFileName}.responses.json`);
     nock.recorder.rec({
@@ -855,7 +1007,7 @@ export const useIntegrationTestRecorder = (baseUrl, testFileName, preProcessNock
     if (process.env.RECORD) {
       let nockCalls = nock.recorder.play();
       if (sanitizeNocks) {
-        nockCalls = nockCalls.map(sanitizeNocks);
+        nockCalls = (nockCalls as nock.Definition[]).map(sanitizeNocks);
       }
       fs.writeFileSync(recordFile, JSON.stringify(nockCalls, null, 2));
     }

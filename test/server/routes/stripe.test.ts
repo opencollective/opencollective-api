@@ -1,17 +1,17 @@
 import { expect } from 'chai';
-import express from 'express';
+import express, { Express } from 'express';
 import request from 'supertest';
 
 import roles from '../../../server/constants/roles';
 import setupExpress from '../../../server/lib/express';
-import models from '../../../server/models';
+import models, { Collective, User } from '../../../server/models';
 import routes from '../../../server/routes';
 import * as utils from '../../utils';
 
 const application = utils.data('application');
 
 describe('server/routes/stripe', () => {
-  let host, user, collective, expressApp;
+  let host: User, user: User, collective: Collective, expressApp: Express;
 
   before(async () => {
     expressApp = express();

@@ -8,17 +8,21 @@ import RateLimit from '../../../lib/rate-limit';
 import { getSearchProvider } from '../../../lib/search';
 import { GraphQLSearchParams } from '../../../lib/search/graphql-search';
 import { SearchProvider, SearchRequest } from '../../../lib/search/types';
-import { User } from '../../../models';
+import { Collective, User } from '../../../models';
 import { isRemoteUserRoot } from '../../common/scope-check';
 import { Forbidden, RateLimitExceeded } from '../../errors';
 import { GraphQLSearchBackend } from '../enum/SearchBackend';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLSearchResponse } from '../object/SearchResponse';
 
 /**
  * Search is only available to admins of the platform accounts and of first-party hosts (OFICO members).
  */
-const canAccessSearch = async (remoteUser: User | null): Promise<boolean> => {
+const canAccessSearch = async (remoteUser: User | null | undefined): Promise<boolean> => {
   if (!remoteUser) {
     return false;
   }
@@ -84,7 +88,18 @@ const SearchQuery = {
   },
   async resolve(
     _: void,
-    { searchTerm, useTopHits, ...args },
+    {
+      searchTerm,
+      useTopHits,
+      ...args
+    }: {
+      searchTerm: string;
+      useTopHits: boolean;
+      account?: AccountReferenceInput;
+      host?: AccountReferenceInput;
+      timeout: number;
+      defaultLimit: number;
+    },
     req: express.Request,
   ): Promise<{
     results: GraphQLSearchParams;
@@ -111,7 +126,7 @@ const SearchQuery = {
     const host = args.host && (await fetchAccountWithReference(args.host));
     const account = args.account && (await fetchAccountWithReference(args.account));
     if (account || host) {
-      await assertCanSeeAllAccounts(req, [account, host].filter(Boolean));
+      await assertCanSeeAllAccounts(req, [account, host].filter(Boolean) as Collective[]);
     }
 
     // Return the base arguments that will be digested by `GraphQLSearchResponse`

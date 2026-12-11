@@ -1,5 +1,7 @@
+import type express from 'express';
 import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 
+import type { SupportedCurrency } from '../../../constants/currencies';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit from '../../../lib/rate-limit';
 import PaypalPlanModel from '../../../models/PaypalPlan';
@@ -7,10 +9,21 @@ import Tier from '../../../models/Tier';
 import { getOrCreatePlan } from '../../../paymentProviders/paypal/subscription';
 import { RateLimitExceeded, ValidationFailed } from '../../errors';
 import { GraphQLContributionFrequency } from '../enum';
-import { getIntervalFromContributionFrequency } from '../enum/ContributionFrequency';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
-import { getValueInCentsFromAmountInput, GraphQLAmountInput } from '../input/AmountInput';
-import { fetchOrderWithReference, GraphQLOrderReferenceInput } from '../input/OrderReferenceInput';
+import {
+  getIntervalFromContributionFrequency,
+  type GraphQLContributionFrequencyType,
+} from '../enum/ContributionFrequency';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
+import { type AmountInputType, getValueInCentsFromAmountInput, GraphQLAmountInput } from '../input/AmountInput';
+import {
+  fetchOrderWithReference,
+  GraphQLOrderReferenceInput,
+  type OrderReferenceInputGraphQLType,
+} from '../input/OrderReferenceInput';
 import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
 
 const GraphQLPaypalPlan = new GraphQLObjectType({
@@ -46,7 +59,17 @@ const PaypalPlanQuery = {
       description: 'The tier you are contributing to',
     },
   },
-  async resolve(_, args, req): Promise<PaypalPlanModel> {
+  async resolve(
+    _: void,
+    args: {
+      account: AccountReferenceInput;
+      amount: AmountInputType & { currency?: SupportedCurrency };
+      frequency: GraphQLContributionFrequencyType;
+      order?: OrderReferenceInputGraphQLType;
+      tier?: { id?: string; legacyId?: number };
+    },
+    req: express.Request,
+  ): Promise<PaypalPlanModel> {
     const rateLimit = new RateLimit(`paypal_plan_${req.remoteUser?.id || req.ip}`, 30, 60);
     if (!(await rateLimit.registerCall())) {
       throw new RateLimitExceeded();
@@ -93,7 +116,7 @@ const PaypalPlanQuery = {
       );
     }
 
-    return getOrCreatePlan(host, collective, interval, amount, currency, tier);
+    return getOrCreatePlan(host, collective, interval, amount, currency!, tier);
   },
 };
 

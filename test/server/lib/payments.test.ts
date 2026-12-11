@@ -2,7 +2,8 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox, SinonSandbox } from 'sinon';
+import type { CreationAttributes } from 'sequelize';
+import { createSandbox, SinonSandbox, SinonSpy, SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
 import { activities } from '../../../server/constants';
@@ -21,13 +22,16 @@ import {
   executeOrder,
   getHostFeePercent,
   pauseOrder,
+  pauseOrderInDb,
   resumeOrder,
+  resumeOrderInDb,
   sendOrderPendingEmail,
 } from '../../../server/lib/payments';
+import * as SentryLib from '../../../server/lib/sentry';
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import type { Order, PaymentMethod, User } from '../../../server/models';
-import models from '../../../server/models';
+import type { ConnectedAccount, Order, PaymentMethod, Tier, User } from '../../../server/models';
+import models, { Collective } from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
 import * as paypalAPI from '../../../server/paymentProviders/paypal/api';
@@ -38,15 +42,17 @@ import {
   fakeExpense,
   fakeHost,
   fakeManualPaymentProvider,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   fakeUser,
   randStr,
 } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
-/** `newPlatformTipsLedger` is an internal settings flag that is not part of the `Settings` type. */
-const withNewPlatformTipsLedger = <T extends object>(settings: T) => ({ ...settings, newPlatformTipsLedger: true });
+/** `newPlatformTipsLedger` is an internal flag stored in `data`. */
+const withNewPlatformTipsLedger = <T extends object>(data: T) => ({ ...data, newPlatformTipsLedger: true });
 
 /** `paid` is a flag read dynamically from the payment method by the payment providers. */
 const mockPaymentMethod = (paymentMethod: Partial<PaymentMethod> & { paid?: boolean }) =>
@@ -76,65 +82,95 @@ const SNAPSHOT_COLUMNS = [
   'description',
 ];
 
+/** Mocks Fixer: EUR->USD is served by a fixed rate, every other request fails so the currency lib uses its mock rates. */
+const mockFixer = () => {
+  nock('https://data.fixer.io', { encodedQueryParams: true })
+    .get('/latest')
+    .times(19)
+    .query({
+      access_key: config.fixer!.accessKey, // eslint-disable-line camelcase
+      base: 'EUR',
+      symbols: 'USD',
+    })
+    .reply(200, { base: 'EUR', date: '2017-10-05', rates: { USD: 1.1742 } });
+
+  // Other Fixer requests must fail so the currency lib falls back to its mock rate. Since nock 15,
+  // unmatched requests get a 501 response instead of an error, so we need to make them fail explicitly.
+  nock('https://data.fixer.io').persist().get(/.*/).query(true).replyWithError('Unmocked Fixer request');
+};
+
+/** Stubs Stripe, Sentry metrics and the ledger config, and spies on emails. */
+const stubPaymentServices = (sandbox: SinonSandbox) => {
+  sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
+  const metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
+  sandbox
+    .stub(stripe.customers, 'create')
+    .callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' } as Stripe.Response<Stripe.Customer>));
+  sandbox
+    .stub(stripe.customers, 'retrieve')
+    .callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' } as Stripe.Response<Stripe.Customer>));
+  sandbox.stub(stripe.tokens, 'retrieve').callsFake(async id => ({ id }) as Stripe.Response<Stripe.Token>);
+  sandbox
+    .stub(stripe.tokens, 'create')
+    .callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' } as Stripe.Response<Stripe.Token>));
+
+  const paymentMethodId = randStr('pm_');
+  sandbox.stub(stripe.paymentMethods, 'create').resolves({
+    id: paymentMethodId,
+    type: 'card',
+    card: { fingerprint: 'fingerprint' },
+  } as Stripe.Response<Stripe.PaymentMethod>);
+  sandbox.stub(stripe.paymentMethods, 'attach').resolves({
+    id: paymentMethodId,
+    type: 'card',
+    card: { fingerprint: 'fingerprint' },
+  } as Stripe.Response<Stripe.PaymentMethod>);
+  sandbox.stub(stripe.paymentIntents, 'create').callsFake(() =>
+    Promise.resolve({
+      id: 'pi_1F82vtBYycQg1OMfS2Rctiau',
+      status: 'requires_confirmation',
+    } as Stripe.Response<Stripe.PaymentIntent>),
+  );
+  sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
+    Promise.resolve({
+      charges: { data: [{ id: 'ch_1AzPXHD8MNtzsDcgXpUhv4pm' }] },
+      status: 'succeeded',
+    } as unknown as Stripe.Response<Stripe.PaymentIntent>),
+  );
+  sandbox
+    .stub(stripe.balanceTransactions, 'retrieve')
+    .callsFake(() => Promise.resolve(stripeMocks.balance as unknown as Stripe.Response<Stripe.BalanceTransaction>));
+  sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
+  const emailSendSpy = sandbox.spy(emailLib, 'send');
+  return { metricsCountStub, emailSendSpy };
+};
+
 describe('server/lib/payments', () => {
-  let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy, metricsCountStub;
+  let host: User,
+    user: User,
+    user2: User,
+    collective: Collective,
+    order: Order,
+    collective2: Collective,
+    sandbox: SinonSandbox,
+    emailSendSpy: SinonSpy,
+    metricsCountStub: SinonStub;
 
-  before(() => {
-    nock('https://data.fixer.io', { encodedQueryParams: true })
-      .get('/latest')
-      .times(19)
-      .query({
-        access_key: config.fixer.accessKey, // eslint-disable-line camelcase
-        base: 'EUR',
-        symbols: 'USD',
-      })
-      .reply(200, { base: 'EUR', date: '2017-10-05', rates: { USD: 1.1742 } });
-
-    // Other Fixer requests must fail so the currency lib falls back to its mock rate. Since nock 15,
-    // unmatched requests get a 501 response instead of an error, so we need to make them fail explicitly.
-    nock('https://data.fixer.io').persist().get(/.*/).query(true).replyWithError('Unmocked Fixer request');
-  });
+  before(mockFixer);
 
   after(() => {
     nock.cleanAll();
   });
 
   beforeEach(async () => {
-    await utils.resetTestDB({ groupedTruncate: false });
+    await waitForBackgroundQueries();
+    await utils.resetTestDB();
     await utils.seedDefaultVendors();
   });
 
   beforeEach(() => {
     sandbox = createSandbox();
-    sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
-    metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
-    sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.customers, 'retrieve').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.tokens, 'retrieve').callsFake(async id => ({ id }));
-    sandbox.stub(stripe.tokens, 'create').callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' }));
-
-    const paymentMethodId = randStr('pm_');
-    sandbox
-      .stub(stripe.paymentMethods, 'create')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
-    sandbox
-      .stub(stripe.paymentMethods, 'attach')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
-    sandbox.stub(stripe.paymentIntents, 'create').callsFake(() =>
-      Promise.resolve({
-        id: 'pi_1F82vtBYycQg1OMfS2Rctiau',
-        status: 'requires_confirmation',
-      }),
-    );
-    sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
-      Promise.resolve({
-        charges: { data: [{ id: 'ch_1AzPXHD8MNtzsDcgXpUhv4pm' }] },
-        status: 'succeeded',
-      }),
-    );
-    sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(stripeMocks.balance));
-    sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true, separateTaxes: true });
-    emailSendSpy = sandbox.spy(emailLib, 'send');
+    ({ metricsCountStub, emailSendSpy } = stubPaymentServices(sandbox));
   });
 
   afterEach(() => sandbox.restore());
@@ -173,12 +209,16 @@ describe('server/lib/payments', () => {
       totalAmount: AMOUNT,
       currency: CURRENCY,
       TierId: tier.id,
-    });
+    } as CreationAttributes<Order>);
 
     order = await o.setPaymentMethod({ token: STRIPE_TOKEN, type: PAYMENT_METHOD_TYPE.CREDITCARD });
   });
-  beforeEach('add host to collective', () => collective.addHost(host, user, { shouldAutomaticallyApprove: true }));
-  beforeEach('add host to collective2', () => collective2.addHost(host, user, { shouldAutomaticallyApprove: true }));
+  beforeEach('add host to collective', () =>
+    collective.addHost(host as unknown as Collective, user, { shouldAutomaticallyApprove: true }),
+  );
+  beforeEach('add host to collective2', () =>
+    collective2.addHost(host as unknown as Collective, user, { shouldAutomaticallyApprove: true }),
+  );
 
   beforeEach('create stripe account', async () => {
     await models.ConnectedAccount.create({
@@ -186,7 +226,7 @@ describe('server/lib/payments', () => {
       token: 'abc',
       CollectiveId: host.id,
       username: 'stripeAccount',
-    });
+    } as CreationAttributes<ConnectedAccount>);
   });
 
   /**
@@ -195,14 +235,14 @@ describe('server/lib/payments', () => {
   describe('Checks payload', () => {
     describe('and fails to create a payment if', () => {
       it('interval is present and it is not month or year', () => {
-        order.interval = 'something';
+        order.interval = 'something' as unknown as Order['interval'];
         return executeOrder(user, order).catch(err =>
           expect(err.message).to.equal('Interval should be null, month or year.'),
         );
       });
 
       it('payment amount is missing', () => {
-        order.totalAmount = null;
+        order.totalAmount = null as unknown as number;
         return executeOrder(user, order).catch(err => expect(err.message).to.equal('payment.amount missing'));
       });
 
@@ -337,7 +377,7 @@ describe('server/lib/payments', () => {
               CollectiveId: collective2.id,
               totalAmount: AMOUNT2,
               currency: collective2.currency,
-            })
+            } as CreationAttributes<Order>)
               .then(o => o.setPaymentMethod({ token: STRIPE_TOKEN }))
               .then(o => (order2 = o)),
           );
@@ -402,7 +442,7 @@ describe('server/lib/payments', () => {
         amount: AMOUNT,
         currency: CURRENCY,
         CollectiveId: prepaidBudgetCollective.id,
-      });
+      } as CreationAttributes<Tier>);
 
       const prepaidPaymentMethod = await fakePaymentMethod({
         service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
@@ -492,7 +532,7 @@ describe('server/lib/payments', () => {
 
       // And then the values for the transaction from the collective
       // to the donor are correct
-      const creditRefundTransaction = refundTransactions.find(t => t.type === 'CREDIT');
+      const creditRefundTransaction = refundTransactions.find(t => t.type === 'CREDIT')!;
       expect(creditRefundTransaction.FromCollectiveId).to.equal(collective.id);
       expect(creditRefundTransaction.CollectiveId).to.equal(order.FromCollectiveId);
       expect(creditRefundTransaction.kind).to.equal(TransactionKind.CONTRIBUTION);
@@ -500,7 +540,7 @@ describe('server/lib/payments', () => {
 
       // And then the values for the transaction from the donor to the
       // collective also look correct
-      const debitRefundTransaction = refundTransactions.find(t => t.type === 'DEBIT');
+      const debitRefundTransaction = refundTransactions.find(t => t.type === 'DEBIT')!;
       expect(debitRefundTransaction.FromCollectiveId).to.equal(order.FromCollectiveId);
       expect(debitRefundTransaction.CollectiveId).to.equal(collective.id);
       expect(debitRefundTransaction.kind).to.equal(TransactionKind.CONTRIBUTION);
@@ -510,8 +550,8 @@ describe('server/lib/payments', () => {
       const refundTaxTransactions = allTransactions.filter(t => t.kind === TransactionKind.TAX && t.isRefund === true);
       expect(refundTaxTransactions).to.have.lengthOf(2);
 
-      expect(refundTaxTransactions.find(t => t.type === 'DEBIT').amount).to.equal(-100);
-      expect(refundTaxTransactions.find(t => t.type === 'CREDIT').amount).to.equal(100);
+      expect(refundTaxTransactions.find(t => t.type === 'DEBIT')!.amount).to.equal(-100);
+      expect(refundTaxTransactions.find(t => t.type === 'CREDIT')!.amount).to.equal(100);
     });
 
     it('should refund platform fees on top when refunding original transaction', async () => {
@@ -553,8 +593,8 @@ describe('server/lib/payments', () => {
       expect(originalTransactions).to.have.lengthOf(10);
 
       // Should have created a settlement entry for tip
-      const tipTransaction = originalTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT);
-      const tipSettlement = await models.TransactionSettlement.getByTransaction(tipTransaction);
+      const tipTransaction = originalTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT)!;
+      const tipSettlement = (await models.TransactionSettlement.getByTransaction(tipTransaction))!;
       expect(tipSettlement.status).to.eq('OWED');
 
       // Do refund
@@ -610,11 +650,11 @@ describe('server/lib/payments', () => {
       });
 
       // Simulate inconsistent data: the debt exists but its settlement row is missing
-      // (see scripts/ledger/create-debts-for-platform-tips.js)
+      // (legacy data from debt backfills)
       const originalTransactions = await order.getTransactions();
-      const tipDebtTransaction = originalTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT);
+      const tipDebtTransaction = originalTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT)!;
       expect(tipDebtTransaction).to.exist;
-      const tipSettlement = await models.TransactionSettlement.getByTransaction(tipDebtTransaction);
+      const tipSettlement = (await models.TransactionSettlement.getByTransaction(tipDebtTransaction))!;
       await tipSettlement.destroy();
 
       // Refund must not crash on the missing settlement
@@ -625,8 +665,8 @@ describe('server/lib/payments', () => {
 
       // The debt was never invoiced (no settlement row), so the refund settlement must be
       // SETTLED: nothing should be deducted from the host's next invoice
-      const refundDebtTransaction = refundedTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT);
-      const refundSettlement = await models.TransactionSettlement.getByTransaction(refundDebtTransaction);
+      const refundDebtTransaction = refundedTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT)!;
+      const refundSettlement = (await models.TransactionSettlement.getByTransaction(refundDebtTransaction))!;
       expect(refundSettlement).to.exist;
       expect(refundSettlement.status).to.eq('SETTLED');
     });
@@ -664,9 +704,10 @@ describe('server/lib/payments', () => {
       const originalTransactions = await order.getTransactions();
       const hostFeeShareDebtTransaction = originalTransactions.find(
         t => t.kind === TransactionKind.HOST_FEE_SHARE_DEBT,
-      );
+      )!;
       expect(hostFeeShareDebtTransaction).to.exist;
-      const hostFeeShareSettlement = await models.TransactionSettlement.getByTransaction(hostFeeShareDebtTransaction);
+      const hostFeeShareSettlement =
+        (await models.TransactionSettlement.getByTransaction(hostFeeShareDebtTransaction))!;
       await hostFeeShareSettlement.destroy();
 
       // Refund must not crash on the missing settlement
@@ -677,8 +718,8 @@ describe('server/lib/payments', () => {
 
       // The debt was never invoiced (no settlement row), so the refund settlement must be
       // SETTLED: nothing should be deducted from the host's next invoice
-      const refundDebtTransaction = refundedTransactions.find(t => t.kind === TransactionKind.HOST_FEE_SHARE_DEBT);
-      const refundSettlement = await models.TransactionSettlement.getByTransaction(refundDebtTransaction);
+      const refundDebtTransaction = refundedTransactions.find(t => t.kind === TransactionKind.HOST_FEE_SHARE_DEBT)!;
+      const refundSettlement = (await models.TransactionSettlement.getByTransaction(refundDebtTransaction))!;
       expect(refundSettlement).to.exist;
       expect(refundSettlement.status).to.eq('SETTLED');
     });
@@ -687,7 +728,7 @@ describe('server/lib/payments', () => {
       // Create Open Collective Inc
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({
@@ -717,9 +758,9 @@ describe('server/lib/payments', () => {
       // New ledger: no per-tip debt, the OWED settlement lives on the PLATFORM_TIP credit
       const originalTransactions = await order.getTransactions();
       expect(originalTransactions.filter(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT)).to.have.lengthOf(0);
-      const tipSettlement = await models.TransactionSettlement.findOne({
+      const tipSettlement = (await models.TransactionSettlement.findOne({
         where: { TransactionGroup: transaction.TransactionGroup, kind: TransactionKind.PLATFORM_TIP },
-      });
+      }))!;
       expect(tipSettlement.status).to.eq('OWED');
 
       // Do refund
@@ -738,7 +779,7 @@ describe('server/lib/payments', () => {
       // Create Open Collective Inc
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({
@@ -766,9 +807,9 @@ describe('server/lib/payments', () => {
       });
 
       // Simulate last month's settlement run: the tip was invoiced to the host
-      const tipSettlement = await models.TransactionSettlement.findOne({
+      const tipSettlement = (await models.TransactionSettlement.findOne({
         where: { TransactionGroup: transaction.TransactionGroup, kind: TransactionKind.PLATFORM_TIP },
-      });
+      }))!;
       await tipSettlement.update({ status: TransactionSettlementStatus.INVOICED });
 
       // Do refund
@@ -784,9 +825,9 @@ describe('server/lib/payments', () => {
         where: { isRefund: true, kind: TransactionKind.PLATFORM_TIP },
       });
       expect(refundedTipTransactions).to.have.lengthOf(2);
-      const refundSettlement = await models.TransactionSettlement.findOne({
+      const refundSettlement = (await models.TransactionSettlement.findOne({
         where: { TransactionGroup: refundedTipTransactions[0].TransactionGroup, kind: TransactionKind.PLATFORM_TIP },
-      });
+      }))!;
       expect(refundSettlement).to.exist;
       expect(refundSettlement.status).to.eq('OWED');
     });
@@ -795,7 +836,7 @@ describe('server/lib/payments', () => {
       // Create Open Collective Inc
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({
@@ -846,7 +887,7 @@ describe('server/lib/payments', () => {
       }
 
       // The host's platform-tips slice nets to zero after the refund
-      const platformTipsAccount = await getHostPlatformTipsAccount(host);
+      const platformTipsAccount = (await getHostPlatformTipsAccount(host))!;
       const vendorRows = (await order.getTransactions()).filter(t => t.CollectiveId === platformTipsAccount.id);
       expect(vendorRows.reduce((sum, t) => sum + t.amountInHostCurrency, 0)).to.equal(0);
     });
@@ -858,7 +899,7 @@ describe('server/lib/payments', () => {
       // host) stays permanently short by the fee, even though the account-level total still nets to zero.
       await fakeHost({ id: PlatformConstants.PlatformCollectiveId, name: 'Open Collective' });
       const host = await fakeHost({ name: 'Host' });
-      await host.update({ settings: withNewPlatformTipsLedger(host.settings) });
+      await host.update({ data: withNewPlatformTipsLedger(host.data) });
       const collective = await fakeCollective({ HostCollectiveId: host.id, name: 'Collective' });
       const contributorUser = await fakeUser(undefined, { name: 'User' });
       const order = await fakeOrder({
@@ -890,7 +931,7 @@ describe('server/lib/payments', () => {
 
       await createRefundTransaction(transaction, 0, null, user);
 
-      const platformTipsAccount = await getHostPlatformTipsAccount(host);
+      const platformTipsAccount = (await getHostPlatformTipsAccount(host))!;
 
       // The reversing APPLICATION_FEE credit lands back on the platform-tips account and must stay
       // scoped to the host.
@@ -900,7 +941,7 @@ describe('server/lib/payments', () => {
           t.type === 'CREDIT' &&
           t.isRefund &&
           t.CollectiveId === platformTipsAccount.id,
-      );
+      )!;
       expect(appFeeRefundCredit, 'APPLICATION_FEE refund credit on the vendor').to.exist;
       expect(appFeeRefundCredit.HostCollectiveId).to.equal(host.id);
 
@@ -997,7 +1038,7 @@ describe('server/lib/payments', () => {
       // Do refund
       const hostFeeTransaction = originalTransactions.find(
         t => t.kind === TransactionKind.HOST_FEE && t.type === 'CREDIT',
-      );
+      )!;
       await createRefundTransaction(hostFeeTransaction, 0, null, user);
 
       const refundedTransactions = await order.getTransactions({ where: { isRefund: true } });
@@ -1048,7 +1089,7 @@ describe('server/lib/payments', () => {
       // Do refund
       const platformTipTransaction = originalTransactions.find(
         t => t.kind === TransactionKind.PLATFORM_TIP && t.type === 'CREDIT',
-      );
+      )!;
       await createRefundTransaction(platformTipTransaction, 0, null, user);
 
       const refundedTransactions = await order.getTransactions({ where: { isRefund: true } });
@@ -1090,7 +1131,7 @@ describe('server/lib/payments', () => {
       const allTransactions = await models.Transaction.findAll({ where: { ExpenseId: expense.id } });
       const feeRefund = allTransactions.find(
         t => t.kind === TransactionKind.PAYMENT_PROCESSOR_FEE && t.isRefund && t.CollectiveId === collective.id,
-      );
+      )!;
       expect(feeRefund).to.exist;
       expect(feeRefund.type).to.eq('CREDIT');
       expect(feeRefund.amount).to.eq(500);
@@ -1107,6 +1148,58 @@ describe('server/lib/payments', () => {
 
     it('should revert the settlement if the tip was already paid', async () => {
       // TODO(LedgerRefactor)
+    });
+
+    describe('processor fee report', () => {
+      const createFeelessContribution = () =>
+        models.Transaction.createFromContributionPayload({
+          CreatedByUserId: user.id,
+          FromCollectiveId: order.FromCollectiveId,
+          CollectiveId: collective.id,
+          type: 'CREDIT',
+          OrderId: order.id,
+          amount: 5000,
+          currency: 'USD',
+          hostCurrency: 'USD',
+          amountInHostCurrency: 5000,
+          hostCurrencyFxRate: 1,
+          paymentProcessorFeeInHostCurrency: 0,
+          description: 'Contribution without processor fee',
+        });
+
+      const stubSentryCaptureMessage = () => {
+        const scope = new SentryLib.Sentry.Scope();
+        sandbox
+          .stub(SentryLib.Sentry, 'withScope')
+          .callsFake(callback => (callback as unknown as (scope: unknown) => unknown)(scope));
+        return sandbox.stub(scope, 'captureMessage');
+      };
+
+      it('does not report a missing processor fee when the processor refunded no fee', async () => {
+        const transaction = await createFeelessContribution();
+        const captureMessageStub = stubSentryCaptureMessage();
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(captureMessageStub).to.not.have.been.calledWith(
+          'No processor fee found for refund with refundedPaymentProcessorFee set',
+        );
+        const refunds = await models.Transaction.count({
+          where: { OrderId: order.id, kind: TransactionKind.CONTRIBUTION, isRefund: true },
+        });
+        expect(refunds).to.equal(2);
+      });
+
+      it('reports a missing processor fee when the processor refunded a fee', async () => {
+        const transaction = await createFeelessContribution();
+        const captureMessageStub = stubSentryCaptureMessage();
+
+        await createRefundTransaction(transaction, 100, null, user);
+
+        expect(captureMessageStub).to.have.been.calledWith(
+          'No processor fee found for refund with refundedPaymentProcessorFee set',
+        );
+      });
     });
 
     describe('refunding the same transaction twice', () => {
@@ -1134,7 +1227,7 @@ describe('server/lib/payments', () => {
 
       it('rejects a refund of an instance loaded before the transaction was refunded', async () => {
         const transaction = await createContribution();
-        const staleTransaction = await models.Transaction.findByPk(transaction.id);
+        const staleTransaction = (await models.Transaction.findByPk(transaction.id))!;
         await createRefundTransaction(transaction, 0, null, user);
 
         await expect(createRefundTransaction(staleTransaction, 0, null, user)).to.be.rejectedWith(
@@ -1150,7 +1243,7 @@ describe('server/lib/payments', () => {
           models.Transaction.findByPk(transaction.id),
         ]);
 
-        const results = await Promise.allSettled(instances.map(t => createRefundTransaction(t, 0, null, user)));
+        const results = await Promise.allSettled(instances.map(t => createRefundTransaction(t!, 0, null, user)));
 
         expect(results.map(r => r.status).sort()).to.deep.equal(['fulfilled', 'rejected']);
         const rejected = results.find(r => r.status === 'rejected') as PromiseRejectedResult;
@@ -1288,9 +1381,37 @@ describe('server/lib/payments', () => {
       });
     });
   }); /* createRefundTransaction */
+});
+
+// These tests create their own fixtures and don't need a fresh database or the shared fixtures above,
+// so the database is reset only once for the whole block.
+describe('server/lib/payments', () => {
+  let sandbox: SinonSandbox, emailSendSpy: SinonSpy;
+
+  before(mockFixer);
+
+  after(() => {
+    nock.cleanAll();
+  });
+
+  before(async () => {
+    await utils.resetTestDB();
+    await utils.seedDefaultVendors();
+  });
+
+  beforeEach(() => {
+    sandbox = createSandbox();
+    ({ emailSendSpy } = stubPaymentServices(sandbox));
+  });
+
+  afterEach(() => sandbox.restore());
+
+  // The DB is not reset between these tests: let the background work of `executeOrder` (activities, emails)
+  // finish so that it doesn't leak into the next tests or test files.
+  afterEach(waitForBackgroundQueries);
 
   describe('sendOrderPendingEmail', () => {
-    let order;
+    let order: FakeOrder | null | Order;
 
     beforeEach(async () => {
       const host = await fakeHost();
@@ -1332,7 +1453,7 @@ describe('server/lib/payments', () => {
     });
 
     it('should include account information', async () => {
-      await sendOrderPendingEmail(order);
+      await sendOrderPendingEmail(order!);
       await utils.waitForCondition(() => emailSendSpy.callCount > 0);
 
       const emailData = emailSendSpy.lastCall.args[2];
@@ -1345,6 +1466,32 @@ describe('server/lib/payments', () => {
   });
 
   describe('pause and resume orders', () => {
+    describe('when the subscription is not preloaded', () => {
+      const fakeOrderWithoutPreloadedSubscription = async (orderStatus: status, isActive: boolean) => {
+        const { id, SubscriptionId } = await fakeOrder(
+          { status: orderStatus, interval: 'month' },
+          { withSubscription: true },
+        );
+        await models.Subscription.update({ isActive }, { where: { id: SubscriptionId } });
+        return (await models.Order.findByPk(id))!;
+      };
+
+      it('pauses the subscription', async () => {
+        const order = await fakeOrderWithoutPreloadedSubscription(status.ACTIVE, true);
+        await pauseOrderInDb(order, 'Paused for no reason', 'HOST');
+        const subscription = await order.getSubscription();
+        expect(subscription.isActive).to.be.false;
+        expect(subscription.deactivatedAt).to.be.a('Date');
+      });
+
+      it('resumes the subscription', async () => {
+        const order = await fakeOrderWithoutPreloadedSubscription(status.PAUSED, false);
+        await resumeOrderInDb(order, "Let's continue");
+        const subscription = await order.getSubscription();
+        expect(subscription.isActive).to.be.true;
+      });
+    });
+
     describe('stripe', () => {
       let orderToPause;
 
@@ -1360,12 +1507,14 @@ describe('server/lib/payments', () => {
         };
         orderToPause = await fakeOrder(orderValues, { withSubscription: true });
         await pauseOrder(orderToPause, 'Paused for no reason', 'HOST');
-        const updatedOrder = await models.Order.findByPk(orderToPause.id, { include: { association: 'Subscription' } });
+        const updatedOrder = (await models.Order.findByPk(orderToPause.id, {
+          include: { association: 'Subscription' },
+        }))!;
         expect(updatedOrder.status).to.equal('PAUSED');
         expect(updatedOrder.data.messageForContributors).to.equal('Paused for no reason');
         expect(updatedOrder.data.pausedBy).to.equal('HOST');
-        expect(updatedOrder.Subscription.isActive).to.be.false;
-        expect(updatedOrder.Subscription.deactivatedAt).to.be.a('Date');
+        expect(updatedOrder.Subscription!.isActive).to.be.false;
+        expect(updatedOrder.Subscription!.deactivatedAt).to.be.a('Date');
       });
 
       it('resumes order', async () => {
@@ -1380,15 +1529,17 @@ describe('server/lib/payments', () => {
         };
         orderToPause = await fakeOrder(orderValues, { withSubscription: true });
         await resumeOrder(orderToPause, "Let's continue");
-        const updatedOrder = await models.Order.findByPk(orderToPause.id, { include: { association: 'Subscription' } });
+        const updatedOrder = (await models.Order.findByPk(orderToPause.id, {
+          include: { association: 'Subscription' },
+        }))!;
         expect(updatedOrder.status).to.equal('ACTIVE');
-        expect(updatedOrder.Subscription.isActive).to.be.true;
-        expect(updatedOrder.Subscription.deactivatedAt).to.be.null;
+        expect(updatedOrder.Subscription!.isActive).to.be.true;
+        expect(updatedOrder.Subscription!.deactivatedAt).to.be.null;
       });
     });
 
     describe('paypal', () => {
-      let orderToPause, paypalRequestStub;
+      let orderToPause, paypalRequestStub: SinonStub;
 
       beforeEach(() => {
         paypalRequestStub = sandbox.stub(paypalAPI, 'paypalRequest');
@@ -1410,12 +1561,14 @@ describe('server/lib/payments', () => {
         };
         orderToPause = await fakeOrder(orderValues, { withSubscription: true });
         await pauseOrder(orderToPause, 'Paused for no reason', 'HOST');
-        const updatedOrder = await models.Order.findByPk(orderToPause.id, { include: { association: 'Subscription' } });
+        const updatedOrder = (await models.Order.findByPk(orderToPause.id, {
+          include: { association: 'Subscription' },
+        }))!;
         expect(updatedOrder.status).to.equal('PAUSED');
         expect(updatedOrder.data.messageForContributors).to.equal('Paused for no reason');
         expect(updatedOrder.data.pausedBy).to.equal('HOST');
-        expect(updatedOrder.Subscription.isActive).to.be.false;
-        expect(updatedOrder.Subscription.deactivatedAt).to.be.a('Date');
+        expect(updatedOrder.Subscription!.isActive).to.be.false;
+        expect(updatedOrder.Subscription!.deactivatedAt).to.be.a('Date');
         expect(paypalRequestStub.calledOnce).to.be.true;
       });
 
@@ -1431,10 +1584,12 @@ describe('server/lib/payments', () => {
         };
         orderToPause = await fakeOrder(orderValues, { withSubscription: true });
         await resumeOrder(orderToPause, "Let's continue");
-        const updatedOrder = await models.Order.findByPk(orderToPause.id, { include: { association: 'Subscription' } });
+        const updatedOrder = (await models.Order.findByPk(orderToPause.id, {
+          include: { association: 'Subscription' },
+        }))!;
         expect(updatedOrder.status).to.equal('ACTIVE');
-        expect(updatedOrder.Subscription.isActive).to.be.true;
-        expect(updatedOrder.Subscription.deactivatedAt).to.be.null;
+        expect(updatedOrder.Subscription!.isActive).to.be.true;
+        expect(updatedOrder.Subscription!.deactivatedAt).to.be.null;
         expect(paypalRequestStub.calledOnce).to.be.true;
       });
 
@@ -1454,15 +1609,21 @@ describe('server/lib/payments', () => {
           'Failed to pause PayPal subscription',
         );
 
-        const updatedOrder = await models.Order.findByPk(orderToPause.id, { include: { association: 'Subscription' } });
+        const updatedOrder = (await models.Order.findByPk(orderToPause.id, {
+          include: { association: 'Subscription' },
+        }))!;
         expect(updatedOrder.status).to.equal('ACTIVE');
-        expect(updatedOrder.Subscription.isActive).to.be.true;
+        expect(updatedOrder.Subscription!.isActive).to.be.true;
       });
     });
   });
 
   describe('getHostFeePercent', () => {
-    let testHost, testCollective, testParent, testOrder, testPaymentMethod: PaymentMethod;
+    let testHost: Collective,
+      testCollective: Collective,
+      testParent: Collective,
+      testOrder: FakeOrder,
+      testPaymentMethod: PaymentMethod;
 
     beforeEach(async () => {
       // Create a host with default settings
@@ -1903,7 +2064,7 @@ describe('server/lib/payments', () => {
 
   describe('applyContributionAccountingCategoryRules', () => {
     let sandbox: SinonSandbox;
-    let user: User, collective;
+    let user: User, collective: Collective;
     beforeEach(async () => {
       sandbox = createSandbox();
       user = await fakeUser();
@@ -1913,7 +2074,7 @@ describe('server/lib/payments', () => {
         token: 'abc',
         CollectiveId: host.id,
         username: 'stripeAccount',
-      });
+      } as CreationAttributes<ConnectedAccount>);
       collective = await fakeCollective({ HostCollectiveId: host.id });
     });
 

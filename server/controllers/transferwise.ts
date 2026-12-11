@@ -2,6 +2,7 @@ import config from 'config';
 import type Express from 'express';
 
 import { Service } from '../constants/connected-account';
+import type { SupportedCurrency } from '../constants/currencies';
 import expenseStatus from '../constants/expense-status';
 import { enforcePayout2FA, getExpenseFees, setTransferWiseExpenseAsProcessing } from '../graphql/common/expenses';
 import { checkRemoteUserCanUseExpenses } from '../graphql/common/scope-check';
@@ -14,7 +15,9 @@ import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import { simulateTransferSuccess } from '../lib/transferwise';
 import twoFactorAuthLib from '../lib/two-factor-authentication';
 import { wiseIdsEqual } from '../lib/wise-id';
-import models, { Op } from '../models';
+import models, { Collective, Op } from '../models';
+import Expense from '../models/Expense';
+import User from '../models/User';
 import transferwise from '../paymentProviders/transferwise';
 import { handleTransferStateChange } from '../paymentProviders/transferwise/webhook';
 import { BatchGroup, TransferStateChangeEvent } from '../types/transferwise';
@@ -40,6 +43,9 @@ const getErrorStatusCode = (e: unknown): number => {
       return 404;
     case 'RateLimitExceeded':
       return 429;
+    // Wise refused the request for a reason on the host's side (e.g. not enough funds in the Wise balance)
+    case 'transferwise.error.validation':
+      return 422;
     default:
       return 500;
   }
@@ -71,14 +77,14 @@ const send2FAError = (e: unknown, res: Express.Response): boolean => {
  * amount of the quote stored on each expense when it was scheduled, fees included, so that is what is counted. An
  * expense without a quote falls back to its own amount.
  */
-const getBatchTotalInHostCurrency = async (host, expenses): Promise<number> => {
+const getBatchTotalInHostCurrency = async (host: Collective, expenses: Expense[]): Promise<number> => {
   const amounts = await Promise.all(
     expenses.map(e => {
       const quote = e.data?.quote;
       if (quote?.sourceCurrency && quote.paymentOption?.sourceAmount) {
         return convertToCurrency(
           floatAmountToCents(quote.paymentOption.sourceAmount),
-          quote.sourceCurrency,
+          quote.sourceCurrency as SupportedCurrency,
           host.currency,
         );
       }
@@ -88,7 +94,7 @@ const getBatchTotalInHostCurrency = async (host, expenses): Promise<number> => {
   return amounts.reduce((total, amount) => total + Number(amount), 0);
 };
 
-const processPaidExpense = (host, remoteUser, batchGroup: BatchGroup) => async expense => {
+const processPaidExpense = (host: Collective, remoteUser: User, batchGroup: BatchGroup) => async (expense: Expense) => {
   try {
     await expense.reload();
     if (expense.data?.transfer) {
@@ -132,7 +138,7 @@ export async function payBatch(
       body.expenseIds?.map(id => fetchExpenseWithReference({ id }).then(expense => expense?.id)),
     );
     const expenses = await models.Expense.findAll({
-      where: { id: { [Op.in]: expenseIds } },
+      where: { id: { [Op.in]: expenseIds as number[] } },
       include: [
         { model: models.PayoutMethod, as: 'PayoutMethod', required: true },
         {
@@ -189,11 +195,11 @@ export async function payBatch(
       // Send 200 to the frontend
       res.sendStatus(200);
       // Simulate transfer success in other environments so transactions don't get stuck.
-      if (['development', 'staging'].includes(config.env)) {
+      if (['development', 'staging'].includes(config.env as string)) {
         const connectedAccount = await host.getAccountForPaymentProvider(Service.TRANSFERWISE);
         logger.debug(`Wise: Simulating transfer success for batch group ${fundResponse.id}`);
         for (const transferId of fundResponse.transferIds) {
-          const response = await simulateTransferSuccess(connectedAccount, transferId);
+          const response = await simulateTransferSuccess(connectedAccount!, transferId);
           logger.debug(`Wise: Simulated transfer success for transfer ${transferId}`);
           const expense = expenses.find(e => wiseIdsEqual(e.data.transfer.id, transferId));
           await expense.update({ data: { ...expense.data, transfer: response } });

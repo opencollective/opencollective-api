@@ -3,6 +3,7 @@ import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from
 import { GraphQLDateTime } from 'graphql-scalars';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import Collective from '../../../models/Collective';
 import { GraphQLActivityChannel } from '../enum/ActivityChannel';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
@@ -51,14 +52,15 @@ export const GraphQLActivitySubscription = new GraphQLObjectType({
     account: {
       type: GraphQLAccount,
       description: 'The account which this notification setting is applied to',
-      resolve(notification, args, req) {
-        return req.loaders.Collective.byId.load(notification.CollectiveId);
+      async resolve(notification, args, req) {
+        const account = await req.loaders.Collective.byId.load(notification.CollectiveId);
+        return (await canSeePrivateAccount(req, account)) ? account : null;
       },
     },
     individual: {
       type: new GraphQLNonNull(GraphQLIndividual),
       description: 'The user who defined the setting',
-      resolve: async (notification, _, req: express.Request): Promise<Collective> => {
+      resolve: async (notification, _, req: express.Request): Promise<Collective | undefined> => {
         if (notification.UserId) {
           const collective = await req.loaders.Collective.byUserId.load(notification.UserId);
           if (!collective?.isIncognito) {

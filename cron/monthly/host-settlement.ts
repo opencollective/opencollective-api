@@ -25,7 +25,7 @@ import PayoutMethod, { PayoutMethodTypes } from '../../server/models/PayoutMetho
 import { TransactionSettlementStatus } from '../../server/models/TransactionSettlement';
 import { runCronJob } from '../utils';
 
-const json2csv = (data, opts = undefined) => new Parser(opts).parse(data);
+const json2csv = (data: object[], opts = undefined) => new Parser(opts).parse(data);
 
 /**
  * Sum `amountInHostCurrency` across transactions, converting each row from its own `hostCurrency`
@@ -35,7 +35,7 @@ const json2csv = (data, opts = undefined) => new Parser(opts).parse(data);
  * onto a non-USD host by the conversion script). Mirrors the `computeTotal` helper that the
  * previous `getPendingPlatformTips` path used.
  */
-async function sumInHostCurrency(transactions, targetCurrency: SupportedCurrency): Promise<number> {
+async function sumInHostCurrency(transactions: Transaction[], targetCurrency: SupportedCurrency): Promise<number> {
   const fxRates: Record<string, number> = {};
   let total = 0;
   for (const t of transactions) {
@@ -428,7 +428,7 @@ export async function run(baseDate: Date | moment.Moment = defaultDate): Promise
     }
 
     const platformSubscription = await models.PlatformSubscription.getCurrentSubscription(host.id);
-    const autoPricingMigrationDate = platformSubscription && host.settings?.automaticBillingMigration;
+    const autoPricingMigrationDate = platformSubscription && host.data?.automaticBillingMigration;
     const isLastPlatformShareExpense =
       pendingHostFeeShare &&
       autoPricingMigrationDate &&

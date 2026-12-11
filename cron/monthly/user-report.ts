@@ -13,7 +13,7 @@ import emailLib from '../../server/lib/email';
 import { getConsolidatedInvoicePdfs } from '../../server/lib/pdf';
 import { reportErrorToSentry } from '../../server/lib/sentry';
 import { formatCurrencyObject, parseToBoolean } from '../../server/lib/utils';
-import type { Collective, User } from '../../server/models';
+import type { Collective, Expense, Order, Subscription, Transaction, User } from '../../server/models';
 import models, { Op } from '../../server/models';
 import { runCronJob } from '../utils';
 
@@ -59,12 +59,27 @@ type CollectiveReport = {
       backers?: { lastMonth: number };
     };
     contributorsCount?: number;
+    tags?: string[];
     yearlyIncome?: unknown;
-    expenses?: unknown[];
+    expenses?: Expense['info'][];
     events?: unknown;
     updates?: unknown[];
     nextGoal?: unknown;
   };
+};
+
+type OrderSummary = {
+  totalAmount: string;
+  totalAmountPerCurrency: Record<string, number>;
+  Subscription: Subscription['dataValues'] | null;
+  recurringAmount: number | null;
+  recurringCurrency: Order['currency'] | null;
+};
+
+/** A collective the backer contributes to, with the related orders */
+type BackedCollectiveReport = CollectiveReport['collective'] & {
+  orders: NonNullable<Order['info']>[];
+  order: OrderSummary;
 };
 
 const d = process.env.START_DATE ? new Date(process.env.START_DATE) : new Date();
@@ -101,7 +116,7 @@ const fetchUserSubscribers = async (notificationType: string, backerCollective: 
   return subscribers;
 };
 
-const init = async (): Promise<void> => {
+export const run = async (): Promise<void> => {
   const startTime = new Date();
   const query = {
     attributes: ['FromCollectiveId'],
@@ -137,7 +152,12 @@ const init = async (): Promise<void> => {
 
   console.log(`Preparing the ${month} report for ${FromCollectiveIds.length} backers`);
   for (const FromCollectiveId of FromCollectiveIds) {
-    await processBacker(FromCollectiveId);
+    try {
+      await processBacker(FromCollectiveId);
+    } catch (e) {
+      console.error(e);
+      reportErrorToSentry(e as Error, { extra: { FromCollectiveId } });
+    }
   }
 
   const timeLapsed = Math.round((new Date().getTime() - startTime.getTime()) / 1000);
@@ -164,8 +184,8 @@ const processBacker = async (FromCollectiveId: number) => {
   };
   const transactions = await models.Transaction.findAll(query);
   console.log('>>> transactions found', transactions.length);
-  const distinctTransactions = [],
-    collectiveIds = {};
+  const distinctTransactions: Transaction[] = [],
+    collectiveIds: Record<number, boolean> = {};
   for (const t of transactions) {
     if (!collectiveIds[t.CollectiveId]) {
       collectiveIds[t.CollectiveId] = true;
@@ -210,12 +230,12 @@ const processBacker = async (FromCollectiveId: number) => {
     orders.filter(o => !o.Subscription || o.Subscription.isActive),
     'CollectiveId',
   );
-  const collectivesWithOrders = [];
+  const collectivesWithOrders: BackedCollectiveReport[] = [];
   collectives.map(collective => {
     if (ordersByCollectiveId[collective.id]) {
       collectivesWithOrders.push({
         ...collective,
-        orders: ordersByCollectiveId[collective.id].map(order => order.info),
+        orders: ordersByCollectiveId[collective.id].map(order => order.info!),
         order: computeOrderSummary(ordersByCollectiveId[collective.id]),
       });
     }
@@ -253,17 +273,17 @@ const processBacker = async (FromCollectiveId: number) => {
 };
 
 const now = new Date();
-const processEvents = events => {
-  const res = {
+const processEvents = (events: (Collective & { stats?: { confirmed: number }; orders?: Order[] })[]) => {
+  const res: { upcoming: Collective['info'][]; past: Collective['info'][] } = {
     upcoming: [],
     past: [],
   };
 
   events.forEach(event => {
     event.stats = { confirmed: 0 };
-    event.orders.forEach(order => {
+    event.orders!.forEach(order => {
       if (order.processedAt !== null) {
-        event.stats.confirmed++;
+        event.stats!.confirmed++;
       }
     });
 
@@ -296,7 +316,7 @@ const processCollective = async (CollectiveId: number): Promise<CollectiveReport
     return collectivesData[CollectiveId];
   }
 
-  const collective = await models.Collective.findByPk(CollectiveId);
+  const collective = (await models.Collective.findByPk(CollectiveId))!;
   const promises = [
     collective.getBackersStats(startDate, endDate),
     collective.getBalance({ endDate }),
@@ -355,7 +375,7 @@ const processCollective = async (CollectiveId: number): Promise<CollectiveReport
   data.collective.contributorsCount =
     collective.data && collective.data.githubContributors
       ? Object.keys(collective.data.githubContributors).length
-      : data.collective.stats.backers.lastMonth;
+      : data.collective.stats.backers!.lastMonth;
   data.collective.yearlyIncome = results[5];
   data.collective.expenses = results[6].map(expense => expense.info);
   data.collective.events = processEvents(results[7]);
@@ -370,8 +390,8 @@ const processCollective = async (CollectiveId: number): Promise<CollectiveReport
   return data.collective;
 };
 
-const computeOrderSummary = orders => {
-  const orderSummary = {
+const computeOrderSummary = (orders: Order[]) => {
+  const orderSummary: OrderSummary = {
     totalAmount: '',
     totalAmountPerCurrency: {},
     Subscription: null,
@@ -395,8 +415,8 @@ const computeOrderSummary = orders => {
   return orderSummary;
 };
 
-const computeStats = async collectives => {
-  const tagsIndex = {};
+const computeStats = async (collectives: BackedCollectiveReport[]) => {
+  const tagsIndex: Record<string, number> = {};
   const stats: ReportStats = {
     collectives: collectives.length,
     expenses: 0,
@@ -413,15 +433,15 @@ const computeStats = async collectives => {
     }
     if (collective.orders && collective.orders.length > 0) {
       for (const order of collective.orders) {
-        stats.totalDonatedPerCurrency[order.currency] = stats.totalDonatedPerCurrency[order.currency] || 0;
-        stats.totalDonatedPerCurrency[order.currency] += order.totalAmount;
+        stats.totalDonatedPerCurrency[order.currency!] = stats.totalDonatedPerCurrency[order.currency!] || 0;
+        stats.totalDonatedPerCurrency[order.currency!] += order.totalAmount!;
       }
     }
     if (expenses && expenses.length > 0) {
       stats.expenses += expenses.length;
       expenses.forEach(expense => {
-        stats.totalSpentPerCurrency[expense.currency] = stats.totalSpentPerCurrency[expense.currency] || 0;
-        stats.totalSpentPerCurrency[expense.currency] += expense.amount;
+        stats.totalSpentPerCurrency[expense.currency!] = stats.totalSpentPerCurrency[expense.currency!] || 0;
+        stats.totalSpentPerCurrency[expense.currency!] += expense.amount!;
       });
     }
   });
@@ -474,5 +494,5 @@ if (require.main === module) {
 
   console.log('startDate', startDate, 'endDate', endDate);
 
-  runCronJob('user-report', init, 23 * 60 * 60);
+  runCronJob('user-report', run, 23 * 60 * 60);
 }

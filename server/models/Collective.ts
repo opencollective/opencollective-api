@@ -62,6 +62,7 @@ import PlatformConstants from '../constants/platform';
 import POLICIES, { DEFAULT_POLICIES, Policies, UseVendorPolicyValue } from '../constants/policies';
 import roles, { MemberRoleLabels } from '../constants/roles';
 import type { VirtualCardLimitIntervals } from '../constants/virtual-cards';
+import { NotFound } from '../graphql/errors';
 import {
   getBalanceAmount,
   getBalanceTimeSeries,
@@ -101,6 +102,7 @@ import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op, Sequelize, Transaction as SequelizeTransaction } from '../lib/sequelize';
 import Temporal from '../lib/sequelize-temporal';
 import { collectiveSpamCheck, notifyTeamAboutSuspiciousCollective, SpamAnalysisReport } from '../lib/spam';
+import { normalizeSlug } from '../lib/string-utils';
 import { sanitizeTags, validateTags } from '../lib/tags';
 import { isValidURL, prependHttp } from '../lib/url-utils';
 import { canUseFeature } from '../lib/user-permissions';
@@ -180,17 +182,17 @@ type TaxSettings = {
   };
 };
 
+type BudgetVersion = 'v0' | 'v1' | 'v2' | 'v3';
+
 type Settings = {
   goals?: Array<Goal>;
   collectivePage?: {
     sections?: Array<{ section?: string; isEnabled?: boolean }>;
     showGoals?: boolean;
   };
-  budget?: { version?: 'v0' | 'v1' | 'v2' | 'v3' };
   disablePublicExpenseSubmission?: boolean;
   disablePaypalDonations?: boolean;
   disablePaypalPayouts?: boolean;
-  isPlatformRevenueDirectlyCollected?: boolean;
   // @deprecated Use `data.features` instead
   features?: {
     contactForm?: boolean;
@@ -233,12 +235,13 @@ type Settings = {
   };
   expenseTypes?: Partial<Record<ExpenseType, boolean>>;
   disabledTierTypes?: string[];
-  /** Set when the account was automatically migrated to the new platform subscription pricing. */
+  /**
+   * Set when the account was automatically migrated to the new platform subscription pricing. Only used to
+   * show a banner in the dashboard: billing reads `data.automaticBillingMigration`, which admins cannot write.
+   */
   automaticBillingMigration?: Date | string;
   /** When true, publicly show "Administrative contribution" instead of "Host fee". */
   useAlternativeHostFeeNaming?: boolean;
-  /** See `hasNewPlatformTipsLedger` */
-  [NEW_PLATFORM_TIPS_LEDGER_FLAG]?: boolean;
 } & TaxSettings;
 
 type Data = Partial<{
@@ -275,6 +278,18 @@ type Data = Partial<{
   isBlockedForUnpaidPlatformBilling?: boolean;
   isUSEntity?: boolean;
   taxableCountry?: string;
+  /**
+   * Internal flags below live in `data` (not `settings`) so that account admins cannot change them.
+   * See oficonsortium/opencollective-security#172 and #457.
+   */
+  /** Ledger version used to compute the balance. Defaults to `v2` when not set. */
+  budgetVersion: BudgetVersion;
+  /** Whether Stripe collects platform revenue as an application fee at charge time. Defaults to `true`. */
+  isPlatformRevenueDirectlyCollected: boolean;
+  /** See `hasNewPlatformTipsLedger` */
+  [NEW_PLATFORM_TIPS_LEDGER_FLAG]: boolean;
+  /** Date the host was automatically migrated to the new platform subscription pricing, used by host settlement. */
+  automaticBillingMigration: Date | string;
 }> &
   Record<string, unknown>;
 
@@ -516,7 +531,7 @@ class Collective extends ModelWithPublicId<
       ...options,
     }).then(collective => {
       if (!collective && throwIfMissing) {
-        throw new Error(`No collective found with slug ${slug}`);
+        throw new NotFound(`No collective found with slug ${slug}`);
       }
       return collective;
     });
@@ -1079,6 +1094,8 @@ class Collective extends ModelWithPublicId<
   ): Promise<Collective> {
     if (this.type !== ORGANIZATION) {
       throw new Error('This account type cannot activate "Money Management".');
+    } else if (this.HostCollectiveId && this.HostCollectiveId !== this.id) {
+      throw new Error('Money Management cannot be activated for an account that is hosted by another account.');
     }
 
     const hasNewPricing = parseToBoolean(config.features?.newPricing);
@@ -1484,7 +1501,7 @@ class Collective extends ModelWithPublicId<
    * settlement billed directly against the platform-tips account).
    */
   hasNewPlatformTipsLedger = function (this: Collective): boolean {
-    return Boolean(this.settings?.[NEW_PLATFORM_TIPS_LEDGER_FLAG]);
+    return Boolean(this.data?.[NEW_PLATFORM_TIPS_LEDGER_FLAG]);
   };
 
   /**
@@ -2675,6 +2692,24 @@ class Collective extends ModelWithPublicId<
       throw new Error(`This collective already has a host (HostCollectiveId: ${this.HostCollectiveId})`);
     } else if (this.hasMoneyManagement) {
       throw new Error(`This collective already is a host`);
+    }
+
+    // Like when leaving a host, an account (or one of its children) cannot join one with a balance
+    const accounts: Collective[] = [this];
+    for (let i = 0; i < accounts.length; i++) {
+      accounts.push(...(await accounts[i].getChildren())); // Children at every depth, like the cascade below
+    }
+    for (const account of accounts) {
+      // Collectives and funds take the currency of the host below, events and projects keep theirs
+      const currency = [CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(account.type)
+        ? hostCollective.currency
+        : account.currency;
+      const balance = await account.getBalance({ currency });
+      if (balance > 0) {
+        throw new Error(
+          `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, currency)}`,
+        );
+      }
     }
 
     if (options?.message && options?.message.length > 3000) {
@@ -4203,8 +4238,8 @@ Collective.init(
       unique: true,
       allowNull: false,
       set(slug: string) {
-        if (slug && slug.toLowerCase) {
-          this.setDataValue('slug', slug.toLowerCase().replace(/ /g, '-').replace(/\./g, ''));
+        if (slug && typeof slug === 'string') {
+          this.setDataValue('slug', normalizeSlug(slug));
         }
       },
       validate: {
@@ -4506,11 +4541,11 @@ Collective.init(
       },
       set(value: Settings) {
         sanitizeSettingsValue(value);
-        this.setDataValue('settings', filterCollectiveSettings(value));
+        this.setDataValue('settings', filterCollectiveSettings(value, this.getDataValue('settings')));
       },
       validate: {
-        validate(settings: Record<string, unknown>) {
-          const error = validateSettings(settings);
+        validate(this: Collective, settings: Record<string, unknown>) {
+          const error = validateSettings(settings, this.isNewRecord ? null : this.previous('settings'));
           if (error) {
             throw new Error(error as string);
           }

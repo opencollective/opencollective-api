@@ -121,7 +121,7 @@
     {{/unless}}
     <tr class="total-row">
       <th>Total Amount {{#if showDue}}Due{{else}}Charged{{/if}}</th>
-      <td>{{currency bill.totalAmount currency=expense.currency}}</td>
+      <td>{{currency expense.amount currency=expense.currency}}</td>
     </tr>
   </table>
 </div>

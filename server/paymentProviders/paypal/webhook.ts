@@ -20,6 +20,8 @@ import { recordOrderProcessed } from '../../lib/recurring-contributions';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import { MetricEvent, MetricFlow, MetricProvider, recordPaymentOutcome } from '../../lib/sentry/metrics';
 import models from '../../models';
+import Collective from '../../models/Collective';
+import ConnectedAccount from '../../models/ConnectedAccount';
 import { OrderLockedError } from '../../models/Order';
 import { PayoutWebhookRequest, PaypalCapture, PaypalRefund } from '../../types/paypal';
 
@@ -37,12 +39,12 @@ const debug = Debug('paypal:webhook');
 
 const MAX_POSTGRES_INTEGER = 2147483647;
 
-const getPaypalAccount = async host => {
+const getPaypalAccount = async (host: Collective) => {
   if (!host) {
     throw new Error('PayPal webhook: no host found');
   }
 
-  return host.getAccountForPaymentProvider('paypal');
+  return host.getAccountForPaymentProvider('paypal' as Service) as Promise<ConnectedAccount>;
 };
 
 // Kept exported for https://github.com/opencollective/opencollective/issues/8789 - wire into EventHandlers when enabling webhook-driven payout sync (cron currently handles this).
@@ -60,9 +62,9 @@ export async function handlePayoutTransactionUpdate(req: Request): Promise<void>
     return;
   }
 
-  const host = await expense.collective.getHostCollective();
+  const host = await expense.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${expense.collective.slug}`);
+    throw new Error(`No host found for collective ${expense.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
@@ -110,9 +112,9 @@ const loadSubscriptionForWebhookEvent = async (
     throw new OrderLockedError();
   }
 
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${order.collective.slug}`);
+    throw new Error(`No host found for collective ${order.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
@@ -167,7 +169,7 @@ async function handleSaleCompleted(req: Request): Promise<void> {
     recordPaymentOutcome({
       provider: MetricProvider.PAYPAL,
       flow: MetricFlow.CONTRIBUTION,
-      method: order.paymentMethod.type,
+      method: order.paymentMethod!.type,
       outcome: MetricEvent.SUCCEEDED,
     });
 
@@ -181,14 +183,14 @@ async function handleSaleCompleted(req: Request): Promise<void> {
     }
 
     const nextChargeDate = moment().add(1, order.interval);
-    await order.Subscription.update({
-      chargeNumber: (order.Subscription.chargeNumber || 0) + 1,
+    await order.Subscription!.update({
+      chargeNumber: (order.Subscription!.chargeNumber || 0) + 1,
       lastChargedAt: transaction.clearedAt || transaction.createdAt,
       ...(!isEnded && {
         nextChargeDate: nextChargeDate,
         nextPeriodStart: nextChargeDate,
         isActive: true,
-        activatedAt: order.Subscription.activatedAt || new Date(),
+        activatedAt: order.Subscription!.activatedAt || new Date(),
       }),
     });
   });
@@ -197,7 +199,7 @@ async function handleSaleCompleted(req: Request): Promise<void> {
   await applyPendingTierChangeAfterCharge(order, transaction);
 
   // 4. Send "Thank you" (order.processed) email & record activity
-  const isFirstPayment = order.Subscription.chargeNumber === 1;
+  const isFirstPayment = order.Subscription!.chargeNumber === 1;
   await recordOrderProcessed(order, transaction, { isFirstPayment });
 
   // 5. Register user as a member, since the transaction is not created in `processOrder`
@@ -235,9 +237,9 @@ async function handleCaptureCompleted(req: Request): Promise<void> {
   }
 
   // Validate webhook event
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${order.collective.slug}`);
+    throw new Error(`No host found for collective ${order.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
@@ -265,7 +267,7 @@ async function handleCaptureCompleted(req: Request): Promise<void> {
     recordPaymentOutcome({
       provider: MetricProvider.PAYPAL,
       flow: MetricFlow.CONTRIBUTION,
-      method: order.paymentMethod.type,
+      method: order.paymentMethod!.type,
       outcome: MetricEvent.SUCCEEDED,
     });
 
@@ -331,21 +333,21 @@ async function handleSaleRefunded(req: Request): Promise<void> {
     return;
   } else if (transaction.data?.isRefundedFromOurSystem) {
     return;
-  } else if (transaction.Order.isLocked()) {
+  } else if (transaction.Order!.isLocked()) {
     throw new OrderLockedError();
   }
 
-  const host = await transaction.Order.collective.getHostCollective();
+  const host = await transaction.Order!.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${transaction.Order.collective.slug}`);
+    throw new Error(`No host found for collective ${transaction.Order!.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
   await validateWebhookEvent(paypalAccount, req);
 
-  await transaction.Order.lock(async () => {
+  await transaction.Order!.lock(async () => {
     const reloadedTransaction = await models.Transaction.findByPk(transaction.id);
-    if (reloadedTransaction.data.isRefundedFromOurSystem || reloadedTransaction.RefundTransactionId) {
+    if (reloadedTransaction!.data!.isRefundedFromOurSystem || reloadedTransaction!.RefundTransactionId) {
       return;
     }
 
@@ -381,21 +383,21 @@ async function handleSaleReversed(req: Request): Promise<void> {
     return;
   } else if (transaction.data?.isRefundedFromOurSystem) {
     return;
-  } else if (transaction.Order.isLocked()) {
+  } else if (transaction.Order!.isLocked()) {
     throw new OrderLockedError();
   }
 
-  const host = await transaction.Order.collective.getHostCollective();
+  const host = await transaction.Order!.collective!.getHostCollective();
   if (!host) {
-    throw new Error(`No host found for collective ${transaction.Order.collective.slug}`);
+    throw new Error(`No host found for collective ${transaction.Order!.collective!.slug}`);
   }
 
   const paypalAccount = await getPaypalAccount(host);
   await validateWebhookEvent(paypalAccount, req);
 
-  await transaction.Order.lock(async () => {
+  await transaction.Order!.lock(async () => {
     const reloadedTransaction = await models.Transaction.findByPk(transaction.id);
-    if (reloadedTransaction.data.isRefundedFromOurSystem || reloadedTransaction.RefundTransactionId) {
+    if (reloadedTransaction!.data!.isRefundedFromOurSystem || reloadedTransaction!.RefundTransactionId) {
       return;
     }
 
@@ -420,11 +422,11 @@ async function handleCaptureRefunded(req: Request): Promise<void> {
 
   // Retrieve the data for this event
   const refund = req.body.resource;
-  const refundDetails = (await paypalRequestV2(`payments/refunds/${refund.id}`, host, 'GET')) as PaypalRefund;
+  const refundDetails = (await paypalRequestV2(`payments/refunds/${refund.id}`, host!, 'GET')) as PaypalRefund;
   const refundLinks = <Record<string, string>[]>refundDetails.links;
   const captureLink = refundLinks.find(l => l.rel === 'up' && l.method === 'GET');
   const capturePath = captureLink.href.replace(/^.+\/v2\//, ''); // https://api.sandbox.paypal.com/v2/payments/captures/... -> payments/captures/...
-  const captureDetails = (await paypalRequestV2(capturePath, host, 'GET')) as PaypalCapture;
+  const captureDetails = (await paypalRequestV2(capturePath, host!, 'GET')) as PaypalCapture;
 
   // Load associated transaction, make sure they're not refunded already
   const transaction = await models.Transaction.findOne({
@@ -455,14 +457,14 @@ async function handleCaptureRefunded(req: Request): Promise<void> {
   } else if (transaction.data?.isRefundedFromOurSystem) {
     // Ignore
     return;
-  } else if (transaction.Order.isLocked()) {
+  } else if (transaction.Order!.isLocked()) {
     throw new OrderLockedError();
   }
 
-  await transaction.Order.lock(async () => {
+  await transaction.Order!.lock(async () => {
     // Reload the transaction to make sure it hasn't been refunded already in the meantime
     const reloadedTransaction = await models.Transaction.findByPk(transaction.id);
-    if (reloadedTransaction.data.isRefundedFromOurSystem || reloadedTransaction.RefundTransactionId) {
+    if (reloadedTransaction!.data!.isRefundedFromOurSystem || reloadedTransaction!.RefundTransactionId) {
       return;
     }
 
@@ -540,9 +542,9 @@ async function handleSubscriptionActivated(req: Request): Promise<void> {
   const subscription = req.body.resource;
   const email = subscription.subscriber?.email_address;
   if (email) {
-    const { order } = await loadSubscriptionForWebhookEvent(req, subscription.id);
-    if (order.paymentMethod.name !== email) {
-      await order.paymentMethod.update({ name: email });
+    const { order } = (await loadSubscriptionForWebhookEvent(req, subscription.id))!;
+    if (order.paymentMethod!.name !== email) {
+      await order.paymentMethod!.update({ name: email });
     }
   }
 }

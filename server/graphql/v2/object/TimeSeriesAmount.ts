@@ -1,18 +1,23 @@
 import { GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
-import moment from 'moment';
+import moment, { Moment } from 'moment';
 
+import type { Collective } from '../../../models';
 import { PARENT_LIMIT } from '../../cost/extensions';
 import { GraphQLTimeUnit } from '../enum/TimeUnit';
 import { getTimeSeriesFields, GraphQLTimeSeries } from '../interface/TimeSeries';
 
 import { GraphQLAmount } from './Amount';
 
-export const getNumberOfDays = (startDate, endDate, collective) => {
+export const getNumberOfDays = (
+  startDate: Date | string | Moment | null | undefined,
+  endDate: Date | string | Moment | null | undefined,
+  collective: Collective,
+) => {
   return Math.abs(moment(startDate || collective.createdAt).diff(moment(endDate || undefined), 'days'));
 };
 
-export const getTimeUnit = numberOfDays => {
+export const getTimeUnit = (numberOfDays: number) => {
   if (numberOfDays < 21) {
     return 'DAY'; // Up to 3 weeks
   } else if (numberOfDays < 90) {

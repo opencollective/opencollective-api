@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonSandbox, SinonSpy } from 'sinon';
 
 import { run } from '../../../cron/weekly/send-platform-billing-overdue-notifications';
 import ActivityTypes from '../../../server/constants/activities';
@@ -13,8 +13,8 @@ import { fakeCollective, fakeExpense, fakePlatformBill, fakeUser } from '../../t
 import { resetTestDB, waitForCondition } from '../../utils';
 
 describe('cron/weekly/send-platform-billing-overdue-notifications', () => {
-  let sandbox;
-  let sendEmailSpy;
+  let sandbox: SinonSandbox;
+  let sendEmailSpy: SinonSpy;
 
   before(async () => {
     await resetTestDB();

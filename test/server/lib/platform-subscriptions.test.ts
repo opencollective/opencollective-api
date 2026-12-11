@@ -5,6 +5,7 @@ import {
   getPreferredPlatformPayout,
   selectPlatformPayoutMethod,
 } from '../../../server/lib/platform-subscriptions';
+import { Collective } from '../../../server/models';
 import { ExpenseStatus, ExpenseType } from '../../../server/models/Expense';
 import PayoutMethod, { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import {
@@ -18,7 +19,7 @@ import {
 import { resetTestDB } from '../../utils';
 
 describe('server/lib/platform-subscriptions', () => {
-  let platform,
+  let platform: Collective,
     stripePayoutMethod: PayoutMethod,
     bankPayoutMethod: PayoutMethod,
     paypalPayoutMethod: PayoutMethod,

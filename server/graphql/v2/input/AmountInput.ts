@@ -37,9 +37,14 @@ export const GraphQLAmountInput = new GraphQLInputObjectType({
   }),
 });
 
+type AmountInputValues = { value?: number | null; valueInCents?: number | null; currency?: string | null };
+
 export const getValueInCentsFromAmountInput = (
-  input,
-  { expectedCurrency = null, allowNilCurrency = true }: { expectedCurrency?: string; allowNilCurrency?: boolean } = {},
+  input: AmountInputValues,
+  {
+    expectedCurrency = null,
+    allowNilCurrency = true,
+  }: { expectedCurrency?: string | null; allowNilCurrency?: boolean } = {},
 ) => {
   if (expectedCurrency) {
     assertAmountInputCurrency(input, expectedCurrency, { allowNil: allowNilCurrency });
@@ -48,13 +53,17 @@ export const getValueInCentsFromAmountInput = (
   if (!isNil(input.valueInCents)) {
     return input.valueInCents;
   } else if (!isNil(input.value)) {
-    return floatAmountToCents(input.value);
+    return floatAmountToCents(input.value!);
   } else {
     throw new ValidationFailed('You must either set a `value` or a `valueInCents` when submitting an AmountInput');
   }
 };
 
-export const assertAmountInputCurrency = (input, expectedCurrency, { allowNil = true, name = null } = {}) => {
+export const assertAmountInputCurrency = (
+  input: AmountInputValues,
+  expectedCurrency: string,
+  { allowNil = true, name = null }: { allowNil?: boolean; name?: string | null } = {},
+) => {
   if (allowNil && !input.currency) {
     return;
   } else if (input.currency !== expectedCurrency) {

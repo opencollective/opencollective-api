@@ -1,16 +1,16 @@
 import { expect } from 'chai';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { run } from '../../../cron/daily/83-notify-contributors-missing-info';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
 import emailLib from '../../../server/lib/email';
-import { sequelize } from '../../../server/models';
+import { sequelize, User } from '../../../server/models';
 import { fakeActiveHost, fakeCollective, fakeTransaction, fakeUser } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
 describe('cron/daily/83-notify-contributors-missing-info', () => {
   const sandbox = createSandbox();
-  let sendMessage, users;
+  let sendMessage: SinonStub, users: [User, User];
 
   before(async () => {
     await resetTestDB();

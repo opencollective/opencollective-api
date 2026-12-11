@@ -3,7 +3,7 @@ import assert from 'assert';
 import bcrypt from 'bcrypt';
 import config from 'config';
 import express from 'express';
-import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLDateTime, GraphQLNonEmptyString } from 'graphql-scalars';
 import { pick } from 'lodash';
 import { UniqueConstraintError, ValidationError } from 'sequelize';
@@ -24,7 +24,7 @@ import { GraphQLIndividual } from '../object/Individual';
 import { GraphQLSetPasswordResponse } from '../object/SetPasswordResponse';
 import GraphQLEmailAddress from '../scalar/EmailAddress';
 
-const individualMutations = {
+const individualMutations: GraphQLFieldConfigMap<void, express.Request> = {
   setChangelogViewDate: {
     type: new GraphQLNonNull(GraphQLIndividual),
     description: 'Update the time which the user viewed the changelog updates. Scope: "account".',

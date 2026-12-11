@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox, SinonSandbox, stub } from 'sinon';
+import { createSandbox, SinonSandbox, SinonStub, stub } from 'sinon';
 
 import orderStatus from '../../../../server/constants/order-status';
 // import request from 'supertest';
@@ -11,9 +11,10 @@ import orderStatus from '../../../../server/constants/order-status';
 // import app from '../../../../server/index';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
+import { BadRequest } from '../../../../server/graphql/errors';
 import { refundTransaction } from '../../../../server/lib/payments';
 import * as SentryLib from '../../../../server/lib/sentry';
-import models, { Transaction, User } from '../../../../server/models';
+import models, { Collective, Transaction, User } from '../../../../server/models';
 import * as paypalPayment from '../../../../server/paymentProviders/paypal/payment';
 import type { PaypalSale, PaypalTransaction } from '../../../../server/types/paypal';
 // import * as store from '../../../stores';
@@ -21,6 +22,7 @@ import {
   fakeCollective,
   fakeConnectedAccount,
   fakeHost,
+  FakeOrder,
   fakeOrder,
   fakePaymentMethod,
   fakeTransaction,
@@ -34,7 +36,7 @@ describe('server/paymentProviders/paypal/payment', () => {
   describe('With PayPal auth', () => {
     before(utils.resetTestDB);
 
-    let configStub, authorizePaymentNock;
+    let configStub: SinonStub, authorizePaymentNock: nock.Scope;
     before(() => {
       // Stub out the configuration with authentication information and environment name.
       configStub = stub(config.paypal, 'payment').get(() => ({
@@ -48,8 +50,8 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#processOrder', () => {
-      let paymentMethod, order, host, collective;
-      let metricsCountStub, sentryConfigStub;
+      let paymentMethod, order: FakeOrder, host, collective: Collective;
+      let metricsCountStub: SinonStub, sentryConfigStub: SinonStub;
 
       beforeEach(() => {
         sentryConfigStub = stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
@@ -183,7 +185,7 @@ describe('server/paymentProviders/paypal/payment', () => {
       });
 
       describe('payee', () => {
-        let sandbox: SinonSandbox, reportMessageStub;
+        let sandbox: SinonSandbox, reportMessageStub: SinonStub;
 
         beforeEach(() => {
           sandbox = createSandbox();
@@ -333,7 +335,7 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#recordPaypalSale', () => {
-      let collective, sandbox: SinonSandbox, reportMessageStub;
+      let collective: Collective, sandbox: SinonSandbox, reportMessageStub: SinonStub;
 
       before(async () => {
         const host = await fakeHost();
@@ -391,7 +393,7 @@ describe('server/paymentProviders/paypal/payment', () => {
     });
 
     describe('#refundPaypalCapture', () => {
-      let host, collective, transaction: Transaction, user: User;
+      let host, collective: Collective, transaction: Transaction, user: User;
       const captureId = 'fake-capture-id';
       const refundId = 'fake-refund-id';
 
@@ -505,6 +507,35 @@ describe('server/paymentProviders/paypal/payment', () => {
 
         await refundedTransaction.reload();
         expect(refundedTransaction.RefundTransactionId).to.exist;
+      });
+
+      it('does not report to Sentry when the capture is too old to be refunded', async () => {
+        const oldCaptureId = 'fake-old-capture-id';
+        nock('https://api.sandbox.paypal.com')
+          .post(`/v2/payments/captures/${oldCaptureId}/refund`)
+          .reply(422, {
+            name: 'UNPROCESSABLE_ENTITY',
+            message:
+              'The requested action could not be performed, semantically incorrect, or failed business validation.',
+            details: [{ issue: 'REFUND_TIME_LIMIT_EXCEEDED', description: 'Refund time limit exceeded.' }],
+          });
+
+        const reportErrorStub = stub(SentryLib, 'reportErrorToSentry');
+        const reportMessageStub = stub(SentryLib, 'reportMessageToSentry');
+        try {
+          await expect(
+            paypalPayment.refundPaypalCapture(transaction, oldCaptureId, user, 'Some reason'),
+          ).to.be.rejectedWith(BadRequest, /too old to refund through PayPal/);
+          expect(reportErrorStub.called).to.be.false;
+          expect(reportMessageStub.called).to.be.false;
+        } finally {
+          reportErrorStub.restore();
+          reportMessageStub.restore();
+        }
+
+        // The refund flag is cleared so that the webhook is not ignored
+        await transaction.reload();
+        expect(transaction.data.isRefundedFromOurSystem).to.not.exist;
       });
 
       it('converts the refunded PayPal fee from the capture currency to the host currency', async () => {

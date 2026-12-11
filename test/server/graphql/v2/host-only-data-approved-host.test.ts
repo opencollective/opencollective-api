@@ -34,7 +34,7 @@ import {
   fakeTransactionsImportRow,
   fakeUser,
 } from '../../../test-helpers/fake-data';
-import { graphqlQueryV2, makeRequest, resetTestDB } from '../../../utils';
+import { graphqlQueryV2, makeRequest, resetCaches, resetTestDB } from '../../../utils';
 
 const REMOVE_HOST = gql`
   mutation RemoveHost($account: AccountReferenceInput!) {
@@ -307,6 +307,37 @@ describe('server/graphql/v2/host-only-data-approved-host', () => {
       }
     `;
 
+    const ORDER_NOTES_QUERY = gql`
+      query OrderNotes($orderId: Int!) {
+        order(order: { legacyId: $orderId }) {
+          id
+          comments {
+            totalCount
+            nodes {
+              id
+              html
+            }
+          }
+        }
+      }
+    `;
+    const SEARCH_COMMENTS_QUERY = gql`
+      query SearchNotes($searchTerm: String!) {
+        search(searchTerm: $searchTerm, backend: POSTGRES) {
+          results {
+            comments {
+              collection {
+                totalCount
+                nodes {
+                  id
+                }
+              }
+            }
+          }
+        }
+      }
+    `;
+
     const setup = async () => {
       const hostAdminA = await fakeUser();
       const hostA = await fakeActiveHost({ admin: hostAdminA });
@@ -369,6 +400,58 @@ describe('server/graphql/v2/host-only-data-approved-host', () => {
       const after = await asUser(NOTES_QUERY, { expenseId: expense.id, orderId: order.id }, collectiveAdmin);
       expect(after.expense.comments.totalCount).to.eq(1);
       expect(after.expense.comments.nodes[0].html).to.contain('NEW HOST NOTE');
+    });
+
+    it('stay hidden from the next host once it pays the expense', async () => {
+      const { ownHost, collectiveAdmin, collective, expense, order, expenseNoteId } = await setup();
+      await moveToHost(collective, ownHost, collectiveAdmin);
+      await expense.update({ status: 'PAID', HostCollectiveId: ownHost.id });
+
+      const notes = await asUser(NOTES_QUERY, { expenseId: expense.id, orderId: order.id }, collectiveAdmin);
+      expect(notes.expense.comments).to.not.be.null;
+      expect(notes.expense.comments.totalCount).to.eq(0);
+      expect(JSON.stringify(notes)).to.not.contain(NOTE_EXPENSE);
+
+      const edit = await graphqlQueryV2(
+        EDIT_COMMENT,
+        { comment: { id: expenseNoteId, html: 'x' } },
+        await freshUser(collectiveAdmin),
+      );
+      expect(edit.errors?.[0]?.message).to.eq('You need to be a host admin to edit or delete this comment');
+    });
+
+    it('stay hidden from the next host once it processes the order', async () => {
+      const { ownHost, collectiveAdmin, collective, order } = await setup();
+      await moveToHost(collective, ownHost, collectiveAdmin);
+      await fakeTransaction(
+        {
+          type: 'CREDIT',
+          kind: TransactionKind.CONTRIBUTION,
+          OrderId: order.id,
+          FromCollectiveId: order.FromCollectiveId,
+          CollectiveId: collective.id,
+          HostCollectiveId: ownHost.id,
+          amount: 1000,
+        },
+        { createDoubleEntry: true },
+      );
+
+      const result = await asUser(ORDER_NOTES_QUERY, { orderId: order.id }, collectiveAdmin);
+      expect(result.order.comments).to.not.be.null; // The new host processes the order now
+      expect(result.order.comments.totalCount).to.eq(0);
+      expect(JSON.stringify(result)).to.not.contain(NOTE_ORDER);
+    });
+
+    it('are not found by the next host through search', async () => {
+      const { hostAdminA, ownHost, collectiveAdmin, collective, expense } = await setup();
+      await resetCaches(); // Search rate limits
+      const searchNotes = async (user: User) =>
+        JSON.stringify(await asUser(SEARCH_COMMENTS_QUERY, { searchTerm: 'private' }, user));
+
+      expect(await searchNotes(hostAdminA)).to.contain('"totalCount":2');
+      await moveToHost(collective, ownHost, collectiveAdmin);
+      await expense.update({ status: 'PAID', HostCollectiveId: ownHost.id });
+      expect(await searchNotes(collectiveAdmin)).to.contain('"totalCount":0');
     });
 
     it('are not readable by a host the collective only applied to', async () => {

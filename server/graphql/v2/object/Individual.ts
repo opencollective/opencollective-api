@@ -8,7 +8,6 @@ import { CollectiveType } from '../../../constants/collectives';
 import FEATURE from '../../../constants/feature';
 import { KYCProviderName } from '../../../lib/kyc/providers';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
-import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { Collective, Op } from '../../../models';
 import { KYCVerification } from '../../../models/KYCVerification';
 import UserTwoFactorMethod from '../../../models/UserTwoFactorMethod';
@@ -17,6 +16,7 @@ import {
   checkRemoteUserCanUseAccount,
   checkRemoteUserCanUseKYC,
   checkScope,
+  isRemoteUserRoot,
   requireSessionToken,
 } from '../../common/scope-check';
 import { hasSeenLatestChangelogEntry } from '../../common/user';
@@ -39,7 +39,7 @@ import { GraphQLHost } from './Host';
 import { GraphQLKYCStatus } from './KYCStatus';
 import { UserTwoFactorMethod as UserTwoFactorMethodObject } from './UserTwoFactorMethod';
 
-export const GraphQLIndividual = new GraphQLObjectType({
+export const GraphQLIndividual: GraphQLObjectType = new GraphQLObjectType({
   name: 'Individual',
   description: 'This represents an Individual account',
   interfaces: () => [GraphQLAccount],
@@ -137,7 +137,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             - Users can see their own address
             - Hosts can see the address of users submitting expenses to their collectives
         `,
-        async resolve(individual, _, req) {
+        async resolve(individual: Collective & { address?: string }, _, req) {
           const canSeeLocation =
             (await individual.isHost()) ||
             (checkScope(req, 'account') &&
@@ -148,7 +148,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             return null;
           }
 
-          let location;
+          let location: { country?: string; address?: string } | null | undefined;
           // For incognito profiles, we retrieve the location from the main user profile
           if (individual.isIncognito) {
             if (!checkScope(req, 'incognito')) {
@@ -172,10 +172,13 @@ export const GraphQLIndividual = new GraphQLObjectType({
       },
       hasTwoFactorAuth: {
         type: GraphQLBoolean,
+        description:
+          'Whether the user has two-factor authentication enabled. Only for the user and for root, null otherwise',
         async resolve(collective, args, req) {
           const user = await req.loaders.User.byCollectiveId.load(collective.id);
-          if (user && req.remoteUser?.id === user.id) {
-            return twoFactorAuthLib.userHasTwoFactorAuthEnabled(user);
+          if (user && (req.remoteUser?.id === user.id || isRemoteUserRoot(req))) {
+            // Batched: root reads it for every individual of a search
+            return req.loaders.User.hasTwoFactorAuthEnabled.load(user.id);
           }
         },
       },
@@ -229,7 +232,7 @@ export const GraphQLIndividual = new GraphQLObjectType({
             return { nodes: [], totalCount: 0, limit, offset };
           }
 
-          const query = { where: { UserId: user.id } };
+          const query: { where: { UserId: number }; limit?: number; offset?: number } = { where: { UserId: user.id } };
 
           if (limit) {
             query['limit'] = limit;
@@ -363,8 +366,8 @@ export const GraphQLIndividual = new GraphQLObjectType({
 
           const contributorProfiles = [{ account: userCollective, forAccount }];
           memberships.forEach(membership => {
-            contributorProfiles.push({ account: membership.collective, forAccount });
-            membership.collective.children?.forEach(children => {
+            contributorProfiles.push({ account: membership.collective!, forAccount });
+            membership.collective!.children?.forEach(children => {
               contributorProfiles.push({ account: children, forAccount });
             });
           });

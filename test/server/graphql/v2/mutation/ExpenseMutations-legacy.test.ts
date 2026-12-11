@@ -20,7 +20,7 @@ import {
   TwoFactorAuthenticationHeader,
   TwoFactorMethod,
 } from '../../../../../server/lib/two-factor-authentication/lib';
-import models, { Expense, User } from '../../../../../server/models';
+import models, { Collective, Expense, User } from '../../../../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { RecurringExpenseIntervals } from '../../../../../server/models/RecurringExpense';
 import UserTwoFactorMethod from '../../../../../server/models/UserTwoFactorMethod';
@@ -233,7 +233,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
   });
 
   describe('createExpense', () => {
-    let sandbox: SinonSandbox, emailSendMessageSpy;
+    let sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy;
     const getValidExpenseData = () => ({
       description: 'A valid expense',
       type: 'INVOICE',
@@ -264,7 +264,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       });
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(result.errors![0].extensions.code).to.equal('Unauthorized');
     });
 
     it(`fails if it's not an allowed expense type`, async () => {
@@ -280,7 +280,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expenses of type invoice are not allowed by the account');
+      expect(result.errors![0].message).to.eq('Expenses of type invoice are not allowed by the account');
 
       // Because of the parent settings
       const parent = await fakeCollective({ settings: { expenseTypes: { INVOICE: false } } });
@@ -292,7 +292,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expenses of type invoice are not allowed by the parent');
+      expect(result.errors![0].message).to.eq('Expenses of type invoice are not allowed by the parent');
 
       // Because of the host settings
       const host = await fakeHost({ settings: { expenseTypes: { INVOICE: false } } });
@@ -304,7 +304,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expenses of type invoice are not allowed by the host');
+      expect(result.errors![0].message).to.eq('Expenses of type invoice are not allowed by the host');
     });
 
     it('fails if the fromAccount requires 2FA', async () => {
@@ -326,7 +326,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Two factor authentication must be configured');
+      expect(result.errors![0].message).to.eq('Two factor authentication must be configured');
     });
 
     it('fails if the accounting category is invalid', async () => {
@@ -343,12 +343,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       // Invalid ID
       let result = await callMutation({ id: 'xxxxxxx' });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Invalid accounting-category id: xxxxxxx');
+      expect(result.errors![0].message).to.eq('Invalid accounting-category id: xxxxxxx');
 
       // Category does not exist
       result = await callMutation({ id: idEncode(99999999, 'accounting-category') });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq(
+      expect(result.errors![0].message).to.eq(
         `Accounting category with id ${idEncode(99999999, 'accounting-category')} not found`,
       );
 
@@ -356,7 +356,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const anotherCategory = await fakeAccountingCategory();
       result = await callMutation({ id: idEncode(anotherCategory.id, 'accounting-category') });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('This accounting category is not allowed for this host');
+      expect(result.errors![0].message).to.eq('This accounting category is not allowed for this host');
     });
 
     it('creates the expense with the linked items', async () => {
@@ -401,8 +401,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
       // Should have updated collective's location
       await payee.reload({ include: [{ association: 'location' }] });
-      expect(payee.location.address).to.eq('123 Potatoes street');
-      expect(payee.location.country).to.eq('BE');
+      expect(payee.location!.address).to.eq('123 Potatoes street');
+      expect(payee.location!.country).to.eq('BE');
       expect(payee.countryISO).to.eq('BE');
 
       // And then an email should have been sent to the admin. This
@@ -422,7 +422,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const collective = await fakeCollective();
       const expenseData = {
         ...getValidExpenseData(),
-        payee: { legacyId: user.collective.id },
+        payee: { legacyId: user.collective!.id },
         payeeLocation: undefined,
       };
       const result = await graphqlQueryV2(
@@ -453,7 +453,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('You must be an admin of the account to submit an expense in its name');
+      expect(result.errors![0].message).to.eq('You must be an admin of the account to submit an expense in its name');
     });
 
     it('with VAT', async () => {
@@ -506,7 +506,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expense custom data cannot exceed 10kB. Current size: 10.008kB');
+      expect(result.errors![0].message).to.eq('Expense custom data cannot exceed 10kB. Current size: 10.008kB');
     });
   });
 
@@ -514,7 +514,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     describe('goes back to pending if editing critical fields', () => {
       it('Payout', async () => {
         const expense2 = await fakeExpense({ status: 'APPROVED', legacyPayoutMethod: 'other' });
-        const newPayoutMethod = await fakePayoutMethod({ CollectiveId: expense2.User.CollectiveId });
+        const newPayoutMethod = await fakePayoutMethod({ CollectiveId: expense2.User!.CollectiveId });
         const newExpense2Data = {
           id: idEncode(expense2.id, IDENTIFIER_TYPES.EXPENSE),
           payoutMethod: { id: idEncode(newPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) },
@@ -548,7 +548,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     describe('INCOMPLETE side effects', () => {
       it('goes back to APPROVED if only Payout changes', async () => {
         const expense2 = await fakeExpense({ status: 'INCOMPLETE', legacyPayoutMethod: 'other' });
-        const newPayoutMethod = await fakePayoutMethod({ CollectiveId: expense2.User.CollectiveId });
+        const newPayoutMethod = await fakePayoutMethod({ CollectiveId: expense2.User!.CollectiveId });
         const newExpense2Data = {
           id: idEncode(expense2.id, IDENTIFIER_TYPES.EXPENSE),
           payoutMethod: { id: idEncode(newPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) },
@@ -583,12 +583,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         // Invalid ID
         let result = await callMutation({ id: 'xxxxxxx' });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('Invalid accounting-category id: xxxxxxx');
+        expect(result.errors![0].message).to.eq('Invalid accounting-category id: xxxxxxx');
 
         // Category does not exist
         result = await callMutation({ id: idEncode(99999999, 'accounting-category') });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(
+        expect(result.errors![0].message).to.eq(
           `Accounting category with id ${idEncode(99999999, 'accounting-category')} not found`,
         );
 
@@ -596,18 +596,18 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const anotherCategory = await fakeAccountingCategory();
         result = await callMutation({ id: idEncode(anotherCategory.id, 'accounting-category') });
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('This accounting category is not allowed for this host');
+        expect(result.errors![0].message).to.eq('This accounting category is not allowed for this host');
       });
 
       it('reserves the accounting category changes of paid expenses to host admins', async () => {
         const expense = await fakeExpense({ status: 'PAID' });
         const hostAdmin = await fakeUser();
         const collectiveAdmin = await fakeUser();
-        await expense.collective.addUserWithRole(collectiveAdmin, 'ADMIN');
-        await expense.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
-        await expense.collective.host.update({ plan: 'start-plan-2021' });
+        await expense.collective!.addUserWithRole(collectiveAdmin, 'ADMIN');
+        await expense.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
+        await expense.collective!.host!.update({ plan: 'start-plan-2021' });
         const newAccountingCategory = await fakeAccountingCategory({
-          CollectiveId: expense.collective.HostCollectiveId,
+          CollectiveId: expense.collective!.HostCollectiveId,
           kind: 'EXPENSE',
         });
         const newAccountingCategoryIdV2 = idEncode(newAccountingCategory.id, 'accounting-category');
@@ -618,14 +618,14 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         // Fails as the submitter
         const result1 = await graphqlQueryV2(editExpenseMutation, mutationParams, expense.User);
         expect(result1.errors).to.exist;
-        expect(result1.errors[0].message).to.eq(
+        expect(result1.errors![0].message).to.eq(
           "You don't have permission to edit the accounting category for this expense",
         );
 
         // Fails as the collective admin
         const result2 = await graphqlQueryV2(editExpenseMutation, mutationParams, collectiveAdmin);
         expect(result2.errors).to.exist;
-        expect(result2.errors[0].message).to.eq(
+        expect(result2.errors![0].message).to.eq(
           "You don't have permission to edit the accounting category for this expense",
         );
 
@@ -638,9 +638,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
       it('can reset the accounting category by passing null', async () => {
         const expense = await fakeExpense();
-        const accountingCategory = await fakeAccountingCategory({ CollectiveId: expense.collective.HostCollectiveId });
+        const accountingCategory = await fakeAccountingCategory({ CollectiveId: expense.collective!.HostCollectiveId });
         await expense.update({ AccountingCategoryId: accountingCategory.id });
-        await expense.collective.host.update({ plan: 'start-plan-2021' });
+        await expense.collective!.host!.update({ plan: 'start-plan-2021' });
         const result = await graphqlQueryV2(
           editExpenseMutation,
           { expense: { id: idEncode(expense.id, 'expense'), accountingCategory: null } },
@@ -657,20 +657,20 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const collectiveAdmin = await fakeUser();
         const hostAdmin = await fakeUser();
         const expense = await fakeExpense();
-        await expense.collective.addUserWithRole(collectiveAdmin, 'ADMIN');
-        await expense.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
-        await expense.collective.host.update({ plan: 'start-plan-2021' });
+        await expense.collective!.addUserWithRole(collectiveAdmin, 'ADMIN');
+        await expense.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
+        await expense.collective!.host!.update({ plan: 'start-plan-2021' });
 
         const initialCategory = await fakeAccountingCategory({
-          CollectiveId: expense.collective.HostCollectiveId,
+          CollectiveId: expense.collective!.HostCollectiveId,
           kind: 'EXPENSE',
         });
         const category2 = await fakeAccountingCategory({
-          CollectiveId: expense.collective.HostCollectiveId,
+          CollectiveId: expense.collective!.HostCollectiveId,
           kind: 'EXPENSE',
         });
         const category3 = await fakeAccountingCategory({
-          CollectiveId: expense.collective.HostCollectiveId,
+          CollectiveId: expense.collective!.HostCollectiveId,
           kind: 'EXPENSE',
         });
         await expense.update({ AccountingCategoryId: initialCategory.id });
@@ -715,15 +715,15 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       it('record a breakdown of the values by role (when editing multiple fields)', async () => {
         const hostAdmin = await fakeUser();
         const expense = await fakeExpense({ status: 'APPROVED' });
-        await expense.collective.host.addUserWithRole(hostAdmin, 'ADMIN');
-        await expense.collective.host.update({ plan: 'start-plan-2021' });
+        await expense.collective!.host!.addUserWithRole(hostAdmin, 'ADMIN');
+        await expense.collective!.host!.update({ plan: 'start-plan-2021' });
 
         const initialCategory = await fakeAccountingCategory({
-          CollectiveId: expense.collective.HostCollectiveId,
+          CollectiveId: expense.collective!.HostCollectiveId,
           kind: 'EXPENSE',
         });
         const category3 = await fakeAccountingCategory({
-          CollectiveId: expense.collective.HostCollectiveId,
+          CollectiveId: expense.collective!.HostCollectiveId,
           kind: 'EXPENSE',
         });
         await expense.update({ AccountingCategoryId: initialCategory.id });
@@ -768,7 +768,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const newExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), description: randStr() };
         const result = await graphqlQueryV2(editExpenseMutation, { expense: newExpenseData }, collectiveAdminUser);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+        expect(result.errors![0].message).to.equal('Two factor authentication must be configured');
       });
 
       it('fails if required by the host and not provided', async () => {
@@ -779,7 +779,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const newExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), description: randStr() };
         const result = await graphqlQueryV2(editExpenseMutation, { expense: newExpenseData }, hostAdminUser);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+        expect(result.errors![0].message).to.equal('Two factor authentication must be configured');
       });
 
       it("doesn't ask if only admin of the collective, and 2FA is enforced on the host", async () => {
@@ -910,7 +910,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
     it('can edit only one field without impacting the others', async () => {
       const expense = await fakeExpense({ privateMessage: randStr(), description: randStr() });
-      const accountingCategory = await fakeAccountingCategory({ CollectiveId: expense.collective.HostCollectiveId });
+      const accountingCategory = await fakeAccountingCategory({ CollectiveId: expense.collective!.HostCollectiveId });
       await expense.update({ AccountingCategoryId: accountingCategory.id });
       const updatedExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), privateMessage: randStr() };
       const result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData }, expense.User);
@@ -926,7 +926,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const updatedExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), privateMessage: randStr() };
       const result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData }, expense.User);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq("You don't have permission to edit this expense");
+      expect(result.errors![0].message).to.eq("You don't have permission to edit this expense");
     });
 
     it(`fails if it's not an allowed expense type`, async () => {
@@ -936,7 +936,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       let updatedExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), type: 'RECEIPT' };
       let result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData }, expense.User);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expenses of type receipt are not allowed by the account');
+      expect(result.errors![0].message).to.eq('Expenses of type receipt are not allowed by the account');
 
       // Because of the parent settings
       const parent = await fakeCollective({ settings: { expenseTypes: { RECEIPT: false } } });
@@ -945,7 +945,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       updatedExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), type: 'RECEIPT' };
       result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData }, expense.User);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expenses of type receipt are not allowed by the parent');
+      expect(result.errors![0].message).to.eq('Expenses of type receipt are not allowed by the parent');
 
       // Because of the host settings
       const host = await fakeHost({ settings: { expenseTypes: { RECEIPT: false } } });
@@ -954,7 +954,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       updatedExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), type: 'RECEIPT' };
       result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData }, expense.User);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expenses of type receipt are not allowed by the host');
+      expect(result.errors![0].message).to.eq('Expenses of type receipt are not allowed by the host');
     });
 
     it('can update the tags as admin (even if the expense is PAID)', async () => {
@@ -989,7 +989,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
             draftKey: 'fake-key',
             customData: { customField: 'customValue' },
             taxes: [{ type: 'VAT', rate: 0.055 }],
-            payee: anotherUser.collective.minimal,
+            payee: anotherUser.collective!.minimal,
           },
         });
 
@@ -997,7 +997,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
           description: 'This is a test.',
           payee: {
-            legacyId: anotherUser.collective.id,
+            legacyId: anotherUser.collective!.id,
           },
         };
 
@@ -1011,7 +1011,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data.editExpense.description).to.equal(updatedExpenseData.description);
-        expect(result.data.editExpense.payee.legacyId).to.equal(anotherUser.collective.id);
+        expect(result.data.editExpense.payee.legacyId).to.equal(anotherUser.collective!.id);
         expect(result.data.editExpense.customData).to.deep.equal(expense.data.customData);
         expect(result.data.editExpense.taxes).to.deep.equal([{ id: 'VAT', type: 'VAT', rate: 0.055 }]);
       });
@@ -1035,7 +1035,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
         const { errors } = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData });
         expect(errors).to.exist;
-        expect(errors[0]).to.have.nested.property('extensions.code', 'Unauthorized');
+        expect(errors![0]).to.have.nested.property('extensions.code', 'Unauthorized');
 
         const result = await graphqlQueryV2(
           editExpenseMutation,
@@ -1109,7 +1109,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
             draftKey: 'fake-key',
             customData: { customField: 'customValue' },
             taxes: [{ type: 'VAT', rate: 0.055 }],
-            payee: payee.collective.minimal,
+            payee: payee.collective!.minimal,
           },
         });
 
@@ -1117,7 +1117,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
           description: 'This is a test.',
           invoiceInfo: 'This is an invoice',
-          payee: { legacyId: payee.collective.id },
+          payee: { legacyId: payee.collective!.id },
           tags: ['newtag'],
           items: [
             {
@@ -1140,7 +1140,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         expect(expense.data.items[0].currency).to.equal('USD');
         expect(expense.data.items[0].incurredAt).to.equal('2023-09-26T00:00:00.000Z');
         expect(expense.data.items[0].description).to.equal('Item 1');
-        expect(expense.data.payee).to.contain({ id: payee.collective.id });
+        expect(expense.data.payee).to.contain({ id: payee.collective!.id });
       });
     });
 
@@ -1194,7 +1194,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const updatedExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), customData };
       const result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData }, expense.User);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Expense custom data cannot exceed 10kB. Current size: 10.008kB');
+      expect(result.errors![0].message).to.eq('Expense custom data cannot exceed 10kB. Current size: 10.008kB');
     });
   });
 
@@ -1250,7 +1250,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         await expense.reload({ paranoid: false });
         expect(expense.deletedAt).to.not.exist;
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(
+        expect(result.errors![0].message).to.eq(
           "You don't have permission to delete this expense or it needs to be rejected before being deleted",
         );
       });
@@ -1265,7 +1265,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         await expense.reload({ paranoid: false });
         expect(expense.deletedAt).to.not.exist;
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(
+        expect(result.errors![0].message).to.eq(
           "You don't have permission to delete this expense or it needs to be rejected before being deleted",
         );
       });
@@ -1277,7 +1277,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         await expense.reload({ paranoid: false });
         expect(expense.deletedAt).to.not.exist;
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('if not rejected', async () => {
@@ -1287,7 +1287,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         await expense.reload({ paranoid: false });
         expect(expense.deletedAt).to.not.exist;
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(
+        expect(result.errors![0].message).to.eq(
           "You don't have permission to delete this expense or it needs to be rejected before being deleted",
         );
       });
@@ -1303,7 +1303,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const expense = await fakeExpense({ status: 'REJECTED', CollectiveId: collective.id });
         const result = await graphqlQueryV2(deleteExpenseMutation, prepareGQLParams(expense), collectiveAdminUser);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+        expect(result.errors![0].message).to.equal('Two factor authentication must be configured');
       });
 
       it('fails if required by the host and not provided', async () => {
@@ -1313,7 +1313,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const expense = await fakeExpense({ status: 'REJECTED', CollectiveId: collective.id });
         const result = await graphqlQueryV2(deleteExpenseMutation, prepareGQLParams(expense), hostAdminUser);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+        expect(result.errors![0].message).to.equal('Two factor authentication must be configured');
       });
 
       it("doesn't ask if only admin of the collective, and 2FA is enforced on the host", async () => {
@@ -1339,7 +1339,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
   });
 
   describe('processExpense', () => {
-    let collective, host, collectiveAdmin: User, hostAdmin: User;
+    let collective: Collective, host: Collective, collectiveAdmin: User, hostAdmin: User;
 
     before(async () => {
       await resetTestDB();
@@ -1368,7 +1368,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     });
 
     describe('APPROVE', () => {
-      let sandbox: SinonSandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -1385,7 +1385,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'APPROVE' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('User cannot approve their own expenses', async () => {
@@ -1393,8 +1393,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'APPROVE' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, expense.User);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('You do not have the necessary permissions to perform this action');
-        expect(result.errors[0].extensions.code).to.equal('MINIMAL_CONDITION_NOT_MET');
+        expect(result.errors![0].message).to.eq('You do not have the necessary permissions to perform this action');
+        expect(result.errors![0].extensions.code).to.equal('MINIMAL_CONDITION_NOT_MET');
       });
 
       it('Approves the expense', async () => {
@@ -1406,7 +1406,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         // Send emails to host admin and author
         await waitForCondition(() => emailSendMessageSpy.callCount === 2);
         expect(emailSendMessageSpy.callCount).to.equal(2);
-        expect(emailSendMessageSpy.firstCall.args[0]).to.equal(expense.User.email);
+        expect(emailSendMessageSpy.firstCall.args[0]).to.equal(expense.User!.email);
         expect(emailSendMessageSpy.firstCall.args[1]).to.contain('Your expense');
         expect(emailSendMessageSpy.firstCall.args[1]).to.contain('has been approved');
         expect(emailSendMessageSpy.secondCall.args[0]).to.equal(hostAdmin.email);
@@ -1418,7 +1418,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'APPROVE' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, collectiveAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('Can not approve expense in current status (PAID)');
+        expect(result.errors![0].message).to.eq('Can not approve expense in current status (PAID)');
       });
 
       it("Doesn't crash for already-approved expenses", async () => {
@@ -1435,7 +1435,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'UNAPPROVE' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('User cannot unapprove their own expenses', async () => {
@@ -1443,7 +1443,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'UNAPPROVE' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, expense.User);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('You do not have the necessary permissions to perform this action');
+        expect(result.errors![0].message).to.eq('You do not have the necessary permissions to perform this action');
       });
 
       it('Unapproves the expense', async () => {
@@ -1458,7 +1458,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'UNAPPROVE' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, collectiveAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('Can not unapprove expense in current status (PAID)');
+        expect(result.errors![0].message).to.eq('Can not unapprove expense in current status (PAID)');
       });
 
       it("Doesn't crash for already-pending expenses", async () => {
@@ -1475,7 +1475,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'REJECT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('User cannot reject their own expenses', async () => {
@@ -1483,7 +1483,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'REJECT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, expense.User);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('You do not have the necessary permissions to perform this action');
+        expect(result.errors![0].message).to.eq('You do not have the necessary permissions to perform this action');
       });
 
       it('Rejects the expense', async () => {
@@ -1498,7 +1498,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'REJECT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, collectiveAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('Can not reject expense in current status (PAID)');
+        expect(result.errors![0].message).to.eq('Can not reject expense in current status (PAID)');
       });
 
       it("Doesn't crash for already-rejected expenses", async () => {
@@ -1510,7 +1510,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     });
 
     describe('PAY', () => {
-      let sandbox, emailSendMessageSpy;
+      let sandbox, emailSendMessageSpy: SinonSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -1530,7 +1530,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'PAY' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('User cannot pay their own expenses', async () => {
@@ -1538,7 +1538,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'PAY' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, expense.User);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You don't have permission to pay this expense");
+        expect(result.errors![0].message).to.eq("You don't have permission to pay this expense");
       });
 
       it('Collective admins cannot pay expenses', async () => {
@@ -1546,7 +1546,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'PAY' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, collectiveAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You don't have permission to pay this expense");
+        expect(result.errors![0].message).to.eq("You don't have permission to pay this expense");
       });
 
       it('Expense needs to be approved or error', async () => {
@@ -1557,13 +1557,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
           expect(result.errors).to.exist;
           if (expense.status === expenseStatus.PROCESSING) {
-            expect(result.errors[0].message).to.eq(
+            expect(result.errors![0].message).to.eq(
               `Expense is currently being processed, this means someone already started the payment process`,
             );
           } else if (expense.status === expenseStatus.PAID) {
-            expect(result.errors[0].message).to.eq(`Expense has already been paid`);
+            expect(result.errors![0].message).to.eq(`Expense has already been paid`);
           } else {
-            expect(result.errors[0].message).to.eq(
+            expect(result.errors![0].message).to.eq(
               `Expense needs to be approved. Current status of the expense: ${expense.status}.`,
             );
           }
@@ -1584,7 +1584,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'PAY' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(
+        expect(result.errors![0].message).to.eq(
           'Collective does not have enough funds to pay this expense. Current balance: $0.00, Expense amount: $10.00.',
         );
       });
@@ -1602,7 +1602,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: expense.amount });
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq(
+        expect(result.errors![0].message).to.eq(
           'Collective does not have enough funds to cover for the fees of this payment method. Current balance: $10.00, Expense amount: $10.00, Estimated PAYPAL fees: $0.20.',
         );
       });
@@ -1638,12 +1638,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         expect(result.data.processExpense.status).to.eq('PAID');
 
         // Check transactions
-        const debitTransaction = await models.Transaction.findOne({
+        const debitTransaction = (await models.Transaction.findOne({
           where: {
             type: 'DEBIT',
             ExpenseId: expense.id,
           },
-        });
+        }))!;
 
         expect(debitTransaction.kind).to.equal(TransactionKind.EXPENSE);
         expect(debitTransaction.currency).to.equal(expense.currency);
@@ -1652,12 +1652,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         expect(debitTransaction.paymentProcessorFeeInHostCurrency).to.equal(
           Math.round(-paymentProcessorFee * debitTransaction.hostCurrencyFxRate),
         );
-        const creditTransaction = await models.Transaction.findOne({
+        const creditTransaction = (await models.Transaction.findOne({
           where: {
             type: 'CREDIT',
             ExpenseId: expense.id,
           },
-        });
+        }))!;
         expect(creditTransaction.kind).to.equal(TransactionKind.EXPENSE);
         expect(creditTransaction.netAmountInCollectiveCurrency).to.equal(expense.amount);
         expect(creditTransaction.amount).to.equal(expensePlusFees);
@@ -1671,7 +1671,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         // Check sent emails
         await waitForCondition(() => emailSendMessageSpy.callCount === 2);
         expect(emailSendMessageSpy.callCount).to.equal(2);
-        expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User.email);
+        expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User!.email);
         expect(emailSendMessageSpy.args[0][2]).to.contain(`has been paid`);
         expect(emailSendMessageSpy.args[1][0]).to.equal(hostAdmin.email);
         expect(emailSendMessageSpy.args[1][1]).to.contain(`Expense paid for ${collective.name}`);
@@ -1732,12 +1732,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         expect(result.data.processExpense.status).to.eq('PAID');
 
         // Check transactions
-        const debitTransaction = await models.Transaction.findOne({
+        const debitTransaction = (await models.Transaction.findOne({
           where: {
             type: 'DEBIT',
             ExpenseId: expense.id,
           },
-        });
+        }))!;
 
         expect(debitTransaction.kind).to.equal(TransactionKind.EXPENSE);
         expect(debitTransaction.currency).to.equal(expense.currency);
@@ -1746,12 +1746,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         expect(debitTransaction.netAmountInCollectiveCurrency).to.equal(-4400 - round(61 / 1.13568));
         expect(debitTransaction.paymentProcessorFeeInHostCurrency).to.equal(-61);
 
-        const creditTransaction = await models.Transaction.findOne({
+        const creditTransaction = (await models.Transaction.findOne({
           where: {
             type: 'CREDIT',
             ExpenseId: expense.id,
           },
-        });
+        }))!;
         expect(creditTransaction.kind).to.equal(TransactionKind.EXPENSE);
         expect(creditTransaction.netAmountInCollectiveCurrency).to.equal(expense.amount);
         expect(creditTransaction.amount).to.equal(4400 + round(61 / 1.13568));
@@ -1765,7 +1765,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         // Check sent emails
         await waitForCondition(() => emailSendMessageSpy.callCount === 2);
         expect(emailSendMessageSpy.callCount).to.equal(2);
-        expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User.email);
+        expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User!.email);
         expect(emailSendMessageSpy.args[0][2]).to.contain(`has been paid`);
         expect(emailSendMessageSpy.args[1][0]).to.equal(hostAdmin.email);
         expect(emailSendMessageSpy.args[1][1]).to.contain(`Expense paid for ${collective.name}`);
@@ -1831,9 +1831,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           const res = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
 
           expect(res.errors).to.exist;
-          expect(res.errors[0].message).to.contain('Schedule for Payment');
-          expect(res.errors[0].message).to.contain('PayPal Adaptive');
-          const updatedExpense = await models.Expense.findByPk(expense.id);
+          expect(res.errors![0].message).to.contain('Schedule for Payment');
+          expect(res.errors![0].message).to.contain('PayPal Adaptive');
+          const updatedExpense = (await models.Expense.findByPk(expense.id))!;
           expect(updatedExpense.status).to.equal('APPROVED');
         });
       });
@@ -1922,7 +1922,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           res.errors && console.error(res.errors);
           expect(res.errors).to.not.exist;
           await waitForCondition(() => emailSendMessageSpy.callCount === 1);
-          expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User.email);
+          expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User!.email);
           expect(emailSendMessageSpy.args[0][1]).to.contain(
             `Payment being processed: January Invoice for ${collective.name}`,
           );
@@ -1957,7 +1957,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         result.errors && console.error(result.errors);
         expect(result.data.processExpense.status).to.eq('PAID');
         expect(result2.errors).to.exist;
-        expect(result2.errors[0].message).to.eq('Expense has already been paid');
+        expect(result2.errors![0].message).to.eq('Expense has already been paid');
 
         const transactions = await models.Transaction.findAll({ where: { ExpenseId: expense.id } });
         expect(transactions.length).to.eq(2);
@@ -1986,7 +1986,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         expect(transactions.length).to.eq(2);
 
         const failure = responses.find(r => r.errors);
-        const success = responses.find(r => r.data);
+        const success = responses.find(r => r.data)!;
         expect(failure).to.exist;
         expect(success).to.exist;
         expect(success.data.processExpense.status).to.eq('PAID');
@@ -2072,13 +2072,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const getTransaction = type =>
           models.Transaction.findOne({ where: { type, ExpenseId: expense.id }, order: [['id', 'ASC']] });
 
-        const debitTransaction = await getTransaction('DEBIT');
+        const debitTransaction = (await getTransaction('DEBIT'))!;
         const expectedFee = Math.round(paymentProcessorFee * debitTransaction.hostCurrencyFxRate);
         expect(debitTransaction.amount).to.equal(-expense.amount + expectedFee);
         expect(debitTransaction.netAmountInCollectiveCurrency).to.equal(-expense.amount);
         expect(debitTransaction.paymentProcessorFeeInHostCurrency).to.equal(-expectedFee);
 
-        const creditTransaction = await getTransaction('CREDIT');
+        const creditTransaction = (await getTransaction('CREDIT'))!;
         expect(creditTransaction.amount).to.equal(expense.amount);
         expect(creditTransaction.netAmountInCollectiveCurrency).to.equal(expense.amount - expectedFee);
         expect(creditTransaction.paymentProcessorFeeInHostCurrency).to.equal(-expectedFee);
@@ -2161,7 +2161,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const getTransaction = type =>
           models.Transaction.findOne({ where: { type, ExpenseId: expense.id }, order: [['id', 'ASC']] });
 
-        const debitTransaction = await getTransaction('DEBIT');
+        const debitTransaction = (await getTransaction('DEBIT'))!;
         const expectedFee = Math.round(paymentProcessorFee * debitTransaction.hostCurrencyFxRate);
         expect(debitTransaction.amount).to.equal(-expense.amount + expectedFee);
         expect(debitTransaction.amountInHostCurrency).to.equal(-expense.amount + expectedFee);
@@ -2169,7 +2169,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         expect(debitTransaction.paymentProcessorFeeInHostCurrency).to.equal(-expectedFee);
         await models.Transaction.validate(debitTransaction);
 
-        const creditTransaction = await getTransaction('CREDIT');
+        const creditTransaction = (await getTransaction('CREDIT'))!;
         expect(creditTransaction.amount).to.equal(expense.amount);
         expect(creditTransaction.amountInHostCurrency).to.equal(expense.amount);
         expect(creditTransaction.netAmountInCollectiveCurrency).to.equal(expense.amount - expectedFee);
@@ -2202,7 +2202,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           const mutationParams = { expenseId: expense.id, action: 'PAY', paymentParams };
           const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.match(
+          expect(result.errors![0].message).to.match(
             /^Putting the payment processor fees on the payee is only supported for/,
           );
         };
@@ -2254,7 +2254,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           await preloadAssociationsForTransactions(expenseTransactions, SNAPSHOT_COLUMNS);
           snapshotTransactions(expenseTransactions, { columns: SNAPSHOT_COLUMNS });
 
-          const debitTransaction = expenseTransactions.find(({ type }) => type === 'DEBIT');
+          const debitTransaction = expenseTransactions.find(({ type }) => type === 'DEBIT')!;
           expect(debitTransaction.amount).to.equal(-expenseAmountInCollectiveCurrency);
           expect(debitTransaction.paymentProcessorFeeInHostCurrency).to.equal(-paymentProcessorFeeInHostCurrency);
           expect(debitTransaction.currency).to.equal(collective.currency);
@@ -2264,7 +2264,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
             -expenseAmountInCollectiveCurrency - paymentProcessorFeeInHostCurrency,
           );
 
-          const creditTransaction = expenseTransactions.find(({ type }) => type === 'CREDIT');
+          const creditTransaction = expenseTransactions.find(({ type }) => type === 'CREDIT')!;
           expect(creditTransaction.amount).to.equal(
             expenseAmountInCollectiveCurrency + paymentProcessorFeeInHostCurrency,
           );
@@ -2278,7 +2278,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           await waitForCondition(() => emailSendMessageSpy.callCount === 2);
           expect(emailSendMessageSpy.callCount).to.equal(2);
           // Email to payee
-          expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User.email);
+          expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User!.email);
           expect(emailSendMessageSpy.args[0][1]).to.contain('R$100.00'); // title
           expect(emailSendMessageSpy.args[0][2]).to.contain(`has been paid`); // content
           expect(emailSendMessageSpy.args[0][2]).to.contain('R$100.00');
@@ -2290,8 +2290,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         it('Records a manual payment with an active account', async () => {
           const paymentProcessorFeeInHostCurrency = 100;
           const totalAmountPaidInHostCurrency = 1700;
-          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
           const payeeHost = await fakeHost({ currency: 'NZD', name: 'PayeeHost' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payeeHost.id });
           const payee = await fakeCollective({ name: 'Payee', HostCollectiveId: payeeHost.id });
           const expense = await fakeExpense({
             amount: 100e2,
@@ -2335,7 +2335,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
           const expenseAmountInCollectiveCurrency = totalAmountPaidInHostCurrency - paymentProcessorFeeInHostCurrency;
 
-          const debitTransaction = expenseTransactions.find(({ type }) => type === 'DEBIT');
+          const debitTransaction = expenseTransactions.find(({ type }) => type === 'DEBIT')!;
           expect(debitTransaction.currency).to.equal(collective.currency);
           expect(debitTransaction.hostCurrency).to.equal(host.currency); // same as collective.currency
           expect(debitTransaction.amount).to.equal(-expenseAmountInCollectiveCurrency);
@@ -2346,10 +2346,10 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           );
 
           const hostCurrencyFxRate = 1.1;
-          const creditTransaction = expenseTransactions.find(({ type }) => type === 'CREDIT');
+          const creditTransaction = expenseTransactions.find(({ type }) => type === 'CREDIT')!;
           const paymentProcessorFeeInPayeeCurrency = Math.round(hostCurrencyFxRate * paymentProcessorFeeInHostCurrency);
           expect(creditTransaction.currency).to.equal(collective.currency);
-          expect(creditTransaction.hostCurrency).to.equal(payee.host.currency);
+          expect(creditTransaction.hostCurrency).to.equal(payee.host!.currency);
           expect(creditTransaction.hostCurrencyFxRate).to.equal(hostCurrencyFxRate);
           expect(creditTransaction.amount).to.equal(
             expenseAmountInCollectiveCurrency + paymentProcessorFeeInHostCurrency,
@@ -2361,7 +2361,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           await waitForCondition(() => emailSendMessageSpy.callCount === 2);
           expect(emailSendMessageSpy.callCount).to.equal(2);
           // Email to payee
-          expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User.email);
+          expect(emailSendMessageSpy.args[0][0]).to.equal(expense.User!.email);
           expect(emailSendMessageSpy.args[0][1]).to.contain('R$100.00'); // title
           expect(emailSendMessageSpy.args[0][2]).to.contain(`has been paid`); // content
           expect(emailSendMessageSpy.args[0][2]).to.contain('R$100.00');
@@ -2429,8 +2429,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           // Check transactions
           const transactions = await expense.getTransactions({ order: [['id', 'ASC']] });
           await Promise.all(transactions.map(t => models.Transaction.validate(t)));
-          const credit = transactions.find(({ type }) => type === 'CREDIT');
-          const debit = transactions.find(({ type }) => type === 'DEBIT');
+          const credit = transactions.find(({ type }) => type === 'CREDIT')!;
+          const debit = transactions.find(({ type }) => type === 'DEBIT')!;
           expect(debit.currency).to.equal('EUR');
           expect(debit.hostCurrency).to.equal('USD');
           expect(debit.amount).to.equal(-100e2); // Gross amount (without VAT) in collective currency
@@ -2532,8 +2532,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           await preloadAssociationsForTransactions(transactions, snapshotColumns);
           snapshotTransactions(transactions, { columns: snapshotColumns, prettyAmounts: true });
 
-          const credit = transactions.find(({ type }) => type === 'CREDIT');
-          const debit = transactions.find(({ type }) => type === 'DEBIT');
+          const credit = transactions.find(({ type }) => type === 'CREDIT')!;
+          const debit = transactions.find(({ type }) => type === 'DEBIT')!;
           expect(debit.currency).to.equal('EUR');
           expect(debit.hostCurrency).to.equal('USD');
           expect(debit.taxAmount).to.equal(-2000); // In collective currency
@@ -2562,7 +2562,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'MARK_AS_UNPAID' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('User cannot mark as unpaid their own expenses', async () => {
@@ -2570,7 +2570,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'MARK_AS_UNPAID' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, expense.User);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You don't have permission to mark this expense as unpaid");
+        expect(result.errors![0].message).to.eq("You don't have permission to mark this expense as unpaid");
       });
 
       it('Collective admins cannot mark expenses as unpaid', async () => {
@@ -2578,7 +2578,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'MARK_AS_UNPAID' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, collectiveAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You don't have permission to mark this expense as unpaid");
+        expect(result.errors![0].message).to.eq("You don't have permission to mark this expense as unpaid");
       });
 
       it('Marks the expense as unpaid (with PayPal)', async () => {
@@ -2640,7 +2640,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'MARK_AS_UNPAID' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You don't have permission to mark this expense as unpaid");
+        expect(result.errors![0].message).to.eq("You don't have permission to mark this expense as unpaid");
       });
 
       describe('Taxes', () => {
@@ -2754,7 +2754,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams);
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+        expect(result.errors![0].extensions.code).to.equal('Unauthorized');
       });
 
       it('User cannot schedule their own expenses for payment', async () => {
@@ -2762,7 +2762,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, expense.User);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You're authenticated but you can't schedule this expense for payment");
+        expect(result.errors![0].message).to.eq("You're authenticated but you can't schedule this expense for payment");
       });
 
       it('Collective admins cannot schedule expenses for payment', async () => {
@@ -2770,7 +2770,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, collectiveAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You're authenticated but you can't schedule this expense for payment");
+        expect(result.errors![0].message).to.eq("You're authenticated but you can't schedule this expense for payment");
       });
 
       it('Expense needs to be approved', async () => {
@@ -2778,7 +2778,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq("You're authenticated but you can't schedule this expense for payment");
+        expect(result.errors![0].message).to.eq("You're authenticated but you can't schedule this expense for payment");
       });
 
       it('Schedules the expense for payment', async () => {
@@ -2808,12 +2808,12 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('Expense is already scheduled for payment');
+        expect(result.errors![0].message).to.eq('Expense is already scheduled for payment');
       });
     });
 
     describe('MARK_AS_INCOMPLETE', () => {
-      let sandbox: SinonSandbox, emailSendMessageSpy;
+      let sandbox: SinonSandbox, emailSendMessageSpy: SinonSpy;
 
       beforeEach(() => {
         sandbox = createSandbox();
@@ -2891,7 +2891,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
 
   describe('processExpense > PAY > with 2FA payouts', () => {
     const fee = 1.74;
-    let collective,
+    let collective: Collective,
       host,
       collectiveAdmin,
       hostAdmin: User,
@@ -3005,7 +3005,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('Host has two-factor authentication enabled for large payouts.');
+      expect(result.errors![0].message).to.eq('Host has two-factor authentication enabled for large payouts.');
     });
 
     it('Pays multiple expenses - 2FA is asked for the first time and after the limit is exceeded', async () => {
@@ -3063,8 +3063,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       const result4 = await graphqlQueryV2(processExpenseMutation, expenseMutationParams4, hostAdmin);
 
       expect(result4.errors).to.exist;
-      expect(result4.errors[0].message).to.eq('Two-factor authentication required');
-      expect(result4.errors[0].extensions.code).to.eq('2FA_REQUIRED');
+      expect(result4.errors![0].message).to.eq('Two-factor authentication required');
+      expect(result4.errors![0].extensions.code).to.eq('2FA_REQUIRED');
     });
 
     it('authorizes users based on their active session', async () => {
@@ -3105,8 +3105,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         },
       );
       expect(result1.errors).to.exist;
-      expect(result1.errors[0].message).to.eq('Two-factor authentication required');
-      expect(result1.errors[0].extensions.code).to.eq('2FA_REQUIRED');
+      expect(result1.errors![0].message).to.eq('Two-factor authentication required');
+      expect(result1.errors![0].extensions.code).to.eq('2FA_REQUIRED');
 
       // It works with session 1
       const result2 = await graphqlQueryV2(
@@ -3137,13 +3137,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
         },
       );
       expect(result3.errors).to.exist;
-      expect(result3.errors[0].message).to.eq('Two-factor authentication required');
-      expect(result3.errors[0].extensions.code).to.eq('2FA_REQUIRED');
+      expect(result3.errors![0].message).to.eq('Two-factor authentication required');
+      expect(result3.errors![0].extensions.code).to.eq('2FA_REQUIRED');
     });
   });
 
   describe('draftExpenseAndInviteUser and resendDraftExpenseInvite', () => {
-    let sandbox: SinonSandbox, collective, expense: Expense | null, user: User;
+    let sandbox: SinonSandbox, collective: Collective, expense: Expense | null, user: User;
 
     const draftExpenseAndInviteUserMutation = gql`
       mutation DraftExpenseAndInviteUser($expense: ExpenseInviteDraftInput!, $account: AccountReferenceInput!) {
@@ -3210,15 +3210,15 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     });
 
     it('should create a new DRAFT expense with a draftKey', async () => {
-      expect(expense.status).to.eq(expenseStatus.DRAFT);
-      expect(expense.amount).to.eq(5082); // 4200 + 0.21 * 4200 = 5082
-      expect(expense.data.payeeLocation).to.deep.equal(invoice.payeeLocation);
-      expect(expense.data.payee).to.deep.equal(invoice.payee);
-      expect(expense.data.recipientNote).to.equal(invoice.recipientNote);
-      expect(expense.data.draftKey).to.exist;
-      expect(expense.data.customData).to.deep.equal(invoice.customData);
-      expect(expense.data.taxes).to.deep.equal(invoice.tax);
-      expect(expense.currency).to.equal(invoice.currency);
+      expect(expense!.status).to.eq(expenseStatus.DRAFT);
+      expect(expense!.amount).to.eq(5082); // 4200 + 0.21 * 4200 = 5082
+      expect(expense!.data.payeeLocation).to.deep.equal(invoice.payeeLocation);
+      expect(expense!.data.payee).to.deep.equal(invoice.payee);
+      expect(expense!.data.recipientNote).to.equal(invoice.recipientNote);
+      expect(expense!.data.draftKey).to.exist;
+      expect(expense!.data.customData).to.deep.equal(invoice.customData);
+      expect(expense!.data.taxes).to.deep.equal(invoice.tax);
+      expect(expense!.currency).to.equal(invoice.currency);
     });
 
     it('should send an email notifying the invited user to submit the expense', async () => {
@@ -3230,7 +3230,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       expect(subject).to.include(collective.name);
       expect(subject).to.include('wants to send funds to');
       expect(body).to.include(
-        `href="http://localhost:3000/${collective.slug}/expenses/${expense.id}?key&#x3D;${expense.data.draftKey}"`,
+        `href="http://localhost:3000/${collective.slug}/expenses/${expense!.id}?key&#x3D;${expense!.data.draftKey}"`,
       );
       expect(body).to.include('<td>Hey pal, could you please submit this</td>');
       expect(body).to.include('<td>Goosebemps</td>');
@@ -3240,7 +3240,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
     it('should resend the invite email', async () => {
       const result = await graphqlQueryV2(
         resendDraftExpenseInviteMutation,
-        { expense: { legacyId: expense.id } },
+        { expense: { legacyId: expense!.id } },
         user,
       );
 
@@ -3257,7 +3257,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       // Bypass RateLimit
       // sandbox.clock.tick(1000 * 10);
       const existingUser = await fakeUser();
-      const expense = { ...invoice, payee: { id: existingUser.collective.id } };
+      const expense = { ...invoice, payee: { id: existingUser.collective!.id } };
       const result = await graphqlQueryV2(
         draftExpenseAndInviteUserMutation,
         { expense, account: { legacyId: collective.id } },

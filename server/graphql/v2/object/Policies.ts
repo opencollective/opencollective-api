@@ -106,12 +106,13 @@ export const GraphQLPolicies = new GraphQLObjectType({
       async resolve(account) {
         if (get(account.settings, 'features.virtualCards')) {
           const policy = await getPolicy(account, POLICIES.MAXIMUM_VIRTUAL_CARD_LIMIT_AMOUNT_FOR_INTERVAL);
-          return Object.keys(policy).reduce(
+          // Has a default in `DEFAULT_POLICIES`
+          return Object.keys(policy!).reduce(
             (acc, policyKey: string) => ({
               ...acc,
               [policyKey]: {
                 // Policy limits are stored in cents
-                value: policy[policyKey],
+                value: policy![policyKey as keyof NonNullable<typeof policy>],
                 currency: account.currency,
               },
             }),

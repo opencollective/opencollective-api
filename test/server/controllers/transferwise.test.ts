@@ -1,19 +1,22 @@
 import { expect } from 'chai';
+import { Request, Response } from 'express';
 import { generateSecret, generateSync } from 'otplib';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { expenseStatus } from '../../../server/constants';
 import * as transferwiseController from '../../../server/controllers/transferwise';
+import { TransferwiseError } from '../../../server/graphql/errors';
 import { idEncode, IDENTIFIER_TYPES } from '../../../server/graphql/v2/identifiers';
 import cache, { sessionCache } from '../../../server/lib/cache';
 import emailLib from '../../../server/lib/email';
 import { crypto } from '../../../server/lib/encryption';
+import * as SentryLib from '../../../server/lib/sentry';
 import { TwoFactorAuthenticationHeader, TwoFactorMethod } from '../../../server/lib/two-factor-authentication/lib';
-import models, { User } from '../../../server/models';
+import models, { Collective, Expense, User } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import UserTwoFactorMethod from '../../../server/models/UserTwoFactorMethod';
 import transferwise from '../../../server/paymentProviders/transferwise';
-import { BatchGroup } from '../../../server/types/transferwise';
+import { BatchGroup, ExpenseDataQuoteV3, Transfer } from '../../../server/types/transferwise';
 import {
   fakeCollective,
   fakeConnectedAccount,
@@ -28,8 +31,10 @@ describe('server/controllers/transferwise', () => {
 
   after(sandbox.restore);
 
-  let remoteUser: User, expense, host, req, res;
-  let payExpensesBatchGroup, quote;
+  type FakeReq = Request<Record<string, string>, unknown, { expenseIds: string[]; hostId: string }>;
+  type FakeRes = Response & Record<'sendStatus' | 'send' | 'status' | 'end' | 'setHeader', SinonStub>;
+  let remoteUser: User, expense: Expense, host: Collective, req: FakeReq, res: FakeRes;
+  let payExpensesBatchGroup: SinonStub, quote: ExpenseDataQuoteV3;
   beforeEach(async () => {
     sandbox.restore();
     remoteUser = await fakeUser();
@@ -84,13 +89,13 @@ describe('server/controllers/transferwise', () => {
       remoteUser,
       headers: {},
       jwtPayload: { sessionId: randStr('session_') },
-      get(name: string) {
+      get(this: { headers: Record<string, string> }, name: string) {
         return this.headers[name.toLowerCase()];
       },
-    };
+    } as unknown as FakeReq;
     res = {
       sendStatus: sandbox.stub(),
-    };
+    } as unknown as FakeRes;
     res.send = sandbox.stub().returns(res);
     res.status = sandbox.stub().returns(res);
     res.end = sandbox.stub().returns(res);
@@ -120,7 +125,7 @@ describe('server/controllers/transferwise', () => {
         payOut: 'BANK_TRANSFER',
         disabled: false,
       },
-    };
+    } as unknown as ExpenseDataQuoteV3;
     sandbox.stub(transferwise, 'quoteExpense').resolves(quote);
     payExpensesBatchGroup = sandbox
       .stub(transferwise, 'payExpensesBatchGroup')
@@ -131,7 +136,7 @@ describe('server/controllers/transferwise', () => {
 
   it('should throw if remote user is not a host admin', async () => {
     const otherUser = await fakeUser();
-    await transferwiseController.payBatch({ ...req, remoteUser: otherUser }, res as any);
+    await transferwiseController.payBatch({ ...req, remoteUser: otherUser } as FakeReq, res as any);
 
     expect(res.status.called).to.be.true;
     expect(res.status.firstCall.firstArg).to.equal(401);
@@ -140,7 +145,7 @@ describe('server/controllers/transferwise', () => {
 
   it('should throw if an expense can not be found', async () => {
     await transferwiseController.payBatch(
-      { ...req, body: { hostId: req.body.hostId, expenseIds: [idEncode(11223, IDENTIFIER_TYPES.EXPENSE)] } },
+      { ...req, body: { hostId: req.body.hostId, expenseIds: [idEncode(11223, IDENTIFIER_TYPES.EXPENSE)] } } as FakeReq,
       res as any,
     );
 
@@ -170,7 +175,7 @@ describe('server/controllers/transferwise', () => {
 
   it('should throw if an OAuth token lacks the expenses scope', async () => {
     await transferwiseController.payBatch(
-      { ...req, userToken: { type: 'OAUTH', hasScope: scope => scope === 'account' } } as any,
+      { ...req, userToken: { type: 'OAUTH', hasScope: (scope: string) => scope === 'account' } } as any,
       res as any,
     );
 
@@ -184,7 +189,7 @@ describe('server/controllers/transferwise', () => {
     await transferwiseController.payBatch(
       {
         ...req,
-        personalToken: { id: 1, scope: ['account'], hasScope: scope => scope === 'account' },
+        personalToken: { id: 1, scope: ['account'], hasScope: (scope: string) => scope === 'account' },
       } as any,
       res as any,
     );
@@ -205,6 +210,23 @@ describe('server/controllers/transferwise', () => {
     expect(payExpensesBatchGroup.called).to.be.false;
   });
 
+  it('returns Wise validation errors (e.g. insufficient funds) to the host without reporting them', async () => {
+    const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+    payExpensesBatchGroup.rejects(
+      // eslint-disable-next-line custom-errors/no-unthrown-errors
+      new TransferwiseError(
+        'You do not have enough funds in your Wise balance to complete this transfer.',
+        'transferwise.error.validation',
+      ),
+    );
+
+    await transferwiseController.payBatch(req, res);
+
+    expect(res.status.firstCall.firstArg).to.equal(422);
+    expect(res.send.firstCall.firstArg).to.include('You do not have enough funds in your Wise balance');
+    expect(reportErrorToSentryStub.called).to.be.false;
+  });
+
   it('should proxy OTT headers from TransferWise', async () => {
     const hash = randStr('hash');
     payExpensesBatchGroup.resolves({ status: 403, headers: { 'x-2fa-approval': hash } });
@@ -222,7 +244,7 @@ describe('server/controllers/transferwise', () => {
     const hash = randStr('hash');
     req.headers['x-2fa-approval'] = hash;
     // Simulate paid expenses because we stub fundExpensesBatchGroup
-    await expense.update({ data: { ...expense.data, transfer: { id: 1234 }, quote } });
+    await expense.update({ data: { ...expense.data, transfer: { id: 1234 } as unknown as Transfer, quote } });
     await transferwiseController.payBatch(req, res);
 
     await expense.reload();
@@ -234,7 +256,7 @@ describe('server/controllers/transferwise', () => {
     const MAX_INT64 = '9223372036854775807';
     const hash = randStr('hash');
     req.headers['x-2fa-approval'] = hash;
-    await expense.update({ data: { ...expense.data, transfer: { id: MAX_INT64 }, quote } });
+    await expense.update({ data: { ...expense.data, transfer: { id: MAX_INT64 } as unknown as Transfer, quote } });
 
     await transferwiseController.payBatch(req, res);
 
@@ -244,7 +266,7 @@ describe('server/controllers/transferwise', () => {
   });
 
   describe('2FA', () => {
-    const addTOTPToUser = async user => {
+    const addTOTPToUser = async (user: User) => {
       const secret = generateSecret({ length: 64 });
       await UserTwoFactorMethod.create({
         UserId: user.id,
@@ -401,7 +423,7 @@ describe('server/controllers/transferwise', () => {
 
       it('does not ask for a 2FA code again when approving the Wise payment', async () => {
         req.headers['x-2fa-approval'] = randStr('hash');
-        await expense.update({ data: { ...expense.data, transfer: { id: 1234 }, quote } });
+        await expense.update({ data: { ...expense.data, transfer: { id: 1234 } as unknown as Transfer, quote } });
         await transferwiseController.payBatch(req, res);
 
         expect(res.status.called).to.be.false;

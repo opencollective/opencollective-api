@@ -79,7 +79,7 @@ async function processOrder(order: Order): Promise<Transaction> {
   const user = order.createdByUser;
   const {
     paymentMethod: { data },
-  } = order;
+  } = order as Order & { paymentMethod: PaymentMethod };
   // Making sure the paymentMethod has the information we need to
   // process a prepaid card
   if (!get(data, 'HostCollectiveId')) {
@@ -87,14 +87,14 @@ async function processOrder(order: Order): Promise<Transaction> {
   }
 
   // Check that target Collective's Host is same as gift card issuer
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (host.id !== data.HostCollectiveId) {
     throw new Error('Prepaid method can only be used in collectives from the same host');
   }
 
   // Checking if balance is ok or will still be after completing the order
   // The balance is in the payment method currency, which can differ from the order currency
-  const balance = await getBalance(order.paymentMethod);
+  const balance = await getBalance(order.paymentMethod!);
   const fxRate = await getFxRate(order.currency, balance.currency);
   const totalAmountInPaymentMethodCurrency = order.totalAmount * fxRate;
   if (balance.amount < totalAmountInPaymentMethodCurrency) {
@@ -122,7 +122,7 @@ async function processOrder(order: Order): Promise<Transaction> {
     CreatedByUserId: user.id,
     FromCollectiveId: order.FromCollectiveId,
     CollectiveId: order.CollectiveId,
-    PaymentMethodId: order.paymentMethod.id,
+    PaymentMethodId: order.paymentMethod!.id,
     type: TransactionTypes.CREDIT,
     OrderId: order.id,
     amount,
@@ -147,7 +147,7 @@ async function processOrder(order: Order): Promise<Transaction> {
   });
 
   // Mark paymentMethod as confirmed
-  order.paymentMethod.update({ confirmedAt: new Date() });
+  order.paymentMethod!.update({ confirmedAt: new Date() });
   if (order.SubscriptionId) {
     const subscription = await models.Subscription.findByPk(order.SubscriptionId);
     await subscription.update({ lastChargedAt: transaction.clearedAt });

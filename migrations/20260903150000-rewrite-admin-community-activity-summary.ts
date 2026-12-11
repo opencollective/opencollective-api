@@ -2,13 +2,19 @@
 
 /** @type {import('sequelize-cli').Migration} */
 
-const dropView = async (queryInterface, transaction) => {
+const dropView = async (
+  queryInterface: import('sequelize').QueryInterface,
+  transaction: import('sequelize').Transaction,
+) => {
   await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "AdminCommunityActivitySummary";`, {
     transaction,
   });
 };
 
-const createIndexes = async (queryInterface, transaction) => {
+const createIndexes = async (
+  queryInterface: import('sequelize').QueryInterface,
+  transaction: import('sequelize').Transaction,
+) => {
   await queryInterface.sequelize.query(
     `
     CREATE UNIQUE INDEX "admin_community_activity_summary__all_collective_ids"
@@ -24,7 +30,11 @@ const createIndexes = async (queryInterface, transaction) => {
   );
 };
 
-const createView = async (queryInterface, viewQuery, transaction) => {
+const createView = async (
+  queryInterface: import('sequelize').QueryInterface,
+  viewQuery: string,
+  transaction: import('sequelize').Transaction,
+) => {
   await queryInterface.sequelize.query(viewQuery, { transaction });
   await createIndexes(queryInterface, transaction);
 };

@@ -16,10 +16,12 @@ import roles from '../../../constants/roles';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
 import { getHostFeePercent } from '../../../lib/payments';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
-import { assertCanSeeAccount } from '../../../lib/private-accounts';
+import { assertCanSeeAccount, canSeeAllPrivateAccounts, canSeeTransaction } from '../../../lib/private-accounts';
 import { getDashboardObjectIdURL } from '../../../lib/stripe';
+import type { Activity } from '../../../models';
 import models, { Op } from '../../../models';
 import { CommentType } from '../../../models/Comment';
+import { getPrivateNotesVisibleSince } from '../../common/comment';
 import { allowContextPermission, getContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
 import * as OrdersLib from '../../common/orders';
 import { enforceScope } from '../../common/scope-check';
@@ -44,7 +46,7 @@ import { GraphQLTaxInfo } from './TaxInfo';
 import { GraphQLTier } from './Tier';
 import { GraphQLTransactionsImportRow } from './TransactionsImportRow';
 
-const GraphQLOrderPendingTierChange = new GraphQLObjectType({
+const GraphQLOrderPendingTierChange: GraphQLObjectType = new GraphQLObjectType({
   name: 'OrderPendingTierChange',
   description:
     'A tier change requested on a recurring contribution. It takes effect once a charge pays for the new tier, typically on the next charge date.',
@@ -94,7 +96,7 @@ const GraphQLPendingOrderData = new GraphQLObjectType({
   }),
 });
 
-export const GraphQLOrder = new GraphQLObjectType({
+export const GraphQLOrder: GraphQLObjectType = new GraphQLObjectType({
   name: 'Order',
   description: 'Order model',
   fields: () => {
@@ -256,9 +258,11 @@ export const GraphQLOrder = new GraphQLObjectType({
         type: new GraphQLNonNull(new GraphQLList(GraphQLTransaction)),
         // Grows with each charge of a recurring contribution
         extensions: { cost: { listSize: 200 } },
-        resolve(order, _, req) {
+        async resolve(order, _, req) {
           enforceScope(req, 'transactions');
-          return req.loaders.Transaction.byOrderId.load(order.id);
+          const transactions = await req.loaders.Transaction.byOrderId.load(order.id);
+          const canSee = await Promise.all(transactions.map(transaction => canSeeTransaction(req, transaction)));
+          return transactions.filter((transaction, index) => canSee[index]);
         },
       },
       createdAt: {
@@ -464,7 +468,7 @@ export const GraphQLOrder = new GraphQLObjectType({
         async resolve(order, _, req) {
           let activities = await req.loaders.Order.activities.load(order.id);
           if (!(await OrdersLib.canSeeOrderPrivateActivities(req, order))) {
-            activities = activities.filter(activity => !PRIVATE_ORDER_ACTIVITIES.includes(activity.type));
+            activities = activities.filter((activity: Activity) => !PRIVATE_ORDER_ACTIVITIES.includes(activity.type));
           }
 
           return {
@@ -550,7 +554,9 @@ export const GraphQLOrder = new GraphQLObjectType({
               !(userCollective instanceof Error) &&
               fromCollective &&
               !(fromCollective instanceof Error) &&
-              (canSeeIncognitoProfile(req, fromCollective) || hasContextPermission || isHostAdminOrAccountant)
+              (canSeeIncognitoProfile(req, fromCollective) || hasContextPermission || isHostAdminOrAccountant) &&
+              // The user is only returned to people who can see both their profile and the contributor
+              (await canSeeAllPrivateAccounts(req, [userCollective, fromCollective]))
             ) {
               return userCollective;
             }
@@ -613,10 +619,10 @@ export const GraphQLOrder = new GraphQLObjectType({
             return null;
           }
 
-          // Private notes written before the current host approved the collective belong to a previous host
+          // Private notes written before the current host took over the account belong to a previous host
           const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
           const hostCollectiveId = await OrdersLib.getOrderHostCollectiveId(req, order);
-          const notesSince = hostCollectiveId === collective?.HostCollectiveId && collective?.approvedAt;
+          const notesSince = await getPrivateNotesVisibleSince(req, collective, hostCollectiveId);
           const { rows: nodes, count: totalCount } = await models.Comment.findAndCountAll({
             where: {
               OrderId: order.id,
@@ -641,9 +647,8 @@ export const GraphQLOrder = new GraphQLObjectType({
         description:
           '[Host admins only] If the order was associated with a transactions import row, this field will reference it',
         async resolve(order, _, req) {
-          const row = await req.loaders.TransactionsImportRow.byOrderId.load(order.id);
-          if (await OrdersLib.canSeeOrderTransactionImportRow(req, row)) {
-            return row;
+          if (await OrdersLib.canSeeOrderTransactionImportRow(req, order)) {
+            return req.loaders.TransactionsImportRow.byOrderId.load(order.id);
           }
         },
       },

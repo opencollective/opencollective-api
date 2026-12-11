@@ -31,5 +31,17 @@
   },
   "turnstile": {
     "secret": "1x0000000000000000000000000000000AA"
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg",
+        "workers": "public-workers"
+      }
+    }
   }
 }

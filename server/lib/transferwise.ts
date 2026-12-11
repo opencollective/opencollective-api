@@ -34,6 +34,7 @@ import {
 import { FEATURE } from './allowed-features';
 import logger from './logger';
 import { lockUntilResolved } from './mutex';
+import { safeJsonStringify } from './safe-json-stringify';
 import { reportErrorToSentry } from './sentry';
 import { sleep } from './utils';
 import {
@@ -175,6 +176,20 @@ type WiseErrorData = {
   error_description?: string;
 };
 
+/**
+ * Wise does not always use `balance.insufficient-funds`: funding a batch group returns
+ * `ApiError(code=insufficient.funds, ...)` inside the message of a generic 422 error.
+ */
+const isInsufficientFundsError = (error: AxiosError<WiseErrorData>): boolean => {
+  if (error.response?.status !== 422) {
+    return false;
+  }
+  const data = error.response.data;
+  return (
+    data?.errorCode === 'balance.insufficient-funds' || /\binsufficient[.-]funds\b/.test(safeJsonStringify(data) || '')
+  );
+};
+
 const parseError = (
   error: AxiosError<WiseErrorData>,
   defaultMessage?: string,
@@ -182,6 +197,7 @@ const parseError = (
 ): string | Error => {
   let message = defaultMessage;
   let code = defaultCode;
+  let fields: { path: string; message: string }[] | undefined;
 
   if (error.response?.data?.errorCode) {
     code = `transferwise.error.${error.response.data.errorCode}`;
@@ -197,14 +213,20 @@ const parseError = (
   if (error.response?.status === 422) {
     message =
       errorMessages[error.response.data?.errorCode] ||
+      (isInsufficientFundsError(error) && errorMessages['balance.insufficient-funds']) ||
       error.response.data.errorMessage ||
       `Validation error: ${message}`;
     code = `transferwise.error.validation`;
+    // Wise reports which recipient fields are invalid (e.g. `address.city`), so the frontend can point at them
+    fields = error.response.data?.errors
+      ?.filter(e => typeof e.path === 'string' && e.path)
+      .map(e => ({ path: e.path as string, message: (e.message as string) || 'Invalid value' }));
   }
 
   // eslint-disable-next-line custom-errors/no-unthrown-errors
   return new TransferwiseError(message, code, {
     tracing: pick(error.response?.headers, ['x-trace-id', 'cf-ray']),
+    ...(fields?.length ? { fields } : {}),
   });
 };
 
@@ -301,6 +323,7 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
     requestPath,
     connectedAccount,
     retries = 0,
+    isUserInput = false,
     ...options
   }: {
     data?: Record<string, unknown>;
@@ -310,6 +333,8 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
     requestPath?: string;
     connectedAccount?: ConnectedAccount;
     retries?: number;
+    /** The request data comes from the user: validation errors (422) are returned to them and not reported to Sentry */
+    isUserInput?: boolean;
   },
   defaultErrorMessage?: string,
 ): Promise<T['data']> => {
@@ -346,7 +371,7 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
       return requestDataAndThrowParsedError(
         fn,
         url,
-        { data, requestPath, connectedAccount, retries, ...cloneDeep(options) },
+        { data, requestPath, connectedAccount, retries, isUserInput, ...cloneDeep(options) },
         defaultErrorMessage,
       );
     } else if (
@@ -362,14 +387,19 @@ export const requestDataAndThrowParsedError = async <T extends { data?: Record<s
       return requestDataAndThrowParsedError(
         fn,
         url,
-        { data, requestPath, connectedAccount, retries: retries + 1, ...cloneDeep(options) },
+        { data, requestPath, connectedAccount, retries: retries + 1, isUserInput, ...cloneDeep(options) },
         defaultErrorMessage,
       );
     } else {
       debug(JSON.stringify(error.response?.data, null, 2) || error);
       const parsedError = parseError(error, defaultErrorMessage);
-      logger.error(parsedError.toString());
-      reportErrorToSentry(error, { feature: FEATURE.TRANSFERWISE, requestPath });
+      if (isUserInput && error?.response?.status === 422) {
+        // Wise rejected the data entered by the user (e.g. invalid account number), the message is shown to them
+        logger.warn(parsedError.toString());
+      } else {
+        logger.error(parsedError.toString());
+        reportErrorToSentry(error, { feature: FEATURE.TRANSFERWISE, requestPath });
+      }
       throw parsedError;
     }
   } finally {
@@ -447,6 +477,7 @@ export const createRecipientAccount = async (
     {
       data,
       connectedAccount,
+      isUserInput: true,
     },
     "There was an error while creating Wise's recipient",
   );
@@ -868,8 +899,13 @@ export const fundBatchGroup = async (
         return { headers, status };
       } else {
         const error = parseError(e, 'There was an error while funding the batch group');
-        logger.error(error);
-        reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+        if (isInsufficientFundsError(e)) {
+          // The host needs to top up their Wise balance, the message is shown to them
+          logger.warn(error.toString());
+        } else {
+          logger.error(error);
+          reportErrorToSentry(e, { feature: FEATURE.TRANSFERWISE });
+        }
         throw error;
       }
     });

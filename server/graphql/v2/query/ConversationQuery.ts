@@ -15,9 +15,9 @@ const ConversationQuery = {
       description: 'The id identifying the conversation',
     },
   },
-  async resolve(_, args, req: express.Request): Promise<Conversation | null> {
+  async resolve(_: void, args: { id: string }, req: express.Request): Promise<Conversation | null> {
     const conversation = await fetchConversationWithReference(args, { loaders: req.loaders, throwIfMissing: true });
-    const collective = await req.loaders.Collective.byId.load(conversation.CollectiveId);
+    const collective = await req.loaders.Collective.byId.load(conversation!.CollectiveId);
     if (!collective) {
       throw new NotFound('Account not found');
     }

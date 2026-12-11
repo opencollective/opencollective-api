@@ -20,6 +20,7 @@ import FEATURE from '../constants/feature';
 import OrderStatuses from '../constants/order-status';
 import PlatformConstants from '../constants/platform';
 import MemberRoles from '../constants/roles';
+import { ValidationFailed } from '../graphql/errors';
 import * as auth from '../lib/auth';
 import emailLib from '../lib/email';
 import logger from '../lib/logger';
@@ -173,15 +174,29 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this.jwt({ scope: 'session', sessionId }, expiration || auth.TOKEN_EXPIRATION_SESSION);
   };
 
-  generateLoginLink = function (this: User, redirect = '/', websiteUrl?: string | null) {
+  generateLoginLink = function (this: User, redirect: unknown = '/', websiteUrl?: string | null) {
     const lastLoginAt = this.lastLoginAt ? this.lastLoginAt.getTime() : null;
     const token = this.jwt({ scope: 'login', lastLoginAt }, auth.TOKEN_EXPIRATION_LOGIN);
+    // The redirect is carried as a single encoded `next` parameter. Clients usually send it already
+    // encoded (`encodeURIComponent(path)`), so we decode it once first to keep the same link for them.
+    let next = typeof redirect === 'string' && redirect ? redirect : '/';
+    try {
+      next = decodeURIComponent(next);
+    } catch {
+      // Not a valid encoded string, encode the raw value as is
+    }
+    let nextParam = encodeURIComponent('/');
+    try {
+      nextParam = encodeURIComponent(next);
+    } catch {
+      // Cannot be encoded (e.g. a lone surrogate), fall back to the home page
+    }
     // if a different websiteUrl is passed
     // we don't accept that in production or staging to avoid fishing related issues
     if (websiteUrl && !(['production', 'staging'] as Array<string | undefined>).includes(config.env)) {
-      return `${websiteUrl}/signin/${token}?next=${redirect}`;
+      return `${websiteUrl}/signin/${token}?next=${nextParam}`;
     } else {
-      return `${config.host.website}/signin/${token}?next=${redirect}`;
+      return `${config.host.website}/signin/${token}?next=${nextParam}`;
     }
   };
 
@@ -204,9 +219,9 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   setPassword = async function (this: User, password: string) {
     const passwordBuffer = Buffer.from(password);
     if (passwordBuffer.length > 72) {
-      throw new Error('Password is too long, should not be more than 72 bytes.');
+      throw new ValidationFailed('Password is too long, should not be more than 72 bytes.');
     } else if (passwordBuffer.length < 6) {
-      throw new Error('Password must be at least 6 characters long.');
+      throw new ValidationFailed('Password must be at least 6 characters long.');
     }
 
     const passwordHash = await bcrypt.hash(password, /* saltRounds */ 10);
@@ -597,8 +612,11 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     const destroyInTransaction = async (transaction: Transaction) => {
       await this.update({ email: newEmail }, { transaction });
       const collective = await Collective.findByPk(this.CollectiveId, { transaction });
-      if (collective) {
+      // Only the individual profile belongs to the user: never delete another account (e.g. an organization)
+      if (collective?.type === CollectiveType.USER) {
         await collective.destroy({ transaction });
+      } else if (collective) {
+        logger.warn(`User #${this.id} is linked to a non-USER account (#${collective.id}), not deleting it`);
       }
       return this.destroy({ transaction });
     };
@@ -924,6 +942,28 @@ User.init(
   {
     sequelize,
     paranoid: true,
+    hooks: {
+      beforeSave: async (user, options) => {
+        // A user must be linked to their individual profile: `hasRole`, `isAdmin`, `isMember` give admin access to
+        // `CollectiveId` and `safeDestroy` deletes it, so it can't be another type of account (e.g. an organization)
+        if (user.CollectiveId && user.changed('CollectiveId')) {
+          const collective = await Collective.findByPk(user.CollectiveId, {
+            attributes: ['id', 'type'],
+            paranoid: false,
+            transaction: options.transaction,
+          });
+          if (collective && collective.type !== CollectiveType.USER) {
+            throw new ValidationFailed('A user can only be linked to an individual profile');
+          }
+        }
+      },
+      beforeBulkUpdate: options => {
+        // Run `beforeSave` for each updated user when the link to the profile changes
+        if (options.fields?.includes('CollectiveId')) {
+          options.individualHooks = true;
+        }
+      },
+    },
   },
 );
 

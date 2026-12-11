@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfig, GraphQLNonNull } from 'graphql';
 
 import { channels } from '../../../constants';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
@@ -12,7 +12,7 @@ import { fetchWebhookWithReference, GraphQLWebhookReferenceInput } from '../inpu
 import { GraphQLWebhookUpdateInput } from '../input/WebhookUpdateInput';
 import { GraphQLWebhook } from '../object/Webhook';
 
-const createWebhook = {
+const createWebhook: GraphQLFieldConfig<void, Request> = {
   type: GraphQLWebhook,
   description: 'Create webhook. Scope: "webhooks".',
   args: {
@@ -47,7 +47,7 @@ const createWebhook = {
   },
 };
 
-const updateWebhook = {
+const updateWebhook: GraphQLFieldConfig<void, Request> = {
   type: GraphQLWebhook,
   description: 'Update webhook. Scope: "webhooks".',
   args: {
@@ -85,7 +85,7 @@ const updateWebhook = {
   },
 };
 
-const deleteWebhook = {
+const deleteWebhook: GraphQLFieldConfig<void, Request> = {
   type: GraphQLWebhook,
   description: 'Delete webhook. Scope: "webhooks".',
   args: {

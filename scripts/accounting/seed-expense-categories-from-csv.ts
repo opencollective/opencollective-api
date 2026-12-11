@@ -30,7 +30,7 @@ export const parseExpenseCategoriesCsv = (rawContent: string) => {
     delimiter: ',',
     columns: true,
     skip_empty_lines: true, // eslint-disable-line camelcase
-  });
+  }) as Record<string, string>[];
 };
 
 type RunOptions = {
@@ -101,7 +101,7 @@ const run = async (hostSlug: string, csvPath: string, options: RunOptions) => {
         console.log(`Expense ${expense.id} already has the correct accounting category`);
       }
     } else {
-      const newCategory = host.accountingCategories.find(({ code }) => code === expenseAccountingCategoryCode);
+      const newCategory = host.accountingCategories!.find(({ code }) => code === expenseAccountingCategoryCode);
       if (!newCategory) {
         logError(`Accounting category ${expenseAccountingCategoryCode} not found for expense ${expense.id}`);
       } else {

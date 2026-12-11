@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import { default as gql, default as gqlV1 } from 'fake-tag';
 import moment from 'moment';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import { activities, roles } from '../../../../../server/constants';
 import OrderStatuses from '../../../../../server/constants/order-status';
@@ -13,7 +13,7 @@ import VirtualCardProviders from '../../../../../server/constants/virtual-card-p
 import { GraphQLProcessHostApplicationAction } from '../../../../../server/graphql/v2/enum';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models, { Collective, User } from '../../../../../server/models';
+import models, { Collective, Tier, User } from '../../../../../server/models';
 import { HostApplicationStatus } from '../../../../../server/models/HostApplication';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import * as stripeVirtualCardService from '../../../../../server/paymentProviders/stripe/virtual-cards';
@@ -26,6 +26,7 @@ import {
   fakeHostApplication,
   fakeMember,
   fakeOrder,
+  fakeOrganization,
   fakePaymentMethod,
   fakeProject,
   fakeTier,
@@ -166,7 +167,7 @@ const REMOVE_HOST_MUTATION = gql`
 `;
 
 describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
-  let rootUser: User, hostOSC, hostAdminOSC: User, platform: Collective | null;
+  let rootUser: User, hostOSC: Collective, hostAdminOSC: User, platform: Collective | null;
 
   before(async () => {
     await resetTestDB();
@@ -185,19 +186,19 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
 
   before(async () => {
     rootUser = await fakeUser({ data: { isRoot: true } });
-    await fakeMember({ MemberCollectiveId: rootUser.CollectiveId, CollectiveId: platform.id, role: roles.ADMIN });
+    await fakeMember({ MemberCollectiveId: rootUser.CollectiveId, CollectiveId: platform!.id, role: roles.ADMIN });
   });
 
   describe('processHostApplication', () => {
-    let host,
-      collective,
+    let host: Collective,
+      collective: Collective,
       hostAdmin: User,
       application,
       collectiveAdmin: User,
       sandbox: SinonSandbox,
       children,
-      sendEmailSpy,
-      tiersInDifferentCurrency;
+      sendEmailSpy: SinonSpy,
+      tiersInDifferentCurrency: [Tier, ...Tier[]];
     const callProcessAction = (params, loggedInUser = null) => {
       return graphqlQueryV2(
         PROCESS_HOST_APPLICATION_MUTATION,
@@ -255,7 +256,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
     });
 
     describe('when the host is blocked for unpaid platform billing', () => {
-      let blockedHost, blockedHostAdmin: User, blockedCollective;
+      let blockedHost: Collective, blockedHostAdmin: User, blockedCollective: Collective;
 
       before(async () => {
         blockedHostAdmin = await fakeUser();
@@ -300,11 +301,11 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           for (const unauthorizedUser of unauthorizedUsers) {
             const result = await callProcessAction({ action }, unauthorizedUser);
             expect(result.errors).to.exist;
-            expect(result.errors[0]).to.exist;
+            expect(result.errors![0]).to.exist;
             if (unauthorizedUser) {
-              expect(result.errors[0].extensions.code).to.equal('Forbidden');
+              expect(result.errors![0].extensions.code).to.equal('Forbidden');
             } else {
-              expect(result.errors[0].extensions.code).to.equal('Unauthorized');
+              expect(result.errors![0].extensions.code).to.equal('Unauthorized');
             }
           }
         }
@@ -319,8 +320,39 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           const action = actionDetails.value;
           const result = await callProcessAction({ action }, hostAdmin);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(`No application found for ${collective.slug} in ${host.slug}`);
+          expect(result.errors![0].message).to.eq(`No application found for ${collective.slug} in ${host.slug}`);
         }
+      });
+
+      it('does not name a private account that the host admin cannot see', async () => {
+        const privateOrganization = await fakeOrganization({ isPrivate: true });
+        const result = await callProcessAction(
+          { account: { legacyId: privateOrganization.id }, action: 'APPROVE' },
+          hostAdmin,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('This account is private. You must be a member to view it.');
+      });
+
+      it('goes on with the usual checks for a private account that the host admin can see', async () => {
+        const privateHostAdmin = await fakeUser();
+        const privateHost = await fakeActiveHost({ admin: privateHostAdmin, hasHosting: true, isPrivate: true });
+        const privateCollective = await fakeCollective({
+          HostCollectiveId: privateHost.id,
+          isPrivate: true,
+          isActive: false,
+          approvedAt: null,
+        });
+        const result = await graphqlQueryV2(
+          PROCESS_HOST_APPLICATION_MUTATION,
+          { host: { slug: privateHost.slug }, account: { legacyId: privateCollective.id }, action: 'APPROVE' },
+          privateHostAdmin,
+        );
+
+        // Private hosts do not receive applications
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('This feature is not supported for your account');
       });
 
       it('cannot process application for already approved collective via hostApplication reference', async () => {
@@ -363,7 +395,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
             isolatedHostAdmin,
           );
           expect(result.errors, `expected rejection for action ${action}`).to.exist;
-          expect(result.errors[0].message).to.eq('This collective application has already been approved');
+          expect(result.errors![0].message).to.eq('This collective application has already been approved');
         }
       });
 
@@ -378,7 +410,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           hostAdmin,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.eq('NotFound');
+        expect(result.errors![0].extensions.code).to.eq('NotFound');
       });
 
       it('application must not be already approved', async () => {
@@ -391,7 +423,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           const action = actionDetails.value;
           const result = await callProcessAction({ action }, hostAdmin);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq('This collective application has already been approved');
+          expect(result.errors![0].message).to.eq('This collective application has already been approved');
         }
       });
     });
@@ -548,6 +580,178 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         expect(body).to.include(`Hey ${collective.name} 👋`);
         expect(body).to.include(`Thanks for joining Open Source Collective`);
       });
+
+      it('clears host-only policies set before the approval and keeps the other policies and data', async () => {
+        const otherPolicy = {
+          enabled: true,
+          amountInCents: 0,
+          appliesToHostedCollectives: false,
+          appliesToSingleAdminCollectives: false,
+        };
+        const collective = await fakeCollective({
+          HostCollectiveId: host.id,
+          admin: await fakeUser(),
+          isActive: false,
+          approvedAt: null,
+          data: {
+            someOtherKey: 'value',
+            policies: {
+              [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true,
+              [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: otherPolicy,
+            },
+          },
+        });
+        await fakeHostApplication({
+          CollectiveId: collective.id,
+          HostCollectiveId: host.id,
+          status: HostApplicationStatus.PENDING,
+        });
+
+        const result = await graphqlQueryV2(
+          PROCESS_HOST_APPLICATION_MUTATION,
+          { host: { slug: host.slug }, account: { slug: collective.slug }, action: 'APPROVE' },
+          hostAdmin,
+        );
+        expect(result.errors).to.not.exist;
+
+        await collective.reload();
+        expect(collective.approvedAt).to.not.be.null;
+        expect(collective.data.someOtherKey).to.eq('value');
+        expect(collective.data.policies).to.deep.eq({
+          [POLICIES.EXPENSE_AUTHOR_CANNOT_APPROVE]: otherPolicy,
+        });
+
+        // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+        await waitForCondition(() => sendEmailSpy.callCount === 1);
+      });
+
+      describe('with balances', () => {
+        const fakePendingApplicant = async () => {
+          const applicant = await fakeCollective({
+            HostCollectiveId: host.id,
+            admin: await fakeUser(),
+            isActive: false,
+            approvedAt: null,
+            currency: 'USD',
+          });
+          const application = await fakeHostApplication({
+            CollectiveId: applicant.id,
+            HostCollectiveId: host.id,
+            status: HostApplicationStatus.PENDING,
+          });
+          return { applicant, application };
+        };
+
+        const creditWithoutHost = (account: Collective, amount: number) =>
+          fakeTransaction({
+            CollectiveId: account.id,
+            HostCollectiveId: null,
+            type: 'CREDIT',
+            kind: TransactionKind.EXPENSE,
+            amount,
+            netAmountInCollectiveCurrency: amount,
+            amountInHostCurrency: amount,
+          });
+
+        const approve = (applicant: Collective) =>
+          graphqlQueryV2(
+            PROCESS_HOST_APPLICATION_MUTATION,
+            { host: { slug: host.slug }, account: { slug: applicant.slug }, action: 'APPROVE' },
+            hostAdmin,
+          );
+
+        it('cannot approve an applicant that holds a balance', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          await creditWithoutHost(applicant, 10000);
+
+          const result = await approve(applicant);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].extensions.code).to.eq('ValidationFailed');
+          expect(result.errors![0].message).to.eq(
+            `${applicant.name} (@${applicant.slug}) has a balance and cannot be approved`,
+          );
+
+          await Promise.all([applicant.reload(), application.reload()]);
+          expect(applicant.isActive).to.be.false;
+          expect(applicant.approvedAt).to.be.null;
+          expect(application.status).to.eq(HostApplicationStatus.PENDING);
+          expect(sendEmailSpy.callCount).to.eq(0);
+        });
+
+        for (const [type, fakeChild] of [
+          ['project', fakeProject],
+          ['event', fakeEvent],
+        ] as const) {
+          it(`cannot approve an applicant when one of its ${type}s holds a balance`, async () => {
+            const { applicant, application } = await fakePendingApplicant();
+            const otherChild = await fakeProject({
+              ParentCollectiveId: applicant.id,
+              isActive: false,
+              approvedAt: null,
+            });
+            const child = await fakeChild({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+            await creditWithoutHost(child, 10000);
+            expect(await applicant.getBalance()).to.eq(0);
+
+            const result = await approve(applicant);
+            expect(result.errors).to.exist;
+            expect(result.errors![0].extensions.code).to.eq('ValidationFailed');
+            expect(result.errors![0].message).to.eq(
+              `${child.name} (@${child.slug}) has a balance and cannot be approved`,
+            );
+
+            await Promise.all([applicant, application, child, otherChild].map(entity => entity.reload()));
+            expect(application.status).to.eq(HostApplicationStatus.PENDING);
+            for (const account of [applicant, child, otherChild]) {
+              expect(account.isActive).to.be.false;
+              expect(account.approvedAt).to.be.null;
+            }
+          });
+        }
+
+        it('approves an applicant whose transactions net to zero', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+          for (const account of [applicant, project]) {
+            await creditWithoutHost(account, 5000);
+            await fakeTransaction({ CollectiveId: account.id, HostCollectiveId: null, amount: -5000 });
+          }
+          expect(await applicant.getBalance()).to.eq(0);
+
+          const result = await approve(applicant);
+          expect(result.errors).to.not.exist;
+
+          await Promise.all([applicant.reload(), application.reload(), project.reload()]);
+          expect(applicant.isActive).to.be.true;
+          expect(applicant.approvedAt).to.not.be.null;
+          expect(project.HostCollectiveId).to.eq(host.id);
+          expect(project.isActive).to.be.true;
+          expect(application.status).to.eq(HostApplicationStatus.APPROVED);
+
+          // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+          await waitForCondition(() => sendEmailSpy.callCount === 1);
+        });
+
+        it('approves an applicant with a negative balance', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+          await fakeTransaction({ CollectiveId: applicant.id, HostCollectiveId: null, amount: -5000 });
+          await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: null, amount: -2000 });
+          expect(await applicant.getBalance()).to.eq(-5000);
+
+          const result = await approve(applicant);
+          expect(result.errors).to.not.exist;
+
+          await Promise.all([applicant.reload(), application.reload(), project.reload()]);
+          expect(applicant.isActive).to.be.true;
+          expect(applicant.HostCollectiveId).to.eq(host.id);
+          expect(project.isActive).to.be.true;
+          expect(application.status).to.eq(HostApplicationStatus.APPROVED);
+
+          // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+          await waitForCondition(() => sendEmailSpy.callCount === 1);
+        });
+      });
     });
 
     describe('REJECT', () => {
@@ -684,7 +888,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
 
       it('requires a hostApplication reference', async () => {
         const pendingApplication = await createPendingApplication();
-        const pendingCollective = await models.Collective.findByPk(pendingApplication.CollectiveId);
+        const pendingCollective = (await models.Collective.findByPk(pendingApplication.CollectiveId))!;
         const result = await graphqlQueryV2(
           PROCESS_WITH_CUSTOM_DATA_MUTATION,
           {
@@ -697,7 +901,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('You must provide a hostApplication reference to update customData');
+        expect(result.errors![0].message).to.eq('You must provide a hostApplication reference to update customData');
         await pendingApplication.reload();
         expect(pendingApplication.status).to.eq(HostApplicationStatus.PENDING);
       });
@@ -712,15 +916,15 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           );
 
         const notAnObject = await callWithCustomData(['a', 'b']);
-        expect(notAnObject.errors[0].message).to.eq('customData must be an object');
+        expect(notAnObject.errors![0].message).to.eq('customData must be an object');
 
         const protectedKey = await callWithCustomData({ validatedRepositoryInfo: { licenseSpdxId: 'MIT' } });
-        expect(protectedKey.errors[0].message).to.eq(
+        expect(protectedKey.errors![0].message).to.eq(
           'customData cannot include the following keys: validatedRepositoryInfo',
         );
 
         const tooLarge = await callWithCustomData({ notes: 'x'.repeat(60e3) });
-        expect(tooLarge.errors[0].message).to.match(/customData cannot exceed 50kB/);
+        expect(tooLarge.errors![0].message).to.match(/customData cannot exceed 50kB/);
 
         await pendingApplication.reload();
         expect(pendingApplication.status).to.eq(HostApplicationStatus.PENDING);
@@ -741,7 +945,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         );
 
         expect(result.errors).to.exist;
-        expect(result.errors[0].message).to.eq('You need to be authenticated as a host admin to perform this action');
+        expect(result.errors![0].message).to.eq('You need to be authenticated as a host admin to perform this action');
         await pendingApplication.reload();
         expect(pendingApplication.customData).to.be.null;
       });
@@ -749,6 +953,42 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
   });
 
   describe('applyToHost', () => {
+    describe('to a private account', () => {
+      let adminUser, collective, privateOrganization;
+
+      const applyToPrivateOrganization = remoteUser =>
+        graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { legacyId: privateOrganization.id }, collective: { slug: collective.slug } },
+          remoteUser,
+        );
+
+      beforeEach(async () => {
+        adminUser = await fakeUser();
+        collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser });
+        privateOrganization = await fakeOrganization({ isPrivate: true });
+      });
+
+      it('is only possible for people who can see it', async () => {
+        const result = await applyToPrivateOrganization(adminUser);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('This account is private. You must be a member to view it.');
+      });
+
+      it('goes on with the usual checks for people who can see it', async () => {
+        await fakeMember({
+          CollectiveId: privateOrganization.id,
+          MemberCollectiveId: adminUser.CollectiveId,
+          role: roles.ACCOUNTANT,
+        });
+        const result = await applyToPrivateOrganization(adminUser);
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          `You need to be an admin of ${privateOrganization.name} to turn it into a host`,
+        );
+      });
+    });
+
     it('rejects application when collective does not meet host minimum admin policy', async () => {
       const host = await fakeHost({
         data: {
@@ -765,8 +1005,8 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         adminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.equal('Forbidden');
-      expect(result.errors[0].message).to.eq('This host policy requires at least 3 admins for this account.');
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
+      expect(result.errors![0].message).to.eq('This host policy requires at least 3 admins for this account.');
     });
 
     it('allows application when invite members satisfy host minimum admin policy', async () => {
@@ -788,7 +1028,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           collective: { slug: collective.slug },
           inviteMembers: [
             {
-              memberAccount: { slug: existingUserToInvite.collective.slug },
+              memberAccount: { slug: existingUserToInvite.collective!.slug },
               role: 'ADMIN',
             },
             {
@@ -809,13 +1049,27 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       const mutationParams = { host: { slug: host.slug }, collective: { slug: collective.slug } };
       const resultUnauthenticated = await graphqlQueryV2(APPLY_TO_HOST_MUTATION, mutationParams);
       expect(resultUnauthenticated.errors).to.exist;
-      expect(resultUnauthenticated.errors[0].extensions.code).to.equal('Unauthorized');
+      expect(resultUnauthenticated.errors![0].extensions.code).to.equal('Unauthorized');
 
       const randomUser = await fakeUser();
       const resultUnauthorized = await graphqlQueryV2(APPLY_TO_HOST_MUTATION, mutationParams, randomUser);
       expect(resultUnauthorized.errors).to.exist;
-      expect(resultUnauthorized.errors[0].message).to.eq('You need to be an Admin of the account');
-      expect(resultUnauthorized.errors[0].extensions.code).to.equal('Forbidden');
+      expect(resultUnauthorized.errors![0].message).to.eq('You need to be an Admin of the account');
+      expect(resultUnauthorized.errors![0].extensions.code).to.equal('Forbidden');
+    });
+
+    it('returns a validation error when the account is not a collective or a fund', async () => {
+      const host = await fakeHost();
+      const adminUser = await fakeUser();
+      const organization = await fakeOrganization({ admin: adminUser });
+      const result = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        { host: { slug: host.slug }, collective: { slug: organization.slug } },
+        adminUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.eq('Account must be a collective or a fund');
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
     });
 
     it('applies to host and invite other admins', async () => {
@@ -831,7 +1085,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           inviteMembers: [
             // Existing user
             {
-              memberAccount: { slug: existingUserToInvite.collective.slug },
+              memberAccount: { slug: existingUserToInvite.collective!.slug },
               role: 'ADMIN',
               description: 'An admin with existing account',
             },
@@ -853,14 +1107,14 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(resultAccount.isActive).to.be.false;
       expect(resultAccount.isApproved).to.be.false;
       expect(resultAccount.host.slug).to.eq(host.slug);
-      const hostApplication = await models.HostApplication.findOne({
+      const hostApplication = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host.id },
-      });
+      }))!;
       expect(hostApplication).to.exist;
       expect(hostApplication.status).to.eq('PENDING');
-      const hostApplicationActivity = await models.Activity.findOne({
+      const hostApplicationActivity = (await models.Activity.findOne({
         where: { type: activities.COLLECTIVE_APPLY, CollectiveId: collective.id },
-      });
+      }))!;
       expect(hostApplicationActivity).to.exist;
       expect(hostApplicationActivity.data.host.slug).to.eq(host.slug);
 
@@ -877,7 +1131,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       });
 
       expect(invitedAdmins).to.have.length(2);
-      expect(invitedAdmins[0].memberCollective.slug).to.eq(existingUserToInvite.collective.slug);
+      expect(invitedAdmins[0].memberCollective.slug).to.eq(existingUserToInvite.collective!.slug);
       expect(invitedAdmins[1].memberCollective.name).to.eq('Another admin');
       const memberInvitationActivities = await models.Activity.findAll({
         order: [['id', 'ASC']],
@@ -885,7 +1139,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       });
 
       expect(memberInvitationActivities).to.have.length(2);
-      expect(memberInvitationActivities[0].data.memberCollective.slug).to.eq(existingUserToInvite.collective.slug);
+      expect(memberInvitationActivities[0].data.memberCollective.slug).to.eq(existingUserToInvite.collective!.slug);
       expect(memberInvitationActivities[1].data.memberCollective.name).to.eq('Another admin');
     });
 
@@ -909,9 +1163,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       );
       expect(result.errors).to.not.exist;
 
-      const hostApplication = await models.HostApplication.findOne({
+      const hostApplication = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host.id },
-      });
+      }))!;
       expect(hostApplication).to.exist;
       expect(hostApplication.customData).to.deep.equal({
         typeOfProject: 'CODE',
@@ -960,9 +1214,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(collective.HostCollectiveId).to.eq(host2.id);
 
       // 2) Host2 rejects the application - HostCollectiveId set to null
-      const appToHost2 = await models.HostApplication.findOne({
+      const appToHost2 = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host2.id, status: HostApplicationStatus.PENDING },
-      });
+      }))!;
       expect(appToHost2).to.exist;
       await graphqlQueryV2(
         PROCESS_HOST_APPLICATION_BY_APPLICATION_MUTATION,
@@ -978,9 +1232,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(collective.HostCollectiveId).to.be.null;
 
       // 3) Approving the remaining (host1) application should still work and set HostCollectiveId to host1.
-      const appToHost1 = await models.HostApplication.findOne({
+      const appToHost1 = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host1.id, status: HostApplicationStatus.PENDING },
-      });
+      }))!;
       expect(appToHost1).to.exist;
 
       const result = await graphqlQueryV2(
@@ -1034,20 +1288,20 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         collectiveAdminForMultiApply,
       );
 
-      const appHost1 = await models.HostApplication.findOne({
+      const appHost1 = (await models.HostApplication.findOne({
         where: {
           CollectiveId: collectiveForMultiApply.id,
           HostCollectiveId: host1.id,
           status: HostApplicationStatus.PENDING,
         },
-      });
-      const appHost2 = await models.HostApplication.findOne({
+      }))!;
+      const appHost2 = (await models.HostApplication.findOne({
         where: {
           CollectiveId: collectiveForMultiApply.id,
           HostCollectiveId: host2.id,
           status: HostApplicationStatus.PENDING,
         },
-      });
+      }))!;
       expect(appHost1).to.exist;
       expect(appHost2).to.exist;
 
@@ -1073,6 +1327,121 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(collectiveForMultiApply.approvedAt).to.not.be.null;
     });
 
+    describe('with balances', () => {
+      const creditWithoutHost = (account: Collective, amount: number) =>
+        fakeTransaction({
+          CollectiveId: account.id,
+          HostCollectiveId: null,
+          type: 'CREDIT',
+          kind: TransactionKind.EXPENSE,
+          amount,
+          netAmountInCollectiveCurrency: amount,
+          amountInHostCurrency: amount,
+        });
+
+      const fakeOpenHost = (admin?: User) =>
+        fakeActiveHost({ currency: 'USD', hasHosting: true, settings: { apply: true }, ...(admin && { admin }) });
+
+      it('cannot approve an application when the account received funds while it was pending', async () => {
+        const hostAdmin = await fakeUser();
+        const host = await fakeOpenHost(hostAdmin);
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+
+        const applyResult = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(applyResult.errors).to.not.exist;
+        expect(applyResult.data.applyToHost.isApproved).to.be.false;
+
+        await creditWithoutHost(collective, 10000);
+
+        const result = await graphqlQueryV2(
+          PROCESS_HOST_APPLICATION_MUTATION,
+          { host: { slug: host.slug }, account: { slug: collective.slug }, action: 'APPROVE' },
+          hostAdmin,
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.eq(
+          `${collective.name} (@${collective.slug}) has a balance and cannot be approved`,
+        );
+
+        await collective.reload();
+        expect(collective.isActive).to.be.false;
+        expect(collective.approvedAt).to.be.null;
+      });
+
+      it('cannot apply to a host when a project of the account holds a balance', async () => {
+        const host = await fakeOpenHost();
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, isActive: false, approvedAt: null });
+        await creditWithoutHost(project, 10000);
+        expect(await collective.getBalance()).to.eq(0);
+
+        const result = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.eq(`Unable to add host: ${project.name} still has a balance of $100.00`);
+
+        // Nothing is applied: neither the account nor its project join the host
+        await Promise.all([collective.reload(), project.reload()]);
+        expect(collective.HostCollectiveId).to.be.null;
+        expect(project.HostCollectiveId).to.be.null;
+        const hostMembers = await models.Member.count({
+          where: { CollectiveId: [collective.id, project.id], MemberCollectiveId: host.id, role: roles.HOST },
+        });
+        expect(hostMembers).to.eq(0);
+        const application = await models.HostApplication.findOne({
+          where: { CollectiveId: collective.id, HostCollectiveId: host.id },
+        });
+        expect(application).to.not.exist;
+      });
+
+      it('applies to a host with a zero balance and cascades the host to its projects', async () => {
+        const host = await fakeOpenHost();
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, isActive: false, approvedAt: null });
+        await creditWithoutHost(project, 5000);
+        await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: null, amount: -5000 });
+
+        const result = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.applyToHost.host.slug).to.eq(host.slug);
+
+        await Promise.all([collective.reload(), project.reload()]);
+        expect(collective.HostCollectiveId).to.eq(host.id);
+        expect(project.HostCollectiveId).to.eq(host.id);
+      });
+
+      it('applies to a host with a negative balance', async () => {
+        const host = await fakeOpenHost();
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+        await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: null, amount: -5000 });
+
+        const result = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(result.errors).to.not.exist;
+
+        await collective.reload();
+        expect(collective.HostCollectiveId).to.eq(host.id);
+      });
+    });
+
     it('cannot apply to a new host when the account already has an active host', async () => {
       const adminUser = await fakeUser();
       const currentHost = await fakeActiveHost();
@@ -1091,8 +1460,8 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions.code).to.eq('ValidationFailed');
-      expect(result.errors[0].message).to.eq(
+      expect(result.errors![0].extensions.code).to.eq('ValidationFailed');
+      expect(result.errors![0].message).to.eq(
         'This account already has an active host. It must leave its current host before applying to a new one.',
       );
 
@@ -1127,9 +1496,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         collectiveAdmin,
       );
       expect(applyResult.errors).to.not.exist;
-      const application = await models.HostApplication.findOne({
+      const application = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host.id },
-      });
+      }))!;
       expect(application.status).to.eq(HostApplicationStatus.PENDING);
 
       // Withdraw the application (what the frontend sends)
@@ -1180,9 +1549,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         { host: { slug: host1.slug }, collective: { slug: collective.slug } },
         collectiveAdmin,
       );
-      const appHost1 = await models.HostApplication.findOne({
+      const appHost1 = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host1.id },
-      });
+      }))!;
       expect(appHost1.status).to.eq(HostApplicationStatus.PENDING);
 
       const applyToHost2 = await graphqlQueryV2(
@@ -1231,9 +1600,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         { host: { slug: host.slug }, collective: { slug: collective.slug } },
         collectiveAdmin,
       );
-      const application = await models.HostApplication.findOne({
+      const application = (await models.HostApplication.findOne({
         where: { CollectiveId: collective.id, HostCollectiveId: host.id },
-      });
+      }))!;
 
       const rejectResult = await graphqlQueryV2(
         PROCESS_HOST_APPLICATION_BY_APPLICATION_MUTATION,
@@ -1258,7 +1627,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
     it('requires an account reference input', async () => {
       const result = await graphqlQueryV2(REMOVE_HOST_MUTATION, {});
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'Variable "$account" has invalid value: Expected a value of non-null type "AccountReferenceInput!" to be provided.',
       );
     });
@@ -1270,7 +1639,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         },
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage hosted accounts.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage hosted accounts.');
     });
 
     it("can't remove if not an admin", async () => {
@@ -1278,7 +1647,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       const collective = await fakeCollective();
       const result = await graphqlQueryV2(REMOVE_HOST_MUTATION, { account: { legacyId: collective.id } }, randomUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only the host admin or the account admin can trigger this action');
+      expect(result.errors![0].message).to.equal('Only the host admin or the account admin can trigger this action');
     });
 
     it('results in error if account does not exist', async () => {
@@ -1292,7 +1661,32 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         rootUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Account Not Found');
+      expect(result.errors![0].message).to.equal('Account Not Found');
+    });
+
+    it('only people who can see a private account can use it', async () => {
+      const randomUser = await fakeUser();
+      const privateOrganization = await fakeOrganization({ isPrivate: true });
+      const result = await graphqlQueryV2(
+        REMOVE_HOST_MUTATION,
+        { account: { legacyId: privateOrganization.id } },
+        randomUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
+      expect(result.data).to.be.null;
+    });
+
+    it('is successful for the admin of a private account that does not have a host', async () => {
+      const adminUser = await fakeUser();
+      const privateOrganization = await fakeOrganization({ isPrivate: true, admin: adminUser });
+      const result = await graphqlQueryV2(
+        REMOVE_HOST_MUTATION,
+        { account: { legacyId: privateOrganization.id } },
+        adminUser,
+      );
+      expect(result.errors).to.not.exist;
+      expect(result.data.removeHost.slug).to.equal(privateOrganization.slug);
     });
 
     it('is successful if account already does not have a host', async () => {
@@ -1328,9 +1722,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.removeHost.host).to.be.null;
 
-      const unhostingActivity = await models.Activity.findOne({
+      const unhostingActivity = (await models.Activity.findOne({
         where: { type: activities.COLLECTIVE_UNHOSTED, CollectiveId: collective.id },
-      });
+      }))!;
       expect(unhostingActivity).to.exist;
       expect(unhostingActivity.data.message).to.eq('root user');
       expect(unhostingActivity.data.collective.id).to.eq(collective.id);
@@ -1383,9 +1777,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.removeHost.host).to.be.null;
 
-      const unhostingActivity = await models.Activity.findOne({
+      const unhostingActivity = (await models.Activity.findOne({
         where: { type: activities.COLLECTIVE_UNHOSTED, CollectiveId: collective.id },
-      });
+      }))!;
       expect(unhostingActivity).to.exist;
       expect(unhostingActivity.data.message).to.eq('We are transitioning to a new host');
       expect(unhostingActivity.data.collective.id).to.eq(collective.id);
@@ -1417,7 +1811,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         'Cannot unhost projects/events with a parent. Please unhost the parent instead.',
       );
     });
@@ -1452,7 +1846,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Unable to change host: you still have a balance of $24.00');
+      expect(result.errors![0].message).to.equal('Unable to change host: you still have a balance of $24.00');
     });
 
     it('removes the host as a collective admin', async () => {
@@ -1470,9 +1864,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.removeHost.host).to.be.null;
 
-      const unhostingActivity = await models.Activity.findOne({
+      const unhostingActivity = (await models.Activity.findOne({
         where: { type: activities.COLLECTIVE_UNHOSTED, CollectiveId: collective.id },
-      });
+      }))!;
       expect(unhostingActivity).to.exist;
       expect(unhostingActivity.data.message).to.eq('removing as collective admin');
       expect(unhostingActivity.data.collective.id).to.eq(collective.id);
@@ -1495,7 +1889,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only the host admin or the account admin can trigger this action');
+      expect(result.errors![0].message).to.equal('Only the host admin or the account admin can trigger this action');
     });
 
     it('removes the host from a hosted collective using host admin', async () => {
@@ -1546,9 +1940,9 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.removeHost.host).to.be.null;
 
-      const unhostingActivity = await models.Activity.findOne({
+      const unhostingActivity = (await models.Activity.findOne({
         where: { type: activities.COLLECTIVE_UNHOSTED, CollectiveId: collective.id },
-      });
+      }))!;
       expect(unhostingActivity).to.exist;
       expect(unhostingActivity.data.message).to.eq('using host admin');
       expect(unhostingActivity.data.collective.id).to.eq(collective.id);
@@ -1572,7 +1966,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       const result = await graphqlQueryV2(REMOVE_HOST_MUTATION, { account: { legacyId: host.id } }, hostAdmin);
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(
+      expect(result.errors![0].message).to.equal(
         "You can't remove the host of a fiscal host that still hosts 1 other collectives. Unhost them first.",
       );
 

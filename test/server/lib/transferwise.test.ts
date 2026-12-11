@@ -1,7 +1,8 @@
 import { expect } from 'chai';
 import nock from 'nock';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, SinonStub } from 'sinon';
 
+import * as SentryLib from '../../../server/lib/sentry';
 import * as transferwise from '../../../server/lib/transferwise';
 import { wiseInt64 } from '../../../server/lib/wise-id';
 import { ConnectedAccount } from '../../../server/models';
@@ -91,7 +92,7 @@ describe('server/lib/transferwise', () => {
   });
 
   describe('requestDataAndThrowParsedError', () => {
-    let stub;
+    let stub: SinonStub;
 
     beforeEach(() => {
       stub = sandbox.stub().resolves({ data: true });
@@ -145,6 +146,73 @@ describe('server/lib/transferwise', () => {
       expect(options.headers).to.have.property('Authorization').equal('Bearer fake-tokinzes');
       expect(options.headers).to.have.property('x-2fa-approval').equal('fake-token');
       expect(options.headers).to.have.property('X-Signature');
+    });
+
+    describe('error reporting', () => {
+      let reportErrorToSentryStub: SinonStub;
+      const validationError = {
+        response: {
+          status: 422,
+          data: { errors: [{ code: 'NOT_VALID', message: 'Please enter a valid account number.' }] },
+        },
+      };
+
+      beforeEach(() => {
+        reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      });
+
+      afterEach(() => {
+        reportErrorToSentryStub.restore();
+      });
+
+      it('does not report validation errors on user input, and returns them to the user', async () => {
+        stub.rejects(validationError);
+        const p = transferwise.requestDataAndThrowParsedError(stub, 'fake-url', { data: {}, isUserInput: true });
+        await expect(p).to.eventually.be.rejectedWith(Error, 'Validation error: Please enter a valid account number.');
+        assert.notCalled(reportErrorToSentryStub);
+        expect(stub.firstCall.lastArg).to.not.have.property('isUserInput');
+      });
+
+      it('exposes the fields Wise rejected in the error extensions', async () => {
+        stub.rejects({
+          response: {
+            status: 422,
+            data: {
+              errors: [
+                { code: 'NOT_VALID', message: 'Please select a country.', path: 'address.country', arguments: ['XX'] },
+                { code: 'NOT_VALID', message: 'Please enter a city.', path: 'address.city' },
+                { code: 'NOT_VALID', message: 'Something without a path.' },
+                { code: 'NOT_VALID', path: 'IBAN' },
+              ],
+            },
+          },
+        });
+        const p = transferwise.requestDataAndThrowParsedError(stub, 'fake-url', { data: {}, isUserInput: true });
+        const error = await expect(p).to.eventually.be.rejectedWith(
+          Error,
+          'Validation error: Please select a country. Please enter a city. Something without a path.',
+        );
+        expect(error.extensions.code).to.equal('transferwise.error.validation');
+        expect(error.extensions.fields).to.deep.equal([
+          { path: 'address.country', message: 'Please select a country.' },
+          { path: 'address.city', message: 'Please enter a city.' },
+          { path: 'IBAN', message: 'Invalid value' },
+        ]);
+      });
+
+      it('reports validation errors when the request is not user input', async () => {
+        stub.rejects(validationError);
+        const p = transferwise.requestDataAndThrowParsedError(stub, 'fake-url', { data: {} });
+        await expect(p).to.eventually.be.rejectedWith(Error, 'Validation error: Please enter a valid account number.');
+        assert.calledOnce(reportErrorToSentryStub);
+      });
+
+      it('reports other errors on user input', async () => {
+        stub.rejects({ response: { status: 500, data: { errors: [{ message: 'Internal error' }] } } });
+        const p = transferwise.requestDataAndThrowParsedError(stub, 'fake-url', { data: {}, isUserInput: true });
+        await expect(p).to.eventually.be.rejected;
+        assert.calledOnce(reportErrorToSentryStub);
+      });
     });
 
     describe('with options.connectedAccount', () => {
@@ -242,6 +310,51 @@ describe('server/lib/transferwise', () => {
       // The stale token should be disabled by destroying the connected account.
       // BUG: never happens - the account keeps failing on every request (OC-API-13D).
       expect(destroySpy.called).to.be.true;
+    });
+  });
+
+  describe('fundBatchGroup', () => {
+    let reportErrorToSentryStub: SinonStub;
+
+    beforeEach(() => {
+      nock.cleanAll();
+      reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+    });
+
+    afterEach(() => {
+      nock.cleanAll();
+      reportErrorToSentryStub.restore();
+    });
+
+    it('returns a clear message and does not report when the Wise balance has insufficient funds', async () => {
+      // OC-API-8AH
+      nock('https://api.wise-sandbox.com')
+        .post('/v3/profiles/123/batch-payments/batch-1/payments')
+        .reply(422, {
+          errors: [
+            {
+              code: 'error.batch.withdrawal',
+              message:
+                'Error while executing batch withdrawal: 422 on [createBatchWithdrawal]. Response body: ApiError(code=insufficient.funds, message=null, parameter=null, arguments={}, errors=null)',
+            },
+          ],
+        });
+
+      const error = await transferwise.fundBatchGroup('token', 123, 'batch-1').catch(e => e);
+      expect(error.message).to.equal(
+        'Wise: You do not have enough funds in your Wise balance to complete this transfer.',
+      );
+      expect(error.extensions.code).to.equal('transferwise.error.validation');
+      assert.notCalled(reportErrorToSentryStub);
+    });
+
+    it('reports other errors', async () => {
+      nock('https://api.wise-sandbox.com')
+        .post('/v3/profiles/123/batch-payments/batch-1/payments')
+        .reply(500, { errors: [{ code: 'error', message: 'Internal error' }] });
+
+      await expect(transferwise.fundBatchGroup('token', 123, 'batch-1')).to.be.rejected;
+      assert.calledOnce(reportErrorToSentryStub);
     });
   });
 

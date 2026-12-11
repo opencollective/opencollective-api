@@ -26,7 +26,7 @@ export async function run(): Promise<void> {
     try {
       // Paid without anyone else involved: check again that the payouts are still authorized. All the payouts of the
       // collective are checked together, whatever their currency, so that its balance is shared the same way every run.
-      const host = await collectiveBatch[0].collective.getHostCollective();
+      const host = await collectiveBatch[0].collective!.getHostCollective();
       expensesToPay = await paypal.checkScheduledPayoutsBeforePaying(host, collectiveBatch);
     } catch (e) {
       logger.error(`Error checking PayPal payouts for collective ${collectiveBatch[0].CollectiveId}`, e);

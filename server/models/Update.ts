@@ -139,6 +139,9 @@ class Update extends ModelWithPublicId<
     this.collective = this.collective || (await Collective.findByPk(this.CollectiveId))!;
     this.fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId))!;
 
+    // Save before creating the activity: its notification reads the update back from the database
+    const update = await this.save();
+
     await Activity.create({
       type: activities.COLLECTIVE_UPDATE_PUBLISHED,
       UserId: remoteUser.id,
@@ -153,7 +156,7 @@ class Update extends ModelWithPublicId<
       },
     });
 
-    return await this.save();
+    return update;
   };
 
   // Unpublish update

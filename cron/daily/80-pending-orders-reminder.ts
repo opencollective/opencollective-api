@@ -8,7 +8,7 @@ import { runCronJob } from '../utils';
 
 const REMINDER_DAYS = 4;
 
-const fetchPendingOrders = async date => {
+const fetchPendingOrders = async (date: Date) => {
   const dateFrom = new Date(date);
   dateFrom.setUTCHours(0, 0, 0, 0);
   const dateTo = new Date(dateFrom);

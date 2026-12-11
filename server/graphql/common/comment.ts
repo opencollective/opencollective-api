@@ -1,12 +1,14 @@
+import type express from 'express';
 import { lowerCase, pick } from 'lodash';
 
 import ActivityTypes from '../../constants/activities';
 import ExpenseStatuses from '../../constants/expense-status';
 import MemberRoles from '../../constants/roles';
 import { mustBeLoggedInTo } from '../../lib/auth';
-import { assertCanSeeAccount } from '../../lib/private-accounts';
+import { getExpenseHost } from '../../lib/expenses';
+import { assertCanSeeAccount, canSeePrivateAccount } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
-import models, { HostApplication, sequelize, User } from '../../models';
+import models, { Collective, HostApplication, sequelize, User } from '../../models';
 import Comment, { CommentMainRole, CommentType } from '../../models/Comment';
 import Conversation from '../../models/Conversation';
 import Expense from '../../models/Expense';
@@ -27,17 +29,18 @@ import { canSeeUpdate } from './update';
 
 type CommentableEntity = Update | Expense | Conversation | Order | HostApplication;
 
-type CommentAssociationData = Pick<
-  Comment,
-  'UpdateId' | 'ExpenseId' | 'OrderId' | 'ConversationId' | 'HostApplicationId'
+type CommentAssociationData = Partial<
+  Pick<Comment, 'UpdateId' | 'ExpenseId' | 'OrderId' | 'ConversationId' | 'HostApplicationId'>
 >;
+
+type CreateCommentData = CommentAssociationData & { html?: string; type?: CommentType };
 
 const loadCommentedEntity = async (
   commentValues: CommentAssociationData,
   loaders: Loaders,
-): Promise<[CommentableEntity, ActivityTypes, Record<string, unknown>]> => {
+): Promise<[CommentableEntity | null | undefined, ActivityTypes, Record<string, unknown>]> => {
   let activityType = ActivityTypes.COLLECTIVE_COMMENT_CREATED;
-  let entity: CommentableEntity;
+  let entity: CommentableEntity | undefined;
   let activityData: Record<string, unknown> = {};
 
   if (commentValues.ExpenseId) {
@@ -98,7 +101,11 @@ const loadCommentedEntity = async (
 };
 
 /* eslint-disable custom-errors/no-unthrown-errors */
-const getCommentPermissionsError = async (req, commentedEntity, commentType) => {
+const getCommentPermissionsError = async (
+  req: express.Request,
+  commentedEntity: CommentableEntity | null | undefined,
+  commentType: CommentType | undefined,
+) => {
   if (!commentedEntity?.collective) {
     return new Unauthorized('Cannot find the account for the commented entity');
   }
@@ -143,11 +150,50 @@ const getCommentPermissionsError = async (req, commentedEntity, commentType) => 
 /* eslint-enable custom-errors/no-unthrown-errors */
 
 /**
- * Whether the remote user is an admin of the host that wrote this private note: the host that paid/processed the
- * expense or order, otherwise the collective's current (approved) host for the notes written since it approved the
- * collective. Older notes belong to a previous host.
+ * Private notes are written by the host in charge of the account at the time. When `hostCollectiveId` is the
+ * account's current host, returns the date it took over the account: the notes written before belong to a previous
+ * host. They stay hidden even if the current host processes the expense/order later, e.g. for an account that left
+ * its host to become its own host.
  */
-async function isPrivateNoteHostAdmin(req, comment: Comment): Promise<boolean> {
+export const getPrivateNotesVisibleSince = async (
+  req: express.Request,
+  collective: Collective | null,
+  hostCollectiveId: number | null,
+): Promise<Date | null> => {
+  if (!collective || !hostCollectiveId) {
+    return null;
+  }
+
+  // Events and projects are approved along with their parent: use the latest of both dates
+  const parent = collective.ParentCollectiveId
+    ? await req.loaders.Collective.byId.load(collective.ParentCollectiveId)
+    : null;
+  const dates = [collective, parent]
+    .filter(account => account?.HostCollectiveId === hostCollectiveId && account.approvedAt)
+    .map(account => new Date(account!.approvedAt).getTime());
+  return dates.length ? new Date(Math.max(...dates)) : null;
+};
+
+export const getExpensePrivateNotesVisibleSince = async (
+  req: express.Request,
+  expense: Expense,
+): Promise<Date | null> => {
+  const collective = expense.collective || (await req.loaders.Collective.byId.load(expense.CollectiveId));
+  const host = await getExpenseHost(
+    { ...pick(expense, ['CollectiveId', 'HostCollectiveId', 'status']), collective },
+    {
+      getCollectiveById: id => req.loaders.Collective.byId.load(id),
+      isApproved: id => req.loaders.Collective.isApproved.load(id),
+    },
+  );
+  return getPrivateNotesVisibleSince(req, collective, host?.id ?? null);
+};
+
+/**
+ * Whether the remote user is an admin of the host that wrote this private note: the host that paid/processed the
+ * expense or order, or the account's current (approved) host for the notes written since it took over the account.
+ */
+async function isPrivateNoteHostAdmin(req: express.Request, comment: Comment): Promise<boolean> {
   if (!req.remoteUser) {
     return false;
   } else if (comment.HostApplicationId) {
@@ -157,12 +203,10 @@ async function isPrivateNoteHostAdmin(req, comment: Comment): Promise<boolean> {
     const expense = await req.loaders.Expense.byId.load(comment.ExpenseId);
     if (!expense || !(await isExpenseHostAdmin(req, expense))) {
       return false;
-    } else if (expense.status === ExpenseStatuses.PAID && expense.HostCollectiveId) {
-      return true; // The paying host
     }
 
-    const collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
-    return !(collective?.approvedAt && comment.createdAt < collective.approvedAt);
+    const visibleSince = await getExpensePrivateNotesVisibleSince(req, expense);
+    return !visibleSince || comment.createdAt >= visibleSince;
   } else if (comment.OrderId) {
     const order = await req.loaders.Order.byId.load(comment.OrderId);
     const hostCollectiveId = order && (await getOrderHostCollectiveId(req, order));
@@ -171,14 +215,14 @@ async function isPrivateNoteHostAdmin(req, comment: Comment): Promise<boolean> {
     }
 
     const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
-    const isCurrentHost = hostCollectiveId === collective?.HostCollectiveId;
-    return !(isCurrentHost && collective.approvedAt && comment.createdAt < collective.approvedAt);
+    const visibleSince = await getPrivateNotesVisibleSince(req, collective, hostCollectiveId);
+    return !visibleSince || comment.createdAt >= visibleSince;
   } else {
     return false;
   }
 }
 
-export async function canSeeComment(req, comment: Comment): Promise<boolean> {
+export async function canSeeComment(req: express.Request, comment: Comment): Promise<boolean> {
   const [entity] = await loadCommentedEntity(comment, req.loaders);
   const error = await getCommentPermissionsError(req, entity, comment.type);
   if (error) {
@@ -214,7 +258,7 @@ const canEditComment = (remoteUser: User, comment: Comment): boolean => {
   ) {
     return true;
   } else if (comment.UpdateId || comment.ConversationId) {
-    return remoteUser.isCommunityManager(comment.fromCollective) || remoteUser.isCommunityManager(comment.collective);
+    return remoteUser.isCommunityManager(comment.fromCollective!) || remoteUser.isCommunityManager(comment.collective!);
   } else {
     return false;
   }
@@ -230,7 +274,11 @@ const EXPENSE_LOCKED_STATUSES = [
  * Throws if the comment belongs to an expense that is in a locked status (paid, processing, or scheduled for payment).
  * Fiscal host admins are exempt from this restriction.
  */
-async function assertCanEditOrDeleteComment(req, comment: Comment, action: 'edit' | 'delete'): Promise<void> {
+async function assertCanEditOrDeleteComment(
+  req: express.Request,
+  comment: Comment,
+  action: 'edit' | 'delete',
+): Promise<void> {
   // Private notes
   if (comment.type === CommentType.PRIVATE_NOTE) {
     if (!req.remoteUser) {
@@ -247,7 +295,7 @@ async function assertCanEditOrDeleteComment(req, comment: Comment, action: 'edit
   }
 
   // General case
-  if (!canEditComment(req.remoteUser, comment)) {
+  if (!canEditComment(req.remoteUser!, comment)) {
     throw new Unauthorized(
       action === 'edit'
         ? 'You must be the author, an admin, or a community manager of this collective to edit this comment'
@@ -278,7 +326,7 @@ async function assertExpenseIsNotFulfilled(comment: Comment, remoteUser?: User):
  * @param {object} comment - comment to edit
  * @param {object} remoteUser - logged user
  */
-async function editComment(commentData, req): Promise<Comment> {
+async function editComment(commentData: { id: number; html?: string }, req: express.Request): Promise<Comment> {
   mustBeLoggedInTo(req.remoteUser, 'edit this comment');
 
   const comment = await loadCommentWithAccounts(commentData.id);
@@ -301,7 +349,7 @@ async function editComment(commentData, req): Promise<Comment> {
  * @param {number} id - comment identifier
  * @param {object} remoteUser - logged user
  */
-async function deleteComment(id: number, req): Promise<void> {
+async function deleteComment(id: number, req: express.Request): Promise<void> {
   mustBeLoggedInTo(req.remoteUser, 'delete this comment');
 
   const comment = await loadCommentWithAccounts(id);
@@ -319,7 +367,7 @@ async function deleteComment(id: number, req): Promise<void> {
 
 type CommentEntityContext = {
   hostCollectiveId: number | null;
-  collectiveId: number;
+  collectiveId: number | null;
   fromCollectiveId?: number | null;
   submitterUserId?: number | null;
 };
@@ -384,11 +432,11 @@ function computeMainCommenterRole(remoteUser: User, commentedEntity: Commentable
   }
 }
 
-async function createComment(commentData, req): Promise<Comment> {
+async function createComment(commentData: CreateCommentData, req: express.Request): Promise<Comment> {
   const { remoteUser } = req;
   mustBeLoggedInTo(remoteUser, 'create a comment');
 
-  checkRemoteUserCanUseComment(commentData, req);
+  checkRemoteUserCanUseComment(commentData as Comment, req);
 
   if (!commentData.html) {
     throw new ValidationFailed('Comment is empty');
@@ -413,15 +461,29 @@ async function createComment(commentData, req): Promise<Comment> {
     throw error;
   }
 
+  // Private notes are only allowed on expenses, orders and host applications
+  if (
+    type === CommentType.PRIVATE_NOTE &&
+    !(
+      commentedEntity instanceof Expense ||
+      commentedEntity instanceof Order ||
+      commentedEntity instanceof HostApplication
+    )
+  ) {
+    throw new ValidationFailed(
+      `Private notes are not allowed on ${commentedEntity instanceof Update ? 'updates' : 'conversations'}`,
+    );
+  }
+
   // Create comment
-  const mainCommenterRole = computeMainCommenterRole(remoteUser, commentedEntity);
+  const mainCommenterRole = computeMainCommenterRole(remoteUser!, commentedEntity);
 
   const comment = await sequelize.transaction(async transaction => {
     const comment = await Comment.create(
       {
-        CreatedByUserId: remoteUser.id,
-        FromCollectiveId: remoteUser.CollectiveId,
-        CollectiveId: commentedEntity.collective.id,
+        CreatedByUserId: remoteUser!.id,
+        FromCollectiveId: remoteUser!.CollectiveId,
+        CollectiveId: commentedEntity.collective!.id,
         ExpenseId,
         UpdateId,
         ConversationId,
@@ -446,8 +508,8 @@ async function createComment(commentData, req): Promise<Comment> {
         HostCollectiveId:
           commentedEntity instanceof HostApplication
             ? commentedEntity.HostCollectiveId
-            : commentedEntity.collective.approvedAt
-              ? commentedEntity.collective.HostCollectiveId
+            : commentedEntity.collective!.approvedAt
+              ? commentedEntity.collective!.HostCollectiveId
               : null,
         ExpenseId: comment.ExpenseId,
         OrderId: comment.OrderId,
@@ -479,7 +541,7 @@ async function createComment(commentData, req): Promise<Comment> {
 
   if (ConversationId) {
     // Async and out of the transaction - we don't care if this fails
-    models.ConversationFollower.follow(remoteUser.id, ConversationId).catch((error: Error) => {
+    models.ConversationFollower.follow(remoteUser!.id, ConversationId).catch((error: Error) => {
       reportErrorToSentry(error, { req });
     });
   }
@@ -487,12 +549,20 @@ async function createComment(commentData, req): Promise<Comment> {
   return comment;
 }
 
-function collectiveResolver({ CollectiveId }, _, { loaders }) {
-  return loaders.Collective.byId.load(CollectiveId);
+// The resolvers below return `null` for a profile that the user cannot see, rather than throwing, to still return
+// the other comments of the thread.
+async function collectiveResolver({ CollectiveId }: { CollectiveId: number }, _: unknown, req: express.Request) {
+  const collective = await req.loaders.Collective.byId.load(CollectiveId);
+  return (await canSeePrivateAccount(req, collective)) ? collective : null;
 }
 
-function fromCollectiveResolver({ FromCollectiveId }, _, { loaders }) {
-  return loaders.Collective.byId.load(FromCollectiveId);
+async function fromCollectiveResolver(
+  { FromCollectiveId }: { FromCollectiveId: number },
+  _: unknown,
+  req: express.Request,
+) {
+  const fromCollective = await req.loaders.Collective.byId.load(FromCollectiveId);
+  return (await canSeePrivateAccount(req, fromCollective)) ? fromCollective : null;
 }
 
 export { editComment, deleteComment, createComment, collectiveResolver, fromCollectiveResolver };

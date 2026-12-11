@@ -21,9 +21,13 @@ export const canEditPolicy = (user: User, collective: Collective, policy: POLICI
   if (!user) {
     return false;
   } else if (POLICIES_EDITABLE_BY_HOST_ONLY.includes(policy)) {
-    // Not a host the collective only applied to
-    const isApproved = Boolean(collective.approvedAt) || collective.id === collective.HostCollectiveId;
-    return isApproved && user.isAdmin(collective.HostCollectiveId);
+    // Host-only policies can only be set by the host that has approved the account
+    return Boolean(
+      collective.HostCollectiveId &&
+      collective.approvedAt &&
+      collective.isActive &&
+      user.isAdmin(collective.HostCollectiveId),
+    );
   } else {
     return user.isAdminOfCollective(collective);
   }

@@ -191,6 +191,17 @@ jobs:
         env:
           USE_DOCKER: true
 
+      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster.
+      # A short deadlock_timeout keeps a test reset that collides with leftover async work from stalling for 1s
+      - name: Tune Postgres for tests
+        run: >-
+          docker exec ${{ job.services.postgres.id }} psql -U postgres
+          -c "ALTER SYSTEM SET fsync = off"
+          -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off"
+          -c "ALTER SYSTEM SET deadlock_timeout = 100"
+          -c "SELECT pg_reload_conf()"
+
       - name: Test
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: npm run test:ci -- --ignore "test/server/graphql/**"
@@ -258,6 +269,17 @@ jobs:
       - run: npm run db:restore:test
         env:
           USE_DOCKER: true
+
+      # Durability is useless for a throwaway test database; turning it off makes the many TRUNCATE/INSERT faster.
+      # A short deadlock_timeout keeps a test reset that collides with leftover async work from stalling for 1s
+      - name: Tune Postgres for tests
+        run: >-
+          docker exec ${{ job.services.postgres.id }} psql -U postgres
+          -c "ALTER SYSTEM SET fsync = off"
+          -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off"
+          -c "ALTER SYSTEM SET deadlock_timeout = 100"
+          -c "SELECT pg_reload_conf()"
 
       - name: Test
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'

@@ -14,7 +14,7 @@ import * as LibActivities from '../../../server/lib/activities';
 import { createRefundTransaction } from '../../../server/lib/payments';
 import { getHostPlatformTipsAccount } from '../../../server/lib/transactions';
 import type { Transaction as TransactionModel, User } from '../../../server/models';
-import models, { Op } from '../../../server/models';
+import models, { Collective, Op } from '../../../server/models';
 import type { Transfer } from '../../../server/types/transferwise';
 
 type TransactionPayload = Partial<TransactionModel> & { totalAmount?: number; platformTipAmount?: number };
@@ -62,7 +62,17 @@ const SNAPSHOT_COLUMNS_WITH_DEBT = [
 ];
 
 describe('server/models/Transaction', () => {
-  let sandbox: SinonSandbox, user: User, host, inc, collective, defaultTransactionData;
+  let sandbox: SinonSandbox,
+    user: User,
+    host,
+    inc: Collective,
+    collective: Collective,
+    defaultTransactionData: {
+      CreatedByUserId: number;
+      FromCollectiveId: number;
+      CollectiveId: number;
+      HostCollectiveId: number;
+    };
 
   beforeEach(async () => {
     await utils.resetTestDB();
@@ -478,7 +488,7 @@ describe('server/models/Transaction', () => {
 
     describe('NEW_PLATFORM_TIPS_LEDGER feature', () => {
       beforeEach(async () => {
-        await host.update({ settings: { ...host.settings, newPlatformTipsLedger: true } });
+        await host.update({ data: { ...host.data, newPlatformTipsLedger: true } });
       });
 
       it('PayPal path: routes PLATFORM_TIP to platform-tips account and writes no PLATFORM_TIP_DEBT', async () => {
@@ -832,7 +842,7 @@ describe('server/models/Transaction', () => {
 
     describe('opposite side hosted in a zero-decimal currency', () => {
       const USD_TO_KRW = 1346.619822;
-      let krwCollective;
+      let krwCollective: Collective;
 
       beforeEach(async () => {
         sandbox.stub(Transaction, 'getFxRate').callsFake(async (from, to) => {

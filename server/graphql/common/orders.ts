@@ -5,10 +5,11 @@ import { InferCreationAttributes } from 'sequelize';
 import { CollectiveType } from '../../constants/collectives';
 import { SupportedCurrency } from '../../constants/currencies';
 import status from '../../constants/order-status';
-import roles from '../../constants/roles';
+import roles, { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { getBalanceAccountingCategoryIdForImportRow } from '../../lib/accounting/categorization/balance-accounts';
 import { purgeCacheForCollective } from '../../lib/cache';
 import { roundCentsAmount } from '../../lib/currency';
+import { getApprovedHost } from '../../lib/expenses';
 import { calcFee, executeOrder } from '../../lib/payments';
 import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../lib/sanitize-html';
@@ -22,6 +23,7 @@ import { TaxInput } from '../v2/input/TaxInput';
 
 import { checkIsValidBalanceAccountingCategory } from './balance-accounting-categories';
 import { checkScope } from './scope-check';
+import { canSeeTransactionsImportRow } from './transactions-import';
 
 type AddFundsInput = {
   totalAmount: number;
@@ -113,7 +115,7 @@ type OrderAmountValidationParams = {
   /** The order total (including taxes and platform tips). Only used in error messages. */
   totalAmountInCents?: number;
   quantity?: number;
-  currency?: SupportedCurrency;
+  currency: SupportedCurrency;
   taxPercentage?: number;
 };
 
@@ -249,7 +251,7 @@ export async function addFunds(order: AddFundsInput, req: express.Request) {
   };
 
   if (!isNil(order.memo)) {
-    orderData.data.memo = order.memo;
+    orderData.data!.memo = order.memo;
   }
 
   if (!isNil(order.processedAt)) {
@@ -258,10 +260,10 @@ export async function addFunds(order: AddFundsInput, req: express.Request) {
 
   if (order.tax?.rate) {
     orderData.taxAmount = roundCentsAmount(
-      orderData.totalAmount - orderData.totalAmount / (1 + order.tax.rate),
-      orderData.currency,
+      orderData.totalAmount! - orderData.totalAmount! / (1 + order.tax.rate),
+      orderData.currency!,
     );
-    orderData.data.tax = getOrderTaxInfoFromTaxInput(order.tax, fromCollective, collective, host);
+    orderData.data!.tax = getOrderTaxInfoFromTaxInput(order.tax, fromCollective, collective, host);
   }
 
   // Added Funds are not eligible to Platform Tips
@@ -314,25 +316,56 @@ export async function addFunds(order: AddFundsInput, req: express.Request) {
 }
 
 /**
- * Blocks viewing an order when its destination account is private, unless the viewer may see that account
- * or has a direct stake in the order (contributor, creator, fiscal host admin).
+ * Whether the viewer can see an order regarding the privacy of its destination account. Orders sent to a private
+ * account are only visible to people who can see that account or who have a direct stake in the order (the user
+ * who created it, the contributor profile and its admins/accountants).
  */
-export async function assertOrderAccessibleForPrivateCollective(req: express.Request, order: Order): Promise<void> {
+export const isOrderAccessibleForPrivateCollective = async (req: express.Request, order: Order): Promise<boolean> => {
   const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
   if (!collective?.isPrivate) {
-    return;
+    return true;
   } else if (!req.remoteUser) {
-    throw new Forbidden('This account is private. You must be a member to view it.');
+    return false;
   } else if (await canSeePrivateAccount(req, collective)) {
-    return;
+    return true;
   }
 
+  // The user who created the order, the contributor profile itself and its admins/accountants
+  if (
+    order.CreatedByUserId === req.remoteUser.id ||
+    order.FromCollectiveId === req.remoteUser.CollectiveId ||
+    req.remoteUser.hasRole(MemberRolesForPrivateAccounts, order.FromCollectiveId)
+  ) {
+    return true;
+  }
+
+  // When the contributor profile is private too, the admins/accountants of its parent or of the host that approved
+  // it can see its orders
   const fromCollective = await req.loaders.Collective.byId.load(order.FromCollectiveId);
-  if (await canSeePrivateAccount(req, fromCollective)) {
-    return;
+  if (!fromCollective?.isPrivate) {
+    return false;
+  } else if (
+    fromCollective.ParentCollectiveId &&
+    req.remoteUser.hasRole(MemberRolesForPrivateAccounts, fromCollective.ParentCollectiveId)
+  ) {
+    return true;
   }
 
-  throw new Forbidden('This account is private. You must be a member to view it.');
+  const host = await getApprovedHost(fromCollective, {
+    getCollectiveById: id => req.loaders.Collective.byId.load(id),
+    isApproved: id => req.loaders.Collective.isApproved.load(id),
+  });
+  return Boolean(host && req.remoteUser.hasRole(MemberRolesForPrivateAccounts, host.id));
+};
+
+/**
+ * Blocks viewing an order when its destination account is private, unless the viewer may see that account
+ * or has a direct stake in the order (contributor, creator).
+ */
+export async function assertOrderAccessibleForPrivateCollective(req: express.Request, order: Order): Promise<void> {
+  if (!(await isOrderAccessibleForPrivateCollective(req, order))) {
+    throw new Forbidden('This account is private. You must be a member to view it.');
+  }
 }
 
 export const isOrderHostAdmin = async (req: express.Request, order: Order): Promise<boolean> => {
@@ -420,17 +453,17 @@ export const validateOrderScope = (req: express.Request, options: { throw?: bool
   return true;
 };
 
-export const canSeeOrderTransactionImportRow = async (
-  req: express.Request,
-  row: TransactionsImportRow | null,
-): Promise<boolean> => {
-  if (!row || !req.remoteUser || !validateOrderScope(req)) {
+/**
+ * Only admins and accountants of the account that owns the transactions import can see the linked row,
+ * regardless of the order's current host.
+ */
+export const canSeeOrderTransactionImportRow = async (req: express.Request, order: Order): Promise<boolean> => {
+  if (!validateOrderScope(req) || !req.remoteUser) {
     return false;
+  } else {
+    const row = await req.loaders.TransactionsImportRow.byOrderId.load(order.id);
+    return canSeeTransactionsImportRow(req, row);
   }
-
-  // Admins and accountants of the account that owns the import, which may not be the order's current host
-  const transactionsImport = await req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
-  return req.remoteUser.hasRole([roles.ADMIN, roles.ACCOUNTANT], transactionsImport?.CollectiveId);
 };
 
 export const canSetOrderTags = async (req: express.Request, order: Order): Promise<boolean> => {
@@ -505,7 +538,7 @@ export const canRemoveContributorFromOrder = async (req: express.Request, order:
   return true;
 };
 
-export const canSeeOrderCreator = async (req: express.Request, order: Order): Promise<boolean> => {
+export const canSeeOrderCreator = async (req: express.Request, order: Order): Promise<boolean | undefined> => {
   // Host admins can always see the creator
   if (await isOrderHostAdminOrAccountant(req, order)) {
     return true;

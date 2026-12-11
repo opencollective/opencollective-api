@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLString } from 'graphql';
 
 import { mustBeLoggedInTo } from '../../../lib/auth';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
@@ -14,7 +14,7 @@ import { getDatabaseIdFromOrderReference } from '../input/OrderReferenceInput';
 import { getDatabaseIdFromUpdateReference } from '../input/UpdateReferenceInput';
 import { GraphQLComment } from '../object/Comment';
 
-const commentMutations = {
+const commentMutations: GraphQLFieldConfigMap<void, Request> = {
   editComment: {
     type: GraphQLComment,
     description: 'Edit a comment. Scope: "conversations", "expenses", "updates" or "orders".',
@@ -52,7 +52,7 @@ const commentMutations = {
         decodedId = idDecode(id, IDENTIFIER_TYPES.COMMENT);
       }
 
-      return deleteComment(decodedId, req);
+      return deleteComment(decodedId!, req);
     },
   },
   createComment: {

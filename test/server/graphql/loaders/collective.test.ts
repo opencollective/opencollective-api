@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
+import sinon from 'sinon';
 
 import { CollectiveType } from '../../../../server/constants/collectives';
 import ExpenseStatuses from '../../../../server/constants/expense-status';
@@ -7,13 +8,14 @@ import OrderStatuses from '../../../../server/constants/order-status';
 import MemberRoles from '../../../../server/constants/roles';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import CollectiveLoaders from '../../../../server/graphql/loaders/collective';
-import { sequelize, User } from '../../../../server/models';
+import { Collective, sequelize, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
   fakeExpense,
   fakeIncognitoProfile,
   fakeMember,
+  fakeMemberInvitation,
   fakeOrder,
   fakeOrganization,
   fakeTransaction,
@@ -26,6 +28,31 @@ import { makeRequest, resetTestDB } from '../../../utils';
 describe('server/graphql/loaders/collective', () => {
   before(async () => {
     await resetTestDB();
+  });
+
+  describe('bySlug', () => {
+    it('loads collectives by slug in a single query, with the same results as a lookup by slug', async () => {
+      const collectives = await multiple(fakeCollective, 3);
+      const deletedCollective = await fakeCollective();
+      await deletedCollective.destroy();
+
+      const loader = CollectiveLoaders.bySlug();
+      const slugs = [...collectives.map(c => c.slug), deletedCollective.slug, 'this-slug-does-not-exist'];
+      const querySpy = sinon.spy(sequelize, 'query');
+      let results;
+      try {
+        results = await Promise.all(slugs.map(slug => loader.load(slug)));
+      } finally {
+        querySpy.restore();
+      }
+
+      expect(querySpy.callCount).to.eq(1);
+      expect(results.map(c => c?.id ?? null)).to.deep.eq([...collectives.map(c => c.id), null, null]);
+
+      // Same results as the unbatched lookup
+      const unbatched = await Promise.all(slugs.map(slug => Collective.findOne({ where: { slug } })));
+      expect(unbatched.map(c => c?.id ?? null)).to.deep.eq(results.map(c => c?.id ?? null));
+    });
   });
 
   describe('isApproved', () => {
@@ -211,7 +238,11 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Incognito user info', () => {
-      let userWithPrivateInfo: User, incognitoProfile, randomUser: User, collectiveAdmin: User, hostAdmin: User;
+      let userWithPrivateInfo: User,
+        incognitoProfile: Collective,
+        randomUser: User,
+        collectiveAdmin: User,
+        hostAdmin: User;
 
       before(async () => {
         userWithPrivateInfo = await fakeUser();
@@ -329,7 +360,7 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Processing orders', () => {
-      let hostAdmin: User, host, collective, target: User;
+      let hostAdmin: User, host: Collective, collective: Collective, target: User;
 
       beforeEach(async () => {
         hostAdmin = await fakeUser();
@@ -433,7 +464,7 @@ describe('server/graphql/loaders/collective', () => {
     });
 
     describe('Expense payees', () => {
-      let hostAdmin: User, host, collective, target: User;
+      let hostAdmin: User, host: Collective, collective: Collective, target: User;
 
       beforeEach(async () => {
         hostAdmin = await fakeUser();
@@ -670,7 +701,7 @@ describe('server/graphql/loaders/collective', () => {
   });
 
   describe('canSeePrivateLocation with processing orders', () => {
-    let hostAdmin: User, host, collective, target: User;
+    let hostAdmin: User, host: Collective, collective: Collective, target: User;
 
     beforeEach(async () => {
       hostAdmin = await fakeUser();
@@ -774,7 +805,7 @@ describe('server/graphql/loaders/collective', () => {
   });
 
   describe('transactionSummary', () => {
-    let collectives;
+    let collectives: Collective[];
     const today = moment().utc().startOf('day').toDate();
     const lastWeek = moment().utc().subtract(8, 'days').toDate();
 
@@ -872,6 +903,311 @@ describe('server/graphql/loaders/collective', () => {
         hostFeeTotal: 100,
         spentTotal: 1000,
       });
+    });
+  });
+
+  describe('canSeePrivateAccount', () => {
+    let hostAdmin: User,
+      otherHostAdmin: User,
+      collectiveAdmin: User,
+      otherCollectiveAdmin: User,
+      collectiveAccountant: User,
+      invitedAdmin: User,
+      formerAdmin: User,
+      formerInvitee: User,
+      collectiveMember: User,
+      siblingAdmin: User,
+      userWithoutRole: User;
+    let privateHost: Collective,
+      privateCollective: Collective,
+      siblingCollective: Collective,
+      privateOrgWithAdminRole: Collective;
+
+    const fakeUserWithPrivateProfile = () => fakeUser({}, { isPrivate: true });
+
+    const canSee = async (remoteUser: User | null, account: User | Collective): Promise<boolean> => {
+      await remoteUser?.populateRoles({ force: true });
+      const accountId = account instanceof User ? account.CollectiveId : account.id;
+      return makeRequest(remoteUser).loaders.Collective.canSeePrivateAccount.load(accountId);
+    };
+
+    before(async () => {
+      [
+        hostAdmin,
+        otherHostAdmin,
+        collectiveAdmin,
+        otherCollectiveAdmin,
+        collectiveAccountant,
+        invitedAdmin,
+        formerAdmin,
+        formerInvitee,
+        collectiveMember,
+        siblingAdmin,
+      ] = await multiple(fakeUserWithPrivateProfile, 10);
+      userWithoutRole = await fakeUser();
+
+      privateHost = await fakeActiveHost({ isPrivate: true });
+      privateCollective = await fakeCollective({ HostCollectiveId: privateHost.id, isPrivate: true });
+      siblingCollective = await fakeCollective({ HostCollectiveId: privateHost.id, isPrivate: true });
+      privateOrgWithAdminRole = await fakeOrganization({ isPrivate: true });
+
+      const addMember = (account: Collective, member: User | Collective, role: MemberRoles) =>
+        fakeMember({
+          CollectiveId: account.id,
+          MemberCollectiveId: member instanceof User ? member.CollectiveId : member.id,
+          role,
+        });
+
+      await addMember(privateHost, hostAdmin, MemberRoles.ADMIN);
+      await addMember(privateHost, otherHostAdmin, MemberRoles.ADMIN);
+      await addMember(privateCollective, collectiveAdmin, MemberRoles.ADMIN);
+      await addMember(privateCollective, otherCollectiveAdmin, MemberRoles.ADMIN);
+      await addMember(privateCollective, collectiveAccountant, MemberRoles.ACCOUNTANT);
+      await addMember(privateCollective, collectiveMember, MemberRoles.MEMBER);
+      await addMember(privateCollective, privateOrgWithAdminRole, MemberRoles.ADMIN);
+      await addMember(siblingCollective, siblingAdmin, MemberRoles.ADMIN);
+
+      const removedMembership = await addMember(privateCollective, formerAdmin, MemberRoles.ADMIN);
+      await removedMembership.destroy();
+
+      await fakeMemberInvitation({
+        CollectiveId: privateCollective.id,
+        MemberCollectiveId: invitedAdmin.CollectiveId,
+        role: MemberRoles.ADMIN,
+      });
+      const removedInvitation = await fakeMemberInvitation({
+        CollectiveId: privateCollective.id,
+        MemberCollectiveId: formerInvitee.CollectiveId,
+        role: MemberRoles.ADMIN,
+      });
+      await removedInvitation.destroy();
+    });
+
+    describe('teammates with a private profile', () => {
+      it('admins of the same private host can see each other', async () => {
+        expect(await canSee(hostAdmin, otherHostAdmin)).to.be.true;
+        expect(await canSee(otherHostAdmin, hostAdmin)).to.be.true;
+      });
+
+      it('host admins can see the admins and accountants of a hosted private collective', async () => {
+        expect(await canSee(hostAdmin, collectiveAdmin)).to.be.true;
+        expect(await canSee(hostAdmin, collectiveAccountant)).to.be.true;
+      });
+
+      it('admins of the same private collective can see each other', async () => {
+        expect(await canSee(collectiveAdmin, otherCollectiveAdmin)).to.be.true;
+        expect(await canSee(otherCollectiveAdmin, collectiveAdmin)).to.be.true;
+      });
+
+      it('admins and accountants of the same private collective can see each other', async () => {
+        expect(await canSee(collectiveAdmin, collectiveAccountant)).to.be.true;
+        expect(await canSee(collectiveAccountant, collectiveAdmin)).to.be.true;
+      });
+
+      it('admins and accountants of a hosted collective can see the admins and accountants of its host', async () => {
+        const hostAccountant = await fakeUserWithPrivateProfile();
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: hostAccountant.CollectiveId,
+          role: MemberRoles.ACCOUNTANT,
+        });
+
+        expect(await canSee(collectiveAdmin, hostAdmin)).to.be.true;
+        expect(await canSee(collectiveAccountant, otherHostAdmin)).to.be.true;
+        expect(await canSee(siblingAdmin, hostAccountant)).to.be.true;
+      });
+
+      it('the team of the host is not visible before the host approves the collective, nor to its other members', async () => {
+        const applicantAdmin = await fakeUser();
+        const hostBacker = await fakeUser();
+        await fakeCollective({
+          HostCollectiveId: privateHost.id,
+          isPrivate: true,
+          approvedAt: null,
+          isActive: false,
+          admin: applicantAdmin,
+        });
+        await fakeMember({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: hostBacker.CollectiveId,
+          role: MemberRoles.BACKER,
+        });
+
+        expect(await canSee(applicantAdmin, hostAdmin)).to.be.false;
+        expect(await canSee(collectiveMember, hostAdmin)).to.be.false;
+        expect(await canSee(collectiveAdmin, hostBacker)).to.be.true; // Public profile
+      });
+
+      it('people invited to the team of the host are not visible to the admins of its hosted collectives', async () => {
+        const invitedHostAdmin = await fakeUserWithPrivateProfile();
+        await fakeMemberInvitation({
+          CollectiveId: privateHost.id,
+          MemberCollectiveId: invitedHostAdmin.CollectiveId,
+          role: MemberRoles.ADMIN,
+        });
+
+        expect(await canSee(hostAdmin, invitedHostAdmin)).to.be.true;
+        expect(await canSee(collectiveAdmin, invitedHostAdmin)).to.be.false;
+      });
+
+      it('admins of a private collective can see the people invited as admin', async () => {
+        expect(await canSee(collectiveAdmin, invitedAdmin)).to.be.true;
+      });
+
+      it('people invited to a public account are not visible to its admins before they accept', async () => {
+        const publicCollectiveAdmin = await fakeUser();
+        const publicCollective = await fakeCollective({ admin: publicCollectiveAdmin });
+        const invitee = await fakeUserWithPrivateProfile();
+        const invitation = await fakeMemberInvitation({
+          CollectiveId: publicCollective.id,
+          MemberCollectiveId: invitee.CollectiveId,
+          role: MemberRoles.ADMIN,
+        });
+        expect(await canSee(publicCollectiveAdmin, invitee)).to.be.false;
+
+        // Once accepted, they are teammates
+        await invitation.accept();
+        expect(await canSee(publicCollectiveAdmin, invitee)).to.be.true;
+      });
+
+      it('admins of a private collective can see the admins of its projects', async () => {
+        const projectAdmin = await fakeUserWithPrivateProfile();
+        const project = await fakeCollective({
+          type: CollectiveType.PROJECT,
+          ParentCollectiveId: privateCollective.id,
+          HostCollectiveId: privateHost.id,
+          isPrivate: true,
+        });
+        await fakeMember({
+          CollectiveId: project.id,
+          MemberCollectiveId: projectAdmin.CollectiveId,
+          role: MemberRoles.ADMIN,
+        });
+
+        expect(await canSee(collectiveAdmin, projectAdmin)).to.be.true;
+        expect(await canSee(siblingAdmin, projectAdmin)).to.be.false;
+      });
+
+      it('checks all the profiles of a batch with the same number of queries as a single one', async () => {
+        await collectiveAdmin.populateRoles({ force: true });
+        const countQueries = async (accounts: Array<User | Collective>) => {
+          const loader = makeRequest(collectiveAdmin).loaders.Collective.canSeePrivateAccount;
+          const querySpy = sinon.spy(sequelize, 'query');
+          try {
+            const results = await loader.loadMany(accounts.map(a => (a instanceof User ? a.CollectiveId : a.id)));
+            return { results, nbQueries: querySpy.callCount };
+          } finally {
+            querySpy.restore();
+          }
+        };
+
+        const single = await countQueries([otherCollectiveAdmin]);
+        const batch = await countQueries([
+          otherCollectiveAdmin,
+          collectiveAccountant,
+          invitedAdmin,
+          hostAdmin,
+          siblingAdmin,
+          privateCollective,
+          siblingCollective,
+          userWithoutRole,
+        ]);
+
+        expect(single.results).to.deep.eq([true]);
+        expect(batch.results).to.deep.eq([true, true, true, true, false, true, false, true]);
+        expect(batch.nbQueries).to.eq(single.nbQueries);
+      });
+    });
+
+    describe('private profiles that stay hidden', () => {
+      it('admins of a collective cannot see the admins of another collective with the same host', async () => {
+        expect(await canSee(collectiveAdmin, siblingAdmin)).to.be.false;
+        expect(await canSee(siblingAdmin, collectiveAdmin)).to.be.false;
+        expect(await canSee(siblingAdmin, collectiveAccountant)).to.be.false;
+        expect(await canSee(siblingAdmin, invitedAdmin)).to.be.false;
+      });
+
+      it('users without any role and unauthenticated users cannot see them', async () => {
+        for (const remoteUser of [userWithoutRole, null]) {
+          for (const account of [hostAdmin, collectiveAdmin, collectiveAccountant, invitedAdmin]) {
+            expect(await canSee(remoteUser, account)).to.be.false;
+          }
+        }
+      });
+
+      it('people who are only invited cannot see the team', async () => {
+        expect(await canSee(invitedAdmin, collectiveAdmin)).to.be.false;
+      });
+
+      it('a removed membership does not count', async () => {
+        expect(await canSee(formerAdmin, collectiveAdmin)).to.be.false;
+        expect(await canSee(collectiveAdmin, formerAdmin)).to.be.false;
+        expect(await canSee(hostAdmin, formerAdmin)).to.be.false;
+      });
+
+      it('a removed invitation does not count', async () => {
+        expect(await canSee(collectiveAdmin, formerInvitee)).to.be.false;
+        expect(await canSee(hostAdmin, formerInvitee)).to.be.false;
+      });
+
+      it('roles other than admin and accountant do not count', async () => {
+        expect(await canSee(collectiveAdmin, collectiveMember)).to.be.false;
+        expect(await canSee(collectiveMember, collectiveAdmin)).to.be.false;
+        expect(await canSee(hostAdmin, collectiveMember)).to.be.false;
+      });
+
+      it('people can always see their own private profile', async () => {
+        for (const user of [hostAdmin, collectiveAdmin, invitedAdmin, formerAdmin, collectiveMember]) {
+          expect(await canSee(user, user)).to.be.true;
+        }
+      });
+    });
+
+    describe('private organizations and collectives', () => {
+      it('are visible to their admins, their accountants and the admins of their host', async () => {
+        for (const remoteUser of [collectiveAdmin, collectiveAccountant, hostAdmin]) {
+          expect(await canSee(remoteUser, privateCollective)).to.be.true;
+        }
+        expect(await canSee(hostAdmin, privateHost)).to.be.true;
+        expect(await canSee(hostAdmin, siblingCollective)).to.be.true;
+      });
+
+      it('a private host is visible to the admins of its hosted collectives', async () => {
+        expect(await canSee(collectiveAdmin, privateHost)).to.be.true;
+        expect(await canSee(siblingAdmin, privateHost)).to.be.true;
+      });
+
+      it('are visible to the people invited as admin', async () => {
+        expect(await canSee(invitedAdmin, privateCollective)).to.be.true;
+        expect(await canSee(invitedAdmin, privateHost)).to.be.false;
+      });
+
+      it('are hidden from the admins of other collectives with the same host', async () => {
+        expect(await canSee(collectiveAdmin, siblingCollective)).to.be.false;
+        expect(await canSee(siblingAdmin, privateCollective)).to.be.false;
+      });
+
+      it('are hidden from former admins, other roles, users without any role and unauthenticated users', async () => {
+        for (const remoteUser of [formerAdmin, formerInvitee, collectiveMember, userWithoutRole, null]) {
+          for (const account of [privateHost, privateCollective, siblingCollective]) {
+            expect(await canSee(remoteUser, account)).to.be.false;
+          }
+        }
+      });
+
+      it('an admin role on another account does not make a private organization visible', async () => {
+        for (const remoteUser of [collectiveAdmin, collectiveAccountant, hostAdmin, siblingAdmin, userWithoutRole]) {
+          expect(await canSee(remoteUser, privateOrgWithAdminRole)).to.be.false;
+        }
+      });
+    });
+
+    it('public accounts are visible to everyone', async () => {
+      const publicCollective = await fakeCollective();
+      for (const remoteUser of [collectiveAdmin, userWithoutRole, null]) {
+        expect(await canSee(remoteUser, publicCollective)).to.be.true;
+        expect(await canSee(remoteUser, userWithoutRole)).to.be.true;
+      }
     });
   });
 });

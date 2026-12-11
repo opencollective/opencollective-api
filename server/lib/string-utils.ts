@@ -23,6 +23,14 @@ const convertCommonNumberSubstitutions = (str: string) => {
     .replace(/9/g, 'g');
 };
 
+/**
+ * Normalizes a user-provided slug the way it's stored: dots removed, trimmed, lowercased and spaces turned
+ * into hyphens. Used by the `Collective.slug` setter, so checking the result of this function against
+ * the database checks the slug that would be saved. Dots are removed before trimming so that the result
+ * is stable (`normalizeSlug(normalizeSlug(x)) === normalizeSlug(x)`), e.g. for `".\tfoo\t."`.
+ */
+export const normalizeSlug = (slug: string): string => slug.replace(/\./g, '').trim().toLowerCase().replace(/ /g, '-');
+
 export const containsProtectedBrandName = (str: string): boolean => {
   if (!str) {
     return false;
@@ -42,8 +50,10 @@ export const containsProtectedBrandName = (str: string): boolean => {
       return true;
     }
 
-    // Otherwise, compute the distance between the sanitized name and the brand
+    // Otherwise, compute the distance between the sanitized name and the brand. Short brands only tolerate one edit,
+    // otherwise common short names are rejected (e.g. "Nico" is 2 edits away from "ofico", "Oxytech" from "ofitech").
+    const maxDistance = brand.length >= 10 ? 2 : 1;
     const distance = levenshtein.get(sanitizedStr, brand);
-    return distance <= 2;
+    return distance <= maxDistance;
   });
 };

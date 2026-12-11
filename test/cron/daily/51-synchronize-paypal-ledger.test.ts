@@ -578,4 +578,76 @@ describe('cron/daily/51-synchronize-paypal-ledger', () => {
       expect(refundTransaction.isRefund).to.be.true;
     });
   });
+
+  describe('missing contributions', () => {
+    const stubTransactions = (transactions: object[]) =>
+      sandbox.stub(PaypalLib, 'listPayPalTransactions').resolves({
+        transactions,
+        currentPage: 1,
+        totalPages: 1,
+        fullResponse: { total_items: transactions.length },
+      });
+
+    it('ignores outgoing payments made by the host (negative amount)', async () => {
+      await setupHost();
+      stubTransactions([
+        {
+          transaction_info: {
+            transaction_id: 'OUTGOING-SUBSCRIPTION-PAYMENT',
+            transaction_event_code: 'T0002',
+            paypal_reference_id: 'I-OUTGOING',
+            paypal_reference_id_type: 'RP',
+            transaction_amount: { value: '-112.00', currency_code: 'USD' },
+          },
+        },
+        {
+          transaction_info: {
+            transaction_id: 'OUTGOING-CHECKOUT-PAYMENT',
+            transaction_event_code: 'T0006',
+            transaction_amount: { value: '-20.00', currency_code: 'USD' },
+          },
+        },
+      ]);
+      const paypalStub = sandbox.stub(PaypalApi, 'paypalRequestV2');
+      const reportErrorToSentry = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const reportMessageToSentry = sandbox.stub(SentryLib, 'reportMessageToSentry');
+
+      await run();
+
+      expect(paypalStub.called, 'no capture should be fetched for outgoing payments').to.be.false;
+      expect(reportErrorToSentry.called).to.be.false;
+      expect(reportMessageToSentry.called).to.be.false;
+    });
+
+    it('reports a warning when the subscription of an incoming payment is not on the platform', async () => {
+      await setupHost();
+      stubTransactions([
+        {
+          transaction_info: {
+            transaction_id: 'EXTERNAL-SUBSCRIPTION-PAYMENT',
+            transaction_event_code: 'T0002',
+            paypal_reference_id: 'I-NOT-ON-THE-PLATFORM',
+            paypal_reference_id_type: 'RP',
+            transaction_amount: { value: '43.00', currency_code: 'USD' },
+          },
+        },
+      ]);
+      sandbox.stub(PaypalApi, 'paypalRequestV2').resolves({
+        id: 'EXTERNAL-SUBSCRIPTION-PAYMENT',
+        status: 'COMPLETED',
+        create_time: new Date().toISOString(),
+      });
+      const reportErrorToSentry = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const reportMessageToSentry = sandbox.stub(SentryLib, 'reportMessageToSentry');
+
+      await run();
+
+      expect(reportErrorToSentry.called).to.be.false;
+      expect(reportMessageToSentry.calledOnce).to.be.true;
+      expect(reportMessageToSentry.firstCall.args[0]).to.eq(
+        'Could not find subscription for PayPal subscription transaction',
+      );
+      expect(reportMessageToSentry.firstCall.args[1]).to.include({ severity: 'warning' });
+    });
+  });
 });

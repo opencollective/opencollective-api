@@ -61,7 +61,7 @@ async function createAndConfirmStripePaymentIntent(
   });
 }
 
-async function getStripePlatformPaymentMethod(collectiveId: number): Promise<PaymentMethod> {
+async function getStripePlatformPaymentMethod(collectiveId: number): Promise<PaymentMethod | null> {
   return await PaymentMethod.findOne({
     where: {
       CollectiveId: collectiveId,

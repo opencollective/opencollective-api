@@ -27,8 +27,8 @@ export const fetchTransactionsImportRowWithReference = async (
     loaders = null,
     throwIfMissing = false,
     ...sequelizeOpts
-  }: { loaders?: Loaders; throwIfMissing?: boolean } & FindOptions<InferAttributes<TransactionsImportRow>> = {},
-): Promise<TransactionsImportRow> => {
+  }: { loaders?: Loaders | null; throwIfMissing?: boolean } & FindOptions<InferAttributes<TransactionsImportRow>> = {},
+): Promise<TransactionsImportRow | null> => {
   let row: TransactionsImportRow | null = null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.TransactionsImportRow)) {
     row = await (loaders

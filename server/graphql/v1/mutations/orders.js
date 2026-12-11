@@ -23,6 +23,7 @@ import { getOrCreateGuestProfile } from '../../../lib/guest-accounts';
 import { mustUpdateLocation } from '../../../lib/location';
 import { applyPendingTierChangeAfterCharge } from '../../../lib/order-tier-change';
 import { executeOrder, isBalanceOnlyCollectiveType, isPlatformTipEligible, processOrder } from '../../../lib/payments';
+import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates } from '../../../lib/recurring-contributions';
 import {
   checkGuestContribution,
@@ -69,19 +70,23 @@ const mustUpdateNames = (fromAccount, fromAccountInfo) => {
 };
 
 /**
- * Whether the info sent with an order is saved on the contributing profile: always, unless it's a guest contribution
- * for an existing account (we don't want to let guests update the profile of an existing account that they may not own)
+ * Whether the info sent with an order is saved on the contributing profile: only by an admin of the profile (or of its
+ * host), or for a guest contribution made with an unverified guest profile (we don't want to let guests update the
+ * profile of an existing account that they may not own)
  */
-const canUpdateProfileInfo = (fromAccount, isGuest) => {
-  const isVerifiedProfile = !fromAccount.data?.isGuest;
-  return !isGuest || !isVerifiedProfile;
+const canUpdateProfileInfo = (remoteUser, fromAccount, isGuest) => {
+  if (isGuest) {
+    return Boolean(fromAccount.data?.isGuest);
+  } else {
+    return Boolean(remoteUser?.isAdminOfCollectiveOrHost(fromAccount));
+  }
 };
 
 /**
  * Checks that the profile has all requirements for this contribution (name, address, etc) and updates
  * it if necessary. Must be called **after** checking permissions and authentication!
  */
-const checkAndUpdateProfileInfo = async (order, fromAccount, isGuest) => {
+const checkAndUpdateProfileInfo = async (order, remoteUser, fromAccount, isGuest) => {
   const { fromAccountInfo, guestInfo } = order;
   const accountUpdatePayload = {};
   const existingLocation = await fromAccount.getLocation();
@@ -92,7 +97,7 @@ const checkAndUpdateProfileInfo = async (order, fromAccount, isGuest) => {
     legalName: fromAccountInfo?.legalName || guestInfo?.legalName,
   };
 
-  if (canUpdateProfileInfo(fromAccount, isGuest)) {
+  if (canUpdateProfileInfo(remoteUser, fromAccount, isGuest)) {
     if (mustUpdateLocation(existingLocation, location)) {
       await fromAccount.setLocation(location);
     }
@@ -250,6 +255,23 @@ const isHostPaymentMethodInput = async paymentMethodInput => {
   return service === PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE && type === PAYMENT_METHOD_TYPE.HOST;
 };
 
+/**
+ * Only people who can see an account can contribute to it. The one exception is the admin of a project or
+ * event sending its balance to the parent account (balance transfer).
+ */
+export const assertCanSeeOrderRecipient = async (req, collective, { fromCollective, isBalanceTransfer }) => {
+  const isBalanceTransferToParent =
+    Boolean(isBalanceTransfer) &&
+    Boolean(fromCollective) &&
+    [CollectiveType.PROJECT, CollectiveType.EVENT].includes(fromCollective.type) &&
+    fromCollective.ParentCollectiveId === collective.id &&
+    Boolean(req.remoteUser?.isAdminOfCollective(fromCollective));
+
+  if (!isBalanceTransferToParent) {
+    await assertCanSeeAccount(req, collective);
+  }
+};
+
 export async function createOrder(order, req) {
   debug('Beginning creation of order', order);
   const { loaders, ip: reqIp, mask: reqMask } = req;
@@ -269,6 +291,11 @@ export async function createOrder(order, req) {
   if (!collective) {
     throw new Error(`No collective found: ${order.collective.id || order.collective.website}`);
   }
+
+  await assertCanSeeOrderRecipient(req, collective, {
+    fromCollective: order.fromCollective?.id ? await loaders.Collective.byId.load(order.fromCollective.id) : null,
+    isBalanceTransfer: order.isBalanceTransfer,
+  });
 
   if (order.fromCollective && order.fromCollective.id === collective.id) {
     throw new Error('Orders cannot be created for a collective by that same collective.');
@@ -398,12 +425,14 @@ export async function createOrder(order, req) {
         throw new FeatureNotSupportedForCollective();
       }
 
-      // We only allow to add funds on behalf of a collective if the user is an admin of that collective or an admin of the host of the collective that receives the money
+      // We only allow to add funds on behalf of a collective if the user is an admin of that collective, or an admin of
+      // the host of the collective that receives the money who is allowed to add funds from that account
       if (remoteUser?.isAdminOfCollective(fromCollective)) {
         await twoFactorAuthLib.enforceForAccount(req, fromCollective, { onlyAskOnLogin: true });
-      } else if (remoteUser?.isAdminOfCollective(host)) {
+      } else if (remoteUser?.isAdminOfCollective(host) && canAddFundsFromAccount(fromCollective, host, req)) {
         await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
       } else {
+        await assertCanSeeAccount(req, fromCollective);
         throw new Error(
           `You don't have sufficient permissions to create an order on behalf of the ${
             fromCollective.name
@@ -478,12 +507,12 @@ export async function createOrder(order, req) {
         legalName: order.fromAccountInfo?.legalName || order.guestInfo?.legalName,
         location: order.fromAccountInfo?.location || order.guestInfo?.location,
       },
-      profileWillBeUpdated: canUpdateProfileInfo(fromCollective, isGuest),
+      profileWillBeUpdated: canUpdateProfileInfo(remoteUser, fromCollective, isGuest),
       isGuest,
     });
 
     // Update the contributing profile with legal name / location
-    await checkAndUpdateProfileInfo(order, fromCollective, isGuest);
+    await checkAndUpdateProfileInfo(order, remoteUser, fromCollective, isGuest);
 
     if (paymentRequired && order.paymentMethod && isBalanceOnlyCollectiveType(fromCollective.type)) {
       const { service, type } = order.paymentMethod;

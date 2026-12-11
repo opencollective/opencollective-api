@@ -9,7 +9,7 @@ import {
   isValidLegalName,
   locationHasAddress,
 } from '../../../server/lib/contributor-info';
-import { sequelize } from '../../../server/models';
+import { Collective, sequelize, User } from '../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -107,7 +107,7 @@ describe('server/lib/contributor-info', () => {
   });
 
   describe('getYearlyContributedToHost', () => {
-    let host, collective, user, incognito;
+    let host: Collective, collective, user: User, incognito;
 
     before(async () => {
       await resetTestDB();
@@ -151,7 +151,9 @@ describe('server/lib/contributor-info', () => {
   });
 
   describe('findProfilesMissingInfo', () => {
-    let host, collective, results;
+    let host: Collective,
+      collective,
+      results: { hostId: number; profileId: number; total: number; missingFields: ('legalName' | 'address')[] }[];
     const profiles: Record<string, { id: number }> = {};
 
     before(async () => {

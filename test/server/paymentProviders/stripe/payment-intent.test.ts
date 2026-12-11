@@ -9,9 +9,15 @@ import { Service } from '../../../../server/constants/connected-account';
 import OrderStatuses from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import stripe from '../../../../server/lib/stripe';
-import models from '../../../../server/models';
+import models, { Order } from '../../../../server/models';
 import paymentIntent from '../../../../server/paymentProviders/stripe/payment-intent';
-import { fakeConnectedAccount, fakeOrder, fakePaymentMethod, randStr } from '../../../test-helpers/fake-data';
+import {
+  fakeConnectedAccount,
+  FakeOrder,
+  fakeOrder,
+  fakePaymentMethod,
+  randStr,
+} from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 /** `sandbox.stub(obj, key)` replaces the method: cast it back to the sinon stub for chaining. */
 const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
@@ -21,7 +27,7 @@ describe('stripe/payment-intent', () => {
 
   describe('processOrder', () => {
     describe('new order', () => {
-      let order;
+      let order: FakeOrder | null | Order;
 
       const sandbox = createSandbox();
       beforeEach(() => {
@@ -87,6 +93,32 @@ describe('stripe/payment-intent', () => {
         );
       });
 
+      // oficonsortium/opencollective-security#457
+      describe('isPlatformRevenueDirectlyCollected', () => {
+        const getUpdateParams = () => stubOf(stripe.paymentIntents.update).firstCall.args[1];
+        const setHostFlag = async (column: 'settings' | 'data', value: boolean) => {
+          // Raw SQL: the settings setter would drop the key, as it does for every user write
+          await models.Collective.sequelize.query(
+            `UPDATE "Collectives" SET "${column}" = COALESCE("${column}", '{}') || jsonb_build_object('isPlatformRevenueDirectlyCollected', :value::boolean) WHERE id = :id`,
+            { replacements: { id: order.collective.HostCollectiveId, value } },
+          );
+        };
+
+        beforeEach(() => order.update({ platformTipAmount: 100 }));
+
+        it('ignores the flag in the host settings', async () => {
+          await setHostFlag('settings', false);
+          await paymentIntent.processOrder(order);
+          expect(getUpdateParams()).to.have.property('application_fee_amount', 100);
+        });
+
+        it('reads the flag from the host data', async () => {
+          await setHostFlag('data', false);
+          await paymentIntent.processOrder(order);
+          expect(getUpdateParams()).to.not.have.property('application_fee_amount');
+        });
+      });
+
       it('set order status to NEW and update data.stripePaymentIntent', async () => {
         await paymentIntent.processOrder(order);
 
@@ -109,7 +141,7 @@ describe('stripe/payment-intent', () => {
     });
 
     describe('recurring orders', () => {
-      let order;
+      let order: FakeOrder;
       let stripePaymentMethodId: string;
 
       const sandbox = createSandbox();

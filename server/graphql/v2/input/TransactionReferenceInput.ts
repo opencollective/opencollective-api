@@ -26,8 +26,8 @@ const GraphQLTransactionReferenceInput = new GraphQLInputObjectType({
  */
 const fetchTransactionWithReference = async (
   input: { id?: string; legacyId?: number },
-  { loaders = null, throwIfMissing = false }: { loaders?: Loaders; throwIfMissing?: boolean } = {},
-): Promise<Transaction> => {
+  { loaders = null, throwIfMissing = false }: { loaders?: Loaders | null; throwIfMissing?: boolean } = {},
+): Promise<Transaction | null> => {
   let transaction: Transaction | null = null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Transaction)) {
     transaction = await (loaders

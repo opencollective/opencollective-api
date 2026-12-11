@@ -36,6 +36,13 @@
 | REDIS_SESSION_URL                             | .redis.serverUrlSession                                | Redis session URL                                                                  |
 | API_KEY                                       | .keys.opencollective.apiKey                            | The API KEY                                                                        |
 | PDF_SERVICE_API_KEY                           | .keys.opencollective.pdfApiKey                         | The API KEY                                                                        |
+| FRONTEND_OC_SECRET                            | .keys.opencollective.serviceSecrets.frontend           | The `OC_SECRET` of the frontend, sent as `oc-secret`                               |
+| VERCEL_FRONTEND_OC_SECRET                     | .keys.opencollective.serviceSecrets.frontend-vercel    | The `OC_SECRET` of the frontend on Vercel                                          |
+| IMAGES_OC_SECRET                              | .keys.opencollective.serviceSecrets.images             | The `OC_SECRET` of the images service                                              |
+| REST_OC_SECRET                                | .keys.opencollective.serviceSecrets.rest               | The `OC_SECRET` of the REST service                                                |
+| PDF_OC_SECRET                                 | .keys.opencollective.serviceSecrets.pdf                | The `OC_SECRET` of the PDF service                                                 |
+| CONTRIBUTORS_SVG_OC_SECRET                    | .keys.opencollective.serviceSecrets.contributors-svg   | The `OC_SECRET` of contributors-svg                                                |
+| WORKERS_OC_SECRET                             | .keys.opencollective.serviceSecrets.workers            | The `OC_SECRET` of the Cloudflare workers (opencollective.com/api)                 |
 | SESSION_SECRET                                | .keys.opencollective.sessionSecret                     | Session secret                                                                     |
 | JWT_SECRET                                    | .keys.opencollective.jwtSecret                         | JWT secret                                                                         |
 | EMAIL_UNSUBSCRIBE_SECRET                      | .keys.opencollective.emailUnsubscribeSecret            | Email unsubscribe secret                                                           |

@@ -3,7 +3,7 @@ import gql from 'fake-tag';
 
 import { SupportedCurrency } from '../../../../../server/constants/currencies';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
-import { User } from '../../../../../server/models';
+import { Collective, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -46,7 +46,7 @@ const query = gql`
 `;
 
 describe('server/graphql/v2/object/ContributorProfile', () => {
-  let user: User, collective, incognitoCollective;
+  let user: User, collective: Collective, incognitoCollective: Collective;
   before(async () => {
     collective = await fakeCollective();
     user = await fakeUser();
@@ -54,7 +54,7 @@ describe('server/graphql/v2/object/ContributorProfile', () => {
     await fakeTransaction(
       {
         CollectiveId: collective.id,
-        FromCollectiveId: user.collective.id,
+        FromCollectiveId: user.collective!.id,
         HostCollectiveId: collective.HostCollectiveId,
         amount: 10000,
         kind: TransactionKind.CONTRIBUTION,
@@ -64,12 +64,12 @@ describe('server/graphql/v2/object/ContributorProfile', () => {
   });
 
   it('should return empty list if the request is not from the actual user', async () => {
-    const result = await graphqlQueryV2(query, { slug: user.collective.slug, collectiveSlug: collective.slug });
+    const result = await graphqlQueryV2(query, { slug: user.collective!.slug, collectiveSlug: collective.slug });
     expect(result.data.account.contributorProfiles).to.be.empty;
   });
 
   it('should return individual and incognito profiles', async () => {
-    const result = await graphqlQueryV2(query, { slug: user.collective.slug, collectiveSlug: collective.slug }, user);
+    const result = await graphqlQueryV2(query, { slug: user.collective!.slug, collectiveSlug: collective.slug }, user);
     expect(result.data.account.contributorProfiles).to.containSubset([
       { account: { type: 'INDIVIDUAL', isIncognito: false } },
       { account: { type: 'INDIVIDUAL', isIncognito: true } },
@@ -77,14 +77,14 @@ describe('server/graphql/v2/object/ContributorProfile', () => {
   });
 
   it('should return the total amount contributed to the host by this contributor', async () => {
-    const result = await graphqlQueryV2(query, { slug: user.collective.slug, collectiveSlug: collective.slug }, user);
+    const result = await graphqlQueryV2(query, { slug: user.collective!.slug, collectiveSlug: collective.slug }, user);
     expect(result.data.account.contributorProfiles).to.containSubset([
       { account: { type: 'INDIVIDUAL', isIncognito: false }, totalContributedToHost: { valueInCents: 10000 } },
     ]);
   });
 
   it('should contain the summed contributed amount between INDIVIDUAL and INCOGNITO profiles', async () => {
-    let result = await graphqlQueryV2(query, { slug: user.collective.slug, collectiveSlug: collective.slug }, user);
+    let result = await graphqlQueryV2(query, { slug: user.collective!.slug, collectiveSlug: collective.slug }, user);
     expect(result.data.account.contributorProfiles).to.containSubset([
       { account: { type: 'INDIVIDUAL', isIncognito: false }, totalContributedToHost: { valueInCents: 10000 } },
       { account: { type: 'INDIVIDUAL', isIncognito: true }, totalContributedToHost: { valueInCents: 10000 } },
@@ -101,7 +101,7 @@ describe('server/graphql/v2/object/ContributorProfile', () => {
       { createDoubleEntry: true },
     );
 
-    result = await graphqlQueryV2(query, { slug: user.collective.slug, collectiveSlug: collective.slug }, user);
+    result = await graphqlQueryV2(query, { slug: user.collective!.slug, collectiveSlug: collective.slug }, user);
     expect(result.data.account.contributorProfiles).to.containSubset([
       { account: { type: 'INDIVIDUAL', isIncognito: false }, totalContributedToHost: { valueInCents: 15000 } },
       { account: { type: 'INDIVIDUAL', isIncognito: true }, totalContributedToHost: { valueInCents: 15000 } },
@@ -116,7 +116,7 @@ describe('server/graphql/v2/object/ContributorProfile', () => {
       fakeTransaction(
         {
           CollectiveId: eurCollective.id,
-          FromCollectiveId: contributor.collective.id,
+          FromCollectiveId: contributor.collective!.id,
           HostCollectiveId: host.id,
           amount,
           currency: hostCurrency,
@@ -133,12 +133,12 @@ describe('server/graphql/v2/object/ContributorProfile', () => {
 
     const result = await graphqlQueryV2(
       query,
-      { slug: contributor.collective.slug, collectiveSlug: eurCollective.slug },
+      { slug: contributor.collective!.slug, collectiveSlug: eurCollective.slug },
       contributor,
     );
     expect(result.data.account.contributorProfiles).to.containSubset([
       {
-        account: { legacyId: contributor.collective.id },
+        account: { legacyId: contributor.collective!.id },
         totalContributedToHost: { valueInCents: 3000, currency: 'EUR' },
       },
     ]);
@@ -146,8 +146,8 @@ describe('server/graphql/v2/object/ContributorProfile', () => {
 
   it('should include contributions from organizations', async () => {
     const org = await fakeOrganization();
-    await fakeMember({ CollectiveId: org.id, MemberCollectiveId: user.collective.id });
-    const result = await graphqlQueryV2(query, { slug: user.collective.slug, collectiveSlug: collective.slug }, user);
+    await fakeMember({ CollectiveId: org.id, MemberCollectiveId: user.collective!.id });
+    const result = await graphqlQueryV2(query, { slug: user.collective!.slug, collectiveSlug: collective.slug }, user);
     expect(result.data.account.contributorProfiles).to.containSubset([
       { account: { legacyId: org.id, type: 'ORGANIZATION' } },
     ]);

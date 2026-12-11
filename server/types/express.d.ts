@@ -34,6 +34,8 @@ declare global {
       };
       userToken?: UserToken;
       personalToken?: PersonalToken;
+      /** The one of our services making the request (frontend, images, rest…), see `identifyService` */
+      service?: { name: string; verified: boolean };
       loaders: Loaders;
       rawBody?: string;
       params: Record<string, string>;

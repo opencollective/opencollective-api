@@ -15,7 +15,7 @@ import { LegalDocument, RequiredLegalDocument, User } from '../models';
  * User must be an admin of the host where the legal document is attached
  */
 const hasPermissionToDownload = async (legalDocument: LegalDocument, remoteUser: User): Promise<boolean> => {
-  const administratedCollectiveIds = Object.entries(remoteUser.rolesByCollectiveId)
+  const administratedCollectiveIds = Object.entries(remoteUser.rolesByCollectiveId!)
     .filter(([, roles]) => roles.some(role => role === MemberRoles.ADMIN || role === MemberRoles.ACCOUNTANT))
     .map(([collectiveId]) => Number(collectiveId));
 
@@ -97,7 +97,7 @@ export default {
       }
 
       // Check 2FA
-      await twoFactorAuthLib.enforceForAccount(req, legalDocument.collective, { alwaysAskForToken: true });
+      await twoFactorAuthLib.enforceForAccount(req, legalDocument.collective!, { alwaysAskForToken: true });
 
       // Register the download before fetching the file: the check above doesn't stop concurrent requests
       if (!(await rateLimit.registerCall())) {

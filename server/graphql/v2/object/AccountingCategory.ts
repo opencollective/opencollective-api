@@ -12,7 +12,7 @@ import { GraphQLHost } from './Host';
 
 export const UncategorizedValue = '__uncategorized__';
 
-export const GraphQLAccountingCategory = new GraphQLObjectType({
+export const GraphQLAccountingCategory: GraphQLObjectType = new GraphQLObjectType({
   name: 'AccountingCategory',
   description: 'Fields for an accounting category',
   fields: () => ({

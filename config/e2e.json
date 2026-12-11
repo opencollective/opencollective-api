@@ -4,5 +4,17 @@
   },
   "mailpit": {
     "client": true
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg",
+        "workers": "public-workers"
+      }
+    }
   }
 }

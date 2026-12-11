@@ -1,6 +1,7 @@
 import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
+import type { FileUpload } from 'graphql-upload/processRequest.mjs';
 
-import { UploadedFile } from '../../../models';
+import { UploadedFile, User } from '../../../models';
 
 export const AccountImagesInputFields = {
   image: {
@@ -14,8 +15,8 @@ export const AccountImagesInputFields = {
 };
 
 export async function handleCollectiveImageUploadFromArgs(
-  remoteUser,
-  args,
+  remoteUser: User | null,
+  args: { image?: FileUpload | null; backgroundImage?: FileUpload | null } | null | undefined,
 ): Promise<{ avatar: UploadedFile | null | undefined; banner: UploadedFile | null | undefined }> {
   if (!args) {
     return { avatar: undefined, banner: undefined };
@@ -23,12 +24,12 @@ export async function handleCollectiveImageUploadFromArgs(
 
   const { image, backgroundImage } = args;
   if (!image && !backgroundImage) {
-    return { avatar: image, banner: backgroundImage };
+    return { avatar: image as null | undefined, banner: backgroundImage as null | undefined };
   }
 
   const [avatar, banner] = await Promise.all([
-    image && UploadedFile.uploadGraphQl(await image, 'ACCOUNT_AVATAR', remoteUser),
-    backgroundImage && UploadedFile.uploadGraphQl(await backgroundImage, 'ACCOUNT_BANNER', remoteUser),
+    image && UploadedFile.uploadGraphQl((await image)!, 'ACCOUNT_AVATAR', remoteUser),
+    backgroundImage && UploadedFile.uploadGraphQl((await backgroundImage)!, 'ACCOUNT_BANNER', remoteUser),
   ]);
 
   return { avatar, banner };

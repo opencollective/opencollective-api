@@ -1,3 +1,4 @@
+import type express from 'express';
 import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
 import { isNil, isUndefined, omitBy, pick, uniq } from 'lodash';
 
@@ -10,7 +11,11 @@ import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
 import { NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { getIntervalFromTierFrequency } from '../enum/TierFrequency';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { AmountInputType, getValueInCentsFromAmountInput } from '../input/AmountInput';
 import { GraphQLTierCreateInput, TierCreateInputFields } from '../input/TierCreateInput';
 import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
@@ -18,8 +23,10 @@ import { GraphQLTierUpdateInput, TierUpdateInputFields } from '../input/TierUpda
 import { GraphQLTier } from '../object/Tier';
 
 // Makes sure we default to `undefined` if the amount is not set to not override existing values with `null`
-const getAmountWithDefault = (amountInput: AmountInputType, existingAmount: number = undefined): number =>
-  (amountInput ? getValueInCentsFromAmountInput(amountInput) : existingAmount) ?? undefined;
+const getAmountWithDefault = (
+  amountInput: AmountInputType | undefined,
+  existingAmount: number | undefined = undefined,
+): number | undefined => (amountInput ? getValueInCentsFromAmountInput(amountInput) : existingAmount) ?? undefined;
 
 const fieldsWithoutTransform = [
   'name',
@@ -36,13 +43,20 @@ const fieldsWithoutTransform = [
 
 const transformTierInputToAttributes = (
   tierInput: TierCreateInputFields | TierUpdateInputFields,
-  existingTier: TierModel = null,
+  existingTier: TierModel | null = null,
 ) => {
   // Copy all fields that don't need to be transformed
-  const attributes = pick(tierInput, fieldsWithoutTransform) as Pick<
-    typeof tierInput,
-    (typeof fieldsWithoutTransform)[number]
-  >;
+  const attributes = pick(tierInput, fieldsWithoutTransform) as Omit<
+    Pick<typeof tierInput, (typeof fieldsWithoutTransform)[number]>,
+    'presets'
+  > & {
+    presets?: number[] | null;
+    amount?: number;
+    minimumAmount?: number | null;
+    interval?: ReturnType<typeof getIntervalFromTierFrequency>;
+    data?: TierModel['data'] | null;
+    goal?: number | null;
+  };
 
   // Transform fields that need to be transformed
   attributes['amount'] = getAmountWithDefault(tierInput.amount, existingTier?.amount);
@@ -68,7 +82,7 @@ const transformTierInputToAttributes = (
     attributes['presets'] = null;
     attributes['minimumAmount'] = null;
   } else if (attributes.presets && !isNil(attributes['amount'])) {
-    attributes['presets'] = uniq([attributes['amount'], ...tierInput.presets]); // Make sure default amount is included in presets
+    attributes['presets'] = uniq([attributes['amount'], ...tierInput.presets!]); // Make sure default amount is included in presets
   }
 
   return omitBy(attributes, isUndefined);
@@ -83,7 +97,7 @@ const tierMutations = {
         type: new GraphQLNonNull(GraphQLTierUpdateInput),
       },
     },
-    async resolve(_, args, req) {
+    async resolve(_: void, args: { tier: TierUpdateInputFields }, req: express.Request) {
       checkRemoteUserCanUseAccount(req);
 
       const tierId = isEntityPublicId(args.tier.id, EntityShortIdPrefix.Tier)
@@ -132,7 +146,11 @@ const tierMutations = {
         description: 'Account to create tier in',
       },
     },
-    async resolve(_, args, req) {
+    async resolve(
+      _: void,
+      args: { tier: TierCreateInputFields; account: AccountReferenceInput },
+      req: express.Request,
+    ) {
       checkRemoteUserCanUseAccount(req);
 
       const account = await fetchAccountWithReference(args.account, { throwIfMissing: true });
@@ -176,10 +194,14 @@ const tierMutations = {
         defaultValue: false,
       },
     },
-    async resolve(_, args, req) {
+    async resolve(
+      _: void,
+      args: { tier: { id?: string; legacyId?: number }; stopRecurringContributions: boolean },
+      req: express.Request,
+    ) {
       checkRemoteUserCanUseAccount(req);
 
-      const tier = await fetchTierWithReference(args.tier, { throwIfMissing: true });
+      const tier = (await fetchTierWithReference(args.tier, { throwIfMissing: true }))!;
       const collective = await req.loaders.Collective.byId.load(tier.CollectiveId);
       const host = collective.HostCollectiveId && (await req.loaders.Collective.host.load(collective));
       if (!req.remoteUser.isAdminOfCollective(collective) && (!host || !req.remoteUser.isAdminOfCollective(host))) {

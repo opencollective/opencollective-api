@@ -169,13 +169,13 @@ export const GraphQLCommunityStats = new GraphQLObjectType({
             }
           };
 
-          const rowsByYear = new Map(results.map(row => [row.year.toString(), row]));
+          const rowsByYear = new Map(results.map(row => [row.year!.toString(), row]));
 
           const currentYear = moment.utc().year();
           const nodes: { date: Date; amount: { value: number; currency: string }; count: number }[] = [];
 
           if (results.length > 0) {
-            const firstYear = results[0].year;
+            const firstYear = results[0].year!;
             for (let year = firstYear; year <= currentYear; year++) {
               const row = rowsByYear.get(year.toString());
               const { value, count } = getAmountAndCount(row || {}, args.type);

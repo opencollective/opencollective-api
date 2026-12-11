@@ -14,7 +14,7 @@ if (!salt) {
   salt = crypto.randomBytes(64).toString('hex');
 }
 
-const instances = {};
+const instances: Partial<Record<IdentifierType, Hashids>> = {};
 
 export const IDENTIFIER_TYPES = {
   ACCOUNT: 'account',
@@ -111,5 +111,5 @@ export const idDecode = (string: string, type: IdentifierType): number => {
  */
 export const getIdEncodeResolver =
   (type: IdentifierType, idField = 'id') =>
-  entity =>
-    idEncode(entity[idField], type);
+  (entity: object) =>
+    idEncode((entity as Record<string, number>)[idField], type);

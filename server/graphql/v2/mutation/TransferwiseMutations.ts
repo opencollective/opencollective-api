@@ -1,5 +1,5 @@
 import express from 'express';
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLNonEmptyString } from 'graphql-scalars';
 
 import { sessionCache } from '../../../lib/cache';
@@ -26,7 +26,7 @@ const GraphQLTransferwiseConnectAccountResponse = new GraphQLObjectType({
   },
 });
 
-export const transferwiseMutations = {
+export const transferwiseMutations: GraphQLFieldConfigMap<void, express.Request> = {
   getTransferwiseOAuthUrl: {
     type: new GraphQLNonNull(GraphQLURL),
     description:

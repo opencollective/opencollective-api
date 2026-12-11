@@ -1,9 +1,11 @@
+import type express from 'express';
 import { GraphQLBoolean, GraphQLFloat, GraphQLInterfaceType, GraphQLNonNull } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { clamp, isNumber } from 'lodash';
 
 import ActivityTypes from '../../../constants/activities';
 import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
+import type { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../constants/paymentMethods';
 import models from '../../../models';
 import Agreement from '../../../models/Agreement';
 import Collective from '../../../models/Collective';
@@ -46,7 +48,11 @@ export const AccountWithHostFields = {
       paymentMethodService: { type: GraphQLPaymentMethodService },
       paymentMethodType: { type: GraphQLPaymentMethodType },
     },
-    async resolve(account: Collective, args, req): Promise<number> {
+    async resolve(
+      account: Collective,
+      args: { paymentMethodService?: PAYMENT_METHOD_SERVICE; paymentMethodType?: PAYMENT_METHOD_TYPE },
+      req: express.Request,
+    ): Promise<number | undefined> {
       const parent = await req.loaders.Collective.parent.load(account);
       const host = await req.loaders.Collective.host.load(account);
       const possibleValues = [];
@@ -105,7 +111,7 @@ export const AccountWithHostFields = {
   hostApplication: {
     description: 'Returns the Fiscal Host application',
     type: GraphQLHostApplication,
-    resolve: (account: Collective): Promise<HostApplication> | null => {
+    resolve: (account: Collective): Promise<HostApplication | null> | null => {
       if (account.ParentCollectiveId) {
         return null;
       }
@@ -132,7 +138,7 @@ export const AccountWithHostFields = {
   unfrozenAt: {
     type: GraphQLDateTime,
     description: 'Date when the collective was last unfrozen by current Fiscal Host',
-    async resolve(collective) {
+    async resolve(collective: Collective) {
       const activity = await models.Activity.findOne({
         order: [['createdAt', 'DESC']],
         where: {
@@ -147,7 +153,7 @@ export const AccountWithHostFields = {
   isApproved: {
     description: "Returns whether it's approved by the Fiscal Host",
     type: new GraphQLNonNull(GraphQLBoolean),
-    resolve(account: Collective, _, req): Promise<boolean> {
+    resolve(account: Collective, _: unknown, req: express.Request): Promise<boolean> {
       return req.loaders.Collective.isApproved.load(account.id);
     },
   },
@@ -164,7 +170,7 @@ export const AccountWithHostFields = {
     args: {
       ...getCollectionArgs({ limit: 30 }),
     },
-    async resolve(account, args, req) {
+    async resolve(account: Collective, args: { limit: number; offset: number }, req: express.Request) {
       if (!account.HostCollectiveId) {
         return { totalCount: 0, limit: args.limit, offset: args.offset, nodes: [] };
       } else if (!Agreement.canSeeAgreementsForHostCollectiveId(req.remoteUser, account.HostCollectiveId)) {

@@ -1,5 +1,5 @@
 import express from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 import { GraphQLNonEmptyString } from 'graphql-scalars';
 
 import { parseS3Url, permanentlyDeleteFileFromS3 } from '../../../lib/awsS3';
@@ -17,7 +17,7 @@ import {
 } from '../input/ExportRequestReferenceInput';
 import { GraphQLExportRequest } from '../object/ExportRequest';
 
-const exportRequestMutations = {
+const exportRequestMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createExportRequest: {
     type: new GraphQLNonNull(GraphQLExportRequest),
     description:
@@ -78,7 +78,7 @@ const exportRequestMutations = {
       checkRemoteUserCanUseExportRequests(req);
 
       // Fetch the export request
-      const exportRequest = await fetchExportRequestWithReference(args.exportRequest, { throwIfMissing: true });
+      const exportRequest = (await fetchExportRequestWithReference(args.exportRequest, { throwIfMissing: true }))!;
 
       // Check permissions - user must be an admin or accountant of the account
       const account = await exportRequest.getCollective();
@@ -114,10 +114,10 @@ const exportRequestMutations = {
       checkRemoteUserCanUseExportRequests(req);
 
       // Fetch the export request
-      const exportRequest = await fetchExportRequestWithReference(args.exportRequest, {
+      const exportRequest = (await fetchExportRequestWithReference(args.exportRequest, {
         throwIfMissing: true,
         loaders: req.loaders,
-      });
+      }))!;
 
       // Check permissions - user must be admin of the account
       const account = await req.loaders.Collective.byId.load(exportRequest.CollectiveId);

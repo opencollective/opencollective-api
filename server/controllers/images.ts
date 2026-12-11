@@ -1,4 +1,5 @@
 import config from 'config';
+import type { NextFunction, Request, Response } from 'express';
 
 import { SUPPORTED_FILE_KINDS } from '../constants/file-kind';
 import s3 from '../lib/awsS3';
@@ -11,7 +12,7 @@ import { MulterFile } from '../types/Multer';
 // often leads to failing requests.
 const IMAGE_UPLOAD_TIMEOUT = 2 * 60 * 1000;
 
-export default async function uploadImage(req, res, next) {
+export default async function uploadImage(req: Request & { file?: MulterFile }, res: Response, next: NextFunction) {
   if (!req.remoteUser) {
     return next(new errors.Unauthorized('You need to be logged in to upload a file'));
   }
@@ -33,7 +34,7 @@ export default async function uploadImage(req, res, next) {
   }
 
   // Required fields
-  const file: MulterFile = req.file;
+  const file: MulterFile | undefined = req.file;
   if (!file) {
     return next(
       new errors.ValidationFailed('missing_required', {

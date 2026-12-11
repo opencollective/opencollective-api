@@ -4,7 +4,7 @@ import { roles } from '../../../../../server/constants';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../../../server/constants/transactions';
-import { sequelize, User } from '../../../../../server/models';
+import { Collective, sequelize, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -56,7 +56,7 @@ const STATS_QUERY = `
 `;
 
 describe('server/lib/metrics/graphql/host-metrics', () => {
-  let host, hostAdmin: User, nonAdmin: User, collective, event;
+  let host: Collective, hostAdmin: User, nonAdmin: User, collective: Collective, event;
   const DATE_FROM = '2000-01-01T00:00:00.000Z';
   const DATE_TO = '2026-12-31T23:59:59.000Z';
 

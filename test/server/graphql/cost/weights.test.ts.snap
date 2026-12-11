@@ -34,6 +34,7 @@ AccountWithHost.summary: Query
 CommunityStats.pendingContributorInfoRequest: Query
 CommunityStats.transactionSummary: Query
 CommunityStats.transactionSummaryTimeSeries: Query
+Expense.comments: Default
 Host.contributionStats: Report
 Host.expenseStats: Report
 Host.hostContributionsReport: Report
@@ -76,5 +77,6 @@ SearchResults.updates: Report
 TierStats.recurringAmount: Query
 TierStats.totalAmountReceived: Query
 TransactionsImport.stats: Query
-Update.audienceStats: Default to Report (arguments)"
+Update.audienceStats: Default to Report (arguments)
+VirtualCard.remainingLimit: Query"
 `;

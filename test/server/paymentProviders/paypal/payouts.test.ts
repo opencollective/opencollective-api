@@ -9,7 +9,7 @@ import { assert, createSandbox } from 'sinon';
 import status from '../../../../server/constants/expense-status';
 import * as libCurrency from '../../../../server/lib/currency';
 import * as paypalLib from '../../../../server/lib/paypal';
-import { ConnectedAccount, Expense } from '../../../../server/models';
+import { Collective, ConnectedAccount, Expense } from '../../../../server/models';
 import PayoutMethod, { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import * as paypalPayouts from '../../../../server/paymentProviders/paypal/payouts';
 import {
@@ -25,10 +25,18 @@ import * as utils from '../../../utils';
 const stubOf = (fn: (...args: never[]) => unknown) => fn as SinonStub;
 
 describe('server/paymentProviders/paypal/payouts.js', () => {
-  let expense: Expense, host, collective, payoutMethod: PayoutMethod, sandbox, metricsCountStub;
+  let expense: Expense,
+    host: Collective,
+    collective: Collective,
+    payoutMethod: PayoutMethod,
+    sandbox,
+    metricsCountStub: SinonStub;
 
-  beforeEach(async () => {
-    await utils.resetTestDB({ groupedTruncate: false });
+  beforeEach(async function () {
+    // `estimatePaypalPayoutFee` tests only create isolated fixtures, they share a single reset (see below)
+    if (this.currentTest?.parent?.title !== 'estimatePaypalPayoutFee') {
+      await utils.resetTestDB();
+    }
     sandbox = createSandbox();
     sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
     metricsCountStub = sandbox.stub(SentrySdk.metrics, 'count');
@@ -746,6 +754,8 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
   });
 
   describe('estimatePaypalPayoutFee', () => {
+    before(() => utils.resetTestDB());
+
     it('returns 2% for domestic payout when below cap', async () => {
       const host = await fakeHost({ currency: 'USD', countryISO: 'US' });
       const payeeUser = await fakeUser({}, { countryISO: 'US' });

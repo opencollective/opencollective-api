@@ -12,7 +12,7 @@
  *   Comment's Account, its parent or its author see `COMMENT`s (never private notes).
  * - the commented entity's visibility (live, see `getParentVisibility`): e.g. Comments on drafts and private Updates
  *   are only found by the Update's administrators, private notes on Expenses only by the Expense's host
- *   administrators. Where the GraphQL rules depend on more than administered accounts (community managers,
+ *   administrators, and never by a host for the notes written before it took over the Account. Where the GraphQL rules depend on more than administered accounts (community managers,
  *   contributors, accountants), search is stricter.
  *
  * The commented entity of each candidate is looked up by primary key (`LATERAL ... LIMIT 1`, index-only for
@@ -188,6 +188,22 @@ const getParentVisibility = (ids: RawBuilder<unknown>): RawBuilder<boolean> => {
 };
 
 /**
+ * Private notes on Expenses and Orders written before one of `ids` took over the Account (or its parent) as its
+ * current host belong to a previous host, like in `canSeeComment` (stricter when administrators of `ids` also
+ * administer that previous host).
+ */
+const isNotPrivateNoteOfPreviousHost = (ids: RawBuilder<unknown>): RawBuilder<boolean> =>
+  sql<boolean>`("type" != 'PRIVATE_NOTE' OR NOT EXISTS (
+    SELECT 1 FROM "Collectives" c
+    WHERE c.id IN (
+      COALESCE(parent_expense.collective_id, parent_order.collective_id),
+      (SELECT p."ParentCollectiveId" FROM "Collectives" p WHERE p.id = COALESCE(parent_expense.collective_id, parent_order.collective_id))
+    )
+    AND c."HostCollectiveId" = ANY(${ids})
+    AND c."approvedAt" > "Comments"."createdAt"
+  ))`;
+
+/**
  * OAuth scopes of the commented entity (same as its GraphQL rules, even for root): Expenses need `expenses`, Orders
  * need `orders`, and Updates that are not public need `updates`.
  */
@@ -299,7 +315,7 @@ export const CommentsAdapter: PostgresSearchAdapter<SearchEntity.COMMENTS> = {
         forRoot: { drivers: [sql`TRUE`], permissions: [] },
         forAdmins: ids => ({
           drivers: [isInAccountDomainOf(ids), and([mayHostComments(ids), isHostedBy(ids)])],
-          permissions: [getRowPermission(ids), getParentVisibility(ids)],
+          permissions: [getRowPermission(ids), getParentVisibility(ids), isNotPrivateNoteOfPreviousHost(ids)],
         }),
       },
     );
