@@ -382,7 +382,7 @@ export async function createOrder(order, req) {
     // (excluding taxes and platform tip) must be positive
     if (!tier) {
       const contributionAmount = order.totalAmount - order.taxAmount - (order.platformTipAmount || 0);
-      if (contributionAmount === 0) {
+      if (contributionAmount <= 0) {
         throw new ValidationFailed('Contributions without a tier must have an amount');
       }
     }
