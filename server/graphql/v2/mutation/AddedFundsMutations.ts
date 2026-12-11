@@ -15,7 +15,7 @@ import { roundCentsAmount } from '../../../lib/currency';
 import { getDiffBetweenInstances } from '../../../lib/data';
 import { executeOrder } from '../../../lib/payments';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
-import models, { Collective, Order } from '../../../models';
+import models, { Collective, Order, sequelize } from '../../../models';
 import type AccountingCategory from '../../../models/AccountingCategory';
 import type Tier from '../../../models/Tier';
 import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
@@ -422,9 +422,6 @@ export default {
       const creditTransction = transactions.find(t => t.type === 'CREDIT');
       assert(creditTransction, 'No CREDIT transaction found for this order');
 
-      // `refundTransaction` will throw if the user is not authorized to refund the transaction (/edit the order)
-      await refundTransaction(creditTransction, req, RefundKind.EDIT, { ignoreBalanceCheck: true });
-
       const previousData = order.toJSON();
       // Update existing Order
 
@@ -465,6 +462,19 @@ export default {
         );
         orderData.data!.tax = getOrderTaxInfoFromTaxInput(args.tax, fromAccount, account, host);
       }
+      // Reverting the transactions below cannot be rolled back: make sure the order can be saved with its new values
+      // first, with a copy of the order in a DB transaction that is always rolled back
+      const dryRunTransaction = await sequelize.transaction();
+      try {
+        const orderCopy = await models.Order.findByPk(order.id, { transaction: dryRunTransaction });
+        await orderCopy!.update(orderData, { transaction: dryRunTransaction });
+      } finally {
+        await dryRunTransaction.rollback();
+      }
+
+      // `refundTransaction` will throw if the user is not authorized to refund the transaction (/edit the order)
+      await refundTransaction(creditTransction, req, RefundKind.EDIT, { ignoreBalanceCheck: true });
+
       await order.update(orderData);
       const diff = getDiffBetweenInstances(order.toJSON(), previousData, ['status', 'updatedAt']);
 

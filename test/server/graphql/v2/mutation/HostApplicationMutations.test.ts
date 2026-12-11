@@ -624,6 +624,134 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
         await waitForCondition(() => sendEmailSpy.callCount === 1);
       });
+
+      describe('with balances', () => {
+        const fakePendingApplicant = async () => {
+          const applicant = await fakeCollective({
+            HostCollectiveId: host.id,
+            admin: await fakeUser(),
+            isActive: false,
+            approvedAt: null,
+            currency: 'USD',
+          });
+          const application = await fakeHostApplication({
+            CollectiveId: applicant.id,
+            HostCollectiveId: host.id,
+            status: HostApplicationStatus.PENDING,
+          });
+          return { applicant, application };
+        };
+
+        const creditWithoutHost = (account: Collective, amount: number) =>
+          fakeTransaction({
+            CollectiveId: account.id,
+            HostCollectiveId: null,
+            type: 'CREDIT',
+            kind: TransactionKind.EXPENSE,
+            amount,
+            netAmountInCollectiveCurrency: amount,
+            amountInHostCurrency: amount,
+          });
+
+        const approve = (applicant: Collective) =>
+          graphqlQueryV2(
+            PROCESS_HOST_APPLICATION_MUTATION,
+            { host: { slug: host.slug }, account: { slug: applicant.slug }, action: 'APPROVE' },
+            hostAdmin,
+          );
+
+        it('cannot approve an applicant that holds a balance', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          await creditWithoutHost(applicant, 10000);
+
+          const result = await approve(applicant);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].extensions.code).to.eq('ValidationFailed');
+          expect(result.errors![0].message).to.eq(
+            `${applicant.name} (@${applicant.slug}) has a balance and cannot be approved`,
+          );
+
+          await Promise.all([applicant.reload(), application.reload()]);
+          expect(applicant.isActive).to.be.false;
+          expect(applicant.approvedAt).to.be.null;
+          expect(application.status).to.eq(HostApplicationStatus.PENDING);
+          expect(sendEmailSpy.callCount).to.eq(0);
+        });
+
+        for (const [type, fakeChild] of [
+          ['project', fakeProject],
+          ['event', fakeEvent],
+        ] as const) {
+          it(`cannot approve an applicant when one of its ${type}s holds a balance`, async () => {
+            const { applicant, application } = await fakePendingApplicant();
+            const otherChild = await fakeProject({
+              ParentCollectiveId: applicant.id,
+              isActive: false,
+              approvedAt: null,
+            });
+            const child = await fakeChild({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+            await creditWithoutHost(child, 10000);
+            expect(await applicant.getBalance()).to.eq(0);
+
+            const result = await approve(applicant);
+            expect(result.errors).to.exist;
+            expect(result.errors![0].extensions.code).to.eq('ValidationFailed');
+            expect(result.errors![0].message).to.eq(
+              `${child.name} (@${child.slug}) has a balance and cannot be approved`,
+            );
+
+            await Promise.all([applicant, application, child, otherChild].map(entity => entity.reload()));
+            expect(application.status).to.eq(HostApplicationStatus.PENDING);
+            for (const account of [applicant, child, otherChild]) {
+              expect(account.isActive).to.be.false;
+              expect(account.approvedAt).to.be.null;
+            }
+          });
+        }
+
+        it('approves an applicant whose transactions net to zero', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+          for (const account of [applicant, project]) {
+            await creditWithoutHost(account, 5000);
+            await fakeTransaction({ CollectiveId: account.id, HostCollectiveId: null, amount: -5000 });
+          }
+          expect(await applicant.getBalance()).to.eq(0);
+
+          const result = await approve(applicant);
+          expect(result.errors).to.not.exist;
+
+          await Promise.all([applicant.reload(), application.reload(), project.reload()]);
+          expect(applicant.isActive).to.be.true;
+          expect(applicant.approvedAt).to.not.be.null;
+          expect(project.HostCollectiveId).to.eq(host.id);
+          expect(project.isActive).to.be.true;
+          expect(application.status).to.eq(HostApplicationStatus.APPROVED);
+
+          // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+          await waitForCondition(() => sendEmailSpy.callCount === 1);
+        });
+
+        it('approves an applicant with a negative balance', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+          await fakeTransaction({ CollectiveId: applicant.id, HostCollectiveId: null, amount: -5000 });
+          await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: null, amount: -2000 });
+          expect(await applicant.getBalance()).to.eq(-5000);
+
+          const result = await approve(applicant);
+          expect(result.errors).to.not.exist;
+
+          await Promise.all([applicant.reload(), application.reload(), project.reload()]);
+          expect(applicant.isActive).to.be.true;
+          expect(applicant.HostCollectiveId).to.eq(host.id);
+          expect(project.isActive).to.be.true;
+          expect(application.status).to.eq(HostApplicationStatus.APPROVED);
+
+          // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+          await waitForCondition(() => sendEmailSpy.callCount === 1);
+        });
+      });
     });
 
     describe('REJECT', () => {
@@ -1197,6 +1325,121 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       await collectiveForMultiApply.reload();
       expect(collectiveForMultiApply.HostCollectiveId).to.eq(host1.id);
       expect(collectiveForMultiApply.approvedAt).to.not.be.null;
+    });
+
+    describe('with balances', () => {
+      const creditWithoutHost = (account: Collective, amount: number) =>
+        fakeTransaction({
+          CollectiveId: account.id,
+          HostCollectiveId: null,
+          type: 'CREDIT',
+          kind: TransactionKind.EXPENSE,
+          amount,
+          netAmountInCollectiveCurrency: amount,
+          amountInHostCurrency: amount,
+        });
+
+      const fakeOpenHost = (admin?: User) =>
+        fakeActiveHost({ currency: 'USD', hasHosting: true, settings: { apply: true }, ...(admin && { admin }) });
+
+      it('cannot approve an application when the account received funds while it was pending', async () => {
+        const hostAdmin = await fakeUser();
+        const host = await fakeOpenHost(hostAdmin);
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+
+        const applyResult = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(applyResult.errors).to.not.exist;
+        expect(applyResult.data.applyToHost.isApproved).to.be.false;
+
+        await creditWithoutHost(collective, 10000);
+
+        const result = await graphqlQueryV2(
+          PROCESS_HOST_APPLICATION_MUTATION,
+          { host: { slug: host.slug }, account: { slug: collective.slug }, action: 'APPROVE' },
+          hostAdmin,
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.eq(
+          `${collective.name} (@${collective.slug}) has a balance and cannot be approved`,
+        );
+
+        await collective.reload();
+        expect(collective.isActive).to.be.false;
+        expect(collective.approvedAt).to.be.null;
+      });
+
+      it('cannot apply to a host when a project of the account holds a balance', async () => {
+        const host = await fakeOpenHost();
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, isActive: false, approvedAt: null });
+        await creditWithoutHost(project, 10000);
+        expect(await collective.getBalance()).to.eq(0);
+
+        const result = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.eq(`Unable to add host: ${project.name} still has a balance of $100.00`);
+
+        // Nothing is applied: neither the account nor its project join the host
+        await Promise.all([collective.reload(), project.reload()]);
+        expect(collective.HostCollectiveId).to.be.null;
+        expect(project.HostCollectiveId).to.be.null;
+        const hostMembers = await models.Member.count({
+          where: { CollectiveId: [collective.id, project.id], MemberCollectiveId: host.id, role: roles.HOST },
+        });
+        expect(hostMembers).to.eq(0);
+        const application = await models.HostApplication.findOne({
+          where: { CollectiveId: collective.id, HostCollectiveId: host.id },
+        });
+        expect(application).to.not.exist;
+      });
+
+      it('applies to a host with a zero balance and cascades the host to its projects', async () => {
+        const host = await fakeOpenHost();
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, isActive: false, approvedAt: null });
+        await creditWithoutHost(project, 5000);
+        await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: null, amount: -5000 });
+
+        const result = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.applyToHost.host.slug).to.eq(host.slug);
+
+        await Promise.all([collective.reload(), project.reload()]);
+        expect(collective.HostCollectiveId).to.eq(host.id);
+        expect(project.HostCollectiveId).to.eq(host.id);
+      });
+
+      it('applies to a host with a negative balance', async () => {
+        const host = await fakeOpenHost();
+        const adminUser = await fakeUser();
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser, currency: 'USD' });
+        await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: null, amount: -5000 });
+
+        const result = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          adminUser,
+        );
+        expect(result.errors).to.not.exist;
+
+        await collective.reload();
+        expect(collective.HostCollectiveId).to.eq(host.id);
+      });
     });
 
     it('cannot apply to a new host when the account already has an active host', async () => {

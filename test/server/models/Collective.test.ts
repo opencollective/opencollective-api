@@ -13,6 +13,7 @@ import status from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import plans from '../../../server/constants/plans';
 import POLICIES, { Policies } from '../../../server/constants/policies';
+import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { NotFound } from '../../../server/graphql/errors';
 import { getFxRate } from '../../../server/lib/currency';
 import emailLib from '../../../server/lib/email';
@@ -671,7 +672,15 @@ describe('server/models/Collective', () => {
     before(async () => {
       sendEmailSpy.resetHistory();
       expect(collective.HostCollectiveId).to.be.null;
-      await collective.addHost(hostUser.collective!, hostUser);
+      // The fixture ledger is already recorded at this host and leaves a balance, which `addHost` refuses:
+      // attach the collective to its host directly
+      await models.Member.create({
+        role: roles.HOST,
+        CollectiveId: collective.id,
+        MemberCollectiveId: hostUser.CollectiveId,
+        CreatedByUserId: hostUser.id,
+      } as CreationAttributes<InstanceType<typeof Member>>);
+      await collective.update({ HostCollectiveId: hostUser.CollectiveId, isActive: true, approvedAt: new Date() });
       expect(collective.HostCollectiveId).to.equal(hostUser.CollectiveId);
       newHost = await models.Collective.create({
         name: 'BrusselsTogether',
@@ -995,6 +1004,81 @@ describe('server/models/Collective', () => {
       await Promise.all([event.reload(), collective.reload()]);
       expect(collective.hostFeePercent).to.be.equal(30);
       expect(event.hostFeePercent).to.be.equal(30);
+    });
+
+    describe('addHost with balances', () => {
+      const creditWithoutHost = (account: CollectiveModel, amount: number) =>
+        fakeTransaction({
+          CollectiveId: account.id,
+          HostCollectiveId: null,
+          type: 'CREDIT',
+          kind: TransactionKind.EXPENSE,
+          amount,
+          netAmountInCollectiveCurrency: amount,
+          amountInHostCurrency: amount,
+        });
+
+      it('cannot add a host to an account that holds a balance', async () => {
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
+        const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
+        await creditWithoutHost(collective, 10000);
+
+        await expect(collective.addHost(host, user2)).to.be.rejectedWith(
+          `Unable to add host: ${collective.name} still has a balance of $100.00`,
+        );
+        await collective.reload();
+        expect(collective.HostCollectiveId).to.be.null;
+      });
+
+      it('cannot add a host when a child holds a balance, and leaves the whole family unhosted', async () => {
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
+        const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
+        const event = await fakeEvent({ ParentCollectiveId: collective.id });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, currency: 'USD' });
+        await creditWithoutHost(project, 10000);
+
+        await expect(collective.addHost(host, user2)).to.be.rejectedWith(
+          `Unable to add host: ${project.name} still has a balance of $100.00`,
+        );
+        await Promise.all([collective, event, project].map(account => account.reload()));
+        for (const account of [collective, event, project]) {
+          expect(account.HostCollectiveId).to.be.null;
+        }
+        const hostMembers = await models.Member.count({
+          where: { CollectiveId: [collective.id, event.id, project.id], MemberCollectiveId: host.id },
+        });
+        expect(hostMembers).to.eq(0);
+      });
+
+      it('cannot add a host when a nested project holds a balance, and leaves the whole family unhosted', async () => {
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
+        const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, currency: 'USD' });
+        const nestedProject = await fakeProject({ ParentCollectiveId: project.id, currency: 'USD' });
+        await creditWithoutHost(nestedProject, 10000);
+
+        await expect(collective.addHost(host, user2)).to.be.rejectedWith(
+          `Unable to add host: ${nestedProject.name} still has a balance of $100.00`,
+        );
+        await Promise.all([collective, project, nestedProject].map(account => account.reload()));
+        for (const account of [collective, project, nestedProject]) {
+          expect(account.HostCollectiveId).to.be.null;
+        }
+      });
+
+      it('adds a host to an account and its children with zero or negative balances', async () => {
+        const host = await fakeHost({ settings: { apply: true }, currency: 'USD' });
+        const collective = await fakeCollective({ HostCollectiveId: null, currency: 'USD' });
+        const project = await fakeProject({ ParentCollectiveId: collective.id, currency: 'USD' });
+        await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: null, amount: -5000 });
+        await creditWithoutHost(project, 5000);
+        await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: null, amount: -5000 });
+
+        await collective.addHost(host, user2);
+        await Promise.all([collective.reload(), project.reload()]);
+        expect(collective.HostCollectiveId).to.eq(host.id);
+        expect(project.HostCollectiveId).to.eq(host.id);
+      });
     });
 
     it('clears stale HostCollectiveId from unpaid expenses when changing host', async () => {
