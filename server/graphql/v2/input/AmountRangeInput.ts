@@ -30,7 +30,7 @@ export const getAmountRangeValueAndOperator = (args: AmountRangeInputType) => {
   const singleAmount = operator === Op.gte ? args.gte : args.lte;
   const value =
     operator === Op.between
-      ? [getValueInCentsFromAmountInput(args.gte), getValueInCentsFromAmountInput(args.lte)]
+      ? [getValueInCentsFromAmountInput(args.gte!), getValueInCentsFromAmountInput(args.lte!)]
       : singleAmount
         ? getValueInCentsFromAmountInput(singleAmount)
         : undefined;
@@ -42,7 +42,7 @@ export const getAmountRangeQuery = (args: AmountRangeInputType) => {
 
   switch (operator) {
     case Op.between:
-      return ` BETWEEN ${value[0]} AND ${value[1]}`;
+      return ` BETWEEN ${(value as number[])[0]} AND ${(value as number[])[1]}`;
     case Op.gte:
       return ` >= ${value}`;
     case Op.lte:

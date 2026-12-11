@@ -2,7 +2,10 @@ import { GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'g
 import { GraphQLDateTime, GraphQLJSONObject, GraphQLNonEmptyString } from 'graphql-scalars';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import type { TransactionsImport } from '../../../models';
 import { TransactionsImportRow } from '../../../models';
+import { canSeeTransactionsImport } from '../../common/transactions-import';
+import { Forbidden } from '../../errors';
 import { GraphQLTransactionsImportRowStatus } from '../enum/TransactionsImportRowStatus';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 import { GraphQLAccount } from '../interface/Account';
@@ -14,7 +17,11 @@ import { GraphQLPlaidAccount } from './PlaidAccount';
 import { GraphQLTransactionsImport } from './TransactionsImport';
 import { GraphQLTransactionsImportAccount } from './TransactionsImportAccount';
 
-export const GraphQLTransactionsImportRow = new GraphQLObjectType({
+type TransactionsImportData = NonNullable<TransactionsImport['data']>;
+type PlaidAccount = NonNullable<NonNullable<TransactionsImportData['plaid']>['availableAccounts']>[number];
+type GoCardlessAccount = NonNullable<TransactionsImportData['gocardless']>['accountsMetadata'][number];
+
+export const GraphQLTransactionsImportRow: GraphQLObjectType = new GraphQLObjectType({
   name: 'TransactionsImportRow',
   description: 'A row in a transactions import',
   fields: () => ({
@@ -85,7 +92,7 @@ export const GraphQLTransactionsImportRow = new GraphQLObjectType({
             row.import || (await req.loaders.TransactionsImport.byId.load(row.TransactionsImportId));
           if (transactionsImport && transactionsImport.data?.plaid) {
             const matchingPlaidAccount = transactionsImport.data.plaid.availableAccounts?.find(
-              plaidAccount => plaidAccount.accountId === accountId,
+              (plaidAccount: PlaidAccount) => plaidAccount.accountId === accountId,
             );
 
             if (matchingPlaidAccount) {
@@ -122,7 +129,7 @@ export const GraphQLTransactionsImportRow = new GraphQLObjectType({
         };
         if (importInstance.type === 'PLAID') {
           const matchingPlaidAccount = importInstance.data?.plaid?.availableAccounts?.find(
-            plaidAccount => plaidAccount.accountId === accountId,
+            (plaidAccount: PlaidAccount) => plaidAccount.accountId === accountId,
           );
           if (matchingPlaidAccount) {
             return {
@@ -136,7 +143,7 @@ export const GraphQLTransactionsImportRow = new GraphQLObjectType({
           }
         } else if (importInstance.type === 'GOCARDLESS') {
           const matchingGoCardlessAccount = importInstance.data?.gocardless?.accountsMetadata?.find(
-            account => account.id === accountId,
+            (account: GoCardlessAccount) => account.id === accountId,
           );
           if (matchingGoCardlessAccount) {
             return {
@@ -182,7 +189,12 @@ export const GraphQLTransactionsImportRow = new GraphQLObjectType({
       type: new GraphQLNonNull(GraphQLTransactionsImport),
       description: 'The transactions import associated with the row',
       resolve: async (row: TransactionsImportRow, _, req) => {
-        return req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
+        const transactionsImport = await req.loaders.TransactionsImport.byId.load(row.TransactionsImportId);
+        if (!canSeeTransactionsImport(req, transactionsImport)) {
+          throw new Forbidden('You need to be an admin or accountant of the account that owns this import');
+        }
+
+        return transactionsImport;
       },
     },
   }),

@@ -21,7 +21,11 @@ import { GraphQLAccountCollection } from '../../collection/AccountCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType } from '../../enum/AccountType';
 import { GraphQLCommunityRelationType } from '../../enum/CommunityRelationType';
 import { GraphQLMissingInformationField, type MissingInformationField } from '../../enum/MissingInformationField';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../../input/AccountReferenceInput';
 import { getAmountRangeQuery } from '../../input/AmountRangeInput';
 import {
   type AmountRangeWithYearInputType,
@@ -184,7 +188,7 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
     if (replacements.missingInformation?.length) {
       query = query.where(({ eb, or }) =>
         or(
-          replacements.missingInformation.map(field => {
+          replacements.missingInformation!.map(field => {
             switch (field) {
               case 'LEGAL_NAME':
                 return sqlMissingLegalName('fc');
@@ -370,7 +374,23 @@ const CommunityQuery = {
     limit: collectionLimitArg(DEFAULT_LIMIT),
     offset: collectionOffsetArg(0),
   },
-  async resolve(_: void, args, req: Express.Request) {
+  async resolve(
+    _: void,
+    args: {
+      account?: AccountReferenceInput;
+      host: AccountReferenceInput;
+      type?: (keyof typeof AccountTypeToModelMapping)[];
+      searchTerm?: string;
+      relation?: string[];
+      missingInformation?: MissingInformationField[];
+      orderBy?: CommunitySummaryOptions['orderBy'];
+      totalContributed?: AmountRangeWithYearInputType;
+      totalExpended?: AmountRangeWithYearInputType;
+      limit: number;
+      offset: number;
+    },
+    req: Express.Request,
+  ) {
     enforceScope(req, 'host');
     if (isNil(args.limit) || args.limit < 0) {
       args.limit = DEFAULT_LIMIT;
@@ -379,7 +399,7 @@ const CommunityQuery = {
       args.offset = 0;
     }
     if (args.limit > DEFAULT_LIMIT && !isRemoteUserRoot(req)) {
-      throw new Error(`Cannot fetch more than ${DEFAULT_LIMIT} members at the same time, please adjust the limit`);
+      throw new BadRequest(`Cannot fetch more than ${DEFAULT_LIMIT} members at the same time, please adjust the limit`);
     }
 
     const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });

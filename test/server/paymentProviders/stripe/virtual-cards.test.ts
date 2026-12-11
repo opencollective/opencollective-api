@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox, type SinonStub } from 'sinon';
+import { createSandbox, SinonSpy, type SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
 import PlatformConstants from '../../../../server/constants/platform';
@@ -27,7 +27,7 @@ import * as testUtils from '../../../utils';
 
 describe('server/paymentProviders/stripe/virtual-cards', () => {
   const sandbox = createSandbox();
-  let sendMessage, collectiveAdmin: User, collective, user: User, host;
+  let sendMessage: SinonSpy, collectiveAdmin: User, collective: Collective, user: User, host: Collective;
 
   afterEach(sandbox.restore);
   beforeEach(testUtils.resetTestDB);
@@ -270,6 +270,37 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       const querySpy = sandbox.spy(sequelize, 'query');
       await utils.findVirtualCardRefundTransaction(collective.id, 'ipi_a');
       expect(querySpy.firstCall.args[0]).to.include(`"Transaction"."data" ->> 'refundTransactionId' = 'ipi_a'`);
+    });
+  });
+
+  describe('cards without a spending limit', () => {
+    it('stores no limit', async () => {
+      const virtualCard = await fakeVirtualCard({
+        id: 'card_unlimited',
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        provider: VirtualCardProviders.STRIPE,
+        spendingLimitAmount: 10000,
+        spendingLimitInterval: 'MONTHLY',
+      });
+
+      await processCardUpdate({
+        data: {
+          // eslint-disable-next-line camelcase
+          object: { id: 'card_unlimited', currency: 'usd', spending_controls: { spending_limits: [] } },
+        },
+      } as unknown as Stripe.Event);
+
+      await virtualCard.reload();
+      expect(virtualCard.spendingLimitAmount).to.be.null;
+      expect(virtualCard.spendingLimitInterval).to.be.null;
+    });
+  });
+
+  describe('transactions of unknown cards', () => {
+    it('ignores them', async () => {
+      const transaction = { id: 'ipi_unknown', card: 'card_unknown' } as unknown as Stripe.Issuing.Transaction;
+      expect(await processTransaction(transaction)).to.be.undefined;
     });
   });
 });

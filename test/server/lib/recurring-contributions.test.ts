@@ -3,7 +3,7 @@ import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import moment from 'moment';
-import { createSandbox, SinonSandbox, useFakeTimers } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy, SinonStub, useFakeTimers } from 'sinon';
 
 import activities from '../../../server/constants/activities';
 import { SupportedCurrency } from '../../../server/constants/currencies';
@@ -22,10 +22,11 @@ import {
   processOrderWithSubscription,
 } from '../../../server/lib/recurring-contributions';
 import type { Order, Subscription, Tier, User } from '../../../server/models';
-import models, { sequelize } from '../../../server/models';
+import models, { Collective, sequelize } from '../../../server/models';
 import collective from '../../../server/paymentProviders/opencollective/collective';
 import { randEmail } from '../../stores';
 import { fakeCollective, fakeOrder, fakePaymentMethod, fakeTransaction } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
 type OrderFixture = Partial<Omit<Order, 'Subscription'>> & {
@@ -257,7 +258,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#handleRetryStatus', () => {
-    let sandbox: SinonSandbox, sendSpy;
+    let sandbox: SinonSandbox, sendSpy: SinonSpy;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -294,7 +295,7 @@ describe('server/lib/recurring-contributions', () => {
         order.createdByUser.email,
         {
           lastAttempt: false,
-          subscriptionsLink: `${config.host.website}/dashboard/${order.fromCollective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
+          subscriptionsLink: `${config.host.website}/dashboard/me/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
         },
         {
           from: `"${order.collective.name}" <no-reply@opencollective.com>`,
@@ -316,7 +317,7 @@ describe('server/lib/recurring-contributions', () => {
         order.createdByUser.email,
         {
           lastAttempt: true,
-          subscriptionsLink: `${config.host.website}/dashboard/${order.fromCollective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
+          subscriptionsLink: `${config.host.website}/dashboard/me/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
         },
         {
           from: `"${order.collective.name}" <no-reply@opencollective.com>`,
@@ -326,7 +327,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#processOrderWithSubscription', () => {
-    let sandbox: SinonSandbox, sendSpy, processOrderStub;
+    let sandbox: SinonSandbox, sendSpy: SinonSpy, processOrderStub: SinonStub;
 
     beforeEach(() => {
       sandbox = createSandbox();
@@ -363,10 +364,17 @@ describe('server/lib/recurring-contributions', () => {
     });
 
     describe('payment outcome metrics', () => {
-      let metricsCountStub;
+      let metricsCountStub: SinonStub;
+
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
+        await utils.resetTestDB();
+      });
+
+      // Let the background work (activities, emails) finish so that it doesn't leak into the next test
+      afterEach(waitForBackgroundQueries);
 
       beforeEach(async () => {
-        await utils.resetTestDB();
         sandbox.stub(config, 'sentry').value({ dsn: 'https://sentry.io/123' });
         metricsCountStub = sandbox.stub(Sentry.metrics, 'count');
       });
@@ -433,9 +441,13 @@ describe('server/lib/recurring-contributions', () => {
     });
 
     describe('Update dates after processing an order @database', () => {
-      beforeEach(async () => {
+      // Each test creates its own order, so the database only needs to be reset once
+      before(async () => {
         await utils.resetTestDB();
       });
+
+      // Let the background work (activities, emails) finish so that it doesn't leak into the next test
+      afterEach(waitForBackgroundQueries);
 
       it('should update dates after successfully processing async order monthly ', async () => {
         // Given an order with a subscription
@@ -698,7 +710,7 @@ describe('server/lib/recurring-contributions', () => {
   });
 
   describe('#ordersWithPendingCharges @database', () => {
-    let user: User, collective, tier: Tier;
+    let user: User, collective: Collective, tier: Tier;
 
     beforeEach(async () => {
       await utils.resetTestDB();

@@ -1,6 +1,7 @@
 import assert from 'assert';
 
-import { GraphQLBoolean, GraphQLNonNull } from 'graphql';
+import type express from 'express';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLNonNull } from 'graphql';
 import slugify from 'limax';
 import { isEmpty, isEqual, isUndefined, omit, pick, uniq } from 'lodash';
 import { v4 as uuid } from 'uuid';
@@ -13,7 +14,7 @@ import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { assertCanConvertOrganizationToVendor, convertOrganizationToVendor } from '../../../lib/vendors';
 import models, { Activity, Collective, LegalDocument, Op, sequelize } from '../../../models';
 import { ExpenseStatus } from '../../../models/Expense';
-import { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes, PaypalPayoutMethodData } from '../../../models/PayoutMethod';
 import { checkRemoteUserCanUseHost, isRemoteUserRoot } from '../../common/scope-check';
 import { BadRequest, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
@@ -28,7 +29,7 @@ import { GraphQLVendor } from '../object/Vendor';
 
 export const VENDOR_INFO_FIELDS = ['contact', 'taxFormUrl', 'taxFormRequired', 'taxType', 'taxId', 'notes'];
 
-const vendorMutations = {
+const vendorMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createVendor: {
     type: new GraphQLNonNull(GraphQLVendor),
     description: 'Create a new vendor for given host',
@@ -48,6 +49,9 @@ const vendorMutations = {
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
       if (!req.remoteUser.isAdminOfCollective(host)) {
         throw new Unauthorized("You're not authorized to create a vendor for this host");
+      }
+      if (!host.hasMoneyManagement) {
+        throw new ValidationFailed('Vendors must be created under a fiscal host');
       }
 
       const { vendorInfo, useVendorPolicy } = args.vendor;
@@ -239,11 +243,14 @@ const vendorMutations = {
 
       if (vendorInfo?.taxType) {
         assert(vendorInfo.taxId, new BadRequest('taxId is required when taxType is provided'));
-        // Store Tax id in settings, to be consistent with other types of collectives
-        vendorData.settings[vendorInfo.taxType] = {
-          number: vendorInfo.taxId,
-          type: 'OWN',
-        };
+        // Store Tax id in settings, to be consistent with other types of collectives. Only for the tax types that
+        // settings know about (as in `createVendor`): `taxType` is free text, and must not name a settings key.
+        if (['EIN', 'VAT', 'GST'].includes(vendorInfo.taxType)) {
+          vendorData.settings[vendorInfo.taxType] = {
+            number: vendorInfo.taxId,
+            type: 'OWN',
+          };
+        }
       } else if (vendorInfo?.taxType === null) {
         vendorData.data.vendorInfo = { ...vendorData.data.vendorInfo, taxId: null, taxType: null };
         vendorData.settings = omit(vendorData.settings, ['VAT', 'GST', 'EIN']);
@@ -279,7 +286,7 @@ const vendorMutations = {
       }
 
       if (args.vendor.payoutMethod) {
-        let payoutMethod;
+        let payoutMethod: PayoutMethod | null | undefined;
 
         // Validate currency arguments
         if (
@@ -352,20 +359,20 @@ const vendorMutations = {
               const existingPayoutMethods = await vendor.getPayoutMethods({ where: { isSaved: true }, transaction });
               await Promise.all(
                 existingPayoutMethods
-                  .filter(pm => pm.id !== payoutMethod.id)
+                  .filter(pm => pm.id !== payoutMethod!.id)
                   .map(pm => pm.update({ isSaved: false }, { transaction })),
               );
-              await payoutMethod.update({ isSaved: true }, { transaction });
+              await payoutMethod!.update({ isSaved: true }, { transaction });
             });
           } else if (await payoutMethod.canBeEdited()) {
             await sequelize.transaction(async transaction => {
               const existingPayoutMethods = await vendor.getPayoutMethods({ where: { isSaved: true }, transaction });
               await Promise.all(
                 existingPayoutMethods
-                  .filter(pm => pm.id !== payoutMethod.id)
+                  .filter(pm => pm.id !== payoutMethod!.id)
                   .map(pm => pm.update({ isSaved: false }, { transaction })),
               );
-              payoutMethod = await payoutMethod.update(
+              payoutMethod = await payoutMethod!.update(
                 { name: updatedName, currency: updatedCurrency, data: updatedData, isSaved: true },
                 { transaction },
               );
@@ -378,7 +385,7 @@ const vendorMutations = {
               return models.PayoutMethod.create(
                 {
                   name: updatedName,
-                  type: payoutMethod.type,
+                  type: payoutMethod!.type,
                   currency: updatedCurrency,
                   data: updatedData,
                   isSaved: true,

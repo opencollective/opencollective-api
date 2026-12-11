@@ -22,7 +22,11 @@ const PaymentMethodQuery = {
   },
   // Only returns the payment method to admins of the account that owns it, who can always see that account
   // eslint-disable-next-line private-accounts/require-account-visibility-check
-  async resolve(_: void, args, req: express.Request): Promise<PaymentMethod | null> {
+  async resolve(
+    _: void,
+    args: { paymentMethod: Parameters<typeof fetchPaymentMethodWithReference>[0] },
+    req: express.Request,
+  ): Promise<PaymentMethod | null> {
     if (!req.remoteUser || !checkScope(req, 'orders')) {
       return null;
     }

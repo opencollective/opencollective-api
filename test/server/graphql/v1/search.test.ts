@@ -3,12 +3,12 @@ import gqlV1 from 'fake-tag';
 import { describe, it } from 'mocha';
 import sinon from 'sinon';
 
-import { sequelize, User } from '../../../../server/models';
+import { Collective, sequelize, User } from '../../../../server/models';
 import { fakeActiveHost, fakeCollective, fakeUser, fakeVendor, randStr } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
 describe('server/graphql/v1/search', () => {
-  let collectives, commonKeyword: string;
+  let collectives: [Collective, Collective, Collective], commonKeyword: string;
 
   before(async () => {
     await utils.resetTestDB();
@@ -151,7 +151,13 @@ describe('server/graphql/v1/search', () => {
       }
     `;
 
-    let host, hostAdmin: User, inScopeCollective, otherCollective, inScopeVendor, otherScopedVendor, vendorTerm: string;
+    let host: Collective,
+      hostAdmin: User,
+      inScopeCollective: Collective,
+      otherCollective,
+      inScopeVendor: Collective,
+      otherScopedVendor: Collective,
+      vendorTerm: string;
     before(async () => {
       hostAdmin = await fakeUser();
       host = await fakeActiveHost({ admin: hostAdmin });

@@ -1,8 +1,10 @@
 import { get, isUndefined, omit, pickBy, truncate } from 'lodash';
 
+import { SupportedCurrency } from '../../constants/currencies';
 import FEATURE from '../../constants/feature';
 import { RefundKind } from '../../constants/refund-kind';
 import * as constants from '../../constants/transactions';
+import { BadRequest } from '../../graphql/errors';
 import { floatAmountToCents, getFxRate, roundCentsAmount } from '../../lib/currency';
 import {
   createRefundTransaction,
@@ -16,8 +18,9 @@ import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import { MetricEvent, MetricFlow, MetricProvider, recordPaymentOutcome } from '../../lib/sentry/metrics';
 import { formatCurrency } from '../../lib/utils';
 import models from '../../models';
+import Collective from '../../models/Collective';
 import Order from '../../models/Order';
-import Transaction from '../../models/Transaction';
+import Transaction, { TransactionData } from '../../models/Transaction';
 import User from '../../models/User';
 import { PaypalCapture, PaypalRefund, PaypalSale, PaypalTransaction } from '../../types/paypal';
 import { BasePaymentProviderService, PaymentProviderServiceWithoutRecurring } from '../types';
@@ -26,10 +29,10 @@ import { paypalRequest, paypalRequestV2, retrieveGrantedScopes } from './api';
 
 /** Create transaction in our database to reflect a PayPal charge */
 const recordTransaction = async (
-  order,
-  amount,
-  currency,
-  paypalFee,
+  order: Order,
+  amount: number,
+  currency: SupportedCurrency,
+  paypalFee: number,
   {
     data = undefined,
     createdAt = undefined,
@@ -112,43 +115,43 @@ const recordTransaction = async (
 // these 3 functions to handle them all.
 
 export function recordPaypalSale(order: Order, paypalSale: PaypalSale): Promise<Transaction> {
-  const currency = paypalSale.amount.currency;
+  const currency = paypalSale.amount.currency as SupportedCurrency;
   const amount = paypalAmountToCents(paypalSale.amount.total);
   const fee = paypalAmountToCents(get(paypalSale, 'transaction_fee.value', '0.0'));
   return recordTransaction(order, amount, currency, fee, {
     data: { paypalSale, paypalCaptureId: paypalSale.id },
-    clearedAt: paypalSale.create_time && new Date(paypalSale.create_time),
+    clearedAt: (paypalSale.create_time && new Date(paypalSale.create_time)) as Date | undefined,
   });
 }
 
 export function recordPaypalTransaction(
   order: Order,
   paypalTransaction: PaypalTransaction,
-  { data = undefined, createdAt = undefined } = {},
+  { data = undefined, createdAt = undefined }: { data?: object; createdAt?: Date } = {},
 ): Promise<Transaction> {
-  const currency = paypalTransaction.amount_with_breakdown.gross_amount.currency_code;
+  const currency = paypalTransaction.amount_with_breakdown.gross_amount.currency_code as SupportedCurrency;
   const amount = floatAmountToCents(parseFloat(paypalTransaction.amount_with_breakdown.gross_amount.value));
   const fee = floatAmountToCents(parseFloat(get(paypalTransaction.amount_with_breakdown, 'fee_amount.value', '0.0')));
   return recordTransaction(order, amount, currency, fee, {
     data: { ...data, paypalTransaction, paypalCaptureId: paypalTransaction.id },
     createdAt,
-    clearedAt: paypalTransaction.time && new Date(paypalTransaction.time),
+    clearedAt: (paypalTransaction.time && new Date(paypalTransaction.time)) as Date | undefined,
   });
 }
 
 export const recordPaypalCapture = async (
   order: Order,
   capture: PaypalCapture,
-  { data = undefined, createdAt = undefined } = {},
+  { data = undefined, createdAt = undefined }: { data?: object; createdAt?: Date } = {},
 ): Promise<Transaction> => {
-  const currency = capture.amount.currency_code;
+  const currency = capture.amount.currency_code as SupportedCurrency;
   const amount = paypalAmountToCents(capture.amount.value);
   const fee = paypalAmountToCents(get(capture, 'seller_receivable_breakdown.paypal_fee.value', '0.0'));
 
   return recordTransaction(order, amount, currency, fee, {
     data: { ...data, capture, paypalCaptureId: capture.id },
     createdAt,
-    clearedAt: capture.create_time && new Date(capture.create_time),
+    clearedAt: (capture.create_time && new Date(capture.create_time)) as Date | undefined,
   });
 };
 
@@ -158,7 +161,11 @@ export const recordPaypalCapture = async (
  */
 export async function findTransactionByPaypalId(
   paypalTransactionId: string,
-  { type = 'CREDIT', HostCollectiveId = undefined, OrderId = undefined } = {},
+  {
+    type = 'CREDIT',
+    HostCollectiveId = undefined,
+    OrderId = undefined,
+  }: { type?: string; HostCollectiveId?: number; OrderId?: number } = {},
 ) {
   return models.Transaction.findOne({
     where: {
@@ -176,7 +183,7 @@ const PAYPAL_ATTRIBUTES_SCOPE = 'https://uri.paypal.com/services/paypalattribute
  * ("Log in with PayPal" > "PayPal account ID (payer ID)" in the PayPal developer dashboard). Only used to
  * diagnose a failed merchant ID lookup, so it never throws.
  */
-const hasPaypalAttributesScope = async (hostCollective): Promise<boolean | null> => {
+const hasPaypalAttributesScope = async (hostCollective: Collective): Promise<boolean | null> => {
   try {
     const paypal = await getHostPaypalAccount(hostCollective);
     const scopes = paypal ? await retrieveGrantedScopes(paypal.clientId, paypal.token) : [];
@@ -186,11 +193,16 @@ const hasPaypalAttributesScope = async (hostCollective): Promise<boolean | null>
   }
 };
 
+type PaypalPurchaseUnit = {
+  amount: { value: string; currency_code: string };
+  payee?: { merchant_id?: string; email_address?: string };
+};
+
 /**
  * Make sure the PayPal order pays the host's own PayPal account (the owner of the API credentials).
  * If the host's merchant ID can't be retrieved, we report it and let the payment go through.
  */
-const checkPaypalOrderPayee = async (purchaseUnit, hostCollective): Promise<void> => {
+const checkPaypalOrderPayee = async (purchaseUnit: PaypalPurchaseUnit, hostCollective: Collective): Promise<void> => {
   const payee = purchaseUnit.payee;
   if (!payee?.merchant_id && !payee?.email_address) {
     return; // Defaults to the owner of the API credentials
@@ -223,17 +235,14 @@ const checkPaypalOrderPayee = async (purchaseUnit, hostCollective): Promise<void
   }
 };
 
-const processPaypalOrder = async (order, paypalOrderId): Promise<Transaction | undefined> => {
-  const hostCollective = await order.collective.getHostCollective();
+const processPaypalOrder = async (order: Order, paypalOrderId: string): Promise<Transaction | undefined> => {
+  const hostCollective = await order.collective!.getHostCollective();
   const paypalOrderUrl = `checkout/orders/${paypalOrderId}`;
 
   // Check payment details
   const paypalOrderDetails = await paypalRequestV2(paypalOrderUrl, hostCollective, 'GET');
   // We only create single-unit orders, and the checks below only inspect the first unit while `/authorize` covers all of them
-  const purchaseUnits = paypalOrderDetails['purchase_units'] as Array<{
-    amount: { value: string; currency_code: string };
-    payee?: { merchant_id?: string; email_address?: string };
-  }>;
+  const purchaseUnits = paypalOrderDetails['purchase_units'] as PaypalPurchaseUnit[];
   if (purchaseUnits?.length !== 1) {
     throw new Error('This PayPal order must contain exactly one purchase unit');
   }
@@ -255,10 +264,12 @@ const processPaypalOrder = async (order, paypalOrderId): Promise<Transaction | u
 
   // Confirm the authorization
   const authorizeResult = await paypalRequestV2(`${paypalOrderUrl}/authorize`, hostCollective, 'POST');
-  const authorizationId = authorizeResult.purchase_units[0].payments.authorizations[0].id;
+  const authorizationId = (
+    authorizeResult as { purchase_units: Array<{ payments: { authorizations: Array<{ id: string }> } }> }
+  ).purchase_units[0].payments.authorizations[0].id;
 
   // Trigger the capture
-  const captureParams = {};
+  const captureParams: Record<string, unknown> = {};
   captureParams['final_capture'] = true;
   captureParams['invoice_id'] = `Contribution #${order.id}`;
   const triggerCaptureURL = `payments/authorizations/${authorizationId}/capture`;
@@ -297,7 +308,7 @@ const processPaypalOrder = async (order, paypalOrderId): Promise<Transaction | u
         recordPaymentOutcome({
           provider: MetricProvider.PAYPAL,
           flow: MetricFlow.CONTRIBUTION,
-          method: order.paymentMethod.type,
+          method: order.paymentMethod!.type,
           outcome: MetricEvent.SUCCEEDED,
         });
       }
@@ -324,8 +335,8 @@ export const getRefundedPaypalFeeInHostCurrency = (transaction: Transaction, raw
 export const refundPaypalCapture = async (
   transaction: Transaction,
   captureId: string,
-  user: User,
-  reason: string,
+  user: User | undefined,
+  reason: string | undefined,
   refundKind?: RefundKind,
 ): Promise<Transaction> => {
   const host = await transaction.getHostCollective();
@@ -353,11 +364,14 @@ export const refundPaypalCapture = async (
       refundKind,
     );
   } catch (error) {
-    reportErrorToSentry(error as Error, {
-      feature: FEATURE.PAYPAL_DONATIONS,
-      user: user,
-      extra: { transactionId: transaction.id, captureId, reason },
-    });
+    // User-facing errors (e.g. refund time limit exceeded) are expected, no need to report them
+    if (!(error instanceof BadRequest)) {
+      reportErrorToSentry(error as Error, {
+        feature: FEATURE.PAYPAL_DONATIONS,
+        user: user,
+        extra: { transactionId: transaction.id, captureId, reason },
+      });
+    }
 
     const newData = omit(transaction.data, ['isRefundedFromOurSystem']);
     await transaction.update({ data: newData });
@@ -384,14 +398,16 @@ const refundTransactionOnlyInDatabase = async (
 
 /** Process order in paypal and create transactions in our db */
 export async function processOrder(order: Order): Promise<Transaction | undefined> {
-  if (order.paymentMethod.data.orderId) {
-    return processPaypalOrder(order, order.paymentMethod.data.orderId);
+  if (order.paymentMethod!.data.orderId) {
+    return processPaypalOrder(order, order.paymentMethod!.data.orderId);
   } else {
     throw new Error('Must provide an orderId');
   }
 }
 
-export const getCaptureIdFromPaypalTransaction = transaction => {
+export const getCaptureIdFromPaypalTransaction = (transaction: {
+  data?: (TransactionData & { intent?: string }) | null;
+}) => {
   const { data } = transaction;
   if (!data) {
     return null;

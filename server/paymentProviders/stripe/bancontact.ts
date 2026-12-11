@@ -24,22 +24,22 @@ const processOrder = async (order: Order): Promise<void> => {
     throw new Error('This payment method only accepts EUR payments');
   }
 
-  const hostStripeAccount = await order.collective.getHostStripeAccount();
-  const host = await order.collective.getHostCollective();
+  const hostStripeAccount = await order.collective!.getHostStripeAccount();
+  const host = await order.collective!.getHostCollective();
   const isPlatformRevenueDirectlyCollected =
     host && APPLICATION_FEE_INCOMPATIBLE_CURRENCIES.includes(toUpper(host.currency))
       ? false
-      : (host?.settings?.isPlatformRevenueDirectlyCollected ?? true);
+      : (host?.data?.isPlatformRevenueDirectlyCollected ?? true);
   const applicationFee = await getApplicationFee(order);
 
   const paymentIntentParams: Stripe.PaymentIntentCreateParams = {
-    customer: order.paymentMethod.customerId,
+    customer: order.paymentMethod!.customerId,
     currency: order.currency,
     amount: convertToStripeAmount(order.currency, order.totalAmount),
     description: order.description,
     metadata: {
-      from: `${config.host.website}/${order.fromCollective.slug}`,
-      to: `${config.host.website}/${order.collective.slug}`,
+      from: `${config.host.website}/${order.fromCollective!.slug}`,
+      to: `${config.host.website}/${order.collective!.slug}`,
       orderId: order.id,
     },
     // eslint-disable-next-line camelcase

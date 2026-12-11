@@ -7,7 +7,7 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models, { PaymentMethod, User } from '../../../../../server/models';
+import models, { Collective, PaymentMethod, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
 import {
   fakeCollective,
@@ -107,9 +107,9 @@ describe('server/graphql/v2/query/AccountQuery', () => {
     it('is private for user accounts', async () => {
       const randomUser = await fakeUser();
       const user = await fakeUser({}, { legalName: 'PRIVATE!' });
-      const resultUnauthenticated = await graphqlQueryV2(accountQuery, { slug: user.collective.slug });
-      const resultRandomUser = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, randomUser);
-      const resultAdmin = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, user);
+      const resultUnauthenticated = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug });
+      const resultRandomUser = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, randomUser);
+      const resultAdmin = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, user);
       expect(resultUnauthenticated.data.account.legalName).to.be.null;
       expect(resultRandomUser.data.account.legalName).to.be.null;
       expect(resultAdmin.data.account.legalName).to.eq('PRIVATE!');
@@ -117,22 +117,22 @@ describe('server/graphql/v2/query/AccountQuery', () => {
 
     describe('for incognito', () => {
       it('is retrieved from the main profile', async () => {
-        const user = await fakeUser(null, { legalName: 'My legal Name!' });
-        const incognitoProfile = await user.collective.getOrCreateIncognitoProfile();
+        const user = await fakeUser(null as unknown as undefined, { legalName: 'My legal Name!' });
+        const incognitoProfile = await user.collective!.getOrCreateIncognitoProfile();
         const result = await graphqlQueryV2(accountQuery, { slug: incognitoProfile.slug }, user);
         expect(result.data.account.legalName).to.eq('My legal Name!');
       });
 
       it('is only available for admin', async () => {
         const user = await fakeUser();
-        const incognitoProfile = await user.collective.getOrCreateIncognitoProfile();
+        const incognitoProfile = await user.collective!.getOrCreateIncognitoProfile();
         const result = await graphqlQueryV2(accountQuery, { slug: incognitoProfile.slug });
         expect(result.data.account.legalName).to.be.null;
       });
 
       it('is hidden from collective admins', async () => {
-        const user = await fakeUser(null, { legalName: 'My legal Name!' });
-        const incognitoProfile = await user.collective.getOrCreateIncognitoProfile();
+        const user = await fakeUser(null as unknown as undefined, { legalName: 'My legal Name!' });
+        const incognitoProfile = await user.collective!.getOrCreateIncognitoProfile();
         const collectiveAdmin = await fakeUser();
         const collective = await fakeCollective({ admin: collectiveAdmin });
         await fakeMember({
@@ -146,8 +146,8 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       });
 
       it('is visible to host admins', async () => {
-        const user = await fakeUser(null, { legalName: 'My legal Name!' });
-        const incognitoProfile = await user.collective.getOrCreateIncognitoProfile();
+        const user = await fakeUser(null as unknown as undefined, { legalName: 'My legal Name!' });
+        const incognitoProfile = await user.collective!.getOrCreateIncognitoProfile();
         const hostAdmin = await fakeUser();
         const host = await fakeHost({ admin: hostAdmin });
         const collective = await fakeCollective({ HostCollectiveId: host.id });
@@ -174,7 +174,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
           status: OrderStatuses.PROCESSING,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.legalName).to.eq('PROCESSING_ORDER!');
       });
@@ -190,7 +190,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
           status: OrderStatuses.PROCESSING,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, collectiveAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, collectiveAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.legalName).to.be.null;
       });
@@ -206,7 +206,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
           status: OrderStatuses.ACTIVE,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.legalName).to.be.null;
       });
@@ -218,13 +218,13 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         const contributor = await fakeUser({}, { legalName: 'PROCESSING_ORDER!' });
         const otherUser = await fakeUser();
         await fakeOrder({
-          FromCollectiveId: contributor.collective.id,
+          FromCollectiveId: contributor.collective!.id,
           CreatedByUserId: otherUser.id,
           CollectiveId: collective.id,
           status: OrderStatuses.PROCESSING,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.legalName).to.be.null;
       });
@@ -243,7 +243,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         status: OrderStatuses.PROCESSING,
       });
 
-      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.emails).to.deep.eq([contributor.email]);
     });
@@ -259,7 +259,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         status: OrderStatuses.PROCESSING,
       });
 
-      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, collectiveAdmin);
+      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, collectiveAdmin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.emails).to.be.null;
     });
@@ -275,7 +275,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         status: OrderStatuses.ACTIVE,
       });
 
-      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.emails).to.be.null;
     });
@@ -287,13 +287,13 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       const contributor = await fakeUser();
       const otherUser = await fakeUser();
       await fakeOrder({
-        FromCollectiveId: contributor.collective.id,
+        FromCollectiveId: contributor.collective!.id,
         CreatedByUserId: otherUser.id,
         CollectiveId: collective.id,
         status: OrderStatuses.PROCESSING,
       });
 
-      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.emails).to.be.null;
     });
@@ -302,8 +302,8 @@ describe('server/graphql/v2/query/AccountQuery', () => {
   describe('publicId', () => {
     it('can fetch an account by publicId', async () => {
       const user = await fakeUser({}, { legalName: 'PRIVATE!' });
-      const publicId = `${EntityShortIdPrefix.Collective}_${user.collective.id}`;
-      await user.collective.update({ publicId } as Parameters<typeof user.collective.update>[0]);
+      const publicId = `${EntityShortIdPrefix.Collective}_${user.collective!.id}`;
+      await user.collective!.update({ publicId } as Parameters<Collective['update']>[0]);
 
       const accountByIdQuery = gql`
         query AccountById($id: String!) {
@@ -319,8 +319,8 @@ describe('server/graphql/v2/query/AccountQuery', () => {
 
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
-      expect(result.data.account.legacyId).to.eq(user.collective.id);
-      expect(result.data.account.slug).to.eq(user.collective.slug);
+      expect(result.data.account.legacyId).to.eq(user.collective!.id);
+      expect(result.data.account.slug).to.eq(user.collective!.slug);
     });
   });
 
@@ -352,9 +352,9 @@ describe('server/graphql/v2/query/AccountQuery', () => {
     it('is private for user accounts', async () => {
       const randomUser = await fakeUser();
       const user = await fakeUser({}, { location: { address: 'PRIVATE!' } });
-      const resultUnauthenticated = await graphqlQueryV2(accountQuery, { slug: user.collective.slug });
-      const resultRandomUser = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, randomUser);
-      const resultAdmin = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, user);
+      const resultUnauthenticated = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug });
+      const resultRandomUser = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, randomUser);
+      const resultAdmin = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, user);
       expect(resultUnauthenticated.data.account.location).to.be.null;
       expect(resultRandomUser.data.account.location).to.be.null;
       expect(resultAdmin.data.account.location.address).to.eq('PRIVATE!');
@@ -384,7 +384,9 @@ describe('server/graphql/v2/query/AccountQuery', () => {
     });
 
     it('collective admins cannot see contributor locations', async () => {
-      const contributor = await fakeUser(null, { location: { address: 'CONTRIBUTOR_ADDRESS' } });
+      const contributor = await fakeUser(null as unknown as undefined, {
+        location: { address: 'CONTRIBUTOR_ADDRESS' },
+      });
       const collectiveAdmin = await fakeUser();
       const collective = await fakeCollective({ admin: collectiveAdmin.collective });
 
@@ -392,29 +394,29 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       await collective.addUserWithRole(contributor, roles.BACKER);
 
       // Collective admin should not be able to see contributor's location
-      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, collectiveAdmin);
+      const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, collectiveAdmin);
       expect(result.data.account.location).to.be.null;
     });
 
     it('users can see their own location', async () => {
-      const user = await fakeUser(null, { location: { address: 'MY_ADDRESS' } });
+      const user = await fakeUser(null as unknown as undefined, { location: { address: 'MY_ADDRESS' } });
 
       // User should be able to see their own location
-      const result = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, user);
+      const result = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, user);
       expect(result.data.account.location.address).to.eq('MY_ADDRESS');
     });
 
     describe('for incognito', () => {
       it('is retrieved from the main profile', async () => {
-        const user = await fakeUser(null, { location: { address: 'PRIVATE!' } });
-        const incognitoProfile = await user.collective.getOrCreateIncognitoProfile();
+        const user = await fakeUser(null as unknown as undefined, { location: { address: 'PRIVATE!' } });
+        const incognitoProfile = await user.collective!.getOrCreateIncognitoProfile();
         const result = await graphqlQueryV2(accountQuery, { slug: incognitoProfile.slug }, user);
         expect(result.data.account.location.address).to.eq('PRIVATE!');
       });
 
       it('is only available for admin', async () => {
-        const user = await fakeUser(null, { location: { address: 'PRIVATE!' } });
-        const incognitoProfile = await user.collective.getOrCreateIncognitoProfile();
+        const user = await fakeUser(null as unknown as undefined, { location: { address: 'PRIVATE!' } });
+        const incognitoProfile = await user.collective!.getOrCreateIncognitoProfile();
         const result = await graphqlQueryV2(accountQuery, { slug: incognitoProfile.slug });
         expect(result.data.account.location).to.be.null;
       });
@@ -425,14 +427,16 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         const hostAdmin = await fakeUser();
         const host = await fakeHost({ admin: hostAdmin });
         const collective = await fakeCollective({ HostCollectiveId: host.id });
-        const contributor = await fakeUser(null, { location: { address: 'PROCESSING_ORDER!' } });
+        const contributor = await fakeUser(null as unknown as undefined, {
+          location: { address: 'PROCESSING_ORDER!' },
+        });
         await fakeOrder({
           CreatedByUserId: contributor.id,
           CollectiveId: collective.id,
           status: OrderStatuses.PROCESSING,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.location.address).to.eq('PROCESSING_ORDER!');
       });
@@ -441,14 +445,16 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         const collectiveAdmin = await fakeUser();
         const host = await fakeHost();
         const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
-        const contributor = await fakeUser(null, { location: { address: 'PROCESSING_ORDER!' } });
+        const contributor = await fakeUser(null as unknown as undefined, {
+          location: { address: 'PROCESSING_ORDER!' },
+        });
         await fakeOrder({
           CreatedByUserId: contributor.id,
           CollectiveId: collective.id,
           status: OrderStatuses.PROCESSING,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, collectiveAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, collectiveAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.location).to.be.null;
       });
@@ -457,14 +463,16 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         const hostAdmin = await fakeUser();
         const host = await fakeHost({ admin: hostAdmin });
         const collective = await fakeCollective({ HostCollectiveId: host.id });
-        const contributor = await fakeUser(null, { location: { address: 'PROCESSING_ORDER!' } });
+        const contributor = await fakeUser(null as unknown as undefined, {
+          location: { address: 'PROCESSING_ORDER!' },
+        });
         await fakeOrder({
           CreatedByUserId: contributor.id,
           CollectiveId: collective.id,
           status: OrderStatuses.ACTIVE,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.location).to.be.null;
       });
@@ -473,16 +481,18 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         const hostAdmin = await fakeUser();
         const host = await fakeHost({ admin: hostAdmin });
         const collective = await fakeCollective({ HostCollectiveId: host.id });
-        const contributor = await fakeUser(null, { location: { address: 'PROCESSING_ORDER!' } });
+        const contributor = await fakeUser(null as unknown as undefined, {
+          location: { address: 'PROCESSING_ORDER!' },
+        });
         const otherUser = await fakeUser();
         await fakeOrder({
-          FromCollectiveId: contributor.collective.id,
+          FromCollectiveId: contributor.collective!.id,
           CreatedByUserId: otherUser.id,
           CollectiveId: collective.id,
           status: OrderStatuses.PROCESSING,
         });
 
-        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective.slug }, hostAdmin);
+        const result = await graphqlQueryV2(accountQuery, { slug: contributor.collective!.slug }, hostAdmin);
         expect(result.errors).to.not.exist;
         expect(result.data.account.location).to.be.null;
       });
@@ -499,7 +509,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
           CreatedByUserId: user.id,
         });
         await incognitoProfile.addUserWithRole(user, roles.ADMIN);
-        const result = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, user);
+        const result = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, user);
 
         expect(result.data.account.memberOf.nodes[0].account.slug).to.eq(incognitoProfile.slug);
       });
@@ -513,8 +523,8 @@ describe('server/graphql/v2/query/AccountQuery', () => {
           CreatedByUserId: user.id,
         });
         await incognitoProfile.addUserWithRole(user, roles.ADMIN);
-        const resultUnauthenticated = await graphqlQueryV2(accountQuery, { slug: user.collective.slug });
-        const resultAsAnotherUser = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, otherUser);
+        const resultUnauthenticated = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug });
+        const resultAsAnotherUser = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, otherUser);
 
         expect(resultUnauthenticated.data.account.memberOf.totalCount).to.eq(0);
         expect(resultAsAnotherUser.data.account.memberOf.totalCount).to.eq(0);
@@ -522,7 +532,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
     });
 
     describe('with private accounts', () => {
-      let ctx;
+      let ctx: Awaited<ReturnType<typeof createPrivateAccountFixture>>;
 
       before(async () => {
         ctx = await createPrivateAccountFixture();
@@ -531,40 +541,40 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       it("does not expose private collectives in a user's memberOf list for random viewers", async () => {
         const result = await graphqlQueryV2(
           accountQuery,
-          { slug: ctx.privateCollectiveAdmin.collective.slug },
+          { slug: ctx.privateCollectiveAdmin.collective!.slug },
           ctx.randomUser,
         );
         expect(result.errors).to.be.undefined;
-        const accounts = result.data.account.memberOf.nodes.map(n => n.account.slug);
+        const accounts = result.data.account.memberOf.nodes.map((n: { account: { slug: string } }) => n.account.slug);
         expect(accounts).to.not.include(ctx.privateCollective.slug);
       });
 
       it('shows private collectives in memberOf for admins of the private account', async () => {
         const result = await graphqlQueryV2(
           accountQuery,
-          { slug: ctx.privateCollectiveAdmin.collective.slug },
+          { slug: ctx.privateCollectiveAdmin.collective!.slug },
           ctx.privateCollectiveAdmin,
         );
         expect(result.errors).to.be.undefined;
-        const accounts = result.data.account.memberOf.nodes.map(n => n.account.slug);
+        const accounts = result.data.account.memberOf.nodes.map((n: { account: { slug: string } }) => n.account.slug);
         expect(accounts).to.include(ctx.privateCollective.slug);
       });
 
       it('shows private collectives in memberOf for root admins', async () => {
         const result = await graphqlQueryV2(
           accountQuery,
-          { slug: ctx.privateCollectiveAdmin.collective.slug },
+          { slug: ctx.privateCollectiveAdmin.collective!.slug },
           ctx.rootAdmin,
         );
         expect(result.errors).to.be.undefined;
-        const accounts = result.data.account.memberOf.nodes.map(n => n.account.slug);
+        const accounts = result.data.account.memberOf.nodes.map((n: { account: { slug: string } }) => n.account.slug);
         expect(accounts).to.include(ctx.privateCollective.slug);
       });
     });
   });
 
   describe('members', () => {
-    let collective, collectiveBackers: User[], adminUser: User;
+    let collective: Collective, collectiveBackers: User[], adminUser: User;
     const membersQuery = gql`
       query AccountMembers($slug: String!, $email: EmailAddress) {
         account(slug: $slug) {
@@ -606,10 +616,12 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       expect(resultPublic).to.deep.equal(resultNonAdmin);
       const members = resultPublic.data.account.members.nodes;
       expect(members.length).to.eq(7); // 5 Backers + 1 Admin + 1 Host
-      expect(members.filter(m => m.role === 'ADMIN').length).to.eq(1);
-      expect(members.filter(m => m.role === 'HOST').length).to.eq(1);
-      expect(members.filter(m => m.role === 'BACKER').length).to.eq(5);
-      members.filter(m => m.type === 'INDIVIDUAL').forEach(m => expect(m.account.email).to.be.null);
+      expect(members.filter((m: { role: string }) => m.role === 'ADMIN').length).to.eq(1);
+      expect(members.filter((m: { role: string }) => m.role === 'HOST').length).to.eq(1);
+      expect(members.filter((m: { role: string }) => m.role === 'BACKER').length).to.eq(5);
+      members
+        .filter((m: { type: string }) => m.type === 'INDIVIDUAL')
+        .forEach((m: { account: { email: string | null } }) => expect(m.account.email).to.be.null);
     });
 
     it('cannot use email argument if not admin', async () => {
@@ -618,7 +630,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       const resultNonAdmin = await graphqlQueryV2(membersQuery, { slug: collective.slug, email });
       expect(resultPublic).to.deep.equal(resultNonAdmin);
       expect(resultPublic.errors).to.exist;
-      expect(resultPublic.errors[0].message).to.include(
+      expect(resultPublic.errors![0].message).to.include(
         'Only admins can lookup for members using the "email" argument',
       );
     });
@@ -627,10 +639,12 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       const result = await graphqlQueryV2(membersQuery, { slug: collective.slug }, adminUser);
       const members = result.data.account.members.nodes;
       expect(members.length).to.eq(7); // 5 Backers + 1 Admin + 1 Host
-      expect(members.filter(m => m.role === 'ADMIN').length).to.eq(1);
-      expect(members.filter(m => m.role === 'HOST').length).to.eq(1);
-      expect(members.filter(m => m.role === 'BACKER').length).to.eq(5);
-      members.filter(m => ['BACKER', 'ADMIN'].includes(m.role)).forEach(m => expect(m.account.email).to.not.be.null);
+      expect(members.filter((m: { role: string }) => m.role === 'ADMIN').length).to.eq(1);
+      expect(members.filter((m: { role: string }) => m.role === 'HOST').length).to.eq(1);
+      expect(members.filter((m: { role: string }) => m.role === 'BACKER').length).to.eq(5);
+      members
+        .filter((m: { role: string }) => ['BACKER', 'ADMIN'].includes(m.role))
+        .forEach((m: { account: { email: string | null } }) => expect(m.account.email).to.not.be.null);
     });
 
     it('can fetch by member email if admin', async () => {
@@ -638,7 +652,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       const result = await graphqlQueryV2(membersQuery, { slug: collective.slug, email }, adminUser);
       const members = result.data.account.members.nodes;
       expect(members.length).to.eq(1);
-      expect(members[0].account.legacyId).to.eq(collectiveBackers[0].collective.id);
+      expect(members[0].account.legacyId).to.eq(collectiveBackers[0].collective!.id);
       expect(members[0].account.email).to.eq(email);
     });
 
@@ -651,16 +665,16 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       resultPublic = await graphqlQueryV2(membersQuery, { slug: project.slug });
       const projectMembers = resultPublic.data.account.members.nodes;
 
-      expect(eventMembers.filter(m => m.role === 'ADMIN').length).to.eq(1);
-      expect(projectMembers.filter(m => m.role === 'ADMIN').length).to.eq(1);
-      expect(eventMembers.filter(m => m.role === 'ADMIN')).to.deep.equal(
-        projectMembers.filter(m => m.role === 'ADMIN'),
+      expect(eventMembers.filter((m: { role: string }) => m.role === 'ADMIN').length).to.eq(1);
+      expect(projectMembers.filter((m: { role: string }) => m.role === 'ADMIN').length).to.eq(1);
+      expect(eventMembers.filter((m: { role: string }) => m.role === 'ADMIN')).to.deep.equal(
+        projectMembers.filter((m: { role: string }) => m.role === 'ADMIN'),
       );
     });
   });
 
   describe('childrenAccounts', () => {
-    let collective, user: User;
+    let collective: Collective, user: User;
     const childrenAccounts = gql`
       query Account($slug: String!, $accountType: [AccountType], $orderBy: OrderByInput) {
         account(slug: $slug) {
@@ -835,7 +849,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       result.errors && console.error(result.errors);
       const nodes = result.data.account.childrenAccounts.nodes;
       expect(nodes).to.have.length(8);
-      expect(nodes.map(node => node.type)).to.deep.equal([
+      expect(nodes.map((node: { type: string }) => node.type)).to.deep.equal([
         'PROJECT',
         'PROJECT',
         'PROJECT',
@@ -865,7 +879,12 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       const nodes = result.data.account.childrenAccounts.nodes;
       expect(nodes).to.have.length(8);
       // Pure chronological order: the platform account interleaves between the events
-      expect(nodes.slice(0, 4).map(node => node.type)).to.deep.equal(['EVENT', 'EVENT', 'PLATFORM', 'EVENT']);
+      expect(nodes.slice(0, 4).map((node: { type: string }) => node.type)).to.deep.equal([
+        'EVENT',
+        'EVENT',
+        'PLATFORM',
+        'EVENT',
+      ]);
       expect(new Date(nodes[2].createdAt)).to.deep.equal(new Date('2024-02-15'));
     });
   });
@@ -937,7 +956,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
 
     it('returns the list of emails for an individual if allowed', async () => {
       const user = await fakeUser();
-      const slug = user.collective.slug;
+      const slug = user.collective!.slug;
       const randomUser = await fakeUser();
       const resultRandomUser = await graphqlQueryV2(accountQuery, { slug }, randomUser);
       const resultSelf = await graphqlQueryV2(accountQuery, { slug }, user);
@@ -975,8 +994,8 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         }
       `;
 
-      const denied = await oAuthGraphqlQueryV2(emailsQuery, { slug: user.collective.slug }, tokenWithoutEmail);
-      const allowed = await oAuthGraphqlQueryV2(emailsQuery, { slug: user.collective.slug }, tokenWithEmail);
+      const denied = await oAuthGraphqlQueryV2(emailsQuery, { slug: user.collective!.slug }, tokenWithoutEmail);
+      const allowed = await oAuthGraphqlQueryV2(emailsQuery, { slug: user.collective!.slug }, tokenWithEmail);
 
       expect(denied.errors).to.not.exist;
       expect(denied.data.account.emails).to.be.null;
@@ -1062,19 +1081,19 @@ describe('server/graphql/v2/query/AccountQuery', () => {
     });
 
     it('returns null if unauthenticated', async () => {
-      const result = await graphqlQueryV2(accountQuery, { slug: user.collective.slug });
+      const result = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug });
       expect(result.data.account.paymentMethodsWithPendingConfirmation).to.be.null;
     });
 
     it('returns the list of payment methods with pending confirmation if authenticated', async () => {
-      const result = await graphqlQueryV2(accountQuery, { slug: user.collective.slug }, user);
+      const result = await graphqlQueryV2(accountQuery, { slug: user.collective!.slug }, user);
       expect(result.data.account.paymentMethodsWithPendingConfirmation).to.have.length(1);
       expect(result.data.account.paymentMethodsWithPendingConfirmation[0].legacyId).to.equal(paymentMethod.id);
     });
   });
 
   describe('updates', () => {
-    let collective, admin: User;
+    let collective: Collective, admin: User;
 
     before(async () => {
       admin = await fakeUser(); // creating an admins as we need one to fetch unpublished updates
@@ -1083,8 +1102,8 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       await Promise.all(
         // Shuffle the array to make sure insertion order doesn't matter
         shuffle([
-          fakeUpdate({ CollectiveId, createdAt: new Date('2020-01-01'), publishedAt: null }),
-          fakeUpdate({ CollectiveId, createdAt: new Date('2020-07-01'), publishedAt: null }),
+          fakeUpdate({ CollectiveId, createdAt: new Date('2020-01-01'), publishedAt: null as unknown as Date }),
+          fakeUpdate({ CollectiveId, createdAt: new Date('2020-07-01'), publishedAt: null as unknown as Date }),
           fakeUpdate({ CollectiveId, createdAt: new Date('2020-01-01'), publishedAt: new Date('2020-01-01') }),
           fakeUpdate({ CollectiveId, createdAt: new Date('2020-05-01'), publishedAt: new Date('2020-02-01') }),
           fakeUpdate({ CollectiveId, createdAt: new Date('2020-01-01'), publishedAt: new Date('2020-03-01') }),
@@ -1185,7 +1204,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       it('is true for host admins', async () => {
         const collective = await fakeCollective();
         const admin = await fakeUser();
-        await collective.host.addUserWithRole(admin, 'ADMIN');
+        await collective.host!.addUserWithRole(admin, 'ADMIN');
         const result = await graphqlQueryV2(accountQuery, { slug: collective.slug }, admin);
         expect(result.data.account.permissions.canDownloadPaymentReceipts.allowed).to.be.true;
       });
@@ -1210,7 +1229,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       it('is true for host accountants', async () => {
         const collective = await fakeCollective();
         const accountant = await fakeUser();
-        await collective.host.addUserWithRole(accountant, 'ACCOUNTANT');
+        await collective.host!.addUserWithRole(accountant, 'ACCOUNTANT');
         const result = await graphqlQueryV2(accountQuery, { slug: collective.slug }, accountant);
         expect(result.data.account.permissions.canDownloadPaymentReceipts.allowed).to.be.true;
       });
@@ -1297,13 +1316,13 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       }
     `;
 
-    function expectPrivateAccountForbiddenError(result) {
+    function expectPrivateAccountForbiddenError(result: Awaited<ReturnType<typeof graphqlQueryV2>>) {
       expect(result.errors, `Expected errors but got: ${JSON.stringify(result.data)}`).to.have.length.greaterThan(0);
-      const codes = result.errors.map(e => e.extensions?.code);
+      const codes = result.errors!.map(e => e.extensions?.code);
       expect(codes).to.include('Forbidden');
     }
 
-    let ctx;
+    let ctx: Awaited<ReturnType<typeof createPrivateAccountFixture>>;
 
     before(async function () {
       this.timeout(60_000);
@@ -1401,7 +1420,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       it('members: returns empty for unauthenticated viewers', async () => {
         const result = await graphqlQueryV2(privateAccountVisibilityQuery, { slug: ctx.privateCollective.slug }, null);
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.eq('Forbidden');
+        expect(result.errors![0].extensions.code).to.eq('Forbidden');
         expect(result.data.account).to.be.null;
       });
 
@@ -1412,7 +1431,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
           ctx.randomUser,
         );
         expect(result.errors).to.exist;
-        expect(result.errors[0].extensions.code).to.eq('Forbidden');
+        expect(result.errors![0].extensions.code).to.eq('Forbidden');
         expect(result.data.account).to.be.null;
       });
 
@@ -1535,7 +1554,13 @@ describe('server/graphql/v2/query/AccountQuery', () => {
   });
 
   describe('updates with includeChildren', () => {
-    let hostAdmin: User, randomUser: User, host, collective, event, project, vendorChild;
+    let hostAdmin: User,
+      randomUser: User,
+      host,
+      collective: Collective,
+      event: Collective,
+      project: Collective,
+      vendorChild: Collective;
 
     const updatesWithChildrenQuery = gql`
       query AccountUpdates($slug: String!, $includeChildren: Boolean!, $onlyPublished: Boolean!) {
@@ -1571,7 +1596,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       await fakeUpdate({ CollectiveId: project.id, publishedAt: new Date(), isPrivate: false });
       await fakeUpdate({ CollectiveId: vendorChild.id, publishedAt: new Date(), isPrivate: false });
       // A draft (unpublished) update on the parent, only visible to collective admins.
-      await fakeUpdate({ CollectiveId: collective.id, publishedAt: null });
+      await fakeUpdate({ CollectiveId: collective.id, publishedAt: null as unknown as Date });
     });
 
     it('host admin gets parent + children published updates (excluding vendor children)', async () => {
@@ -1581,7 +1606,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         hostAdmin,
       );
       expect(result.errors).to.be.undefined;
-      const slugs = result.data.account.updates.nodes.map(n => n.account.slug).sort();
+      const slugs = result.data.account.updates.nodes.map((n: { account: { slug: string } }) => n.account.slug).sort();
       expect(slugs).to.deep.equal([collective.slug, event.slug, project.slug].sort());
       expect(slugs).to.not.include(vendorChild.slug);
     });
@@ -1593,7 +1618,7 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         hostAdmin,
       );
       expect(result.errors).to.be.undefined;
-      const slugs = result.data.account.updates.nodes.map(n => n.account.slug);
+      const slugs = result.data.account.updates.nodes.map((n: { account: { slug: string } }) => n.account.slug);
       expect(slugs).to.deep.equal([collective.slug]);
     });
 
@@ -1605,7 +1630,8 @@ describe('server/graphql/v2/query/AccountQuery', () => {
       );
       expect(result.errors).to.be.undefined;
       // All returned updates must be published; the parent draft must not leak.
-      expect(result.data.account.updates.nodes.every(n => n.publishedAt !== null)).to.be.true;
+      expect(result.data.account.updates.nodes.every((n: { publishedAt: string | null }) => n.publishedAt !== null)).to
+        .be.true;
     });
   });
 });

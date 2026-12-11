@@ -155,12 +155,12 @@ const addExcludedDataForAllProbes = async account => {
 
 describe('server/graphql/loaders/feature-probes', () => {
   let sandbox: SinonSandbox,
-    host,
+    host: CollectiveModel,
     hostAdmin: User,
-    accountWithData,
-    accountWithoutData,
-    accountWithExcludedData,
-    accountWithDeletedData;
+    accountWithData: CollectiveModel,
+    accountWithoutData: CollectiveModel,
+    accountWithExcludedData: CollectiveModel,
+    accountWithDeletedData: CollectiveModel;
   let accountIds: number[];
 
   before(async () => {
@@ -356,7 +356,7 @@ describe('server/graphql/loaders/feature-probes', () => {
 
     it('are not read from the request cache by the callers that do not ask for it, such as mutations', async () => {
       const account = await fakeCollective({ HostCollectiveId: host.id });
-      const req = { remoteUser: null, loaders: generateLoaders({}) };
+      const req = { remoteUser: undefined, loaders: generateLoaders({}) };
       const resolve = getFeatureStatusResolver(FEATURE.RECEIVE_FINANCIAL_CONTRIBUTIONS);
       expect(await resolve(account, null, req)).to.equal('AVAILABLE');
 
@@ -399,7 +399,7 @@ describe('server/graphql/loaders/feature-probes', () => {
         }
       `;
 
-      let hostWithSubscription, hostWithSubscriptionAdmin: User;
+      let hostWithSubscription: CollectiveModel, hostWithSubscriptionAdmin: User;
 
       before(async () => {
         // A host on the new pricing: its paying features wait for its plan, which does not include all of them

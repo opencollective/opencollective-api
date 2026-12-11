@@ -343,6 +343,13 @@ describe('server/graphql/v2/query/SearchQuery (PostgreSQL)', () => {
       expect(await getSlugs('wombatitng')).to.deep.eq([stemmed.slug]);
       expect(await getSlugs('crem brulée aeroskobng')).to.deep.eq([accented.slug]);
     });
+
+    it('only matches name typos when no name or slug starts with the input', async () => {
+      const prefixMatch = await fakeCollective({ name: 'Pangolino Friends', slug: 'pangolino-friends' });
+      const typoMatch = await fakeCollective({ name: 'Pangolin Fans', slug: 'pangolin-fans' });
+      expect(await getSlugs('pangolino')).to.deep.eq([prefixMatch.slug]);
+      expect(await getSlugs('pangolinx')).to.have.members([prefixMatch.slug, typoMatch.slug]);
+    });
   });
 
   describe('ranking', () => {

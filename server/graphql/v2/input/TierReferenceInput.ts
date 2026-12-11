@@ -32,10 +32,10 @@ export const GraphQLTierReferenceInput = new GraphQLInputObjectType({
  * @param {string|number} input - id of the tier
  */
 export const fetchTierWithReference = async (
-  input,
-  { loaders = null, throwIfMissing = false } = {},
+  input: { id?: string; legacyId?: number },
+  { loaders = null, throwIfMissing = false }: { loaders?: Loaders | null; throwIfMissing?: boolean } = {},
 ): Promise<Tier | null> => {
-  const loadTier = id => (loaders ? loaders.Tier.byId.load(id) : Tier.findByPk(id));
+  const loadTier = (id: number) => (loaders ? loaders.Tier.byId.load(id) : Tier.findByPk(id));
   let tier;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Tier)) {
     tier = await (loaders ? loaders.Tier.byPublicId.load(input.id) : Tier.findOne({ where: { publicId: input.id } }));
@@ -58,7 +58,7 @@ export const getDatabaseIdFromTierReference = async (
     id?: string;
     legacyId?: number;
   },
-  { loaders = null }: { loaders?: Loaders } = {},
+  { loaders = null }: { loaders?: Loaders | null } = {},
 ): Promise<number | null> => {
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Tier)) {
     return (

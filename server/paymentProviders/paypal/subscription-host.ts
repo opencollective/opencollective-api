@@ -40,7 +40,7 @@ const getPaypalHostIdSqlExpression = (orderAlias = '"Orders"', collectiveAlias =
  */
 export const getPaypalHostForOrder = async (
   order: Order,
-  { hostsCache }: { hostsCache?: Record<number, Collective> } = {},
+  { hostsCache }: { hostsCache?: Record<number, Collective | null> } = {},
 ): Promise<Collective | null> => {
   const lastChargeTransaction = await models.Transaction.findOne({
     attributes: ['HostCollectiveId'],

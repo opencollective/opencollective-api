@@ -56,11 +56,43 @@ describe('server/middleware/error-handler', () => {
       expect(reportErrorToSentryStub).to.not.have.been.called;
     });
 
+    it('does not report known errors', () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const { status } = callErrorHandler(new errors.Unauthorized('Invalid Personal Token (Api Key)'));
+      expect(status).to.eq(401);
+      expect(reportErrorToSentryStub).to.not.have.been.called;
+    });
+
+    it('reports unknown errors when the response was already sent, but not known ones', () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const res = { headersSent: true };
+      const next = sinon.stub();
+      errorHandler(new errors.NotFound('Not found'), {} as never, res as never, next);
+      expect(reportErrorToSentryStub).to.not.have.been.called;
+      const unknownError = new Error('Something broke');
+      errorHandler(unknownError, {} as never, res as never, next);
+      expect(reportErrorToSentryStub).to.have.been.calledOnce;
+      expect(next).to.have.been.calledTwice;
+      expect(next.secondCall.args[0]).to.eq(unknownError);
+    });
+
     it('still reports other unknown errors', () => {
       const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
-      const { status } = callErrorHandler(makeBodyParserError('Unexpected token', 'entity.parse.failed'));
-      expect(status).to.eq(400);
+      const { status } = callErrorHandler(new Error('Something broke'));
+      expect(status).to.eq(500);
       expect(reportErrorToSentryStub).to.have.been.calledOnce;
+    });
+
+    it('does not report malformed JSON bodies, and returns a 400', () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const req = { method: 'POST', originalUrl: '/graphql/v2' };
+      const parseError = makeBodyParserError(
+        `Unexpected token '@', "@/tmp/file.json" is not valid JSON`,
+        'entity.parse.failed',
+      );
+      const { status } = callErrorHandler(parseError, req);
+      expect(status).to.eq(400);
+      expect(reportErrorToSentryStub).to.not.have.been.called;
     });
   });
 });

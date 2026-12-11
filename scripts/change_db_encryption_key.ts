@@ -49,10 +49,10 @@ async function main(args: ScriptArgs) {
   // `refreshToken` is nullable, and the ConnectedAccount model stores NULL rather than an encrypted
   // empty string for missing values (`value ? crypto.encrypt(value) : null`). We update with raw SQL
   // here, which bypasses those accessors, so the same semantics have to be preserved by hand.
-  const encrypt = (message: string): string | null =>
-    message ? encryptWithCipher(message, args.newKey, args.toCipher) : null;
-  const decrypt = (encryptedMessage: string): string | null =>
-    isNil(encryptedMessage) ? null : decryptWithCipher(encryptedMessage, args.oldKey, args.fromCipher);
+  const encrypt = (message: string | null): string | null =>
+    message ? encryptWithCipher(message, args.newKey!, args.toCipher) : null;
+  const decrypt = (encryptedMessage: string | null): string | null =>
+    isNil(encryptedMessage) ? null : decryptWithCipher(encryptedMessage, args.oldKey!, args.fromCipher);
 
   try {
     await sequelize.transaction(async transaction => {

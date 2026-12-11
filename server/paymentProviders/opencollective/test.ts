@@ -20,11 +20,11 @@ const paymentMethodProvider: Omit<BasePaymentProviderService, 'refundTransaction
   },
 
   processOrder: async (order: Order): Promise<Transaction> => {
-    if (!['ci', 'test'].includes(config.env)) {
+    if (!['ci', 'test'].includes(config.env as string)) {
       throw new Error('This Payment Method can only be used in test or ci environment.');
     }
 
-    const host = await order.collective.getHostCollective();
+    const host = await order.collective!.getHostCollective();
 
     const hostFeeSharePercent = await getHostFeeSharePercent(order);
     const isSharedRevenue = !!hostFeeSharePercent;

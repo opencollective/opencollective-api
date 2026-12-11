@@ -8,8 +8,9 @@ import type Stripe from 'stripe';
 
 import { Service } from '../../../../server/constants/connected-account';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
+import * as sentryLib from '../../../../server/lib/sentry';
 import stripe from '../../../../server/lib/stripe';
-import models, { PaymentMethod, User } from '../../../../server/models';
+import models, { Collective, PaymentMethod, User } from '../../../../server/models';
 import * as common from '../../../../server/paymentProviders/stripe/common';
 import {
   fakeCollective,
@@ -29,7 +30,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, user: User;
+    let collective: Collective, user: User;
     beforeEach(async () => {
       user = await fakeUser();
       collective = await fakeCollective();
@@ -60,13 +61,52 @@ describe('server/paymentProviders/stripe/common', () => {
     });
   });
 
+  describe('#createChargeTransactions()', () => {
+    const sandbox = createSandbox();
+    beforeEach(() => utils.resetTestDB());
+    afterEach(sandbox.restore);
+
+    it('reports a settlement currency that differs from the host currency with ids only', async () => {
+      const host = await fakeCollective({ currency: 'EUR', hasMoneyManagement: true });
+      await fakeConnectedAccount({ CollectiveId: host.id, service: Service.STRIPE, username: 'acct_test' });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'EUR' });
+      const order = await fakeOrder(
+        { CollectiveId: collective.id, currency: 'USD', totalAmount: 1000, data: { reqIp: '127.0.0.1' } },
+        { withSubscription: false },
+      );
+      sandbox.stub(stripe.balanceTransactions, 'retrieve').resolves({
+        id: 'txn_test',
+        amount: 1000,
+        currency: 'usd',
+        fee_details: [],
+      } as unknown as Stripe.Response<Stripe.BalanceTransaction>);
+      const reportMessageToSentry = sandbox.stub(sentryLib, 'reportMessageToSentry');
+
+      await common.createChargeTransactions({ id: 'ch_test', balance_transaction: 'txn_test' } as Stripe.Charge, {
+        order,
+      });
+
+      const currencyMismatchReports = reportMessageToSentry
+        .getCalls()
+        .filter(call => call.args[0] === 'Stripe currency does not match host currency for order');
+      expect(currencyMismatchReports).to.have.length(1);
+      expect(currencyMismatchReports[0].args[1].extra).to.deep.equal({
+        currency: 'USD',
+        hostCurrency: 'EUR',
+        balanceTransactionId: 'txn_test',
+        hostId: host.id,
+        orderId: order.id,
+      });
+    });
+  });
+
   describe('#getOrClonePaymentMethod()', async () => {
     beforeEach(() => utils.resetTestDB());
 
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, platformPaymentMethod: PaymentMethod;
+    let collective: Collective, platformPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
 
@@ -165,7 +205,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, paymentMethod: PaymentMethod, user: User;
+    let collective: Collective, paymentMethod: PaymentMethod, user: User;
     beforeEach(async () => {
       collective = await fakeCollective();
       user = await fakeUser();
@@ -226,7 +266,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, paymentMethod, order;
+    let collective: Collective, paymentMethod, order;
     beforeEach(async () => {
       collective = await fakeCollective();
 
@@ -396,7 +436,7 @@ describe('server/paymentProviders/stripe/common', () => {
     const sandbox = createSandbox();
     afterEach(sandbox.restore);
 
-    let collective, otherAccountPaymentMethod: PaymentMethod;
+    let collective: Collective, otherAccountPaymentMethod: PaymentMethod;
     beforeEach(async () => {
       collective = await fakeCollective();
       await fakeConnectedAccount({
@@ -477,6 +517,16 @@ describe('server/paymentProviders/stripe/common', () => {
       expect(paymentMethod.CollectiveId).to.equal(collective.id);
       expect(paymentMethod.type).to.equal(PAYMENT_METHOD_TYPE.SEPA_DEBIT);
       expect(paymentMethod.data.stripePaymentMethodId).to.equal('pm_sepa');
+    });
+  });
+
+  describe('#createOrRetrievePaymentMethodFromSetupIntent() without a payment method', () => {
+    it('reports the setup intent status', async () => {
+      const setupIntent = { status: 'requires_payment_method', payment_method: null } as unknown as Stripe.SetupIntent;
+
+      await expect(common.createOrRetrievePaymentMethodFromSetupIntent(setupIntent)).to.be.rejectedWith(
+        'Invalid setup intent status: requires_payment_method',
+      );
     });
   });
 });

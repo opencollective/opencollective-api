@@ -44,7 +44,16 @@
       "sessionSecret": "mei0ieD3ahli9fengie7teeceeCaicho",
       "jwtSecret": "vieneixaGhahk2aej2pohsh2aeB1oa6o",
       "emailUnsubscribeSecret": "vieneixaGhahk2aej2pohsh2aeB1oa6o",
-      "hashidSalt": "aiwiurohyohleevoo4ohraigi3auTohz"
+      "hashidSalt": "aiwiurohyohleevoo4ohraigi3auTohz",
+      "serviceSecrets": {
+        "frontend": null,
+        "frontend-vercel": null,
+        "images": null,
+        "rest": null,
+        "pdf": null,
+        "contributors-svg": null,
+        "workers": null
+      }
     }
   },
   "host": {

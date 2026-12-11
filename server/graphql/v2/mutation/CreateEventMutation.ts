@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLNonNull } from 'graphql';
+import { GraphQLFieldConfig, GraphQLFieldResolver, GraphQLNonNull } from 'graphql';
 import slugify from 'limax';
 import { pick } from 'lodash';
 import { v4 as uuid } from 'uuid';
@@ -10,7 +10,7 @@ import { canUseSlug } from '../../../lib/collectivelib';
 import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { sequelize } from '../../../models';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
-import { BadRequest, NotFound, Unauthorized } from '../../errors';
+import { BadRequest, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import { GraphQLEventCreateInput } from '../input/EventCreateInput';
@@ -18,7 +18,7 @@ import { GraphQLEvent } from '../object/Event';
 
 const DEFAULT_EVENT_SETTINGS = {};
 
-async function createEvent(_, args, req: Request) {
+async function createEvent(_: void, args: Parameters<GraphQLFieldResolver<void, Request>>[1], req: Request) {
   checkRemoteUserCanUseAccount(req);
 
   const parent = await fetchAccountWithReference(args.account);
@@ -53,7 +53,7 @@ async function createEvent(_, args, req: Request) {
   };
 
   if (!canUseSlug(eventData.slug, req.remoteUser)) {
-    throw new Error(`The slug '${eventData.slug}' is not allowed.`);
+    throw new ValidationFailed(`The slug '${eventData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
   }
   const checkSlug = await models.Collective.findOne({ where: { slug: eventData.slug } });
   if (checkSlug) {
@@ -84,7 +84,7 @@ async function createEvent(_, args, req: Request) {
   return event;
 }
 
-const createEventMutation = {
+const createEventMutation: GraphQLFieldConfig<void, Request> = {
   type: GraphQLEvent,
   description: 'Create an Event. Scope: "account".',
   args: {

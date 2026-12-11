@@ -15,6 +15,7 @@ import * as PlaidClient from '../../../server/lib/plaid/client';
 import * as SentryLib from '../../../server/lib/sentry';
 import {
   Activity,
+  Collective,
   ConnectedAccount,
   PlatformSubscription,
   RequiredLegalDocument,
@@ -39,6 +40,7 @@ import {
   fakeManualPaymentProvider,
   fakeOrder,
   fakePaymentMethod,
+  fakePayoutMethod,
   fakeProject,
   fakeRequiredLegalDocument,
   fakeTransaction,
@@ -56,10 +58,26 @@ async function fakeExpensePaidWithActivity(data) {
     HostCollectiveId: expense.HostCollectiveId,
     CollectiveId: expense.CollectiveId,
     ExpenseId: expense.id,
+    UserId: expense.UserId,
+    FromCollectiveId: expense.FromCollectiveId,
     createdAt: expense.createdAt,
   });
 
   return expense;
+}
+
+/**
+ * Creates `count` paid expenses (with their activity) in parallel. They share a single submitter and payout
+ * method, which billing does not look at, to avoid creating hundreds of unrelated users/accounts.
+ */
+async function fakeManyExpensesPaidWithActivity(count: number, data) {
+  const user = await fakeUser();
+  const payoutMethod = await fakePayoutMethod({ CollectiveId: user.CollectiveId });
+  return Promise.all(
+    Array.from({ length: count }, () =>
+      fakeExpensePaidWithActivity({ ...data, UserId: user.id, PayoutMethodId: payoutMethod.id }),
+    ),
+  );
 }
 
 describe('server/models/PlatformSubscriptions', () => {
@@ -589,7 +607,7 @@ describe('server/models/PlatformSubscriptions', () => {
 
       describe('Off-platform transactions', () => {
         let admin: User,
-          host,
+          host: Collective,
           connectedAccount: ConnectedAccount,
           transactionsImport: TransactionsImport,
           row: TransactionsImportRow;
@@ -1257,25 +1275,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       let billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
       expect(billing).to.containSubset({
@@ -1393,25 +1411,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       const billing = await PlatformSubscription.calculateBilling(host.id, billingPeriod);
       expect(billing).to.containSubset({
@@ -1454,25 +1472,25 @@ describe('server/models/PlatformSubscriptions', () => {
       );
 
       // create 10 active collectives
-      for (let i = 0; i < 10; i++) {
-        const col = await fakeCollective({ HostCollectiveId: host.id });
-        await fakeTransaction({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 20)),
-        });
-      }
+      await Promise.all(
+        Array.from({ length: 10 }, async () => {
+          const col = await fakeCollective({ HostCollectiveId: host.id });
+          await fakeTransaction({
+            HostCollectiveId: host.id,
+            CollectiveId: col.id,
+            createdAt: new Date(Date.UTC(2016, 0, 20)),
+          });
+        }),
+      );
 
       const col = await fakeCollective({ HostCollectiveId: host.id });
       // 60 paid expenses
-      for (let i = 0; i < 60; i++) {
-        await fakeExpensePaidWithActivity({
-          HostCollectiveId: host.id,
-          CollectiveId: col.id,
-          createdAt: new Date(Date.UTC(2016, 0, 2)),
-          status: ExpenseStatuses.PAID,
-        });
-      }
+      await fakeManyExpensesPaidWithActivity(60, {
+        HostCollectiveId: host.id,
+        CollectiveId: col.id,
+        createdAt: new Date(Date.UTC(2016, 0, 2)),
+        status: ExpenseStatuses.PAID,
+      });
 
       await sub.update({
         period: [

@@ -3,9 +3,11 @@ import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from
 import { GraphQLDateTime, GraphQLJSON } from 'graphql-scalars';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeeAllPrivateAccounts, canSeePrivateAccount, canSeeTransaction } from '../../../lib/private-accounts';
 import type { Collective, Conversation, Expense, Order, Transaction, Update } from '../../../models';
 import ActivityModel from '../../../models/Activity';
 import { sanitizeActivityData } from '../../common/activities';
+import { isOrderAccessibleForPrivateCollective } from '../../common/orders';
 import { isRemoteUserRoot } from '../../common/scope-check';
 import { hasUpdatesScopeForNonPublicUpdate } from '../../common/update';
 import { GraphQLActivityType } from '../enum';
@@ -20,7 +22,7 @@ import { GraphQLIndividual } from './Individual';
 import { GraphQLOrder } from './Order';
 import GraphQLUpdate from './Update';
 
-export const GraphQLActivity = new GraphQLObjectType({
+export const GraphQLActivity: GraphQLObjectType = new GraphQLObjectType({
   name: 'Activity',
   description: 'An activity describing something that happened on the platform',
   fields: () => ({
@@ -50,34 +52,49 @@ export const GraphQLActivity = new GraphQLObjectType({
     fromAccount: {
       type: GraphQLAccount,
       description: 'The account that authored by this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | null> => {
         if (activity.FromCollectiveId) {
-          return req.loaders.Collective.byId.load(activity.FromCollectiveId);
+          const fromAccount = await req.loaders.Collective.byId.load(activity.FromCollectiveId);
+          if (await canSeePrivateAccount(req, fromAccount)) {
+            return fromAccount;
+          }
         }
+
+        return null;
       },
     },
     account: {
       type: GraphQLAccount,
       description: 'The account targeted by this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | null> => {
         if (activity.CollectiveId) {
-          return req.loaders.Collective.byId.load(activity.CollectiveId);
+          const account = await req.loaders.Collective.byId.load(activity.CollectiveId);
+          if (await canSeePrivateAccount(req, account)) {
+            return account;
+          }
         }
+
+        return null;
       },
     },
     host: {
       type: GraphQLHost,
       description: 'The host under which this activity happened, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | null> => {
         if (activity.HostCollectiveId) {
-          return req.loaders.Collective.byId.load(activity.HostCollectiveId);
+          const host = await req.loaders.Collective.byId.load(activity.HostCollectiveId);
+          if (await canSeePrivateAccount(req, host)) {
+            return host;
+          }
         }
+
+        return null;
       },
     },
     individual: {
       type: GraphQLIndividual,
       description: 'The person who triggered the action, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Collective> => {
+      resolve: async (activity, _, req: express.Request): Promise<Collective | null> => {
         if (!activity.UserId) {
           return null;
         }
@@ -91,12 +108,19 @@ export const GraphQLActivity = new GraphQLObjectType({
         let isIncognito = userCollective.isIncognito;
 
         // Check if **the profile** who triggered the action is incognito
-        if (!isIncognito && activity.FromCollectiveId) {
-          const fromCollective = await req.loaders.Collective.byId.load(activity.FromCollectiveId);
+        const fromCollective = activity.FromCollectiveId
+          ? await req.loaders.Collective.byId.load(activity.FromCollectiveId)
+          : null;
+        if (!isIncognito) {
           isIncognito = Boolean(fromCollective?.isIncognito);
         }
 
         if (isIncognito && !isRemoteUserRoot(req) && !req.remoteUser?.isAdminOfCollective(userCollective)) {
+          return null;
+        }
+
+        // The person is only returned to people who can see both their profile and the profile who triggered the action
+        if (!(await canSeeAllPrivateAccounts(req, [userCollective, fromCollective]))) {
           return null;
         }
 
@@ -106,7 +130,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     expense: {
       type: GraphQLExpense,
       description: 'The expense related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Expense> => {
+      resolve: async (activity, _, req: express.Request): Promise<Expense | undefined> => {
         if (activity.ExpenseId) {
           return req.loaders.Expense.byId.load(activity.ExpenseId);
         }
@@ -115,10 +139,15 @@ export const GraphQLActivity = new GraphQLObjectType({
     order: {
       type: GraphQLOrder,
       description: 'The order related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Order> => {
+      resolve: async (activity, _, req: express.Request): Promise<Order | null> => {
         if (activity.OrderId) {
-          return req.loaders.Order.byId.load(activity.OrderId);
+          const order = await req.loaders.Order.byId.load(activity.OrderId);
+          if (order && (await isOrderAccessibleForPrivateCollective(req, order))) {
+            return order;
+          }
         }
+
+        return null;
       },
     },
     update: {
@@ -142,7 +171,7 @@ export const GraphQLActivity = new GraphQLObjectType({
     conversation: {
       type: GraphQLConversation,
       description: 'The conversation related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Conversation> => {
+      resolve: async (activity, _, req: express.Request): Promise<Conversation | undefined> => {
         const conversationId = activity.data?.ConversationId || activity.data?.conversation?.id;
         if (conversationId) {
           return req.loaders.Conversation.byId.load(conversationId);
@@ -152,10 +181,15 @@ export const GraphQLActivity = new GraphQLObjectType({
     transaction: {
       type: GraphQLTransaction,
       description: 'The transaction related to this activity, if any',
-      resolve: async (activity, _, req: express.Request): Promise<Transaction> => {
+      resolve: async (activity, _, req: express.Request): Promise<Transaction | null> => {
         if (activity.TransactionId) {
-          return req.loaders.Transaction.byId.load(activity.TransactionId);
+          const transaction = await req.loaders.Transaction.byId.load(activity.TransactionId);
+          if (transaction && (await canSeeTransaction(req, transaction))) {
+            return transaction;
+          }
         }
+
+        return null;
       },
     },
     data: {

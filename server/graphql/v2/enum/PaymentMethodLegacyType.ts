@@ -30,7 +30,10 @@ export const GraphQLPaymentMethodLegacyType = new GraphQLEnumType({
   }, {}),
 });
 
-export const getLegacyPaymentMethodType = ({ service, type }: PaymentMethod): PaymentMethodLegacyTypeEnum => {
+export const getLegacyPaymentMethodType = ({
+  service,
+  type,
+}: PaymentMethod): PaymentMethodLegacyTypeEnum | undefined => {
   if (service === PAYMENT_METHOD_SERVICE.STRIPE) {
     if (type === PAYMENT_METHOD_TYPE.CREDITCARD) {
       return PaymentMethodLegacyTypeEnum.CREDIT_CARD;
@@ -64,7 +67,9 @@ export const getLegacyPaymentMethodType = ({ service, type }: PaymentMethod): Pa
 
 type ServiceTypePair = { service: PAYMENT_METHOD_SERVICE; type: PAYMENT_METHOD_TYPE };
 
-export const getServiceTypeFromLegacyPaymentMethodType = (type: PaymentMethodLegacyTypeEnum): ServiceTypePair => {
+export const getServiceTypeFromLegacyPaymentMethodType = (
+  type: PaymentMethodLegacyTypeEnum,
+): ServiceTypePair | undefined => {
   switch (type) {
     case PaymentMethodLegacyTypeEnum.CREDIT_CARD:
       return { service: PAYMENT_METHOD_SERVICE.STRIPE, type: PAYMENT_METHOD_TYPE.CREDITCARD };

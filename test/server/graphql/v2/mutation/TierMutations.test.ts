@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import models, { Tier, User } from '../../../../../server/models';
+import models, { Collective, Tier, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -60,7 +60,7 @@ const HOST_ADMIN_DELETE_UNAUTHORIZED = 'Only collective admins or host admins ca
 describe('server/graphql/v2/mutation/TierMutations', () => {
   let adminUser: User;
   let memberUser: User;
-  let collective;
+  let collective: Collective;
   let existingTier: Tier;
 
   before(resetTestDB);
@@ -79,7 +79,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
         tier: fakeTierCreateInput,
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('validates if request user is not an admin', async () => {
@@ -89,7 +89,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
         memberUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be authenticated to perform this action');
+      expect(result.errors![0].message).to.equal('You need to be authenticated to perform this action');
     });
 
     it('validates request tier input', async () => {
@@ -118,7 +118,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
 
       expect(result.errors).to.not.exist;
       expect(result.data.createTier.legacyId).to.exist;
-      const createdTier = await models.Tier.findByPk(result.data.createTier.legacyId);
+      const createdTier = (await models.Tier.findByPk(result.data.createTier.legacyId))!;
       expect(createdTier).to.exist;
       expect(createdTier.CollectiveId).to.equal(hostedCollective.id);
     });
@@ -155,7 +155,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('minimum amount cannot be less than minimum suggested amounts');
+      expect(result.errors![0].message).to.include('minimum amount cannot be less than minimum suggested amounts');
     });
 
     it('Always creates tier with collective currency', async () => {
@@ -182,7 +182,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.createTier.legacyId).to.exist;
 
-      const createdTier = await models.Tier.findByPk(result.data.createTier.legacyId);
+      const createdTier = (await models.Tier.findByPk(result.data.createTier.legacyId))!;
       expect(createdTier).to.exist;
       expect(createdTier.currency).to.eql('EUR');
     });
@@ -211,7 +211,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
         adminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('not allowed');
+      expect(result.errors![0].message).to.include('not allowed');
     });
 
     it('allows tier types when collective has allowedTierTypes override in data', async () => {
@@ -257,13 +257,13 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
     it('validates if request user is logged in', async () => {
       const result = await graphqlQueryV2(EDIT_TIER_MUTATION, { tier: updateFields });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('validates if request user is not an admin', async () => {
       const result = await graphqlQueryV2(EDIT_TIER_MUTATION, { tier: updateFields }, memberUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(HOST_ADMIN_UNAUTHORIZED);
+      expect(result.errors![0].message).to.equal(HOST_ADMIN_UNAUTHORIZED);
     });
 
     it('allows host admin who is not collective admin', async () => {
@@ -300,7 +300,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
       expect(result.data.editTier.legacyId).to.exist;
       expect(result.data.editTier.name).to.equal('New name');
 
-      const editedTier = await models.Tier.findByPk(result.data.editTier.legacyId);
+      const editedTier = (await models.Tier.findByPk(result.data.editTier.legacyId))!;
       expect(editedTier).to.exist;
       expect(editedTier.name).to.equal('New name');
       expect(editedTier.data?.singleTicket).to.equal(true);
@@ -327,7 +327,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.editTier.name).to.equal('Public Id Tier');
 
-      const editedTier = await models.Tier.findByPk(result.data.editTier.legacyId);
+      const editedTier = (await models.Tier.findByPk(result.data.editTier.legacyId))!;
       expect(editedTier).to.exist;
       expect(editedTier.name).to.equal('Public Id Tier');
     });
@@ -358,7 +358,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
       expect(result.data.editTier.legacyId).to.exist;
       expect(result.data.editTier.name).to.equal('New name');
 
-      const editedTier = await models.Tier.findByPk(result.data.editTier.legacyId);
+      const editedTier = (await models.Tier.findByPk(result.data.editTier.legacyId))!;
       expect(editedTier).to.exist;
       expect(editedTier.name).to.equal('New name');
 
@@ -398,7 +398,7 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
         adminUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('not allowed');
+      expect(result.errors![0].message).to.include('not allowed');
     });
   });
 
@@ -406,13 +406,13 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
     it('validates if request user is logged in', async () => {
       const result = await graphqlQueryV2(DELETE_TIER_MUTATION, { tier: { legacyId: existingTier.id } });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('validates if request user is not an admin', async () => {
       const result = await graphqlQueryV2(DELETE_TIER_MUTATION, { tier: { legacyId: existingTier.id } }, memberUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal(HOST_ADMIN_DELETE_UNAUTHORIZED);
+      expect(result.errors![0].message).to.equal(HOST_ADMIN_DELETE_UNAUTHORIZED);
     });
 
     it('validates request tier input', async () => {
@@ -491,8 +491,8 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
       // The subscription is deactivated asynchronously by `cron/10mn/00-handle-batch-subscriptions-update`, which
       // also calls the payment provider for externally managed subscriptions (see #8915)
       expect(order.data.needsAsyncDeactivation).to.be.true;
-      await order.Subscription.reload();
-      expect(order.Subscription.isActive).to.be.true;
+      await order.Subscription!.reload();
+      expect(order.Subscription!.isActive).to.be.true;
     });
   });
 });

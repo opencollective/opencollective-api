@@ -377,7 +377,7 @@ const getSortSubQuery = (
   }
 
   if (!(sortQueryType in sortSubQueries)) {
-    throw new Error(`Sort field ${sortQueryType} is not supported for this query`);
+    throw new BadRequest(`Sort field ${sortQueryType} is not supported for this query`);
   } else {
     return {
       type: sortQueryType,
@@ -1360,7 +1360,8 @@ export const buildSearchArms = async (
 };
 
 /**
- * Returns tags along with their frequency of use.
+ * Returns tags along with their frequency of use. Without a host, only public accounts are counted. With a host, all
+ * its hosted accounts are: the caller checks that the user can see all of them.
  */
 export const getColletiveTagFrequencies = async (args: {
   searchTerm?: string;
@@ -1373,7 +1374,7 @@ export const getColletiveTagFrequencies = async (args: {
   if (!args.searchTerm) {
     // Tags are matched with ILIKE, so only escape the ILIKE wildcards (the tsquery sanitizer would strip symbols and non-ASCII letters)
     const sanitizedTermForILike = sanitizeSearchTermForILike(trimSearchTerm(args.tagSearchTerm) || '');
-    // Note: The CollectiveTagStats materialized view will return tag stats for all collectives, with or without host, when HostCollectiveId is NULL
+    // Note: The CollectiveTagStats materialized view will return tag stats for all public collectives, with or without host, when HostCollectiveId is NULL
     return sequelize.query(
       `SELECT tag AS id, tag, count
         FROM "CollectiveTagStats"
@@ -1405,7 +1406,7 @@ export const getColletiveTagFrequencies = async (args: {
       AND name::text <> 'anonymous'::text
       AND name::text <> '${PLACEHOLDER_USER_NAME}'::text
       AND "isIncognito" = false
-      ${args.hostCollectiveId ? `AND "HostCollectiveId" = :hostCollectiveId` : ``}
+      ${args.hostCollectiveId ? `AND "HostCollectiveId" = :hostCollectiveId` : `AND "isPrivate" IS NOT TRUE`}
       ${searchConditions.sqlConditions}
       GROUP BY UNNEST(tags)
       ORDER BY count DESC

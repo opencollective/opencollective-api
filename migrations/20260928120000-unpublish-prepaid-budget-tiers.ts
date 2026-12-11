@@ -13,9 +13,13 @@
  * @type {import('sequelize-cli').Migration}
  */
 module.exports = {
-  async up(queryInterface) {
+  async up(
+    queryInterface: import('sequelize').QueryInterface & {
+      sequelize: { QueryTypes: typeof import('sequelize').QueryTypes };
+    },
+  ) {
     await queryInterface.sequelize.transaction(async transaction => {
-      const [impactedTiers] = await queryInterface.sequelize.query(
+      const [impactedTiers] = (await queryInterface.sequelize.query(
         `
       UPDATE "Tiers"
       SET "deletedAt" = NOW()
@@ -27,7 +31,7 @@ module.exports = {
           type: queryInterface.sequelize.QueryTypes.UPDATE,
           transaction,
         },
-      );
+      )) as unknown as [{ id: number }[]];
 
       if (impactedTiers.length > 0) {
         await queryInterface.sequelize.query(

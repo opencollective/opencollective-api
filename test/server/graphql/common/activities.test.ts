@@ -7,6 +7,7 @@ import ActivityTypes from '../../../../server/constants/activities';
 import MemberRoles from '../../../../server/constants/roles';
 import { sanitizeActivityData } from '../../../../server/graphql/common/activities';
 import { allowContextPermission, PERMISSION_TYPE } from '../../../../server/graphql/common/context-permissions';
+import { Collective } from '../../../../server/models';
 import { fakeCollective, fakeExpense, fakeHost, fakePayoutMethod, fakeUser } from '../../../test-helpers/fake-data';
 import { makeRequest, resetTestDB } from '../../../utils';
 
@@ -27,7 +28,8 @@ const buildWiseEvent = (data = {}) => ({
 
 describe('server/graphql/common/activities', () => {
   describe('sanitizeActivityData - COLLECTIVE_EXPENSE_UPDATED payout snapshots', () => {
-    beforeEach(resetTestDB);
+    // Each test creates its own records, so they can share one clean database
+    before(resetTestDB);
 
     it('authorizes previous and new payout-method snapshots independently', async () => {
       const payeeUser = await fakeUser();
@@ -82,7 +84,8 @@ describe('server/graphql/common/activities', () => {
   });
 
   describe('sanitizeActivityData - COLLECTIVE_EXPENSE_ERROR summaries derived from events', () => {
-    beforeEach(resetTestDB);
+    // Each test creates its own records, so they can share one clean database
+    before(resetTestDB);
 
     it('derives a summary from the event for rows without an error, without exposing provider ids', async () => {
       const req = makeRequest(null) as unknown as Express.Request;
@@ -202,7 +205,7 @@ describe('server/graphql/common/activities', () => {
   });
 
   describe('sanitizeActivityData - ADDED_FUNDS_EDITED', () => {
-    let host, collective, activity;
+    let host: Collective, collective: Collective, activity;
 
     before(async () => {
       await resetTestDB();

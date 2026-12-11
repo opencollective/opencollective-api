@@ -34,7 +34,7 @@ describe('server/graphql/v2/object/Organization', () => {
   before(resetTestDB);
 
   describe('canBeVendorOf', () => {
-    let hostAdmin: User, host, organization, user: User;
+    let hostAdmin: User, host: Collective, organization: Collective, user: User;
 
     beforeEach(async () => {
       hostAdmin = await fakeUser();
@@ -480,7 +480,12 @@ describe('server/graphql/v2/object/Organization', () => {
     }
 
     describe('visibility policies', () => {
-      let hostAdmin: User, host, collectiveAdmin: User, collective, collectiveProject, hostProject;
+      let hostAdmin: User,
+        host: Collective,
+        collectiveAdmin: User,
+        collective: Collective,
+        collectiveProject: Collective,
+        hostProject: Collective;
       let projectOnlyAdmin: User, foreignHostAdmin: User;
 
       before(async () => {
@@ -731,6 +736,26 @@ describe('server/graphql/v2/object/Organization', () => {
           }
         });
       }
+    });
+  });
+
+  describe('potentialVendors when signed out', () => {
+    it('returns an unauthorized error', async () => {
+      const host = await fakeActiveHost();
+      const query = gql`
+        query PotentialVendorsSignedOut($slug: String!) {
+          organization(slug: $slug) {
+            potentialVendors {
+              totalCount
+            }
+          }
+        }
+      `;
+
+      const result = await graphqlQueryV2(query, { slug: host.slug });
+      expect(result.errors![0].message).to.equal(
+        'You need to be logged in as an admin of the host to see its potential vendors',
+      );
     });
   });
 });

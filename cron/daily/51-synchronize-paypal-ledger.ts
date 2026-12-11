@@ -17,7 +17,7 @@ import { getHostsWithPayPalConnected, listPayPalTransactions } from '../../serve
 import { recordOrderProcessed } from '../../server/lib/recurring-contributions';
 import { reportErrorToSentry, reportMessageToSentry } from '../../server/lib/sentry';
 import { parseToBoolean } from '../../server/lib/utils';
-import models, { Collective, Order, sequelize } from '../../server/models';
+import models, { Collective, sequelize } from '../../server/models';
 import Transaction from '../../server/models/Transaction';
 import { paypalRequestV2 } from '../../server/paymentProviders/paypal/api';
 import { getRefundedPaypalFeeInHostCurrency, recordPaypalCapture } from '../../server/paymentProviders/paypal/payment';
@@ -92,9 +92,20 @@ const getMissingTransactions = async (
 };
 
 /**
- * Load subscription and all its associations. Will fail if the subscription is not found or has missing associations.
+ * Outgoing transactions (negative amount) are payments made by the host itself, e.g. a SaaS subscription it pays
+ * with PayPal. They share the event codes of contributions but are not ours to record, and fetching their capture
+ * fails with a 401 since the host is not the payee.
  */
-const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
+const isIncomingTransaction = (transaction: PaypalTransactionSearchResult['transaction_details'][0]): boolean => {
+  const amount = parseFloat(transaction.transaction_info.transaction_amount?.value);
+  return !(amount < 0);
+};
+
+/**
+ * Load subscription and all its associations. Returns null if the subscription is not found (it was likely created
+ * outside the platform) and fails if it has missing associations.
+ */
+const loadDataForSubscription = async (paypalSubscriptionId: string | undefined, expectedHost: Collective) => {
   let subscription = await models.Subscription.findOne({ where: { paypalSubscriptionId }, paranoid: false });
   if (!subscription) {
     [subscription] = await sequelize.query(
@@ -109,11 +120,11 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   if (!subscription) {
-    throw new Error(`Could not find subscription ${paypalSubscriptionId}`);
+    return null;
   }
 
   // Load associations
-  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'];
+  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'] as const;
   const order = await models.Order.findOne({
     paranoid: false,
     where: { SubscriptionId: subscription.id },
@@ -125,7 +136,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   if (!requiredAssociations.every(association => order[association] && !order[association].deletedAt)) {
-    const getAssociationStatus = association =>
+    const getAssociationStatus = (association: (typeof requiredAssociations)[number]) =>
       !order[association]
         ? `${association}: missing`
         : order[association].deletedAt
@@ -139,7 +150,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   } else if (
     subscription.deletedAt ||
     order.deletedAt ||
-    !requiredAssociations.every(association => !order[association].deletedAt)
+    !requiredAssociations.every(association => !order[association]!.deletedAt)
   ) {
     throw new Error(
       `Subscription ${subscription.id} has deleted entities, please restore them first: ${requiredAssociations.map(
@@ -149,7 +160,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   // Check host
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (!host) {
     throw new Error(
       `Could not find host for PayPal subscription ${paypalSubscriptionId} (subscription #${subscription.id})`,
@@ -171,15 +182,28 @@ const handleSubscriptionTransaction = async (
   transaction: PaypalTransactionSearchResult['transaction_details'][0],
   captureDetails: PaypalCapture,
 ) => {
-  let order: Order, subscription;
+  let data: Awaited<ReturnType<typeof loadDataForSubscription>>;
   const paypalSubscriptionId = transaction.transaction_info.paypal_reference_id;
   try {
-    ({ order, subscription } = await loadDataForSubscription(paypalSubscriptionId, host));
+    data = await loadDataForSubscription(paypalSubscriptionId, host);
   } catch (e) {
     logger.error(`Error while loading data for subscription ${paypalSubscriptionId}: ${(e as Error).message}`);
     reportErrorToSentry(e as Error, { extra: { paypalSubscriptionId, transaction } });
     return;
   }
+
+  if (!data) {
+    // The subscription could have been created outside the platform (hosts can use their PayPal account for other things)
+    logger.warn(`Could not find subscription ${paypalSubscriptionId}, skipping`);
+    reportMessageToSentry(`Could not find subscription for PayPal subscription transaction`, {
+      extra: { hostSlug: host.slug, paypalSubscriptionId, transaction },
+      feature: FEATURE.PAYPAL_DONATIONS,
+      severity: 'warning',
+    });
+    return;
+  }
+
+  const { order, subscription } = data;
 
   const msg = `Record subscription transaction ${transaction.transaction_info.transaction_id} for order #${order.id}`;
   logger.info(DRY_RUN ? `DRY RUN: ${msg}` : msg);
@@ -365,7 +389,7 @@ const getDateChunks = (fromDate: moment.Moment, toDate: moment.Moment, nbOfDays 
   return dateChunks;
 };
 
-const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.Moment) => {
+const processHost = async (host: Collective, periodStart: moment.Moment, periodEnd: moment.Moment) => {
   // PayPal doesn't let you fetch date ranges greater than 31 days, so we're splitting the date range in chunks
   for (const { fromDate, toDate } of getDateChunks(periodStart, periodEnd)) {
     let currentPage = 1;
@@ -419,8 +443,8 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
         break;
       }
 
-      const filteredTransactions = transactions.filter(t =>
-        WATCHED_EVENT_TYPES.includes(t.transaction_info.transaction_event_code),
+      const filteredTransactions = transactions.filter(
+        t => WATCHED_EVENT_TYPES.includes(t.transaction_info.transaction_event_code) && isIncomingTransaction(t),
       );
 
       // Print period

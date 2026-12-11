@@ -12,6 +12,7 @@ import logger from '../../lib/logger';
 import { reportErrorToSentry } from '../../lib/sentry';
 import stripe from '../../lib/stripe';
 import models, { sequelize } from '../../models';
+import type Order from '../../models/Order';
 import User from '../../models/User';
 import { hashObject, validateRedirectUrl } from '../utils';
 
@@ -204,8 +205,8 @@ export default {
     },
   },
 
-  processOrder: order => {
-    switch (order.paymentMethod.type) {
+  processOrder: (order: Order) => {
+    switch (order.paymentMethod!.type as string) {
       case 'bitcoin':
         throw new errors.BadRequest('Stripe-Bitcoin not supported anymore :(');
       case 'creditcard': /* Fallthrough */

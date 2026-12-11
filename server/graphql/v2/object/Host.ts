@@ -1,5 +1,6 @@
 import assert from 'assert';
 
+import type { Request } from 'express';
 import {
   GraphQLBoolean,
   GraphQLFloat,
@@ -11,13 +12,13 @@ import {
 } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { compact, get, isEmpty, isNil, keyBy, mapValues, pick, set, uniq } from 'lodash';
-import moment from 'moment';
-import { QueryTypes } from 'sequelize';
+import moment, { Moment } from 'moment';
+import { IncludeOptions, OrderItem, QueryTypes } from 'sequelize';
 
 import ActivityTypes from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import { HOST_FEE_STRUCTURE } from '../../../constants/host-fee-structure';
-import MemberRoles from '../../../constants/roles';
+import MemberRoles, { MemberRolesForPrivateAccounts } from '../../../constants/roles';
 import { FEATURE } from '../../../lib/allowed-features';
 import { listMatchingDimensionValues } from '../../../lib/metrics';
 import { GraphQLMetricsDateRangeInput, hostMetricsField } from '../../../lib/metrics/graphql';
@@ -27,6 +28,7 @@ import {
   HostedCollectivesMembership,
 } from '../../../lib/metrics/sources';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
+import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
 import sequelize from '../../../lib/sequelize';
 import { buildSearchConditions } from '../../../lib/sql-search';
@@ -42,10 +44,11 @@ import {
   checkRemoteUserCanUseOrders,
   checkRemoteUserCanUseTransactions,
   checkRemoteUserCanUseVirtualCards,
+  isRemoteUserRoot,
 } from '../../common/scope-check';
 import { getTimeSeriesListSize } from '../../cost/argument-costs';
 import { CostTier } from '../../cost/extensions';
-import { Unauthorized, ValidationFailed } from '../../errors';
+import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLAgreementCollection } from '../collection/AgreementCollection';
 import { GraphQLHostApplicationCollection } from '../collection/HostApplicationCollection';
@@ -53,6 +56,7 @@ import { GraphQLHostedAccountCollection } from '../collection/HostedAccountColle
 import { GraphQLLegalDocumentCollection } from '../collection/LegalDocumentCollection';
 import { GraphQLVirtualCardCollection } from '../collection/VirtualCardCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType } from '../enum';
+import type { GraphQLAccountTypeKeys } from '../enum/AccountType';
 import { GraphQLHostApplicationStatus } from '../enum/HostApplicationStatus';
 import GraphQLHostContext from '../enum/HostContext';
 import { GraphQLHostFeeStructure } from '../enum/HostFeeStructure';
@@ -62,6 +66,7 @@ import { GraphQLLegalDocumentType } from '../enum/LegalDocumentType';
 import { GraphQLTimeUnit, TimeUnit } from '../enum/TimeUnit';
 import { GraphQLVirtualCardStatusEnum } from '../enum/VirtualCardStatus';
 import {
+  AccountReferenceInput,
   fetchAccountsIdsWithReference,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
@@ -96,7 +101,11 @@ import { GraphQLHostStats } from './HostStats';
 import { GraphQLHostTransactionReports } from './HostTransactionReports';
 import { getOrganizationFields } from './Organization';
 
-const getNumberOfDays = (startDate, endDate, host) => {
+const getNumberOfDays = (
+  startDate: Date | Moment | null | undefined,
+  endDate: Date | Moment | null | undefined,
+  host: Collective,
+) => {
   const momentStartDate = startDate && moment(startDate);
   const momentCreated = moment(host.createdAt);
   const momentFrom = momentStartDate?.isAfter(momentCreated) ? momentStartDate : momentCreated; // We bound the date range to the host creation date
@@ -104,7 +113,7 @@ const getNumberOfDays = (startDate, endDate, host) => {
   return Math.abs(momentFrom.diff(momentTo, 'days'));
 };
 
-const getTimeUnit = numberOfDays => {
+const getTimeUnit = (numberOfDays: number) => {
   if (numberOfDays < 21) {
     return 'DAY'; // Up to 3 weeks
   } else if (numberOfDays < 90) {
@@ -116,7 +125,16 @@ const getTimeUnit = numberOfDays => {
   }
 };
 
-export const GraphQLHost = new GraphQLObjectType({
+/** The financial stats of a private host are only available to its admins and accountants */
+const assertCanSeeHostStats = (req: Request, host: Collective): void => {
+  if (!canSeeAllHostedAccounts(req, host)) {
+    throw new Forbidden(
+      'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
+    );
+  }
+};
+
+export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
   name: 'Host',
   description: 'This represents an Host account',
   interfaces: () => [GraphQLAccount, GraphQLAccountWithContributions, GraphQLAccountWithPlatformSubscription],
@@ -380,24 +398,27 @@ export const GraphQLHost = new GraphQLObjectType({
             defaultValue: 'ALL',
           },
         },
-        async resolve(host, args) {
-          let collectiveIds: number[];
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
+          let collectiveIds: number[] | undefined;
 
           const allHostedCollectiveIds = (await host.getHostedCollectives({ attributes: ['id'], raw: true })).map(
-            ({ id }) => id,
+            ({ id }: { id: number }) => id,
           );
 
           if (args.hostContext === 'ALL') {
             collectiveIds = allHostedCollectiveIds;
           } else {
             const hostInternalChildren = (await host.getChildren({ attributes: ['id'], raw: true })).map(
-              ({ id }) => id,
+              ({ id }: { id: number }) => id,
             );
             const hostInternalIds = [host.id, ...hostInternalChildren];
             if (args.hostContext === 'INTERNAL') {
               collectiveIds = hostInternalIds;
             } else if (args.hostContext === 'HOSTED') {
-              collectiveIds = allHostedCollectiveIds.filter(collectiveId => !hostInternalIds.includes(collectiveId));
+              collectiveIds = allHostedCollectiveIds.filter(
+                (collectiveId: number) => !hostInternalIds.includes(collectiveId),
+              );
             }
           }
           return { host, collectiveIds };
@@ -420,10 +441,11 @@ export const GraphQLHost = new GraphQLObjectType({
             description: 'The end date of the time series',
           },
         },
-        async resolve(host) {
+        async resolve(host, _, req) {
+          assertCanSeeHostStats(req, host);
           // getHostMetrics is a stub that ignores the account and date arguments (see the model)
           const metrics = await host.getHostMetrics();
-          const toAmount = value => ({ value, currency: host.currency });
+          const toAmount = (value: number) => ({ value, currency: host.currency });
           return mapValues(metrics, (value, key) => (key.includes('Percent') ? value : toAmount(value)));
         },
       },
@@ -450,7 +472,8 @@ export const GraphQLHost = new GraphQLObjectType({
               'The time unit of the time series (such as MONTH, YEAR, WEEK etc). If no value is provided this is calculated using the dateFrom and dateTo values.',
           },
         },
-        async resolve(host, args) {
+        async resolve(host, args, req) {
+          assertCanSeeHostStats(req, host);
           const dateFrom = args.dateFrom ? moment(args.dateFrom) : null;
           const dateTo = args.dateTo ? moment(args.dateTo) : null;
           const timeUnit = args.timeUnit || getTimeUnit(getNumberOfDays(dateFrom, dateTo, host) || 1);
@@ -643,7 +666,7 @@ export const GraphQLHost = new GraphQLObjectType({
             throw new Unauthorized('You need to be logged in as an admin of the host to see its applications');
           }
 
-          const where = {};
+          const where: Record<string, unknown> & { [Op.and]?: unknown[] } = {};
 
           if (args.lastCommentBy?.length) {
             const conditions = [];
@@ -667,7 +690,7 @@ export const GraphQLHost = new GraphQLObjectType({
             }
 
             where[Op.and] = where[Op.and] || [];
-            where[Op.and].push(conditions.length > 1 ? { [Op.or]: conditions } : conditions[0]);
+            where[Op.and]!.push(conditions.length > 1 ? { [Op.or]: conditions } : conditions[0]);
           }
 
           where['HostCollectiveId'] = host.id;
@@ -690,7 +713,7 @@ export const GraphQLHost = new GraphQLObjectType({
 
           if (searchTermConditions.length) {
             where[Op.and] = where[Op.and] || [];
-            where[Op.and].push({ [Op.or]: searchTermConditions });
+            where[Op.and]!.push({ [Op.or]: searchTermConditions });
           }
 
           const { rows, count } = await models.HostApplication.findAndCountAll({
@@ -739,7 +762,12 @@ export const GraphQLHost = new GraphQLObjectType({
           }
 
           const applyTypes = [CollectiveType.COLLECTIVE, CollectiveType.FUND];
-          const where = { HostCollectiveId: host.id, approvedAt: null, type: { [Op.in]: applyTypes } };
+          const where: {
+            HostCollectiveId: number;
+            approvedAt: null;
+            type: { [Op.in]: CollectiveType[] };
+            [Op.or]?: ReturnType<typeof buildSearchConditions>;
+          } = { HostCollectiveId: host.id, approvedAt: null, type: { [Op.in]: applyTypes } };
 
           const searchTermConditions = buildSearchConditions(args.searchTerm, {
             idFields: ['id'],
@@ -922,7 +950,7 @@ export const GraphQLHost = new GraphQLObjectType({
 
           const pageQuery = `
                 SELECT * FROM (${baseQuery}) as base
-                ORDER BY "createdAt" ${args.orderBy.direction === 'DESC' ? 'DESC' : 'ASC'}
+                ORDER BY "createdAt" ${args.orderBy?.direction === 'ASC' ? 'ASC' : 'DESC'}
                 LIMIT :limit
                 OFFSET :offset
           `;
@@ -937,7 +965,7 @@ export const GraphQLHost = new GraphQLObjectType({
           const collectiveIds = isEmpty(args.collectiveAccountIds)
             ? [null]
             : await Promise.all(
-                args.collectiveAccountIds.map(collectiveAccountId =>
+                args.collectiveAccountIds.map((collectiveAccountId: AccountReferenceInput) =>
                   fetchAccountWithReference(collectiveAccountId, { throwIfMissing: true, loaders: req.loaders }),
                 ),
               ).then(collectives => collectives.map(collective => collective.id));
@@ -972,7 +1000,7 @@ export const GraphQLHost = new GraphQLObjectType({
                 plain: true,
                 replacements: queryReplacements,
               })
-              .then(result => result.total);
+              .then(result => result!.total);
 
           return {
             nodes,
@@ -1100,7 +1128,7 @@ export const GraphQLHost = new GraphQLObjectType({
             );
           }
 
-          const includeWhereArgs = {};
+          const includeWhereArgs: { id?: number[] } = {};
 
           if (args.accounts && args.accounts.length > 0) {
             const accounts = await fetchAccountsWithReferences(args.accounts, {
@@ -1210,16 +1238,32 @@ export const GraphQLHost = new GraphQLObjectType({
             type: GraphQLMetricsDateRangeInput,
           },
         },
-        async resolve(host, args) {
-          const where: Parameters<typeof models.Collective.findAndCountAll>[0]['where'] = {
+        async resolve(host, args, req) {
+          const where: NonNullable<Parameters<typeof models.Collective.findAndCountAll>[0]>['where'] = {
             HostCollectiveId: host.id,
             id: { [Op.not]: host.id },
             [Op.and]: [],
           };
 
+          // Only the admins and accountants of the host can list all its private accounts. Other viewers only get the
+          // ones they have access to: seeing the host does not give access to all the accounts it hosts.
+          if (!isRemoteUserRoot(req) && !req.remoteUser?.hasRole(MemberRolesForPrivateAccounts, host.id)) {
+            const directAccess = req.remoteUser
+              ? Array.from(req.remoteUser.getCollectiveIdsForRoles(MemberRolesForPrivateAccounts))
+              : [];
+            // @ts-expect-error Type 'unique symbol' cannot be used as an index type. Not sure why TS is not happy here.
+            where[Op.and].push(
+              directAccess.length
+                ? { [Op.or]: [{ isPrivate: false }, { id: directAccess }, { ParentCollectiveId: directAccess }] }
+                : { isPrivate: false },
+            );
+          }
+
           if (args.accountType && args.accountType.length > 0) {
             where.type = {
-              [Op.in]: [...new Set(args.accountType.map(value => AccountTypeToModelMapping[value]))],
+              [Op.in]: [
+                ...new Set(args.accountType.map((value: GraphQLAccountTypeKeys) => AccountTypeToModelMapping[value])),
+              ],
             };
           }
 
@@ -1401,7 +1445,7 @@ export const GraphQLHost = new GraphQLObjectType({
             where[Op.and].push({ startsAt: { [Op.lte]: args.startsAtTo } });
           }
 
-          const orderBy = [];
+          const orderBy: OrderItem[] = [];
           if (args.orderBy) {
             const { field, direction } = args.orderBy;
             if (field === ORDER_BY_PSEUDO_FIELDS.CREATED_AT) {
@@ -1511,7 +1555,13 @@ export const GraphQLHost = new GraphQLObjectType({
             return { nodes: [], totalCount: 0, limit, offset };
           }
 
-          const where = { CollectiveId: Array.from(accountIds) };
+          const where: {
+            CollectiveId: number[];
+            documentType?: LEGAL_DOCUMENT_TYPE[];
+            requestStatus?: string[];
+            createdAt?: { [Op.gte]?: Date; [Op.lte]?: Date };
+            [Op.or]?: ReturnType<typeof buildSearchConditions>;
+          } = { CollectiveId: Array.from(accountIds) };
           if (args.type) {
             where['documentType'] = args.type;
           }
@@ -1526,7 +1576,7 @@ export const GraphQLHost = new GraphQLObjectType({
             where['createdAt'] = { ...where['createdAt'], [Op.lte]: args.requestedAtTo };
           }
 
-          const include = [];
+          const include: IncludeOptions[] = [];
 
           // Add support for text search
           const searchTermConditions = buildSearchConditions(args.searchTerm, {

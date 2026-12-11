@@ -151,4 +151,11 @@ export const formatZodError = (error: ZodError) => {
   return allErrors.join('\n');
 };
 
-export default errors;
+// TypeScript does not see plain functions as constructible, so we declare their `new` signature
+type LegacyErrors = {
+  [K in keyof typeof errors]: new (
+    ...args: Parameters<(typeof errors)[K]>
+  ) => Error & Pick<LegacyErrorInstance, 'code' | 'type' | 'fields' | 'data' | 'timeout'>;
+};
+
+export default errors as unknown as LegacyErrors;

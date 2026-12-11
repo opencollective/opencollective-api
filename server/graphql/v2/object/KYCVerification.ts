@@ -12,7 +12,7 @@ import { GraphQLAccount } from '../interface/Account';
 import { GraphQLIndividual } from './Individual';
 import { GraphQLKYCVerificationPermissions } from './KYCVerificationPermissions';
 
-export const GraphQLKYCVerification = new GraphQLObjectType({
+export const GraphQLKYCVerification: GraphQLObjectType = new GraphQLObjectType({
   name: 'KYCVerification',
   description: 'A KYC Verification',
   fields: () => ({

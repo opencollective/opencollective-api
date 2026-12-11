@@ -40,7 +40,7 @@ export const doesAmountSatisfyTier = (
   const requiredUnitAmount = !tier ? 0 : tier.amountType === 'FIXED' ? tier.amount : tier.minimumAmount;
   if (!requiredUnitAmount) {
     return true; // Tier has no price, nothing to pay for
-  } else if (tier.currency && tier.currency !== order.currency) {
+  } else if (tier!.currency && tier!.currency !== order.currency) {
     return false; // Amounts in different currencies can't be compared
   } else if (amountInCents === null || amountInCents === undefined) {
     return false;
@@ -158,7 +158,11 @@ export const moveBackerMembership = async (
     MemberCollectiveId: to.MemberCollectiveId,
     TierId: to.TierId || null,
   };
-  const result = { member: null, createdMember: null, removedMember: null };
+  const result: { member: Member | null; createdMember: Member | null; removedMember: Member | null } = {
+    member: null,
+    createdMember: null,
+    removedMember: null,
+  };
   if (fromKey.MemberCollectiveId === toKey.MemberCollectiveId && fromKey.TierId === toKey.TierId) {
     result.member = await models.Member.findOne({ where: fromKey, transaction });
     return result;

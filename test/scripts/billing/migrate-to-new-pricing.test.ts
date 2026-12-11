@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { createSandbox, SinonSandbox } from 'sinon';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import {
   filterMigrateActions,
@@ -179,13 +179,14 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
       expect(host.plan).to.equal('start-plan-2021');
     });
 
-    it('does not set settings.automaticBillingMigration', async () => {
+    it('does not set automaticBillingMigration', async () => {
       const host = await fakeLegacyHost('single-host-plan');
 
       await main({ dryRun: true, migrationList: [], startDate: TEST_START_DATE });
 
       await host.reload();
       expect(host.settings?.automaticBillingMigration).to.be.undefined;
+      expect(host.data?.automaticBillingMigration).to.be.undefined;
     });
 
     it('returns counts with migrated=0', async () => {
@@ -196,10 +197,10 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
   });
 
   describe('live run - default (discover-1) assignment', () => {
-    let host;
+    let host: Collective;
     let hostAdmin: User;
     let sandbox: SinonSandbox;
-    let sendEmailSpy;
+    let sendEmailSpy: SinonSpy;
 
     before(async () => {
       sandbox = createSandbox();
@@ -225,7 +226,8 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
       expect(host.plan).to.be.null;
     });
 
-    it('sets settings.automaticBillingMigration to the start date', async () => {
+    it('sets automaticBillingMigration to the start date, in data (billing) and settings (dashboard banner)', async () => {
+      expect(host.data?.automaticBillingMigration).to.equal(TEST_START_DATE.toISOString());
       expect(host.settings?.automaticBillingMigration).to.equal(TEST_START_DATE.toISOString());
     });
 
@@ -263,7 +265,7 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
   });
 
   describe('live run - tier from MIGRATION_LIST', () => {
-    let host;
+    let host: Collective;
 
     before(async () => {
       host = await fakeLegacyHost('start-plan-2021');
@@ -282,7 +284,7 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
   });
 
   describe('live run - plan overrides', () => {
-    let host;
+    let host: Collective;
 
     before(async () => {
       host = await fakeLegacyHost('start-plan-2021');
@@ -328,7 +330,7 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
   });
 
   describe('live run - plan null skips migration', () => {
-    let host;
+    let host: Collective;
 
     before(async () => {
       host = await fakeLegacyHost('start-plan-2021');
@@ -346,13 +348,14 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
       expect(host.plan).to.equal('start-plan-2021');
     });
 
-    it('does not set settings.automaticBillingMigration for skipped accounts', async () => {
+    it('does not set automaticBillingMigration for skipped accounts', async () => {
       expect(host.settings?.automaticBillingMigration).to.be.undefined;
+      expect(host.data?.automaticBillingMigration).to.be.undefined;
     });
   });
 
   describe('live run - isFirstPartyHost is excluded', () => {
-    let firstPartyHost;
+    let firstPartyHost: Collective;
 
     before(async () => {
       firstPartyHost = await fakeLegacyHost('owned', { data: { isFirstPartyHost: true } });
@@ -373,7 +376,7 @@ describe('scripts/billing/migrate-to-new-pricing > main', () => {
   });
 
   describe('live run - hosts without a legacy plan are not touched', () => {
-    let hostWithoutPlan;
+    let hostWithoutPlan: Collective;
 
     before(async () => {
       hostWithoutPlan = await fakeOrganization({

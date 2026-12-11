@@ -2,7 +2,7 @@ import assert from 'assert';
 
 import config from 'config';
 import type express from 'express';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { pick } from 'lodash';
 
 import activities from '../../../constants/activities';
@@ -10,11 +10,11 @@ import { CollectiveType } from '../../../constants/collectives';
 import roles from '../../../constants/roles';
 import { checkCaptcha } from '../../../lib/check-captcha';
 import { canUseSlug } from '../../../lib/collectivelib';
+import { isUniqueConstraintError } from '../../../lib/data';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import { reportMessageToSentry } from '../../../lib/sentry';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
-import models, { Collective } from '../../../models';
-import { sequelize } from '../../../models';
+import models, { Collective, sequelize } from '../../../models';
 import { MEMBER_INVITATION_SUPPORTED_ROLES } from '../../../models/MemberInvitation';
 import { SocialLinkType } from '../../../models/SocialLink';
 import { processInviteMembersInput } from '../../common/members';
@@ -97,12 +97,15 @@ export default {
         throw new ValidationFailed(`The slug '${organizationData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
       }
 
-      const collectiveWithSlug = await models.Collective.findOne({ where: { slug: organizationData.slug } });
+      const slugTakenMessage = `The slug ${organizationData.slug} is already taken. Please use another slug for your organization.`;
+
+      // Slugs are unique across all accounts, including deleted ones
+      const collectiveWithSlug = await models.Collective.findOne({
+        where: { slug: organizationData.slug },
+        paranoid: false,
+      });
       if (collectiveWithSlug) {
-        throw new ValidationFailed(
-          `The slug ${organizationData.slug} is already taken. Please use another slug for your collective.`,
-          'SLUG_USED',
-        );
+        throw new ValidationFailed(slugTakenMessage, 'SLUG_USED');
       }
 
       const rateLimitKey = `user_create_${user.id}`;
@@ -131,7 +134,15 @@ export default {
 
       // Save all to database
       await sequelize.transaction(async transaction => {
-        await organization.save({ transaction });
+        try {
+          await organization.save({ transaction });
+        } catch (e) {
+          // Another account may have taken the slug since we checked
+          if (isUniqueConstraintError(e, 'slug')) {
+            throw new ValidationFailed(slugTakenMessage, 'SLUG_USED');
+          }
+          throw e;
+        }
 
         if (args.organization.website) {
           await organization.updateSocialLinks(
@@ -277,4 +288,4 @@ export default {
       return collective;
     },
   },
-};
+} satisfies GraphQLFieldConfigMap<void, express.Request>;

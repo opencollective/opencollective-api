@@ -4,6 +4,7 @@ import { FindAndCountOptions, InferAttributes, Order } from 'sequelize';
 
 import { CollectiveType } from '../../../constants/collectives';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { type Comment } from '../../../models';
 import { canSeeUpdate, hasUpdatesScopeForNonPublicUpdate } from '../../common/update';
 import { CostTier } from '../../cost/extensions';
@@ -93,7 +94,7 @@ const GraphQLUpdate: GraphQLObjectType = new GraphQLObjectType({
           }
 
           const audience = args.audience || update.notificationAudience || 'ALL';
-          let membersStats = {};
+          let membersStats: Record<string, number> = {};
           let hostedCollectivesCount = 0;
 
           if (audience === 'NO_ONE') {
@@ -151,14 +152,16 @@ const GraphQLUpdate: GraphQLObjectType = new GraphQLObjectType({
       tags: { type: new GraphQLList(GraphQLString) },
       fromAccount: {
         type: GraphQLAccount,
-        resolve(update, args, req) {
-          return req.loaders.Collective.byId.load(update.FromCollectiveId);
+        async resolve(update, args, req) {
+          const fromAccount = await req.loaders.Collective.byId.load(update.FromCollectiveId);
+          return (await canSeePrivateAccount(req, fromAccount)) ? fromAccount : null;
         },
       },
       account: {
         type: GraphQLAccount,
-        resolve(update, args, req) {
-          return req.loaders.Collective.byId.load(update.CollectiveId);
+        async resolve(update, args, req) {
+          const account = await req.loaders.Collective.byId.load(update.CollectiveId);
+          return (await canSeePrivateAccount(req, account)) ? account : null;
         },
       },
       reactions: {

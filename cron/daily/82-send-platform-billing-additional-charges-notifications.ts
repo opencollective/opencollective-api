@@ -77,7 +77,7 @@ async function getOrganizationsWithFirstTimeAdditionalCharges(): Promise<
 
   // Check each subscription to see if it has additional charges for the first time
   for (const subscription of subscriptions) {
-    const collective = subscription.collective;
+    const collective = subscription.collective!;
 
     try {
       const currentBilling = await PlatformSubscription.calculateBilling(collective.id, currentBillingPeriod);

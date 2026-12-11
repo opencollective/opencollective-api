@@ -20,7 +20,7 @@ const program = new Command()
 
 const main = async () => {
   const options = program.opts();
-  const where = {};
+  const where: Record<string, unknown> = {};
   if (options.data) {
     where['data'] = { [options.data]: { [Op.ne]: null } };
   } else if (options.group) {

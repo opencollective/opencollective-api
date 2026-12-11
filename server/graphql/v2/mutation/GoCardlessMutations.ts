@@ -15,7 +15,11 @@ import { ConnectedAccount } from '../../../models';
 import TransactionsImport, { TransactionsImportLockedError } from '../../../models/TransactionsImport';
 import { checkRemoteUserCanUseTransactions } from '../../common/scope-check';
 import { Forbidden, RateLimitExceeded } from '../../errors';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLGoCardlessLinkInput } from '../input/GoCardlessLinkInput';
 import {
   fetchTransactionsImportWithReference,
@@ -38,7 +42,20 @@ const goCardlessMutations = {
         description: 'The account to which the GoCardless link should be generated',
       },
     },
-    resolve: async (_: void, args, req: express.Request) => {
+    resolve: async (
+      _: void,
+      args: {
+        host: AccountReferenceInput;
+        input: {
+          institutionId: string;
+          maxHistoricalDays?: number;
+          accessValidForDays?: number;
+          userLanguage?: string;
+          accountSelection?: boolean;
+        };
+      },
+      req: express.Request,
+    ) => {
       checkRemoteUserCanUseTransactions(req);
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -103,7 +120,7 @@ const goCardlessMutations = {
       },
     },
     resolve: async (
-      _,
+      _: void,
       args: {
         host: { id: string };
         requisitionId: string;
@@ -111,7 +128,7 @@ const goCardlessMutations = {
         sourceName?: string;
         transactionImport?: { id: string };
       },
-      req,
+      req: express.Request,
     ) => {
       checkRemoteUserCanUseTransactions(req);
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -147,9 +164,9 @@ const goCardlessMutations = {
           }
         });
       } else {
-        const transactionsImport = await fetchTransactionsImportWithReference(args.transactionImport, {
+        const transactionsImport = (await fetchTransactionsImportWithReference(args.transactionImport, {
           throwIfMissing: true,
-        });
+        }))!;
 
         const connectedAccount = await transactionsImport.getConnectedAccount();
         if (!connectedAccount) {

@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { run as sendDailyCanary } from '../../../cron/daily/99-done';
 import emailLib from '../../../server/lib/email';
@@ -8,7 +8,7 @@ import slackLib from '../../../server/lib/slack';
 
 describe('cron/daily/done', () => {
   const sandbox = createSandbox();
-  let sendMessage, postMessage;
+  let sendMessage: SinonStub, postMessage: SinonStub;
 
   beforeEach(() => {
     sendMessage = sandbox.stub(emailLib, 'sendMessage').resolves();

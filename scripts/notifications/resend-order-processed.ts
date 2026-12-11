@@ -109,7 +109,7 @@ export const main = async () => {
           OrderId: order.id,
           type: [ActivityTypes.ORDER_PROCESSED, includeTicketConfirmed ? ActivityTypes.TICKET_CONFIRMED : null].filter(
             Boolean,
-          ),
+          ) as ActivityTypes[],
         },
         order: [['createdAt', 'DESC']], // Get the most recent one
       });
@@ -156,7 +156,7 @@ export const main = async () => {
           if (transactionPdf) {
             const createdAtString = toIsoDateStr(transaction.createdAt ? new Date(transaction.createdAt) : new Date());
             attachments.push({
-              filename: `transaction_${order.collective.slug}_${createdAtString}_${transaction.uuid}.pdf`,
+              filename: `transaction_${order.collective!.slug}_${createdAtString}_${transaction.uuid}.pdf`,
               content: transactionPdf,
             });
             (activity.data as any).transactionPdf = true;
@@ -193,7 +193,7 @@ export const main = async () => {
           console.log(`[DRY RUN] Would send order.processed email for order ${order.id}`);
           console.log(`  - Activity: #${activity.id} (${activity.createdAt})`);
           console.log(`  - Transaction: #${transaction.id} (${transaction.createdAt})`);
-          console.log(`  - Collective: ${order.collective.name || order.collective.slug} (${order.CollectiveId})`);
+          console.log(`  - Collective: ${order.collective!.name || order.collective!.slug} (${order.CollectiveId})`);
           console.log(`  - FromCollective ID: ${fromCollectiveId}, Tier Id: ${order.TierId}`);
           console.log(`  - Attachments: ${attachments.length}`);
           processedCount++;
@@ -202,7 +202,7 @@ export const main = async () => {
           await notify.collective(activity, {
             collectiveId: activity.FromCollectiveId || activity.data.fromCollective?.id,
             role: [roles.ACCOUNTANT, roles.ADMIN],
-            from: emailLib.generateFromEmailHeader(order.collective.name),
+            from: emailLib.generateFromEmailHeader(order.collective!.name),
             attachments,
           });
           console.log(`✓ Sent email for order ${order.id}`);

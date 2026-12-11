@@ -8,6 +8,7 @@ import { TransactionKind } from '../../../constants/transaction-kind';
 import { getCollectiveIds } from '../../../lib/budget';
 import { getFxRate } from '../../../lib/currency';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
+import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
 import queries from '../../../lib/queries';
 import sequelize, { QueryTypes } from '../../../lib/sequelize';
 import { computeDatesAsISOStrings } from '../../../lib/utils';
@@ -16,7 +17,7 @@ import { checkRemoteUserCanRoot } from '../../common/scope-check';
 import { getAccountAmountWeight, getAccountBalanceWeight, getTimeSeriesListSize } from '../../cost/argument-costs';
 import { isArgumentSet } from '../../cost/arguments';
 import { CostTier } from '../../cost/extensions';
-import { ValidationFailed } from '../../errors';
+import { Forbidden, ValidationFailed } from '../../errors';
 import { GraphQLContributionFrequency } from '../enum/ContributionFrequency';
 import { GraphQLCurrency } from '../enum/Currency';
 import { GraphQLExpenseType } from '../enum/ExpenseType';
@@ -123,6 +124,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           },
         },
         resolve(account, args, req) {
+          if (args.withBlockedFunds && args.dateTo) {
+            throw new ValidationFailed('withBlockedFunds cannot be used together with dateTo');
+          }
           return account.getBalanceAmount({
             loaders: req.loaders,
             endDate: args.dateTo,
@@ -350,7 +354,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
 
           const years = Number(moment(dateTo).diff(moment(), 'years').toFixed(0));
           const months = Number(moment(dateTo).diff(moment(), 'month').toFixed(0));
-          const projectedPledges = [];
+          const projectedPledges: (Omit<ActivePledgeRow, 'nextChargeAt'> & { nextChargeAt: string })[] = [];
           activePledges.forEach(pledge => {
             if (pledge.interval === 'year') {
               for (let i = 0; i <= years; i++) {
@@ -558,8 +562,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             description: 'Filter by ExpenseType',
           },
         },
-        async resolve(collective, args) {
+        async resolve(collective, args, req) {
           return collective.getTotalPaidExpensesAmount({
+            loaders: req.loaders,
             startDate: args.dateFrom,
             endDate: args.dateTo,
             currency: args.currency,
@@ -580,8 +585,14 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
         extensions: { cost: { weight: CostTier.Report } },
         type: new GraphQLNonNull(GraphQLAmount),
         deprecationReason: '2023-03-01: This field will be removed soon, please use totalMoneyManaged',
-        async resolve(collective) {
+        async resolve(collective, _, req) {
           if (collective.hasMoneyManagement) {
+            if (!canSeeAllHostedAccounts(req, collective)) {
+              throw new Forbidden(
+                'This host is private. You need to be an admin or an accountant of the host to see its financial stats.',
+              );
+            }
+
             return {
               value: await queries.getTotalAnnualBudgetForHost(collective.id),
               currency: collective.currency,
@@ -686,7 +697,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           });
           const stats = await loader.load(collective.id);
           return {
-            value: stats[key],
+            value: stats[key as 'monthly' | 'yearly'],
             currency: collective.currency,
           };
         },
@@ -718,9 +729,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             currency,
           });
           const stats = await loader.load(collective.id);
-          const getStatsForInterval = interval => ({
+          const getStatsForInterval = (interval: 'monthly' | 'yearly') => ({
             label: interval,
-            count: stats[`${interval}Count`],
+            count: stats[`${interval}Count` as const],
             amount: stats[interval],
             currency,
           });
@@ -728,7 +739,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           if (interval) {
             return [getStatsForInterval(interval)];
           } else {
-            return ['monthly', 'yearly'].map(getStatsForInterval);
+            return (['monthly', 'yearly'] as const).map(getStatsForInterval);
           }
         },
       },
@@ -753,7 +764,7 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
             includeChildren,
           });
 
-          return tags.reduce((acc, t, i) => {
+          return tags.reduce<typeof tags>((acc, t, i) => {
             if (i < args.truncate - 1) {
               return [...acc, t];
             } else {
@@ -899,6 +910,9 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
           const timeUnit = args.timeUnit || getTimeUnit(getNumberOfDays(dateFrom, dateTo, collective) || 1);
           const collectiveIds = await getCollectiveIds(collective, args.includeChildren);
           const kinds = args.kind ? intersection(args.kind, [CONTRIBUTION, ADDED_FUNDS]) : [CONTRIBUTION];
+          // The default dates (account creation to now) only shape the time unit and the response. Filtering on
+          // them would add nothing, and the wide date range makes Postgres scan the platform-wide
+          // "Transactions_Orders_by_date" index instead of starting from the account's orders.
           const results = await sequelize.query<ContributionAmountRow>(
             `
             SELECT
@@ -915,8 +929,8 @@ export const GraphQLAccountStats = new GraphQLObjectType<Collective, Request>({
               AND o."FromCollectiveId" NOT IN (:collectiveIds)
               AND t."type" = 'CREDIT'
               AND t."kind" = 'CONTRIBUTION'
-              ${dateFrom ? `AND COALESCE(t."clearedAt", t."createdAt") >= :startDate` : ``}
-              ${dateTo ? `AND COALESCE(t."clearedAt", t."createdAt") <= :endDate` : ``}
+              ${args.dateFrom ? `AND COALESCE(t."clearedAt", t."createdAt") >= :startDate` : ``}
+              ${args.dateTo ? `AND COALESCE(t."clearedAt", t."createdAt") <= :endDate` : ``}
             GROUP BY "date", "label", t."currency"
             ORDER BY "date", ABS(SUM(t."amount")) DESC
             `,

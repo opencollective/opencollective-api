@@ -5,7 +5,16 @@ import models from '../../../server/models';
 import { newCollectiveWithHost, randEmail } from '../../stores';
 
 describe('server/models/Conversation', () => {
-  let collective, user, validConversationParams;
+  let collective,
+    user,
+    validConversationParams: {
+      CreatedByUserId: number;
+      CollectiveId: number;
+      FromCollectiveId: number;
+      title: string;
+      summary: string;
+      tags: string[];
+    };
 
   before(async () => {
     user = await models.User.createUserWithCollective({ email: randEmail(), name: 'ConversationsTester' });

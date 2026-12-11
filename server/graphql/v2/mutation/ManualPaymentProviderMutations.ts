@@ -12,8 +12,15 @@ import { checkIsValidBalanceAccountingCategory } from '../../common/balance-acco
 import { checkRemoteUserCanUseHost } from '../../common/scope-check';
 import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLManualPaymentProviderType } from '../enum/ManualPaymentProviderType';
-import { fetchAccountingCategoryWithReference } from '../input/AccountingCategoryInput';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  fetchAccountingCategoryWithReference,
+  type GraphQLAccountingCategoryReferenceInputFields,
+} from '../input/AccountingCategoryInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import {
   fetchManualPaymentProviderWithReference,
   GraphQLManualPaymentProviderCreateInput,
@@ -21,6 +28,35 @@ import {
   GraphQLManualPaymentProviderUpdateInput,
 } from '../input/ManualPaymentProviderInput';
 import { GraphQLManualPaymentProvider } from '../object/ManualPaymentProvider';
+
+type ProviderReference = Parameters<typeof fetchManualPaymentProviderWithReference>[0];
+
+type ProviderFields = {
+  name?: string;
+  instructions?: string;
+  icon?: string;
+  accountDetails?: ManualPaymentProviderData['accountDetails'];
+  balanceAccountingCategory?: GraphQLAccountingCategoryReferenceInputFields | null;
+};
+
+type CreateArgs = {
+  host: AccountReferenceInput;
+  manualPaymentProvider: ProviderFields & {
+    type: ManualPaymentProviderModel['type'];
+    name: string;
+    instructions: string;
+  };
+};
+
+type UpdateArgs = { manualPaymentProvider: ProviderReference; input: ProviderFields };
+
+type DeleteArgs = { manualPaymentProvider: ProviderReference };
+
+type ReorderArgs = {
+  host: AccountReferenceInput;
+  type: ManualPaymentProviderModel['type'];
+  providers: ProviderReference[];
+};
 
 const manualPaymentProviderMutations = {
   createManualPaymentProvider: {
@@ -36,7 +72,7 @@ const manualPaymentProviderMutations = {
         description: 'The manual payment provider data',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ManualPaymentProviderModel> {
+    async resolve(_: void, args: CreateArgs, req: express.Request): Promise<ManualPaymentProviderModel> {
       checkRemoteUserCanUseHost(req);
 
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
@@ -116,13 +152,13 @@ const manualPaymentProviderMutations = {
         description: 'The updated fields',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ManualPaymentProviderModel> {
+    async resolve(_: void, args: UpdateArgs, req: express.Request): Promise<ManualPaymentProviderModel> {
       checkRemoteUserCanUseHost(req);
 
-      const provider = await fetchManualPaymentProviderWithReference(args.manualPaymentProvider, {
+      const provider = (await fetchManualPaymentProviderWithReference(args.manualPaymentProvider, {
         loaders: req.loaders,
         throwIfMissing: true,
-      });
+      }))!;
 
       const host = await req.loaders.Collective.byId.load(provider.CollectiveId);
       if (!req.remoteUser.isAdminOfCollective(host)) {
@@ -145,7 +181,7 @@ const manualPaymentProviderMutations = {
           { throwIfMissing: true, loaders: req.loaders },
         );
         checkIsValidBalanceAccountingCategory(balanceAccountingCategory, host);
-        balanceAccountingCategoryId = balanceAccountingCategory.id;
+        balanceAccountingCategoryId = balanceAccountingCategory!.id;
       }
 
       const hasDataChanges = !isUndefined(args.input.accountDetails) || !isUndefined(balanceAccountingCategoryId);
@@ -201,13 +237,13 @@ const manualPaymentProviderMutations = {
         description: 'Reference to the manual payment provider to delete',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ManualPaymentProviderModel> {
+    async resolve(_: void, args: DeleteArgs, req: express.Request): Promise<ManualPaymentProviderModel> {
       checkRemoteUserCanUseHost(req);
 
-      const provider = await fetchManualPaymentProviderWithReference(args.manualPaymentProvider, {
+      const provider = (await fetchManualPaymentProviderWithReference(args.manualPaymentProvider, {
         loaders: req.loaders,
         throwIfMissing: true,
-      });
+      }))!;
 
       const host = await req.loaders.Collective.byId.load(provider.CollectiveId);
       if (!req.remoteUser.isAdminOfCollective(host)) {
@@ -270,7 +306,7 @@ const manualPaymentProviderMutations = {
         description: 'Ordered list of provider IDs',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ManualPaymentProviderModel[]> {
+    async resolve(_: void, args: ReorderArgs, req: express.Request): Promise<ManualPaymentProviderModel[]> {
       checkRemoteUserCanUseHost(req);
 
       const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
@@ -281,8 +317,12 @@ const manualPaymentProviderMutations = {
 
       // Decode all provider IDs
       const providers = await Promise.all(
-        args.providers.map(async provider =>
-          fetchManualPaymentProviderWithReference(provider, { loaders: req.loaders, throwIfMissing: true }),
+        args.providers.map(
+          async provider =>
+            fetchManualPaymentProviderWithReference(provider, {
+              loaders: req.loaders,
+              throwIfMissing: true,
+            }) as Promise<ManualPaymentProviderModel>,
         ),
       );
 

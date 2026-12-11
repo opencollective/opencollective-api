@@ -1,12 +1,13 @@
 import assert from 'assert';
 
+import type express from 'express';
 import { GraphQLList, GraphQLNonNull } from 'graphql';
 import { GraphQLBoolean } from 'graphql/type';
 import { GraphQLDateTime } from 'graphql-scalars';
 import { flatten, uniq } from 'lodash';
-import { Order, WhereOptions } from 'sequelize';
+import { WhereAttributeHash, WhereOptions } from 'sequelize';
 
-import ActivityTypes, { ActivitiesPerClass } from '../../../../constants/activities';
+import ActivityTypes, { ActivitiesPerClass, type ActivityClasses } from '../../../../constants/activities';
 import { CollectiveType } from '../../../../constants/collectives';
 import { assertCanSeeAccount, assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
 import models, { Activity, Collective, Op, User } from '../../../../models';
@@ -16,6 +17,7 @@ import { BadRequest, NotFound } from '../../../errors';
 import { GraphQLActivityCollection } from '../../collection/ActivityCollection';
 import { GraphQLActivityAndClassesType } from '../../enum/ActivityType';
 import {
+  type AccountReferenceInput,
   fetchAccountsWithReferences,
   fetchAccountWithReference,
   GraphQLAccountReferenceInput,
@@ -86,16 +88,36 @@ const ActivitiesCollectionArgs = {
   },
 };
 
+type ActivitiesCollectionArgsType = {
+  limit: number;
+  offset: number;
+  individual?: AccountReferenceInput;
+  account?: AccountReferenceInput[];
+  host?: AccountReferenceInput;
+  includeChildrenAccounts: boolean;
+  excludeParentAccount: boolean;
+  includeHostedAccounts: boolean;
+  dateFrom?: Date | null;
+  dateTo?: Date | null;
+  type?: (ActivityTypes | ActivityClasses)[] | null;
+  timeline: boolean;
+  orderBy: { field: string; direction: 'ASC' | 'DESC' };
+};
+
 const ActivitiesCollectionQuery = {
   type: new GraphQLNonNull(GraphQLActivityCollection),
   args: ActivitiesCollectionArgs,
-  async resolve(_: void, args, req): Promise<CollectionReturnType> {
+  async resolve(
+    _: void,
+    args: ActivitiesCollectionArgsType,
+    req: express.Request,
+  ): Promise<CollectionReturnType | (Omit<CollectionReturnType, 'nodes'> & { nodes: null })> {
     checkRemoteUserCanUseAccount(req, { signedOutMessage: 'You need to be logged in to view activities.' });
     const isRoot = isRemoteUserRoot(req);
     const { offset, limit } = args;
 
     // Load accounts
-    let accounts: Collective[], user: User, host: Collective;
+    let accounts: Collective[] | undefined, user: User | null | undefined, host: Collective | undefined;
     if (args.account?.length) {
       accounts = await fetchAccountsWithReferences(args.account, { throwIfMissing: true });
       await assertCanSeeAllAccounts(req, accounts);
@@ -122,7 +144,7 @@ const ActivitiesCollectionQuery = {
     }
 
     // Build accounts conditions
-    const where: WhereOptions<Activity> = {};
+    const where: WhereAttributeHash<Activity> & { [Op.and]?: WhereOptions[]; [Op.or]?: WhereOptions[] } = {};
     const accountOrConditions = [];
     let allowedAccounts: Collective[] = [];
     if (accounts?.length) {
@@ -138,7 +160,7 @@ const ActivitiesCollectionQuery = {
         // It is fine to load host/account related activities. Adding the double check to avoid accidents in the future.
         (host && req.remoteUser.isAdminOfCollectiveOrHost(host))
           ? accounts
-          : accounts.filter(a => req.remoteUser.isAdminOfCollectiveOrHost(a));
+          : accounts.filter(a => req.remoteUser!.isAdminOfCollectiveOrHost(a));
       for (const account of allowedAccounts) {
         // Include all activities related to the account itself
         if (!args.excludeParentAccount) {
@@ -189,7 +211,9 @@ const ActivitiesCollectionQuery = {
       where.createdAt = Object.assign({}, where['createdAt'], { [Op.lte]: args.dateTo });
     }
     if (args.type) {
-      const selectedActivities: string[] = uniq(flatten(args.type.map(type => ActivitiesPerClass[type] || type)));
+      const selectedActivities: string[] = uniq(
+        flatten(args.type.map(type => ActivitiesPerClass[type as ActivityClasses] || type)),
+      );
       where.type = selectedActivities.filter(type => !IGNORED_ACTIVITIES.includes(type));
     } else {
       where.type = { [Op.not]: IGNORED_ACTIVITIES };
@@ -197,7 +221,7 @@ const ActivitiesCollectionQuery = {
 
     if (!canSeePrivateNotes) {
       where[Op.and] = where[Op.and] || [];
-      where[Op.and].push({
+      where[Op.and]!.push({
         [Op.or]: [
           {
             type: {
@@ -231,17 +255,17 @@ const ActivitiesCollectionQuery = {
     const fiscalHostNoteTypes = [ActivityTypes.FISCAL_HOST_NOTE_SET, ActivityTypes.FISCAL_HOST_NOTE_REMOVED];
     where[Op.and] = where[Op.and] || [];
     if (adminHostIds.size > 0) {
-      where[Op.and].push({
+      where[Op.and]!.push({
         [Op.or]: [
           { type: { [Op.notIn]: fiscalHostNoteTypes } },
           { HostCollectiveId: { [Op.in]: Array.from(adminHostIds) } },
         ],
       });
     } else {
-      where[Op.and].push({ type: { [Op.notIn]: fiscalHostNoteTypes } });
+      where[Op.and]!.push({ type: { [Op.notIn]: fiscalHostNoteTypes } });
     }
 
-    const order: Order = [[args.orderBy.field, args.orderBy.direction]];
+    const order: [string, string][] = [[args.orderBy.field, args.orderBy.direction]];
     if (order[0][0] !== 'createdAt') {
       throw new Error(`Ordering activities by ${order[0][0]} is not supported`);
     }

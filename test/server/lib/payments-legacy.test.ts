@@ -1,7 +1,8 @@
 import { expect } from 'chai';
 import config from 'config';
 import nock from 'nock';
-import { createSandbox } from 'sinon';
+import type { CreationAttributes } from 'sequelize';
+import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 import type Stripe from 'stripe';
 
 import { activities } from '../../../server/constants';
@@ -12,17 +13,19 @@ import { TransactionKind } from '../../../server/constants/transaction-kind';
 import emailLib from '../../../server/lib/email';
 import { createRefundTransaction, executeOrder, sendOrderPendingEmail } from '../../../server/lib/payments';
 import stripe from '../../../server/lib/stripe';
-import models, { Order, User } from '../../../server/models';
+import models, { Collective, ConnectedAccount, Order, User } from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import stripeMocks from '../../mocks/stripe';
 import {
   fakeCollective,
   fakeHost,
   fakeManualPaymentProvider,
+  FakeOrder,
   fakeOrder,
   fakeUser,
   randStr,
 } from '../../test-helpers/fake-data';
+import { waitForBackgroundQueries } from '../../test-helpers/wait-for-background-queries';
 import * as utils from '../../utils';
 
 const AMOUNT = 1099;
@@ -50,14 +53,21 @@ const SNAPSHOT_COLUMNS = [
 ];
 
 describe('server/lib/payments-legacy', () => {
-  let host, user, user2: User, collective, order, collective2, sandbox, emailSendSpy;
+  let host: User,
+    user: User,
+    user2: User,
+    collective: Collective,
+    order: Order,
+    collective2: Collective,
+    sandbox: SinonSandbox,
+    emailSendSpy: SinonSpy;
 
   before(() => {
     nock('https://data.fixer.io', { encodedQueryParams: true })
       .get('/latest')
       .times(19)
       .query({
-        access_key: config.fixer.accessKey, // eslint-disable-line camelcase
+        access_key: config.fixer!.accessKey, // eslint-disable-line camelcase
         base: 'EUR',
         symbols: 'USD',
       })
@@ -72,35 +82,50 @@ describe('server/lib/payments-legacy', () => {
     nock.cleanAll();
   });
 
-  beforeEach(() => utils.resetTestDB());
+  beforeEach(async () => {
+    await waitForBackgroundQueries();
+    await utils.resetTestDB();
+  });
 
   beforeEach(() => {
     sandbox = createSandbox();
-    sandbox.stub(stripe.customers, 'create').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.customers, 'retrieve').callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' }));
-    sandbox.stub(stripe.tokens, 'retrieve').callsFake(async id => ({ id }));
-    sandbox.stub(stripe.tokens, 'create').callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' }));
+    sandbox
+      .stub(stripe.customers, 'create')
+      .callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' } as Stripe.Response<Stripe.Customer>));
+    sandbox
+      .stub(stripe.customers, 'retrieve')
+      .callsFake(() => Promise.resolve({ id: 'cus_BM7mGwp1Ea8RtL' } as Stripe.Response<Stripe.Customer>));
+    sandbox.stub(stripe.tokens, 'retrieve').callsFake(async (id: string) => ({ id }) as Stripe.Response<Stripe.Token>);
+    sandbox
+      .stub(stripe.tokens, 'create')
+      .callsFake(() => Promise.resolve({ id: 'tok_1AzPXGD8MNtzsDcgwaltZuvp' } as Stripe.Response<Stripe.Token>));
 
     const paymentMethodId = randStr('pm_');
-    sandbox
-      .stub(stripe.paymentMethods, 'create')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
-    sandbox
-      .stub(stripe.paymentMethods, 'attach')
-      .resolves({ id: paymentMethodId, type: 'card', card: { fingerprint: 'fingerprint' } });
+    sandbox.stub(stripe.paymentMethods, 'create').resolves({
+      id: paymentMethodId,
+      type: 'card',
+      card: { fingerprint: 'fingerprint' },
+    } as Stripe.Response<Stripe.PaymentMethod>);
+    sandbox.stub(stripe.paymentMethods, 'attach').resolves({
+      id: paymentMethodId,
+      type: 'card',
+      card: { fingerprint: 'fingerprint' },
+    } as Stripe.Response<Stripe.PaymentMethod>);
     sandbox.stub(stripe.paymentIntents, 'create').callsFake(() =>
       Promise.resolve({
         id: 'pi_1F82vtBYycQg1OMfS2Rctiau',
         status: 'requires_confirmation',
-      }),
+      } as Stripe.Response<Stripe.PaymentIntent>),
     );
     sandbox.stub(stripe.paymentIntents, 'confirm').callsFake(() =>
       Promise.resolve({
         charges: { data: [{ id: 'ch_1AzPXHD8MNtzsDcgXpUhv4pm' }] },
         status: 'succeeded',
-      }),
+      } as unknown as Stripe.Response<Stripe.PaymentIntent>),
     );
-    sandbox.stub(stripe.balanceTransactions, 'retrieve').callsFake(() => Promise.resolve(stripeMocks.balance));
+    sandbox
+      .stub(stripe.balanceTransactions, 'retrieve')
+      .callsFake(() => Promise.resolve(stripeMocks.balance as unknown as Stripe.Response<Stripe.BalanceTransaction>));
     sandbox
       .stub(config, 'ledger')
       .value({ ...config.ledger, separatePaymentProcessorFees: false, separateTaxes: false });
@@ -143,20 +168,24 @@ describe('server/lib/payments-legacy', () => {
       totalAmount: AMOUNT,
       currency: CURRENCY,
       TierId: tier.id,
-    });
+    } as CreationAttributes<Order>);
 
     order = await o.setPaymentMethod({ token: STRIPE_TOKEN });
   });
-  beforeEach('add host to collective', () => collective.addHost(host, user, { shouldAutomaticallyApprove: true }));
-  beforeEach('add host to collective2', () => collective2.addHost(host, user, { shouldAutomaticallyApprove: true }));
+  beforeEach('add host to collective', () =>
+    collective.addHost(host as unknown as Collective, user, { shouldAutomaticallyApprove: true }),
+  );
+  beforeEach('add host to collective2', () =>
+    collective2.addHost(host as unknown as Collective, user, { shouldAutomaticallyApprove: true }),
+  );
 
   beforeEach('create stripe account', async () => {
     await models.ConnectedAccount.create({
       service: 'stripe',
       token: 'abc',
-      CollectiveId: host.collective.id,
+      CollectiveId: host.collective!.id,
       username: 'stripeAccount',
-    });
+    } as CreationAttributes<ConnectedAccount>);
   });
 
   /**
@@ -165,14 +194,14 @@ describe('server/lib/payments-legacy', () => {
   describe('Checks payload', () => {
     describe('and fails to create a payment if', () => {
       it('interval is present and it is not month or year', () => {
-        order.interval = 'something';
+        order.interval = 'something' as unknown as Order['interval'];
         return executeOrder(user, order).catch(err =>
           expect(err.message).to.equal('Interval should be null, month or year.'),
         );
       });
 
       it('payment amount is missing', () => {
-        order.totalAmount = null;
+        order.totalAmount = null as unknown as number;
         return executeOrder(user, order).catch(err => expect(err.message).to.equal('payment.amount missing'));
       });
 
@@ -295,7 +324,7 @@ describe('server/lib/payments-legacy', () => {
               CollectiveId: collective2.id,
               totalAmount: AMOUNT2,
               currency: collective2.currency,
-            })
+            } as CreationAttributes<Order>)
               .then(o => o.setPaymentMethod({ token: STRIPE_TOKEN }))
               .then(o => (order2 = o)),
           );
@@ -444,8 +473,8 @@ describe('server/lib/payments-legacy', () => {
       expect(originalTransactions).to.have.lengthOf(8);
 
       // Should have created a settlement entry for tip
-      const tipTransaction = originalTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT);
-      const tipSettlement = await models.TransactionSettlement.getByTransaction(tipTransaction);
+      const tipTransaction = originalTransactions.find(t => t.kind === TransactionKind.PLATFORM_TIP_DEBT)!;
+      const tipSettlement = (await models.TransactionSettlement.getByTransaction(tipTransaction))!;
       expect(tipSettlement.status).to.eq('OWED');
 
       // Do refund
@@ -528,7 +557,7 @@ describe('server/lib/payments-legacy', () => {
   }); /* createRefundTransaction */
 
   describe('sendOrderPendingEmail', () => {
-    let order;
+    let order: FakeOrder | null | Order;
 
     beforeEach(async () => {
       const host = await fakeHost();
@@ -570,7 +599,7 @@ describe('server/lib/payments-legacy', () => {
     });
 
     it('should include account information', async () => {
-      await sendOrderPendingEmail(order);
+      await sendOrderPendingEmail(order!);
       await utils.waitForCondition(() => emailSendSpy.callCount > 0);
 
       const emailData = emailSendSpy.lastCall.args[2];

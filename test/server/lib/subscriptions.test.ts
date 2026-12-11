@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import moment from 'moment';
-import sinon from 'sinon';
+import sinon, { SinonFakeTimers, SinonSandbox } from 'sinon';
 
 import INTERVALS from '../../../server/constants/intervals';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
@@ -10,7 +10,7 @@ import { fakeConnectedAccount, fakeOrder, fakePaymentMethod } from '../../test-h
 import { resetTestDB } from '../../utils';
 
 describe('server/lib/subscriptions', () => {
-  let sandbox;
+  let sandbox: SinonSandbox;
 
   beforeEach(async () => {
     await resetTestDB();
@@ -24,7 +24,7 @@ describe('server/lib/subscriptions', () => {
   describe('updatePaymentMethodForSubscription', () => {
     describe('when changing payment methods managed internally', () => {
       describe('sets the next charge date', () => {
-        let clock;
+        let clock: null | SinonFakeTimers;
 
         afterEach(() => {
           if (clock) {
@@ -144,7 +144,7 @@ describe('server/lib/subscriptions', () => {
     });
     describe('when going from managed externally to managed internally', () => {
       describe('sets the next charge date', () => {
-        let clock;
+        let clock: null | SinonFakeTimers;
 
         afterEach(() => {
           if (clock) {
@@ -362,6 +362,29 @@ describe('server/lib/subscriptions', () => {
 
         await updatePaymentMethodForSubscription(user, order, newPaymentMethod);
         expect(cancelPaypalSubscriptionStub.calledOnce).to.be.true;
+      });
+    });
+
+    describe('when the Stripe payment method is not a card and has no data', () => {
+      it('refuses it as not valid for the order host', async () => {
+        const order = await fakeOrder({ interval: INTERVALS.MONTH }, { withSubscription: true });
+        await fakeConnectedAccount({
+          service: 'stripe',
+          username: 'host_stripe_account',
+          CollectiveId: order.collective!.host!.id,
+        });
+        const user = order.createdByUser!;
+        const newPaymentMethod = await fakePaymentMethod({
+          CollectiveId: user.CollectiveId,
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT,
+          data: null,
+        });
+        expect(newPaymentMethod.data).to.not.exist;
+
+        await expect(updatePaymentMethodForSubscription(user, order, newPaymentMethod)).to.be.rejectedWith(
+          'This payment method is not valid for the order host',
+        );
       });
     });
 

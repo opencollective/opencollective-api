@@ -3,7 +3,7 @@ import { random, times } from 'lodash';
 import { ValidationError } from 'sequelize';
 
 import { SupportedCurrency } from '../../../server/constants/currencies';
-import models from '../../../server/models';
+import models, { Collective as CollectiveModel, Tier } from '../../../server/models';
 import { AllTierTypes } from '../../../server/models/Tier';
 import { newCollectiveWithHost, randEmail } from '../../stores';
 import { fakeActiveHost, fakeCollective, fakeEvent, fakeTier } from '../../test-helpers/fake-data';
@@ -12,7 +12,7 @@ import * as utils from '../../utils';
 const { Collective, User } = models;
 
 describe('server/models/Tier', () => {
-  let collective, tiers;
+  let collective: CollectiveModel, tiers: Tier[];
 
   const collectiveData = {
     slug: 'tipbox',
@@ -105,7 +105,9 @@ describe('server/models/Tier', () => {
   });
 
   describe('create', () => {
-    let collective, user, validTierParams;
+    let collective,
+      user,
+      validTierParams: { CreatedByUserId: number; CollectiveId: number; name: string; amount: number };
 
     before(async () => {
       user = await models.User.createUserWithCollective({ email: randEmail(), name: 'TierTester' });

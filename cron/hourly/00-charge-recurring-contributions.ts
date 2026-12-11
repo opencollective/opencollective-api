@@ -2,7 +2,7 @@ import '../../server/env';
 
 import fs from 'fs';
 
-import { Parser } from '@json2csv/plainjs';
+import { Parser, ParserOptions } from '@json2csv/plainjs';
 import { Command } from 'commander';
 import PQueue from 'p-queue';
 
@@ -16,11 +16,15 @@ import {
 } from '../../server/lib/recurring-contributions';
 import { reportErrorToSentry } from '../../server/lib/sentry';
 import { parseToBoolean } from '../../server/lib/utils';
+import type Order from '../../server/models/Order';
 import { runCronJob } from '../utils';
 
-const json2csv = (data, opts = undefined) => new Parser(opts).parse(data);
+const json2csv = (data: ProcessedOrderCsvEntry[], opts: ParserOptions | undefined = undefined) =>
+  new Parser(opts).parse(data);
 
 const REPORT_EMAIL = 'ops@opencollective.com';
+
+type ProcessedOrderCsvEntry = NonNullable<Awaited<ReturnType<typeof processOrderWithSubscription>>>;
 
 /** Options accepted by `run`, as returned by `parseCommandLineArguments` */
 type RunOptions = {
@@ -100,7 +104,7 @@ export async function run(options: RunOptions) {
   console.log(
     `${count} recurring contributions pending charges. Charging ${orders.length} contributions right now. dryRun: ${options.dryRun}`,
   );
-  const data = [];
+  const data: ProcessedOrderCsvEntry[] = [];
 
   for (const order of orders) {
     queue.add(() =>
@@ -149,12 +153,16 @@ export async function run(options: RunOptions) {
 }
 
 /** Send an email with details of the subscriptions processed */
-async function emailReport(orders, data, attachments) {
-  const icon = err => (err ? '❌' : '✅');
+async function emailReport(
+  orders: Order[],
+  data: ReturnType<typeof groupProcessedOrders>,
+  attachments: { filename: string; content: string }[],
+) {
+  const icon = (err: string | null) => (err ? '❌' : '✅');
   let result = [`Total recurring contributions pending charges found: ${orders.length}`, ''];
 
   // Add entries of each group to the result list
-  const printGroup = ([name, { total, entries }]) => {
+  const printGroup = ([name, { total, entries }]: [string, { total: number; entries: ProcessedOrderCsvEntry[] }]) => {
     result.push(`>>> ${entries.length} orders ${name} (sum of amounts: ${total})`);
     result = result.concat(
       entries.map(i =>
@@ -211,7 +219,7 @@ function parseCommandLineArguments(): RunOptions {
     concurrency: opts.concurrency,
     simulate: opts.simulate,
     orderIds: opts.orders
-      ? opts.orders.split(',').map(str => {
+      ? opts.orders.split(',').map((str: string) => {
           const num = Number(str);
           if (isNaN(num)) {
             throw new Error(`Invalid order id: ${str}`);
