@@ -1394,7 +1394,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
 
         // There should be no email sent to the user, we only notify after a few days from the
-        // `cron/hourly/40-send-tax-form-requests.ts` job in case the user hasn't filled the form yet.
+        // `cron/hourly/45-send-tax-form-reminders.ts` job in case the user hasn't filled the form yet.
         expect(emailSendMessageSpy.callCount).to.equal(0);
       });
 

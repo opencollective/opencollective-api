@@ -65,6 +65,12 @@ const ENCRYPTION_KEY = get(config, 'taxForms.encryptionKey');
  */
 const TAX_FORM_KEYS_INCLUDE_ACCOUNT_ID_SINCE = new Date('2025-01-10T00:00:00Z');
 
+/** Delays (from the tax form request) after which we email the payee if they haven't submitted their tax form yet */
+const TAX_FORM_FIRST_REMINDER_DELAY_IN_HOURS = 3;
+const TAX_FORM_SECOND_REMINDER_DELAY_IN_HOURS = 48;
+/** Tax form requests older than this don't get reminders anymore */
+const TAX_FORM_REMINDERS_MAX_AGE_IN_DAYS = 7;
+
 /** Max length of a `mergedIntoCollectiveId` chain (A merged into B, B merged into C...) to follow */
 const MAX_ACCOUNT_MERGE_HOPS = 10;
 
@@ -325,7 +331,7 @@ class LegalDocument extends ModelWithPublicId<
       isNew = created;
 
       if (isNew) {
-        // This will not trigger any email directly, we'll only send it in `cron/hourly/40-send-tax-form-requests.js`
+        // This will not trigger any email directly: reminders are sent by `cron/hourly/45-send-tax-form-reminders.ts`
         await Activity.create(
           {
             type: activities.TAXFORM_REQUEST,
@@ -462,19 +468,40 @@ class LegalDocument extends ModelWithPublicId<
       });
   };
 
+  /**
+   * With the internal tax form system, the request is shown directly in the expense flow, so we don't send any email
+   * when it's created. Instead, if the form hasn't been submitted yet, we send:
+   * - A first reminder ~3 hours after the request, for anyone who missed the in-app message (`data.firstReminderSentAt`)
+   * - A second reminder after 48 hours (`data.reminderSentAt`)
+   *
+   * Meant to run hourly.
+   */
   static sendRemindersForTaxForms = async () => {
-    // With the internal tax form system, we only send the email as a reminder in case they don't fill
-    // their tax forms right away.
+    const now = moment();
+    // First reminder: requested between 3h and 48h ago. Not sent if the second reminder window has already started.
+    await LegalDocument.sendTaxFormReminders('firstReminderSentAt', {
+      createdBefore: now.clone().subtract(TAX_FORM_FIRST_REMINDER_DELAY_IN_HOURS, 'hours').toDate(),
+      createdAfter: now.clone().subtract(TAX_FORM_SECOND_REMINDER_DELAY_IN_HOURS, 'hours').toDate(),
+    });
+
+    // Second reminder: requested between 48h and 7 days ago
+    await LegalDocument.sendTaxFormReminders('reminderSentAt', {
+      createdBefore: now.clone().subtract(TAX_FORM_SECOND_REMINDER_DELAY_IN_HOURS, 'hours').toDate(),
+      createdAfter: now.clone().subtract(TAX_FORM_REMINDERS_MAX_AGE_IN_DAYS, 'days').toDate(),
+    });
+  };
+
+  private static sendTaxFormReminders = async (
+    sentAtKey: 'firstReminderSentAt' | 'reminderSentAt',
+    { createdBefore, createdAfter }: { createdBefore: Date; createdAfter: Date },
+  ) => {
     const requestedLegalDocuments = await LegalDocument.findAll({
       where: {
         documentType: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
         requestStatus: LEGAL_DOCUMENT_REQUEST_STATUS.REQUESTED,
         service: LEGAL_DOCUMENT_SERVICE.OPENCOLLECTIVE,
-        data: { reminderSentAt: null },
-        createdAt: {
-          [Op.lt]: moment().subtract(48, 'hours').toDate(),
-          [Op.gt]: moment().subtract(7, 'days').toDate(),
-        },
+        data: { [sentAtKey]: null },
+        createdAt: { [Op.lt]: createdBefore, [Op.gt]: createdAfter },
       },
       include: [
         {
@@ -484,6 +511,10 @@ class LegalDocument extends ModelWithPublicId<
         },
       ],
     });
+
+    if (!requestedLegalDocuments.length) {
+      return;
+    }
 
     // Filter out all the legal docs where a tax form is not needed anymore (e.g. because the expense amount was updated)
     const allAccountIds = uniq(requestedLegalDocuments.map(d => d.CollectiveId));
@@ -504,7 +535,7 @@ class LegalDocument extends ModelWithPublicId<
 
       if (correspondingActivity) {
         await notify.user(correspondingActivity);
-        await legalDocument.update({ data: { ...legalDocument.data, reminderSentAt: new Date() } });
+        await legalDocument.update({ data: { ...legalDocument.data, [sentAtKey]: new Date() } });
       }
     }
   };

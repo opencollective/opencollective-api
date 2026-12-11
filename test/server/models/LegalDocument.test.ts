@@ -558,6 +558,57 @@ describe('server/models/LegalDocument', () => {
       disableActivityDispatchTracking();
     });
 
+    it('sends a first reminder after 3h if not completed yet', async () => {
+      const payeeUser = await fakeUser();
+      await createExpenseSubjectToTaxForm(payeeUser.collective, hostWithTaxForms);
+
+      const legalDocument = await LegalDocument.createTaxFormRequestToCollectiveIfNone(payeeUser.collective, payeeUser);
+      await updateLegalDocCreatedAt(legalDocument, moment().subtract(4, 'hours').toDate());
+
+      await LegalDocument.sendRemindersForTaxForms();
+      await legalDocument.reload();
+
+      expect(legalDocument.data?.firstReminderSentAt).to.exist;
+      expect(legalDocument.data?.reminderSentAt).to.not.exist;
+
+      const expectedSubject = `Action required: Submit tax form for ${payeeUser.collective.name}`;
+      const email = await utils.waitForCondition(() =>
+        emailSendMessageSpy.args.find(args => args[1] === expectedSubject),
+      );
+      expect(email[0]).to.equal(payeeUser.email);
+      expect(emailSendMessageSpy.callCount).to.equal(1);
+
+      // Running the job again doesn't send it twice
+      await LegalDocument.sendRemindersForTaxForms();
+      expect(emailSendMessageSpy.callCount).to.equal(1);
+    });
+
+    it('does not send the first reminder before 3h', async () => {
+      const payeeUser = await fakeUser();
+      await createExpenseSubjectToTaxForm(payeeUser.collective, hostWithTaxForms);
+      const legalDocument = await LegalDocument.createTaxFormRequestToCollectiveIfNone(payeeUser.collective, payeeUser);
+      await updateLegalDocCreatedAt(legalDocument, moment().subtract(2, 'hours').toDate());
+      await LegalDocument.sendRemindersForTaxForms();
+      await legalDocument.reload();
+      expect(legalDocument.data?.firstReminderSentAt).to.not.exist;
+      expect(emailSendMessageSpy.callCount).to.equal(0);
+    });
+
+    it('sends the second reminder after 48h even if the first one was sent', async () => {
+      const payeeUser = await fakeUser();
+      await createExpenseSubjectToTaxForm(payeeUser.collective, hostWithTaxForms);
+      const legalDocument = await LegalDocument.createTaxFormRequestToCollectiveIfNone(payeeUser.collective, payeeUser);
+      const firstReminderSentAt = moment().subtract(2, 'days').toDate();
+      await legalDocument.update({ data: { firstReminderSentAt } });
+      await updateLegalDocCreatedAt(legalDocument, moment().subtract(3, 'days').toDate());
+      await LegalDocument.sendRemindersForTaxForms();
+      await legalDocument.reload();
+      expect(legalDocument.data.firstReminderSentAt).to.equal(firstReminderSentAt.toISOString());
+      expect(legalDocument.data.reminderSentAt).to.exist;
+      await utils.waitForCondition(() => emailSendMessageSpy.callCount > 0);
+      expect(emailSendMessageSpy.callCount).to.equal(1);
+    });
+
     it('sends a reminder after 48h if not completed yet', async () => {
       const payeeUser = await fakeUser();
       await createExpenseSubjectToTaxForm(payeeUser.collective, hostWithTaxForms);
@@ -569,6 +620,7 @@ describe('server/models/LegalDocument', () => {
       await legalDocument.reload();
 
       expect(legalDocument.data?.reminderSentAt).to.exist;
+      expect(legalDocument.data?.firstReminderSentAt).to.not.exist; // Too late for the first reminder
 
       // Check sent email
       await utils.waitForCondition(() => emailSendMessageSpy.callCount > 0);
@@ -593,6 +645,7 @@ describe('server/models/LegalDocument', () => {
       const legalDocument = await LegalDocument.createTaxFormRequestToCollectiveIfNone(payeeUser.collective, payeeUser);
       await LegalDocument.sendRemindersForTaxForms();
       await legalDocument.reload();
+      expect(legalDocument.data?.firstReminderSentAt).to.not.exist;
       expect(legalDocument.data?.reminderSentAt).to.not.exist;
       expect(emailSendMessageSpy.callCount).to.equal(0);
     });
