@@ -232,13 +232,14 @@ const EMPTY_FLAG = 'EMPTY';
 debug('Cache TTL: %d (%d days)', TTL, config.timeline.daysCached);
 
 /**
- * Generates a cache key from the account id and the activity classes. The id (not the slug, which can change and be
- * reused by another account) ties the cached feed to the account it was built for.
+ * Generates a cache key from the account id, its slug and the activity classes. The id ties the cached feed to the
+ * account it was built for (a slug can be reused by another account), and the slug makes the feed rebuild when the
+ * account changes its slug.
  * Classes are sorted to ensure consistent cache keys regardless of input order.
  */
 const getCacheKey = (collective: Collective, classes: ActivityClasses[]): string => {
   const sortedClasses = [...classes].sort().join('-');
-  return `timeline-v4-${collective.id}-${sortedClasses || 'none'}`;
+  return `timeline-v4-${collective.id}-${collective.slug}-${sortedClasses || 'none'}`;
 };
 
 /**

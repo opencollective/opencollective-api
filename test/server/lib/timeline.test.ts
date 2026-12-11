@@ -143,7 +143,9 @@ describe('server/lib/timeline', () => {
     expect(redis.zRange).to.not.have.been.called;
     expect(redis.zAdd).to.have.been.calledOnce;
     expect(redis.expire).to.have.been.calledOnce;
-    expect(redis.expire).to.have.been.calledWith(`timeline-v4-${collective.id}-${ActivityClasses.ACTIVITIES_UPDATES}`);
+    expect(redis.expire).to.have.been.calledWith(
+      `timeline-v4-${collective.id}-${collective.slug}-${ActivityClasses.ACTIVITIES_UPDATES}`,
+    );
   });
 
   describe('cache key', () => {
@@ -195,7 +197,7 @@ describe('server/lib/timeline', () => {
       expect(paginatedFeedB.map(({ id }) => id)).to.deep.eq([activityB.id]);
     });
 
-    it('keeps serving the cached feed of an account after it changes its slug', async () => {
+    it('rebuilds the cached feed of an account after it changes its slug', async () => {
       const account = await fakeCollective();
       const older = await createActivity(account, ActivityTypes.COLLECTIVE_EXPENSE_CREATED, new Date('2026-01-01'));
       const newer = await createActivity(account, ActivityTypes.COLLECTIVE_EXPENSE_PAID, new Date('2026-01-02'));
@@ -204,8 +206,9 @@ describe('server/lib/timeline', () => {
       expect((await waitForFeed(account, classes)).map(({ id }) => id)).to.deep.eq([newer.id, older.id]);
       await account.update({ slug: `${account.slug}-renamed` });
 
-      // Served from the existing cache, without a rebuild
-      const feed = await getCollectiveFeed({ collective: account, dateTo: null, limit: 20, classes });
+      // The feed is rebuilt under the new slug, with the same activities
+      expect(await getCollectiveFeed({ collective: account, dateTo: null, limit: 20, classes })).to.be.null;
+      const feed = await waitForFeed(account, classes);
       expect(feed.map(({ id }) => id)).to.deep.eq([newer.id, older.id]);
       const page = await getCollectiveFeed({ collective: account, dateTo: newer.createdAt, limit: 1, classes });
       expect(page.map(({ id }) => id)).to.deep.eq([older.id]);
