@@ -3,9 +3,12 @@ import { GraphQLError } from 'graphql';
 import { DatabaseError as PgDatabaseError } from 'pg';
 import { DatabaseError, ForeignKeyConstraintError, UniqueConstraintError } from 'sequelize';
 
+import { CollectiveType } from '../../../server/constants/collectives';
 import { formatGraphQLError } from '../../../server/graphql/format-error';
 import { DATABASE_ERROR_PUBLIC_MESSAGE } from '../../../server/lib/database-errors';
-import { sequelize } from '../../../server/models';
+import models, { sequelize } from '../../../server/models';
+import { fakeAccountingCategory, fakeCollective, fakeUser } from '../../test-helpers/fake-data';
+import { resetTestDB } from '../../utils';
 
 const toApolloArgs = (originalError: Error) => {
   const error = new GraphQLError(originalError.message, { originalError, path: ['orders'] });
@@ -14,6 +17,8 @@ const toApolloArgs = (originalError: Error) => {
 };
 
 describe('server/graphql/format-error', () => {
+  before(resetTestDB);
+
   it('masks errors raised by Postgres through Sequelize', async () => {
     const originalError = await sequelize.query('SELECT * FROM "Orders" WHERE id = 99999999999::integer').catch(e => e);
     expect(originalError).to.be.instanceOf(DatabaseError);
@@ -57,5 +62,55 @@ describe('server/graphql/format-error', () => {
     // Validation errors are user-facing
     const uniqueError = new UniqueConstraintError({ message: 'Slug already taken' });
     expect(formatGraphQLError(...toApolloArgs(uniqueError)).message).to.eq('Slug already taken');
+  });
+
+  describe('unique constraint violations', () => {
+    it('explains that the URL of an account is taken', async () => {
+      const existingAccount = await fakeCollective();
+      const originalError = await models.Collective.create({
+        name: 'Duplicate',
+        slug: existingAccount.slug,
+        type: CollectiveType.ORGANIZATION,
+      }).catch(e => e);
+      expect(originalError).to.be.instanceOf(UniqueConstraintError);
+      expect(originalError.message).to.eq('Validation error');
+
+      const result = formatGraphQLError(...toApolloArgs(originalError));
+      expect(result.message).to.eq('An account with this URL already exists. Please choose another one.');
+      expect(result.path).to.deep.eq(['orders']);
+      expect(result.extensions).to.deep.eq({ code: 'SLUG_USED' });
+    });
+
+    it('explains that the email of a user is taken', async () => {
+      const existingUser = await fakeUser();
+      const otherUser = await fakeUser();
+      const originalError = await otherUser.update({ email: existingUser.email }).catch(e => e);
+      expect(originalError).to.be.instanceOf(UniqueConstraintError);
+
+      const result = formatGraphQLError(...toApolloArgs(originalError));
+      expect(result.message).to.eq('An account with this email already exists. Please sign in instead.');
+      expect(result.extensions).to.deep.eq({ code: 'EMAIL_ALREADY_EXISTS' });
+      expect(JSON.stringify(result)).to.not.include(existingUser.email);
+    });
+
+    it('names the fields that clashed for other constraints, without their values', async () => {
+      const category = await fakeAccountingCategory({ code: 'UNIQUE-CODE-123' });
+      const originalError = await fakeAccountingCategory({
+        CollectiveId: category.CollectiveId,
+        code: category.code,
+      }).catch(e => e);
+      expect(originalError).to.be.instanceOf(UniqueConstraintError);
+
+      const result = formatGraphQLError(...toApolloArgs(originalError));
+      expect(result.message).to.eq('An item with the same collective id and code already exists.');
+      expect(result.extensions).to.deep.eq({ code: 'ValidationFailed' });
+      expect(JSON.stringify(result)).to.not.include('UNIQUE-CODE-123');
+    });
+
+    it('falls back to a generic message when the fields are unknown', () => {
+      const result = formatGraphQLError(...toApolloArgs(new UniqueConstraintError({})));
+      expect(result.message).to.eq('This item already exists.');
+      expect(result.extensions).to.deep.eq({ code: 'ValidationFailed' });
+    });
   });
 });

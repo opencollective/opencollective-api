@@ -158,14 +158,7 @@ export const createUser = (
     // Sent signIn link
     if (sendSignInLink) {
       try {
-        await sendLoginEmail(user, {
-          organizationData,
-          throwIfExists,
-          redirect,
-          websiteUrl,
-          creationRequest,
-          transaction,
-        });
+        await sendLoginEmail(user, { redirect, websiteUrl, transaction });
       } catch (e) {
         reportErrorToSentry(e as Error, {
           user,
@@ -181,7 +174,10 @@ export const createUser = (
   return transaction ? runInTransaction(transaction) : sequelize.transaction(runInTransaction);
 };
 
-const sendLoginEmail = async (user: User, { redirect, websiteUrl, transaction }: CreateUserOptions) => {
+export const sendLoginEmail = async (
+  user: User,
+  { redirect, websiteUrl, transaction }: Pick<CreateUserOptions, 'redirect' | 'websiteUrl' | 'transaction'>,
+) => {
   const loginLink = user.generateLoginLink(redirect, websiteUrl);
   if (config.env === 'development') {
     logger.info(`Login Link: ${loginLink}`);
