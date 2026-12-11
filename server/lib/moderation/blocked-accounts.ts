@@ -5,11 +5,12 @@ import ActivityTypes from '../../constants/activities';
 import { CollectiveType } from '../../constants/collectives';
 import roles from '../../constants/roles';
 import { Forbidden, ValidationFailed } from '../../graphql/errors';
-import { Activity, Collective, Member, Op, sequelize, User } from '../../models';
+import { Activity, Collective, Member, MemberInvitation, Op, sequelize, User } from '../../models';
 import FiscalHostBlockedAccount from '../../models/FiscalHostBlockedAccount';
 
 /** Deliberately generic: it must not tell the user that they are blocked */
 const REFUSAL_MESSAGE = 'This fiscal host cannot accept this transaction';
+const APPLICATION_REFUSAL_MESSAGE = 'This fiscal host cannot accept this application';
 
 type BlockSubject = {
   /** The user taking the action, or who created the record */
@@ -55,6 +56,34 @@ export const isBlockedByHost = async (hostId: number | null | undefined, subject
 export const assertNotBlockedByHost = async (hostId: number | null | undefined, subject: BlockSubject) => {
   if (await isBlockedByHost(hostId, subject)) {
     throw new Forbidden(REFUSAL_MESSAGE);
+  }
+};
+
+/** The current and invited admins of an account, including those of its parent */
+const getAdminAccounts = async (account: Collective): Promise<Collective[]> => {
+  const query = {
+    where: { CollectiveId: compact([account.id, account.ParentCollectiveId]), role: roles.ADMIN },
+    include: [{ association: 'memberCollective', required: true }],
+  };
+  const memberships = [...(await Member.findAll(query)), ...(await MemberInvitation.findAll(query))];
+  return memberships.map(m => m.memberCollective);
+};
+
+/**
+ * For anything that puts an account under the host: applications, and creating accounts there. Refused if the user,
+ * one of the `accounts` or any admin of `adminsOf` is blocked. The message must not tell which, or why.
+ */
+export const assertCanApplyToHost = async (
+  hostId: number | null | undefined,
+  { user, accounts = [], adminsOf }: BlockSubject & { adminsOf?: Collective | null },
+) => {
+  if (!hostId) {
+    return;
+  }
+
+  const admins = adminsOf ? await getAdminAccounts(adminsOf) : [];
+  if (await isBlockedByHost(hostId, { user, accounts: [...accounts, ...admins] })) {
+    throw new Forbidden(APPLICATION_REFUSAL_MESSAGE);
   }
 };
 

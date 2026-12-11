@@ -3,6 +3,7 @@ import { pick } from 'lodash';
 import type { Transaction } from 'sequelize';
 
 import FEATURE from '../../constants/feature';
+import roles from '../../constants/roles';
 import { isFeatureBlockedForAccount } from '../../lib/allowed-features';
 import { invalidateContributorsCache } from '../../lib/contributors';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
@@ -63,6 +64,26 @@ export async function editPublicMessage(
    */
   invalidateContributorsCache(toAccount.id);
   return updatedMembers;
+}
+
+/** The existing accounts that the input invites as admins, without inviting them */
+export async function fetchInvitedAdminAccounts(
+  inviteMemberInputs: Parameters<typeof processInviteMembersInput>[1] | null | undefined,
+): Promise<Collective[]> {
+  const accounts: Collective[] = [];
+  for (const { role, memberAccount, memberInfo } of inviteMemberInputs ?? []) {
+    if (role !== roles.ADMIN) {
+      continue;
+    } else if (memberAccount) {
+      accounts.push(await fetchAccountWithReference(memberAccount, { throwIfMissing: true }));
+    } else if (memberInfo?.email) {
+      const user = await models.User.findOne({ where: { email: memberInfo.email.toLowerCase().trim() } });
+      if (user) {
+        accounts.push(await user.getCollective());
+      }
+    }
+  }
+  return accounts;
 }
 
 export async function processInviteMembersInput(

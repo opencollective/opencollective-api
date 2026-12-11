@@ -8,6 +8,7 @@ import roles from '../../../constants/roles';
 import { checkFeatureAccess } from '../../../lib/allowed-features';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { canUseSlug } from '../../../lib/collectivelib';
+import { assertCanApplyToHost } from '../../../lib/moderation/blocked-accounts';
 import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models from '../../../models';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
@@ -73,6 +74,8 @@ async function createFund(_: void, args: Parameters<GraphQLFieldResolver<void, R
     } else if (!host.hasMoneyManagement) {
       throw new ValidationFailed('Host account is not activated as Host.');
     }
+
+    await assertCanApplyToHost(host.id, { user: req.remoteUser });
 
     if (host.isPrivate) {
       fundData.isPrivate = true;

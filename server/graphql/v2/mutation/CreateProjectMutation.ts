@@ -6,6 +6,7 @@ import { CollectiveType, PROJECTS_ALLOWED_ACCOUNT_TYPES } from '../../../constan
 import FEATURE from '../../../constants/feature';
 import roles from '../../../constants/roles';
 import { canUseSlug } from '../../../lib/collectivelib';
+import { assertCanApplyToHost } from '../../../lib/moderation/blocked-accounts';
 import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { sequelize } from '../../../models';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
@@ -49,6 +50,8 @@ async function createProject(_: void, args: Parameters<GraphQLFieldResolver<void
   } else if (parent.isFrozen()) {
     throw new Forbidden('This account is frozen and cannot create new projects at this time.');
   }
+
+  await assertCanApplyToHost(parent.HostCollectiveId, { user: req.remoteUser, accounts: [parent], adminsOf: parent });
 
   const projectData: Parameters<typeof models.Collective.build>[0] = {
     type: CollectiveType.PROJECT,
