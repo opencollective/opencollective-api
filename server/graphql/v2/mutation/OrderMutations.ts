@@ -37,7 +37,7 @@ import { purgeAllCachesForAccount, purgeCacheForCollective } from '../../../lib/
 import { checkCaptcha } from '../../../lib/check-captcha';
 import { roundCentsAmount } from '../../../lib/currency';
 import logger from '../../../lib/logger';
-import { assertNotBlockedByHost } from '../../../lib/moderation/blocked-accounts';
+import { assertNotBlockedByHost, assertNotBlockedByHostForRequester } from '../../../lib/moderation/blocked-accounts';
 import {
   createOrderUpdatedActivity,
   moveBackerMembership,
@@ -1360,6 +1360,12 @@ const orderMutations = {
 
       for (const order of orders) {
         if (fromAccount) {
+          await assertNotBlockedByHostForRequester(
+            order.collective!.HostCollectiveId,
+            { accounts: [fromAccount] },
+            req,
+          );
+
           if (isAddedFund(order)) {
             if (get(order, 'fromCollective.HostCollectiveId', null) !== get(fromAccount, 'HostCollectiveId', null)) {
               throw new ValidationFailed(

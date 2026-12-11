@@ -7,7 +7,7 @@ import FEATURE_STATUS from '../../../constants/feature-status';
 import POLICIES from '../../../constants/policies';
 import { VirtualCardLimitIntervals } from '../../../constants/virtual-cards';
 import logger from '../../../lib/logger';
-import { assertCanHoldVirtualCard, assertNotBlockedByHost } from '../../../lib/moderation/blocked-accounts';
+import { assertNotBlockedByHost, assertNotBlockedByHostForRequester } from '../../../lib/moderation/blocked-accounts';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { getPolicy } from '../../../lib/policies';
 import { reportErrorToSentry } from '../../../lib/sentry';
@@ -114,7 +114,7 @@ const virtualCardMutations = {
       if (!user) {
         throw new BadRequest('Could not find the assigned user');
       }
-      await assertCanHoldVirtualCard(host.id, { user, accounts: [assignee, collective] }, req.remoteUser);
+      await assertNotBlockedByHostForRequester(host.id, { user, accounts: [assignee, collective] }, req);
 
       const { cardNumber, expiryDate, cvv } = args.virtualCard.privateData;
 
@@ -229,7 +229,7 @@ const virtualCardMutations = {
       if (!user) {
         throw new BadRequest('Could not find the assigned user');
       }
-      await assertCanHoldVirtualCard(host.id, { user, accounts: [assignee, collective] }, req.remoteUser);
+      await assertNotBlockedByHostForRequester(host.id, { user, accounts: [assignee, collective] }, req);
 
       let virtualCardRequest: VirtualCardRequest | null | undefined;
       if (args.virtualCardRequest) {
@@ -369,10 +369,10 @@ const virtualCardMutations = {
 
         // Sending the current assignee along with another change is fine
         if (user.id !== virtualCard.UserId) {
-          await assertCanHoldVirtualCard(
+          await assertNotBlockedByHostForRequester(
             virtualCard.HostCollectiveId,
             { user, accounts: [userCollective] },
-            req.remoteUser,
+            req,
           );
         }
 

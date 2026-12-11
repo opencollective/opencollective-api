@@ -1,9 +1,11 @@
+import type express from 'express';
 import { compact, uniq } from 'lodash';
 import type { Transaction } from 'sequelize';
 
 import ActivityTypes from '../../constants/activities';
 import { CollectiveType } from '../../constants/collectives';
 import roles from '../../constants/roles';
+import { isRemoteUserRoot } from '../../graphql/common/scope-check';
 import { Forbidden, ValidationFailed } from '../../graphql/errors';
 import { Activity, Collective, Member, MemberInvitation, Op, sequelize, User } from '../../models';
 import FiscalHostBlockedAccount from '../../models/FiscalHostBlockedAccount';
@@ -88,12 +90,17 @@ export const hasBlockFromAnyHost = async (account: Collective): Promise<boolean>
 };
 
 /**
- * For giving a virtual card to someone. Host admins are told that the account is blocked, anyone else gets the generic
- * refusal.
+ * Like `assertNotBlockedByHost`, for actions that admins take on someone else's account. Admins of the host, and
+ * platform admins, are told that it is blocked. Anyone else gets the generic refusal.
  */
-export const assertCanHoldVirtualCard = async (hostId: number, { user, accounts }: BlockSubject, remoteUser: User) => {
-  if (await isBlockedByHost(hostId, { user, accounts })) {
-    throw new Forbidden(remoteUser.isAdmin(hostId) ? 'This account is blocked by the fiscal host' : REFUSAL_MESSAGE);
+export const assertNotBlockedByHostForRequester = async (
+  hostId: number | null | undefined,
+  subject: BlockSubject,
+  req: express.Request,
+) => {
+  if (hostId && (await isBlockedByHost(hostId, subject))) {
+    const canKnow = isRemoteUserRoot(req) || req.remoteUser!.isAdmin(hostId);
+    throw new Forbidden(canKnow ? 'This account is blocked by the fiscal host' : REFUSAL_MESSAGE);
   }
 };
 

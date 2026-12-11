@@ -65,7 +65,7 @@ import { formatAddress } from '../../lib/format-address';
 import { handleExpensePayoutMethodChange } from '../../lib/kyc/expenses/kyc-expenses-check';
 import logger from '../../lib/logger';
 import { fetchExpenseCategoryPredictions } from '../../lib/ml-service';
-import { assertNotBlockedByHost } from '../../lib/moderation/blocked-accounts';
+import { assertNotBlockedByHost, assertNotBlockedByHostForRequester } from '../../lib/moderation/blocked-accounts';
 import { lockUntilResolved } from '../../lib/mutex';
 import { areNamesMatching } from '../../lib/name-matching';
 import { createRefundTransaction } from '../../lib/payments';
@@ -5711,6 +5711,12 @@ export const moveExpenses = async (req: express.Request, expenses: Expense[], de
   } else if (destinationAccount.type === CollectiveType.USER) {
     throw new ValidationFailed('The "destinationAccount" must not be an USER account');
   }
+
+  await assertNotBlockedByHostForRequester(
+    destinationAccount.HostCollectiveId,
+    { accounts: [destinationAccount] },
+    req,
+  );
 
   // -- Move expenses --
   const expenseIds: number[] = uniq(expenses.map(expense => expense.id));
