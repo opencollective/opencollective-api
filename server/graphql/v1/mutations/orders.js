@@ -70,19 +70,23 @@ const mustUpdateNames = (fromAccount, fromAccountInfo) => {
 };
 
 /**
- * Whether the info sent with an order is saved on the contributing profile: always, unless it's a guest contribution
- * for an existing account (we don't want to let guests update the profile of an existing account that they may not own)
+ * Whether the info sent with an order is saved on the contributing profile: only by an admin of the profile (or of its
+ * host), or for a guest contribution made with an unverified guest profile (we don't want to let guests update the
+ * profile of an existing account that they may not own)
  */
-const canUpdateProfileInfo = (fromAccount, isGuest) => {
-  const isVerifiedProfile = !fromAccount.data?.isGuest;
-  return !isGuest || !isVerifiedProfile;
+const canUpdateProfileInfo = (remoteUser, fromAccount, isGuest) => {
+  if (isGuest) {
+    return Boolean(fromAccount.data?.isGuest);
+  } else {
+    return Boolean(remoteUser?.isAdminOfCollectiveOrHost(fromAccount));
+  }
 };
 
 /**
  * Checks that the profile has all requirements for this contribution (name, address, etc) and updates
  * it if necessary. Must be called **after** checking permissions and authentication!
  */
-const checkAndUpdateProfileInfo = async (order, fromAccount, isGuest) => {
+const checkAndUpdateProfileInfo = async (order, remoteUser, fromAccount, isGuest) => {
   const { fromAccountInfo, guestInfo } = order;
   const accountUpdatePayload = {};
   const existingLocation = await fromAccount.getLocation();
@@ -93,7 +97,7 @@ const checkAndUpdateProfileInfo = async (order, fromAccount, isGuest) => {
     legalName: fromAccountInfo?.legalName || guestInfo?.legalName,
   };
 
-  if (canUpdateProfileInfo(fromAccount, isGuest)) {
+  if (canUpdateProfileInfo(remoteUser, fromAccount, isGuest)) {
     if (mustUpdateLocation(existingLocation, location)) {
       await fromAccount.setLocation(location);
     }
@@ -421,10 +425,11 @@ export async function createOrder(order, req) {
         throw new FeatureNotSupportedForCollective();
       }
 
-      // We only allow to add funds on behalf of a collective if the user is an admin of that collective or an admin of the host of the collective that receives the money
+      // We only allow to add funds on behalf of a collective if the user is an admin of that collective, or an admin of
+      // the host of the collective that receives the money who is allowed to add funds from that account
       if (remoteUser?.isAdminOfCollective(fromCollective)) {
         await twoFactorAuthLib.enforceForAccount(req, fromCollective, { onlyAskOnLogin: true });
-      } else if (remoteUser?.isAdminOfCollective(host)) {
+      } else if (remoteUser?.isAdminOfCollective(host) && canAddFundsFromAccount(fromCollective, host, req)) {
         await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
       } else {
         await assertCanSeeAccount(req, fromCollective);
@@ -502,12 +507,12 @@ export async function createOrder(order, req) {
         legalName: order.fromAccountInfo?.legalName || order.guestInfo?.legalName,
         location: order.fromAccountInfo?.location || order.guestInfo?.location,
       },
-      profileWillBeUpdated: canUpdateProfileInfo(fromCollective, isGuest),
+      profileWillBeUpdated: canUpdateProfileInfo(remoteUser, fromCollective, isGuest),
       isGuest,
     });
 
     // Update the contributing profile with legal name / location
-    await checkAndUpdateProfileInfo(order, fromCollective, isGuest);
+    await checkAndUpdateProfileInfo(order, remoteUser, fromCollective, isGuest);
 
     if (paymentRequired && order.paymentMethod && isBalanceOnlyCollectiveType(fromCollective.type)) {
       const { service, type } = order.paymentMethod;

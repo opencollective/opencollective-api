@@ -13,6 +13,7 @@ import OrderStatuses from '../../../../../server/constants/order-status';
 import { PlatformSubscriptionTiers } from '../../../../../server/constants/plans';
 import POLICIES from '../../../../../server/constants/policies';
 import MemberRoles from '../../../../../server/constants/roles';
+import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
@@ -3319,6 +3320,150 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(project.isActive).to.be.true;
       expect(project.HostCollectiveId).to.equal(host.id);
       expect(project.approvedAt).to.be.a('date');
+    });
+
+    describe('unarchiving a child account with a balance', () => {
+      const fakeArchivedChild = async (
+        fakeChild: typeof fakeProject | typeof fakeEvent,
+        parent: Collective,
+      ): Promise<Collective> => {
+        const child = await fakeChild({ ParentCollectiveId: parent.id, isActive: false, deactivatedAt: new Date() });
+        // Archived children are detached from their host
+        await child.update({ HostCollectiveId: null as unknown as number, approvedAt: null }, { hooks: false });
+        return child;
+      };
+
+      const creditWithoutHost = (account: Collective, amount: number) =>
+        fakeTransaction({
+          CollectiveId: account.id,
+          HostCollectiveId: null,
+          type: 'CREDIT',
+          kind: TransactionKind.EXPENSE,
+          amount,
+          netAmountInCollectiveCurrency: amount,
+          amountInHostCurrency: amount,
+        });
+
+      it('cannot unarchive a project that received funds while archived', async () => {
+        const admin = await fakeUser();
+        const host = await fakeActiveHost();
+        const parent = await fakeCollective({
+          admin,
+          HostCollectiveId: host.id,
+          isActive: true,
+          approvedAt: new Date(),
+        });
+        const project = await fakeProject({ ParentCollectiveId: parent.id });
+        expect(project.HostCollectiveId).to.equal(host.id);
+
+        const archiveResult = await graphqlQueryV2(
+          archiveAccountMutation,
+          { account: { legacyId: project.id } },
+          admin,
+        );
+        expect(archiveResult.errors).to.not.exist;
+        await project.reload();
+        expect(project.HostCollectiveId).to.be.null;
+
+        await creditWithoutHost(project, 10000);
+        expect(await project.getBalance()).to.equal(10000);
+
+        const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.equal('Cannot unarchive project with balance > 0');
+
+        await project.reload();
+        expect(project.deactivatedAt).to.be.a('date');
+        expect(project.isActive).to.be.false;
+        expect(project.HostCollectiveId).to.be.null;
+        expect(project.approvedAt).to.be.null;
+      });
+
+      for (const [type, fakeChild] of [
+        ['project', fakeProject],
+        ['event', fakeEvent],
+      ] as const) {
+        it(`cannot unarchive a child ${type} that holds a balance when its parent has a host`, async () => {
+          const admin = await fakeUser();
+          const host = await fakeActiveHost();
+          const parent = await fakeCollective({
+            admin,
+            HostCollectiveId: host.id,
+            isActive: true,
+            approvedAt: new Date(),
+          });
+          const child = await fakeArchivedChild(fakeChild, parent);
+          await creditWithoutHost(child, 5000);
+
+          const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: child.id } }, admin);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.equal(`Cannot unarchive ${type} with balance > 0`);
+
+          await child.reload();
+          expect(child.deactivatedAt).to.be.a('date');
+          expect(child.HostCollectiveId).to.be.null;
+        });
+      }
+
+      it('unarchives a project whose transactions net to zero and attaches it to the host of its parent', async () => {
+        const admin = await fakeUser();
+        const host = await fakeActiveHost();
+        const parent = await fakeCollective({
+          admin,
+          HostCollectiveId: host.id,
+          isActive: true,
+          approvedAt: new Date(),
+        });
+        const project = await fakeArchivedChild(fakeProject, parent);
+        await creditWithoutHost(project, 5000);
+        await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: null, amount: -5000 });
+        expect(await project.getBalance()).to.equal(0);
+
+        const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+        expect(result.errors).to.not.exist;
+        expect(result.data.unarchiveAccount.isArchived).to.be.false;
+
+        await project.reload();
+        expect(project.deactivatedAt).to.be.null;
+        expect(project.isActive).to.be.true;
+        expect(project.HostCollectiveId).to.equal(host.id);
+        expect(project.approvedAt).to.be.a('date');
+      });
+
+      it('unarchives a project with a negative balance', async () => {
+        const admin = await fakeUser();
+        const host = await fakeActiveHost();
+        const parent = await fakeCollective({
+          admin,
+          HostCollectiveId: host.id,
+          isActive: true,
+          approvedAt: new Date(),
+        });
+        const project = await fakeArchivedChild(fakeProject, parent);
+        await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: null, amount: -5000 });
+
+        const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+        expect(result.errors).to.not.exist;
+
+        await project.reload();
+        expect(project.deactivatedAt).to.be.null;
+        expect(project.HostCollectiveId).to.equal(host.id);
+      });
+
+      it('unarchives a project that holds a balance when its parent has no host', async () => {
+        const admin = await fakeUser();
+        const parent = await fakeCollective({ admin, HostCollectiveId: null });
+        const project = await fakeArchivedChild(fakeProject, parent);
+        await creditWithoutHost(project, 5000);
+
+        const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+        expect(result.errors).to.not.exist;
+
+        await project.reload();
+        expect(project.deactivatedAt).to.be.null;
+        expect(project.HostCollectiveId).to.be.null;
+        expect(project.approvedAt).to.be.null;
+      });
     });
   });
 });

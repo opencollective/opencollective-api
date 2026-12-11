@@ -427,6 +427,13 @@ const approveApplication = async (host: Collective, collective: Collective, req:
       `Your host policy requires at least ${minAdminsPolicy!.numberOfAdmins} admins for this account.`,
     );
   }
+
+  // Like when leaving a host, an account (or one of its children) cannot join one with a balance
+  for (const account of [collective, ...(await collective.getChildren())]) {
+    if ((await account.getBalance({ currency: host.currency })) > 0) {
+      throw new ValidationFailed(`${account.name} (@${account.slug}) has a balance and cannot be approved`);
+    }
+  }
   // Run updates in a transaction to make sure we don't end up approving half accounts if something goes wrong
   await sequelize.transaction(async transaction => {
     const newAccountData = {
