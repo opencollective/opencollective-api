@@ -311,6 +311,35 @@ handlebars.registerHelper('permalink', (...args) => {
   return fallbackURL;
 });
 
+/**
+ * Generates a link to a comment: the permalink of the commented entity (the first of `parents` that has a publicId),
+ * with the comment targeted in the `commentId` query parameter. Linking to the parent rather than to the comment itself
+ * keeps the link working if the comment gets deleted.
+ *
+ * Usage: {{commentPermalink comment expense conversation update}}
+ */
+handlebars.registerHelper('commentPermalink', (...args) => {
+  const lastArg = args[args.length - 1];
+  if (lastArg && typeof lastArg === 'object' && typeof lastArg.fn === 'function') {
+    args.pop();
+  }
+
+  const [comment, ...parents] = args;
+  const parent = parents.find(parent => parent?.publicId);
+  if (parent) {
+    const url = new URL(`/permalink/${parent.publicId}`, config.host.website);
+    if (comment?.publicId) {
+      url.searchParams.set('commentId', comment.publicId);
+    }
+    // Server-generated IDs, encoded by `URL`: safe to output as-is (avoids escaping `=` as `&#x3D;`)
+    return new handlebars.SafeString(url.toString());
+  } else if (comment?.publicId) {
+    return `${config.host.website}/permalink/${comment.publicId}`;
+  }
+
+  throw new Error('commentPermalink: no publicId set on the comment or its parent');
+});
+
 handlebars.registerHelper('accountUrl', (...args) => {
   args.pop();
   const [account, parent] = args;

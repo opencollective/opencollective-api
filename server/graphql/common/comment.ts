@@ -88,6 +88,7 @@ const loadCommentedEntity = async (
       activityData = {
         host: entity.host?.info,
         collective: entity.collective?.info,
+        hostApplication: { id: entity.id, publicId: entity.publicId },
       };
     }
   }
