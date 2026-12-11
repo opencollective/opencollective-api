@@ -244,6 +244,51 @@ describe('server/graphql/v2/mutation/TierMutations', () => {
   });
 
   describe('editTierMutation', () => {
+    it('preserves stored options when the input only changes the name', async () => {
+      const tier = await fakeTier({
+        CollectiveId: collective.id,
+        type: 'TICKET',
+        data: { singleTicket: true, requireAddress: true, invoiceTemplate: 'custom-template' },
+      });
+
+      const result = await graphqlQueryV2(
+        EDIT_TIER_MUTATION,
+        { tier: { id: idEncode(tier.id, IDENTIFIER_TYPES.TIER), name: 'Renamed ticket' } },
+        adminUser,
+      );
+
+      expect(result.errors).to.not.exist;
+      await tier.reload();
+      expect(tier.name).to.equal('Renamed ticket');
+      expect(tier.data).to.deep.include({
+        singleTicket: true,
+        requireAddress: true,
+        invoiceTemplate: 'custom-template',
+      });
+    });
+
+    it('updates one option without erasing the others', async () => {
+      const tier = await fakeTier({
+        CollectiveId: collective.id,
+        type: 'TICKET',
+        data: { singleTicket: true, requireAddress: true, invoiceTemplate: 'custom-template' },
+      });
+
+      const result = await graphqlQueryV2(
+        EDIT_TIER_MUTATION,
+        { tier: { id: idEncode(tier.id, IDENTIFIER_TYPES.TIER), singleTicket: false } },
+        adminUser,
+      );
+
+      expect(result.errors).to.not.exist;
+      await tier.reload();
+      expect(tier.data).to.deep.include({
+        singleTicket: false,
+        requireAddress: true,
+        invoiceTemplate: 'custom-template',
+      });
+    });
+
     let updateFields = {};
     before(() => {
       updateFields = {
