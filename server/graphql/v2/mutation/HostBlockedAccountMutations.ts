@@ -20,6 +20,7 @@ type Args = {
   reason?: string;
   dryRun?: boolean;
   relatedAccounts?: AccountReferenceInput[];
+  notificationMessage?: string;
 };
 
 const loadHostAndAccount = async (args: Args, req: express.Request) => {
@@ -54,6 +55,11 @@ const hostBlockedAccountMutations = {
         description:
           'Related accounts to block as well, among those returned by a dry run. Only `account` is blocked by default.',
       },
+      notificationMessage: {
+        type: GraphQLString,
+        description:
+          'Set to email `account` that it is blocked, with this message, and again when it is unblocked. The `reason` is not shared. Blocks are silent by default.',
+      },
     },
     async resolve(_: void, args: Args, req: express.Request): Promise<Collective[]> {
       checkRemoteUserCanUseHost(req);
@@ -74,6 +80,7 @@ const hostBlockedAccountMutations = {
         );
         targets = await blockAccount(host, account, reason, req.remoteUser, {
           relatedAccountIds: related.map(a => a.id),
+          notificationMessage: args.notificationMessage,
         });
       }
       const visible = await Promise.all(targets.map(target => canSeePrivateAccount(req, target)));
@@ -82,7 +89,8 @@ const hostBlockedAccountMutations = {
   },
   unblockAccountForHost: {
     type: new GraphQLNonNull(GraphQLBoolean),
-    description: 'Lift a block set with `blockAccountForHost`. Scope: "host".',
+    description:
+      'Lift a block set with `blockAccountForHost`. The account is emailed if it was told about the block. Scope: "host".',
     args: hostAndAccountArgs,
     async resolve(_: void, args: Args, req: express.Request): Promise<boolean> {
       checkRemoteUserCanUseHost(req);

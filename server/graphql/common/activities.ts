@@ -119,7 +119,7 @@ export const sanitizeActivityData = async (
     }
   } else if (activity.type === ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED) {
     if (activity.HostCollectiveId && req.remoteUser?.isAdmin(activity.HostCollectiveId)) {
-      toPick.push('reason');
+      toPick.push('reason', 'message');
     }
   } else if (activity.type === ActivityTypes.CONTRIBUTOR_INFO_REQUESTED) {
     // Manual requests from host admins: only their host sees what was requested

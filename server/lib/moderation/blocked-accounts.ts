@@ -7,10 +7,13 @@ import roles from '../../constants/roles';
 import { Forbidden, ValidationFailed } from '../../graphql/errors';
 import { Activity, Collective, Member, MemberInvitation, Op, sequelize, User } from '../../models';
 import FiscalHostBlockedAccount from '../../models/FiscalHostBlockedAccount';
+import { notify } from '../notifications/email';
+import { reportErrorToSentry } from '../sentry';
 
 /** Deliberately generic: it must not tell the user that they are blocked */
 const REFUSAL_MESSAGE = 'This fiscal host cannot accept this transaction';
 const APPLICATION_REFUSAL_MESSAGE = 'This fiscal host cannot accept this application';
+const NOTIFICATION_MAX_LENGTH = 1000;
 
 type BlockSubject = {
   /** The user taking the action, or who created the record */
@@ -134,7 +137,7 @@ const logActivities = async (
   host: Collective,
   accountIds: number[],
   user: User,
-  { reason, transaction }: { reason?: string; transaction: Transaction },
+  { reason, message, transaction }: { reason?: string; message?: string; transaction: Transaction },
 ) => {
   for (const accountId of accountIds) {
     await Activity.create(
@@ -144,10 +147,39 @@ const logActivities = async (
         FromCollectiveId: accountId,
         HostCollectiveId: host.id,
         UserId: user.id,
-        data: { notify: false, ...(reason && { reason }) },
+        data: { notify: false, ...(reason && { reason }), ...(message && { message }) },
       },
       { transaction },
     );
+  }
+};
+
+/**
+ * Tells the account picked by the host that it was blocked or unblocked. Sent directly rather than from an activity,
+ * and without the related accounts, as both could link a person to an account.
+ */
+const sendNotification = async (
+  type: ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED | ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+  host: Collective,
+  account: Collective,
+  data: { message?: string } = {},
+) => {
+  try {
+    await notify.collective(
+      {
+        type,
+        data: {
+          ...data,
+          host: host.info,
+          account: account.info,
+          isOrganization: account.type === CollectiveType.ORGANIZATION,
+        },
+      },
+      { collective: account },
+    );
+  } catch (error) {
+    // The change is saved at this point, failing would tell the host otherwise
+    reportErrorToSentry(error as Error);
   }
 };
 
@@ -156,8 +188,13 @@ export const blockAccount = async (
   account: Collective,
   reason: string,
   remoteUser: User,
-  { relatedAccountIds = [] }: { relatedAccountIds?: number[] } = {},
+  { relatedAccountIds = [], notificationMessage }: { relatedAccountIds?: number[]; notificationMessage?: string } = {},
 ): Promise<Collective[]> => {
+  const message = notificationMessage?.trim() || undefined;
+  if (message && message.length > NOTIFICATION_MAX_LENGTH) {
+    throw new ValidationFailed(`The notification message is too long (maximum ${NOTIFICATION_MAX_LENGTH} characters)`);
+  }
+
   const [picked, ...related] = await getBlockableAccounts(host, account);
   if (relatedAccountIds.some(id => !related.some(r => r.id === id))) {
     throw new ValidationFailed('Only accounts related to the blocked one can be blocked with it');
@@ -175,7 +212,13 @@ export const blockAccount = async (
     }
 
     await FiscalHostBlockedAccount.bulkCreate(
-      targets.map(target => ({ ...where, CollectiveId: target.id, CreatedByUserId: remoteUser.id, reason })),
+      targets.map(target => ({
+        ...where,
+        CollectiveId: target.id,
+        CreatedByUserId: remoteUser.id,
+        reason,
+        data: message && target.id === picked.id ? { isNotified: true } : null,
+      })),
       { transaction, validate: true },
     );
 
@@ -186,16 +229,21 @@ export const blockAccount = async (
       remoteUser,
       {
         reason,
+        message,
         transaction,
       },
     );
   });
 
+  if (message) {
+    await sendNotification(ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED, host, picked, { message });
+  }
+
   return targets;
 };
 
 export const unblockAccount = async (host: Collective, account: Collective, remoteUser: User): Promise<void> => {
-  await sequelize.transaction(async transaction => {
+  const wasNotified = await sequelize.transaction(async transaction => {
     const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
     const blocks = await FiscalHostBlockedAccount.findAll({ where, transaction, lock: true });
     if (!blocks.length) {
@@ -205,5 +253,12 @@ export const unblockAccount = async (host: Collective, account: Collective, remo
 
     const accountIds = blocks.map(block => block.CollectiveId);
     await logActivities(ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED, host, accountIds, remoteUser, { transaction });
+
+    return blocks.some(block => block.data?.isNotified);
   });
+
+  // Not while another block still applies to the account, it would be wrong to say it is unblocked
+  if (wasNotified && !(await isBlockedByHost(host.id, { accounts: [account] }))) {
+    await sendNotification(ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED, host, account);
+  }
 };

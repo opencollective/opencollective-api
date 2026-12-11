@@ -112,6 +112,8 @@ export const templateNames = [
   'contribution.rejected',
   'contribution.refunded',
   'contributor.info.requested',
+  'fiscal.host.account.blocked',
+  'fiscal.host.account.unblocked',
   'virtualcard.charge.declined',
   'virtualcard.requested',
   'conversation.comment.created',

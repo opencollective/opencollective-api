@@ -235,6 +235,8 @@ export const TransactionalActivities = [
   ActivityTypes.ORDER_PROCESSED,
   ActivityTypes.CONTRIBUTION_REFUNDED,
   ActivityTypes.CONTRIBUTOR_INFO_REQUESTED,
+  ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+  ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
   ActivityTypes.PAYMENT_CREDITCARD_EXPIRING,
   ActivityTypes.PAYMENT_CREDITCARD_CONFIRMATION,
   ActivityTypes.PAYMENT_FAILED,
