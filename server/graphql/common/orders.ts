@@ -533,6 +533,17 @@ export const canSeeOrderCreator = async (req: express.Request, order: Order): Pr
   return true;
 };
 
+/** Whether the user can see the payment reference of a manual contribution: host admins/accountants and the contributor */
+export const canSeeOrderPaymentReference = async (req: express.Request, order: Order): Promise<boolean> => {
+  if (!req.remoteUser || !validateOrderScope(req)) {
+    return false;
+  } else if (await isOrderHostAdminOrAccountant(req, order)) {
+    return true;
+  } else {
+    return req.remoteUser.isAdmin(order.FromCollectiveId);
+  }
+};
+
 /** Whether the user can see sensitive tax fields on an order (e.g. tax ID number). */
 export const canSeeOrderTaxIdNumber = async (req: express.Request, order: Order): Promise<boolean> => {
   if (!req.remoteUser) {

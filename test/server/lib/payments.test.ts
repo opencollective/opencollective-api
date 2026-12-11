@@ -1479,6 +1479,20 @@ describe('server/lib/payments', () => {
       expect(emailData.instructions).to.include(`Reference: ${collective!.slug} donation ${order!.id}`);
       expect(emailData.instructions).to.include(`ID: ${order!.id}`);
     });
+
+    it('uses the payment reference stored on the order when present', async () => {
+      const provider = await models.ManualPaymentProvider.findByPk(order!.ManualPaymentProviderId);
+      await provider!.update({
+        instructions: '<p>Reference: {reference}</p>',
+        referenceTemplate: 'NEW-{contributionId}',
+      });
+      await order!.update({ data: { ...order!.data, paymentReference: 'STORED-REF' } });
+
+      await sendOrderPendingEmail(order!);
+      await utils.waitForCondition(() => emailSendSpy.callCount > 0);
+
+      expect(emailSendSpy.lastCall.args[2].instructions).to.include('Reference: STORED-REF');
+    });
   });
 
   describe('pause and resume orders', () => {

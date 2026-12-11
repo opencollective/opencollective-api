@@ -14,6 +14,7 @@ import {
   fakeActiveHost,
   fakeCollective,
   fakeEvent,
+  fakeManualPaymentProvider,
   fakeOrganization,
   fakeProject,
   fakeUser,
@@ -707,6 +708,37 @@ describe('server/graphql/v1/mutation', () => {
       expect(metricsCountStub.called).to.be.false;
       const order = (await models.Order.findOne({ where: { CollectiveId: collective.id } }))!;
       expect(order.status).to.eq('REQUIRE_CLIENT_CONFIRMATION');
+    });
+
+    it('stores the payment reference of manual payments, resolved from the provider template', async () => {
+      const hostAdmin = await fakeUser();
+      const hostCollective = await fakeActiveHost({ currency: 'EUR', admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: hostCollective.id, currency: 'EUR' });
+      const manualPaymentProvider = await fakeManualPaymentProvider({
+        CollectiveId: hostCollective.id,
+        referenceTemplate: '{collective} donation {contributionId}',
+      });
+      const user = await fakeUser();
+
+      const result = await createOrder(
+        {
+          collective: { id: collective.id },
+          paymentMethod: {
+            service: 'opencollective',
+            type: 'manual',
+            manualPaymentProvider: { id: manualPaymentProvider.publicId },
+          },
+          amount: 1000,
+          quantity: 1,
+          totalAmount: 1000,
+          currency: 'EUR',
+        },
+        utils.makeRequest(user),
+      );
+
+      const order = (await models.Order.findByPk(result.order.id))!;
+      expect(order.status).to.eq('PENDING');
+      expect(order.data.paymentReference).to.eq(`${collective.slug} donation ${order.id}`);
     });
 
     it('rejects order with non-positive quantity', async () => {
