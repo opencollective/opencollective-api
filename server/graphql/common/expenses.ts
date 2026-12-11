@@ -4059,6 +4059,20 @@ export async function editExpense(
     data: !expense.data ? null : cloneDeep(omit(expense.data, ['items', 'draftKey', 'recipient', 'quote'])), // Make sure we omit draft key and items
   };
 
+  // Keep the address saved on the expense in sync with its payee
+  const isChangingPayee = fromCollective!.id !== expense.FromCollectiveId;
+  if (isChangingPayee) {
+    const { address, structured, country } = expenseData.payeeLocation || {};
+    if (address || structured || country) {
+      // Set explicitly: `payeeLocation` is not in the editable fields of paid card charges
+      cleanExpenseData.payeeLocation = expenseData.payeeLocation;
+    } else {
+      cleanExpenseData.payeeLocation = existingLocation
+        ? pick(existingLocation, ['address', 'country', 'structured'])
+        : null;
+    }
+  }
+
   // Update the accounting category
   if (!isUndefined(modifiedFields['accountingCategory'])) {
     if (!(await canEditExpenseAccountingCategory(req, expense))) {
