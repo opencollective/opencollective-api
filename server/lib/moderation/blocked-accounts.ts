@@ -77,6 +77,15 @@ export const assertNotBlockedByHost = async (hostId: number | null | undefined, 
   }
 };
 
+/** Whether any host has a block on this account, on the person behind it, or set by picking it */
+export const hasBlockFromAnyHost = async (account: Collective): Promise<boolean> => {
+  const ids = [account.id, ...(account.isIncognito ? await getMainProfileIds([account.id]) : [])];
+  const count = await FiscalHostBlockedAccount.count({
+    where: { [Op.or]: [{ CollectiveId: ids }, { SourceCollectiveId: ids }] },
+  });
+  return count > 0;
+};
+
 /** The current and invited admins of an account, including those of its parent */
 const getAdminAccounts = async (account: Collective): Promise<Collective[]> => {
   const query = {

@@ -6,6 +6,7 @@ import { CollectiveType } from '../../../server/constants/collectives';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
 import { REACTION_EMOJI } from '../../../server/constants/reaction-emoji';
 import { getMovableItemsCounts, mergeAccounts, simulateMergeAccounts } from '../../../server/lib/merge-accounts';
+import { blockAccount, unblockAccount } from '../../../server/lib/moderation/blocked-accounts';
 import models, { Collective, User } from '../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../server/models/LegalDocument';
 import { MigrationLogDataForMergeAccounts, MigrationLogType } from '../../../server/models/MigrationLog';
@@ -809,6 +810,48 @@ describe('server/lib/merge-accounts', () => {
 
       const warnings = await mergeAccounts(collective1, collective2);
       expect(warnings.join('\n')).to.not.include('materialized views');
+    });
+  });
+
+  describe('accounts blocked by a fiscal host', () => {
+    const message = 'Cannot merge accounts that are blocked by a fiscal host. Unblock them first.';
+    let host: Collective, hostAdmin: User, blocked: User, other: User;
+
+    beforeEach(async () => {
+      await resetTestDB();
+      hostAdmin = await Faker.fakeUser();
+      host = await Faker.fakeActiveHost({ admin: hostAdmin });
+      blocked = await Faker.fakeUser();
+      other = await Faker.fakeUser();
+    });
+
+    const assertRefused = async (from: Collective, into: Collective) => {
+      await expect(simulateMergeAccounts(from, into)).to.be.rejectedWith(message);
+      await expect(mergeAccounts(from, into)).to.be.rejectedWith(message);
+    };
+
+    it('cannot be merged into another account, or receive one', async () => {
+      await blockAccount(host, blocked.collective, 'Fraud', hostAdmin);
+      await assertRefused(blocked.collective, other.collective);
+      await assertRefused(other.collective, blocked.collective);
+    });
+
+    it('include those blocked along with another account', async () => {
+      const organization = await Faker.fakeOrganization({ admin: blocked });
+      await blockAccount(host, blocked.collective, 'Fraud', hostAdmin, { relatedAccountIds: [organization.id] });
+      await assertRefused(organization, await Faker.fakeOrganization());
+    });
+
+    it('include their incognito profiles', async () => {
+      const incognito = await blocked.collective.getOrCreateIncognitoProfile();
+      await blockAccount(host, blocked.collective, 'Fraud', hostAdmin);
+      await assertRefused(incognito, await other.collective.getOrCreateIncognitoProfile());
+    });
+
+    it('can be merged once unblocked', async () => {
+      await blockAccount(host, blocked.collective, 'Fraud', hostAdmin);
+      await unblockAccount(host, blocked.collective, hostAdmin);
+      await expect(mergeAccounts(blocked.collective, other.collective)).to.be.fulfilled;
     });
   });
 
