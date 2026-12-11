@@ -535,7 +535,15 @@ class LegalDocument extends ModelWithPublicId<
 
       if (correspondingActivity) {
         await notify.user(correspondingActivity);
-        await legalDocument.update({ data: { ...legalDocument.data, [sentAtKey]: new Date() } });
+        // Atomic update of the reminder key only: the payee may submit their tax form while we're sending the
+        // email, and rewriting the whole `data` from our snapshot would drop `encryptedFormData` & `valuesHash`.
+        await sequelize.query(
+          `UPDATE "LegalDocuments"
+           SET "data" = jsonb_set(COALESCE("data", '{}'::jsonb), ARRAY[:sentAtKey], to_jsonb(:sentAt::text), true),
+               "updatedAt" = NOW()
+           WHERE id = :id`,
+          { replacements: { sentAtKey, sentAt: new Date().toISOString(), id: legalDocument.id } },
+        );
       }
     }
   };
