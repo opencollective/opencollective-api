@@ -1630,6 +1630,86 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       expect(unhostingActivity.data.host.id).to.eq(host.id);
     });
 
+    describe('with a pending application', () => {
+      it('withdraws it as a collective admin, without an unhosting activity', async () => {
+        const host = await fakeActiveHost({ hasHosting: true, settings: { apply: true } });
+        const collectiveAdmin = await fakeUser();
+        const settings = { payoutsTwoFactorAuth: { enabled: false, rollingLimit: 1000000 } };
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: collectiveAdmin, settings });
+        const applyResult = await graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          collectiveAdmin,
+        );
+        expect(applyResult.errors).to.not.exist;
+        const application = (await models.HostApplication.findOne({
+          where: { CollectiveId: collective.id, HostCollectiveId: host.id },
+        }))!;
+        expect(application.status).to.eq(HostApplicationStatus.PENDING);
+
+        const result = await graphqlQueryV2(
+          REMOVE_HOST_MUTATION,
+          { account: { legacyId: collective.id } },
+          collectiveAdmin,
+        );
+
+        expect(result.errors).to.not.exist;
+        expect(result.data.removeHost.host).to.be.null;
+        await collective.reload();
+        expect(collective.HostCollectiveId).to.be.null;
+        expect(collective.isActive).to.be.false;
+        expect(collective.settings).to.deep.include(settings);
+        await application.reload();
+        expect(application.status).to.eq(HostApplicationStatus.EXPIRED);
+        const hostMember = await models.Member.findOne({
+          where: { CollectiveId: collective.id, MemberCollectiveId: host.id, role: roles.HOST },
+        });
+        expect(hostMember).to.be.null;
+        // The account was never hosted: no "un-hosted" email
+        const unhostingActivity = await models.Activity.findOne({
+          where: { type: activities.COLLECTIVE_UNHOSTED, CollectiveId: collective.id },
+        });
+        expect(unhostingActivity).to.be.null;
+      });
+
+      it('withdraws an application to a private host as a collective admin', async () => {
+        const host = await fakeActiveHost({ hasHosting: true, isPrivate: true });
+        const collectiveAdmin = await fakeUser();
+        const collective = await fakeCollective({
+          HostCollectiveId: host.id,
+          approvedAt: null,
+          isActive: false,
+          admin: collectiveAdmin,
+        });
+
+        const result = await graphqlQueryV2(
+          REMOVE_HOST_MUTATION,
+          { account: { legacyId: collective.id } },
+          collectiveAdmin,
+        );
+
+        expect(result.errors).to.not.exist;
+        await collective.reload();
+        expect(collective.HostCollectiveId).to.be.null;
+      });
+
+      it('cannot be withdrawn by someone who is not an admin', async () => {
+        const host = await fakeActiveHost({ hasHosting: true });
+        const collective = await fakeCollective({ HostCollectiveId: host.id, approvedAt: null, isActive: false });
+
+        const result = await graphqlQueryV2(
+          REMOVE_HOST_MUTATION,
+          { account: { legacyId: collective.id } },
+          await fakeUser(),
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.equal('Only the host admin or the account admin can trigger this action');
+        await collective.reload();
+        expect(collective.HostCollectiveId).to.eq(host.id);
+      });
+    });
+
     it('validates if user is admin of target host collective', async () => {
       const user = await fakeUser();
       await fakeCollective({ admin: user });
