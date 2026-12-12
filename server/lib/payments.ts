@@ -21,7 +21,11 @@ import type { Loaders } from '../graphql/loaders';
 import { ManualPaymentProvider, Op, sequelize } from '../models';
 import Activity from '../models/Activity';
 import type Collective from '../models/Collective';
-import { ManualPaymentProviderTypes, sanitizeManualPaymentProviderInstructions } from '../models/ManualPaymentProvider';
+import {
+  ManualPaymentProviderTypes,
+  resolveManualPaymentReference,
+  sanitizeManualPaymentProviderInstructions,
+} from '../models/ManualPaymentProvider';
 import Order from '../models/Order';
 import PaymentMethod from '../models/PaymentMethod';
 import Subscription from '../models/Subscription';
@@ -1288,6 +1292,22 @@ const recordOrderConfirmation = async (
   }
 };
 
+/**
+ * Computes the payment reference that the contributor must use for a manual payment, from the provider's
+ * `referenceTemplate`. It is stored in `order.data.paymentReference` when the order is created, so that hosts can
+ * match incoming payments even if the template changes later.
+ */
+export const getOrderPaymentReference = (
+  order: Pick<Order, 'id' | 'totalAmount' | 'currency'>,
+  manualPaymentProvider: Pick<ManualPaymentProvider, 'referenceTemplate'>,
+  collective: Pick<Collective, 'slug'>,
+): string =>
+  resolveManualPaymentReference(manualPaymentProvider.referenceTemplate, {
+    orderId: order.id,
+    amount: formatCurrency(order.totalAmount, order.currency, 2),
+    collectiveSlug: collective.slug,
+  });
+
 // Assumes one-time payments,
 export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
   const { collective, fromCollective } = order as PopulatedOrder;
@@ -1331,9 +1351,10 @@ export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
   if (providerInstructions) {
     const formatValues = {
       account: providerAccount,
-      reference: order.id,
+      reference: order.data?.paymentReference || getOrderPaymentReference(order, manualPaymentProvider, collective),
       amount: formatCurrency(order.totalAmount, order.currency, 2),
       collective: order.collective!.name,
+      contributionId: order.id,
       // @deprecated but we still have some entries in the DB
       OrderId: order.id,
     };

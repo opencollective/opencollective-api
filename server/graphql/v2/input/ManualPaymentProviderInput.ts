@@ -51,6 +51,11 @@ export const GraphQLManualPaymentProviderCreateInput = new GraphQLInputObjectTyp
       type: GraphQLJSON,
       description: 'Bank account details for BANK_TRANSFER type providers',
     },
+    referenceTemplate: {
+      type: GraphQLString,
+      description:
+        'Plain-text template for the payment reference (e.g. {contributionId}). Variables: contributionId, amount, collective. Do not use {reference} here.',
+    },
     balanceAccountingCategory: {
       type: GraphQLAccountingCategoryReferenceInput,
       description: 'The balance/clearing accounting category to attribute payments through this provider to',
@@ -79,6 +84,11 @@ export const GraphQLManualPaymentProviderUpdateInput = new GraphQLInputObjectTyp
     accountDetails: {
       type: GraphQLJSON,
       description: 'Bank account details for BANK_TRANSFER type providers',
+    },
+    referenceTemplate: {
+      type: GraphQLString,
+      description:
+        'Plain-text template for the payment reference (e.g. {contributionId}). Variables: contributionId, amount, collective. Do not use {reference} here.',
     },
     balanceAccountingCategory: {
       type: GraphQLAccountingCategoryReferenceInput,

@@ -248,6 +248,8 @@ class Order extends ModelWithPublicId<
     paymentProcessorFeeInHostCurrency?: number;
     expectedAt?: Date;
     ponumber?: string;
+    /** Payment reference the contributor was asked to use for a manual payment, resolved from the provider's template */
+    paymentReference?: string;
     paymentMethod?: PaymentMethod;
     memo?: string;
     resumeReason?: string;

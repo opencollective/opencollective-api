@@ -1463,6 +1463,52 @@ describe('server/lib/payments', () => {
       expect(emailData.account).to.include('John Malkovich');
       expect(emailData.account).to.include('DE893219828398123');
     });
+
+    it('resolves {reference} from the provider referenceTemplate', async () => {
+      const provider = await models.ManualPaymentProvider.findByPk(order!.ManualPaymentProviderId);
+      await provider!.update({
+        instructions: '<p>Reference: {reference} / ID: {contributionId}</p>',
+        referenceTemplate: '{collective} donation {contributionId}',
+      });
+
+      await sendOrderPendingEmail(order!);
+      await utils.waitForCondition(() => emailSendSpy.callCount > 0);
+
+      const emailData = emailSendSpy.lastCall.args[2];
+      const collective = await models.Collective.findByPk(order!.CollectiveId);
+      expect(emailData.instructions).to.include(`Reference: ${collective!.slug} donation ${order!.id}`);
+      expect(emailData.instructions).to.include(`ID: ${order!.id}`);
+    });
+
+    it('uses the collective name in the instructions and its slug in the payment reference', async () => {
+      const provider = await models.ManualPaymentProvider.findByPk(order!.ManualPaymentProviderId);
+      await provider!.update({
+        instructions: '<p>Pay {collective}</p><p>Reference: {reference}</p>',
+        referenceTemplate: '{collective}-{contributionId}',
+      });
+      await order!.collective.update({ name: 'Pending Email Collective', slug: 'pending-email-collective' });
+
+      await sendOrderPendingEmail(order!);
+      await utils.waitForCondition(() => emailSendSpy.callCount > 0);
+
+      const emailData = emailSendSpy.lastCall.args[2];
+      expect(emailData.instructions).to.include('Pay Pending Email Collective');
+      expect(emailData.instructions).to.include(`Reference: pending-email-collective-${order!.id}`);
+    });
+
+    it('uses the payment reference stored on the order when present', async () => {
+      const provider = await models.ManualPaymentProvider.findByPk(order!.ManualPaymentProviderId);
+      await provider!.update({
+        instructions: '<p>Reference: {reference}</p>',
+        referenceTemplate: 'NEW-{contributionId}',
+      });
+      await order!.update({ data: { ...order!.data, paymentReference: 'STORED-REF' } });
+
+      await sendOrderPendingEmail(order!);
+      await utils.waitForCondition(() => emailSendSpy.callCount > 0);
+
+      expect(emailSendSpy.lastCall.args[2].instructions).to.include('Reference: STORED-REF');
+    });
   });
 
   describe('pause and resume orders', () => {

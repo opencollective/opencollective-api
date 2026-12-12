@@ -36,6 +36,7 @@ type ProviderFields = {
   instructions?: string;
   icon?: string;
   accountDetails?: ManualPaymentProviderData['accountDetails'];
+  referenceTemplate?: string | null;
   balanceAccountingCategory?: GraphQLAccountingCategoryReferenceInputFields | null;
 };
 
@@ -118,6 +119,7 @@ const manualPaymentProviderMutations = {
             instructions: args.manualPaymentProvider.instructions,
             icon: args.manualPaymentProvider.icon,
             data,
+            referenceTemplate: args.manualPaymentProvider.referenceTemplate,
             order: (maxOrder || 0) + 1,
           },
           { transaction },
@@ -206,6 +208,7 @@ const manualPaymentProviderMutations = {
                   },
                   isUndefined,
                 ),
+            referenceTemplate: args.input.referenceTemplate,
           },
           isUndefined,
         ),

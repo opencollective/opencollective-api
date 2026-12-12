@@ -1043,6 +1043,31 @@ describe('server/graphql/v2/collection/OrdersCollectionQuery', () => {
       }
     });
 
+    it('returns the order when a host admin searches by payment reference', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin });
+      const hostedCollective = await fakeCollective({ HostCollectiveId: host.id });
+      const reference = `veganizer donation ${randStr()}`;
+      const order = await fakeOrder({
+        CollectiveId: hostedCollective.id,
+        status: OrderStatuses.PAID,
+        data: { paymentReference: reference },
+      });
+      await fakeOrder({ CollectiveId: hostedCollective.id, status: OrderStatuses.PAID });
+      await hostAdmin.populateRoles({ force: true });
+
+      const args = { account: { legacyId: host.id }, hostContext: 'ALL', filter: 'INCOMING', searchTerm: reference };
+      const result = await graphqlQueryV2(ordersQuery, args, hostAdmin);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      expect(result.data.orders.nodes.map(node => node.legacyId)).to.deep.eq([order.id]);
+
+      // Not searchable without admin access
+      const publicResult = await graphqlQueryV2(ordersQuery, args, await fakeUser());
+      expect(publicResult.errors).to.not.exist;
+      expect(publicResult.data.orders.totalCount).to.eq(0);
+    });
+
     it('does not return orders when searching by snapshot email without admin access', async () => {
       const result = await graphqlQueryV2(ordersQuery, {
         account: { legacyId: collective.id },

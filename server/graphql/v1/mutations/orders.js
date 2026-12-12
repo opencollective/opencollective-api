@@ -22,7 +22,13 @@ import { roundCentsAmount } from '../../../lib/currency';
 import { getOrCreateGuestProfile } from '../../../lib/guest-accounts';
 import { mustUpdateLocation } from '../../../lib/location';
 import { applyPendingTierChangeAfterCharge } from '../../../lib/order-tier-change';
-import { executeOrder, isBalanceOnlyCollectiveType, isPlatformTipEligible, processOrder } from '../../../lib/payments';
+import {
+  executeOrder,
+  getOrderPaymentReference,
+  isBalanceOnlyCollectiveType,
+  isPlatformTipEligible,
+  processOrder,
+} from '../../../lib/payments';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates } from '../../../lib/recurring-contributions';
 import {
@@ -666,6 +672,12 @@ export async function createOrder(order, req) {
     }
 
     orderCreated = await models.Order.create(orderData);
+
+    // Store the payment reference so that hosts can match incoming manual payments, even if the template changes later
+    if (isManualPayment) {
+      const paymentReference = getOrderPaymentReference(orderCreated, manualPaymentProvider, collective);
+      await orderCreated.update({ data: { ...orderCreated.data, paymentReference } });
+    }
 
     if (paymentRequired) {
       if (get(order, 'paymentMethod.type') === 'manual') {

@@ -1,3 +1,4 @@
+import { unescape } from 'lodash';
 import {
   CreationOptional,
   DataTypes,
@@ -8,7 +9,7 @@ import {
 } from 'sequelize';
 
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
-import { optsSanitizedSimplifiedWithImages, sanitizeHTML } from '../lib/sanitize-html';
+import { optsSanitizedSimplifiedWithImages, sanitizeHTML, stripHTML } from '../lib/sanitize-html';
 import sequelize from '../lib/sequelize';
 import { RecipientAccount } from '../types/transferwise';
 
@@ -36,6 +37,44 @@ export const sanitizeManualPaymentProviderInstructions = (instructions: string):
   sanitizeHTML(instructions, optsSanitizedSimplifiedWithImages);
 
 /**
+ * Max length of a payment reference template. The EPC QR code remittance field is limited to 140 characters.
+ */
+const REFERENCE_TEMPLATE_MAX_LENGTH = 140;
+
+/** Default payment reference when the provider has no `referenceTemplate` */
+export const DEFAULT_MANUAL_PAYMENT_REFERENCE_TEMPLATE = '{contributionId}';
+
+/**
+ * Plain-text template for payment reference: strips HTML (without encoding entities) and collapses
+ * whitespace, since line breaks would corrupt the EPC QR code payload.
+ */
+const sanitizeManualPaymentProviderReferenceTemplate = (value: string): string | null => {
+  const trimmed = unescape(stripHTML(value ?? ''))
+    .replace(/\s+/g, ' ')
+    .trim();
+  return trimmed === '' ? null : trimmed;
+};
+
+/**
+ * Resolves the payment reference for an order from the provider's `referenceTemplate`.
+ * Must stay in sync with `resolvePaymentReferenceFromTemplate` in the frontend, which renders the
+ * same reference on the contribution success page and in the EPC QR code.
+ */
+export const resolveManualPaymentReference = (
+  referenceTemplate: string | null | undefined,
+  values: { orderId: number; amount: string; collectiveSlug: string },
+): string => {
+  const template = referenceTemplate?.trim() || DEFAULT_MANUAL_PAYMENT_REFERENCE_TEMPLATE;
+  const replacements: Record<string, string> = {
+    contributionId: values.orderId.toString(),
+    OrderId: values.orderId.toString(),
+    amount: values.amount,
+    collective: values.collectiveSlug,
+  };
+  return template.replace(/{([^\s{}][\s\S]*?)}/g, (match, key: string) => replacements[key] ?? match);
+};
+
+/**
  * Sequelize model to represent a ManualPaymentProvider, linked to the `ManualPaymentProviders` table.
  * These are custom payment methods that hosts can define for contributors to use when making
  * manual payments (bank transfers, etc).
@@ -54,6 +93,7 @@ class ManualPaymentProvider extends ModelWithPublicId<
   declare public instructions: string;
   declare public icon: CreationOptional<string>;
   declare public data: CreationOptional<ManualPaymentProviderData | null>;
+  declare public referenceTemplate: CreationOptional<string | null>;
   declare public order: CreationOptional<number>;
   declare public archivedAt: CreationOptional<Date>;
   declare public createdAt: CreationOptional<Date>;
@@ -93,6 +133,7 @@ class ManualPaymentProvider extends ModelWithPublicId<
       instructions: this.instructions,
       icon: this.icon,
       data: this.data,
+      referenceTemplate: this.referenceTemplate,
       order: this.order,
       archivedAt: this.archivedAt,
     };
@@ -152,6 +193,28 @@ ManualPaymentProvider.init(
     data: {
       type: DataTypes.JSONB,
       allowNull: true,
+    },
+    referenceTemplate: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      validate: {
+        len: {
+          args: [0, REFERENCE_TEMPLATE_MAX_LENGTH],
+          msg: `Payment reference template must be at most ${REFERENCE_TEMPLATE_MAX_LENGTH} characters`,
+        },
+        notReferenceVariable(value: string | null) {
+          if (value?.includes('{reference}')) {
+            throw new Error('Payment reference template cannot contain the {reference} variable');
+          }
+        },
+      },
+      set(value: string | null | undefined) {
+        if (value === null || value === undefined) {
+          this.setDataValue('referenceTemplate', null);
+        } else {
+          this.setDataValue('referenceTemplate', sanitizeManualPaymentProviderReferenceTemplate(value));
+        }
+      },
     },
     order: {
       type: DataTypes.INTEGER,

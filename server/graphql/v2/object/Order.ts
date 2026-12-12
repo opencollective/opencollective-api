@@ -314,6 +314,18 @@ export const GraphQLOrder: GraphQLObjectType = new GraphQLObjectType({
           }
         },
       },
+      paymentReference: {
+        type: GraphQLString,
+        description:
+          'The payment reference the contributor was asked to use for a manual payment (e.g. in the bank transfer communication). Only visible to the host admins and accountants, and to the contributor.',
+        async resolve(order, _, req) {
+          if (!order.data?.paymentReference || !(await OrdersLib.canSeeOrderPaymentReference(req, order))) {
+            return null;
+          }
+
+          return order.data.paymentReference;
+        },
+      },
       paymentProcessorUrl: {
         type: GraphQLString,
         /**

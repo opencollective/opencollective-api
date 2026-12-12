@@ -2,7 +2,10 @@ import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from
 import { GraphQLDateTime, GraphQLJSON, GraphQLNonEmptyString } from 'graphql-scalars';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
-import { ManualPaymentProviderTypes } from '../../../models/ManualPaymentProvider';
+import {
+  DEFAULT_MANUAL_PAYMENT_REFERENCE_TEMPLATE,
+  ManualPaymentProviderTypes,
+} from '../../../models/ManualPaymentProvider';
 import { GraphQLManualPaymentProviderType } from '../enum/ManualPaymentProviderType';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 
@@ -48,6 +51,12 @@ export const GraphQLManualPaymentProvider = new GraphQLObjectType({
       description: 'Bank account details for BANK_TRANSFER type providers',
       resolve: provider =>
         provider.type === ManualPaymentProviderTypes.BANK_TRANSFER ? provider.data?.accountDetails : null,
+    },
+    referenceTemplate: {
+      type: GraphQLString,
+      description:
+        'Plain-text template used to build the payment reference shown as {reference} in instructions (default {contributionId})',
+      resolve: provider => provider.referenceTemplate ?? DEFAULT_MANUAL_PAYMENT_REFERENCE_TEMPLATE,
     },
     balanceAccountingCategory: {
       type: GraphQLAccountingCategory,
