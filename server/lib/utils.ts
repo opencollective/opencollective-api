@@ -327,8 +327,8 @@ export const objHasOnlyKeys = (obj: Record<string, unknown>, keys: string[]): bo
  * Format a datetime object to an ISO date like `YYYY-MM-DD`
  */
 export const toIsoDateStr = (date: Date): string => {
-  const year = date.getFullYear();
-  const month = date.getMonth() + 1;
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
   const day = date.getUTCDate();
   return `${year}-${padStart(month.toString(), 2, '0')}-${padStart(day.toString(), 2, '0')}`;
 };
