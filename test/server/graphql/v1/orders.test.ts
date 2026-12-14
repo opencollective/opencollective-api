@@ -8,6 +8,7 @@ import { Collective } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeMember,
   fakeOrder,
   fakeOrganization,
   fakePrivateOrganization,
@@ -200,20 +201,24 @@ describe('server/graphql/v1/orders', () => {
 
   describe('Order accounts', () => {
     const transactionsOrdersQuery = gqlV1 /* GraphQL */ `
-      query AllTransactions($collectiveId: Int!) {
-        allTransactions(CollectiveId: $collectiveId) {
-          id
-          kind
-          ... on Order {
-            order {
+      query CollectiveTransactions($collectiveId: Int!) {
+        Collective(id: $collectiveId) {
+          members(role: "BACKER") {
+            transactions {
               id
-              fromCollective {
-                id
-                slug
-              }
-              collective {
-                id
-                slug
+              kind
+              ... on Order {
+                order {
+                  id
+                  fromCollective {
+                    id
+                    slug
+                  }
+                  collective {
+                    id
+                    slug
+                  }
+                }
               }
             }
           }
@@ -248,6 +253,13 @@ describe('server/graphql/v1/orders', () => {
         FromCollectiveId: publicCollective.id,
         HostCollectiveId: host.id,
       });
+      // Transactions are reached through memberships (Member.transactions)
+      await fakeMember({ CollectiveId: host.id, MemberCollectiveId: publicCollective.id, role: 'BACKER' });
+      await fakeMember({
+        CollectiveId: tipRecipient.id,
+        MemberCollectiveId: contributorUser.CollectiveId,
+        role: 'BACKER',
+      });
 
       // Contributions from a public profile, with a tip: one to the private organization, one to the public collective
       orderToPrivateOrg = await fakeOrder({
@@ -276,7 +288,9 @@ describe('server/graphql/v1/orders', () => {
       const result = await utils.graphqlQuery(transactionsOrdersQuery, { collectiveId }, remoteUser);
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
-      return result.data.allTransactions.map(transaction => transaction.order);
+      return result.data.Collective.members
+        .flatMap(member => member.transactions)
+        .map(transaction => transaction.order);
     };
 
     it('only returns fromCollective to people who can see it', async () => {

@@ -36,14 +36,18 @@ describe('server/graphql/v1/zero-decimal-currencies', () => {
   describe('zero decimal currencies for stripe', () => {
     it('expense submission with zero decimal currencies', async () => {
       const transactionsQuery = gqlV1 /* GraphQL */ `
-        query AllTransactions($collectiveId: Int) {
-          allTransactions(CollectiveId: $collectiveId) {
-            amount
-            netAmountInCollectiveCurrency(fetchHostFee: true)
-            hostFeeInHostCurrency(fetchHostFee: true)
-            platformFeeInHostCurrency
-            paymentProcessorFeeInHostCurrency
-            taxAmount
+        query CollectiveTransactions($collectiveId: Int) {
+          Collective(id: $collectiveId) {
+            members(role: "BACKER") {
+              transactions {
+                amount
+                netAmountInCollectiveCurrency(fetchHostFee: true)
+                hostFeeInHostCurrency(fetchHostFee: true)
+                platformFeeInHostCurrency
+                paymentProcessorFeeInHostCurrency
+                taxAmount
+              }
+            }
           }
         }
       `;
@@ -52,13 +56,15 @@ describe('server/graphql/v1/zero-decimal-currencies', () => {
       });
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
-      const amount = result.data.allTransactions[0].amount;
-      const platformFeeInHostCurrency = result.data.allTransactions[0].platformFeeInHostCurrency;
-      const paymentProcessorFeeInHostCurrency = result.data.allTransactions[0].paymentProcessorFeeInHostCurrency;
-      const hostFeeInHostCurrency = result.data.allTransactions[0].hostFeeInHostCurrency;
-      const netAmountInCollectiveCurrency = result.data.allTransactions[0].netAmountInCollectiveCurrency;
+      // The contribution credit, reached through the contributor's membership
+      const transactions = result.data.Collective.members.flatMap(member => member.transactions);
+      expect(transactions).to.have.length(1);
+      const amount = transactions[0].amount;
+      const platformFeeInHostCurrency = transactions[0].platformFeeInHostCurrency;
+      const paymentProcessorFeeInHostCurrency = transactions[0].paymentProcessorFeeInHostCurrency;
+      const hostFeeInHostCurrency = transactions[0].hostFeeInHostCurrency;
+      const netAmountInCollectiveCurrency = transactions[0].netAmountInCollectiveCurrency;
 
-      expect(result.data.allTransactions).to.have.length(2);
       expect(amount).to.equal(10000);
       expect(platformFeeInHostCurrency).to.equal(-25 * 100);
       expect(paymentProcessorFeeInHostCurrency).to.equal(-35 * 100);
