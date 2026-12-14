@@ -3,6 +3,8 @@
 import { type QueryInterface, QueryTypes } from 'sequelize';
 import { v4 as uuid } from 'uuid';
 
+import logger from '../server/lib/logger';
+
 /**
  * These keywords were added to `collectiveSlugReservedList`, but some accounts already use them as their slug.
  * Their profile URL conflicts with frontend/API routes, so we rename them to `{slug}-{random hash}`.
@@ -72,7 +74,10 @@ module.exports = {
     });
   },
 
-  /** Restores the previous slugs, skipping the accounts whose slug was changed since or whose old slug was taken */
+  /**
+   * Restores the previous slugs, skipping the accounts whose slug was changed since or whose old slug was taken.
+   * Skipped accounts are kept in the `MigrationLogs` entry; it is deleted once everything is restored.
+   */
   async down(queryInterface: QueryInterface) {
     const { sequelize } = queryInterface;
     await sequelize.transaction(async transaction => {
@@ -85,23 +90,37 @@ module.exports = {
         return;
       }
 
+      const skipped: MigrationData['updated'] = [];
       for (const { id, from, to } of migrationLog.data.updated) {
-        await sequelize.query(
+        const [restored] = await sequelize.query(
           `
           UPDATE "Collectives"
           SET slug = :from
           WHERE id = :id
             AND slug = :to
             AND NOT EXISTS (SELECT 1 FROM "Collectives" WHERE slug = :from)
+          RETURNING id
         `,
-          { replacements: { id, from, to }, transaction },
+          { type: QueryTypes.SELECT, replacements: { id, from, to }, transaction },
         );
+        if (!restored) {
+          skipped.push({ id, from, to });
+        }
       }
 
-      await sequelize.query(`DELETE FROM "MigrationLogs" WHERE id = :id`, {
-        replacements: { id: migrationLog.id },
-        transaction,
-      });
+      if (skipped.length) {
+        // Keep the mappings that could not be restored, so they can be handled manually
+        logger.warn(`Could not restore the slug of ${skipped.length} account(s):`, JSON.stringify(skipped));
+        await sequelize.query(`UPDATE "MigrationLogs" SET data = :data WHERE id = :id`, {
+          replacements: { id: migrationLog.id, data: JSON.stringify({ updated: skipped }) },
+          transaction,
+        });
+      } else {
+        await sequelize.query(`DELETE FROM "MigrationLogs" WHERE id = :id`, {
+          replacements: { id: migrationLog.id },
+          transaction,
+        });
+      }
     });
   },
 };
