@@ -799,6 +799,11 @@ interface Account {
   ): OrderCollection!
 
   """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
+
+  """
   Webhooks registered on this account. Only available to admins. Scope: "webhooks".
   """
   webhooks(
@@ -3756,6 +3761,11 @@ type Host implements Account & AccountWithContributions & AccountWithPlatformSub
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -5959,6 +5969,17 @@ enum OppositeAccountScope {
   Only orders where the opposite account is outside the scope
   """
   EXTERNAL
+}
+
+"""
+A monthly payment receipt, consolidating the contributions of an account to a host
+"""
+type PaymentReceipt {
+  year: Int!
+  month: Int!
+  totalTransactions: Int!
+  fromAccount: Account!
+  host: Host!
 }
 
 """
@@ -11489,6 +11510,11 @@ type Bot implements Account {
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -12598,6 +12624,11 @@ type Collective implements Account & AccountWithHost & AccountWithContributions 
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -14297,6 +14328,11 @@ type Event implements Account & AccountWithHost & AccountWithContributions & Acc
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -15705,6 +15741,11 @@ type Individual implements Account {
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -17153,6 +17194,11 @@ type Organization implements Account & AccountWithContributions & AccountWithPla
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -18664,6 +18710,11 @@ type Platform implements Account & AccountWithHost & AccountWithParent {
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -19882,6 +19933,11 @@ type Vendor implements Account & AccountWithContributions {
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -24295,6 +24351,11 @@ type Fund implements Account & AccountWithHost & AccountWithContributions {
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
@@ -25561,6 +25622,11 @@ type Project implements Account & AccountWithHost & AccountWithContributions & A
     """
     createdBy: [AccountReferenceInput]
   ): OrderCollection!
+
+  """
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  """
+  paymentReceipts: [PaymentReceipt!]!
   webhooks(
     """
     The number of results to fetch (default 10, max 1000)
