@@ -213,6 +213,7 @@ export async function run() {
                 'needsAsyncReactivation',
                 'createStatusChangeActivity',
                 'pausedBy',
+                'pausedByFreezeOfHostId',
                 'messageForContributors',
                 'messageSource',
               ]),

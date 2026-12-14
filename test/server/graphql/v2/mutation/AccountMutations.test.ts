@@ -1318,8 +1318,23 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         await fakeEvent({ ParentCollectiveId: collective.id });
         const project = await fakeProject({ ParentCollectiveId: collective.id });
         const existingOrder = await fakeOrder(
-          { status: OrderStatuses.PAUSED, CollectiveId: project.id },
+          {
+            status: OrderStatuses.PAUSED,
+            CollectiveId: project.id,
+            data: { pausedBy: 'HOST', pausedByFreezeOfHostId: host.id },
+          },
           { withSubscription: true },
+        );
+        // Orders not paused by this host's freeze must not be resumed
+        const otherPausedOrders = await Promise.all(
+          [
+            { pausedBy: 'USER' as const },
+            { pausedBy: 'COLLECTIVE' as const },
+            { pausedBy: 'HOST' as const }, // e.g. paused when unhosting from a previous host
+            { pausedBy: 'HOST' as const, pausedByFreezeOfHostId: (await fakeHost()).id }, // frozen by a previous host
+          ].map(data =>
+            fakeOrder({ status: OrderStatuses.PAUSED, CollectiveId: project.id, data }, { withSubscription: true }),
+          ),
         );
 
         const mutationParams = {
@@ -1360,6 +1375,12 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         await existingOrder.reload();
         expect(existingOrder.status).to.equal(OrderStatuses.PAUSED);
         expect(existingOrder.data?.needsAsyncReactivation).to.be.true;
+        expect(existingOrder.data?.pausedByFreezeOfHostId).to.not.exist;
+        for (const order of otherPausedOrders) {
+          await order.reload();
+          expect(order.status).to.equal(OrderStatuses.PAUSED);
+          expect(order.data?.needsAsyncReactivation).to.not.exist;
+        }
 
         // Check activity
         const activity = (await models.Activity.findOne({
