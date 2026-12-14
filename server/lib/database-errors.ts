@@ -53,9 +53,9 @@ export const isDatabaseError = (error: unknown): boolean => {
 /** The message Sequelize gives to unique violations when none is provided ("Validation error" for Postgres) */
 const SEQUELIZE_DEFAULT_UNIQUE_CONSTRAINT_MESSAGE = 'validation error';
 
-/** Shared with the explicit checks that run before writing (see `createUser`, `assertSlugIsAvailable`) */
+/** The email message is shared with the explicit checks that run before writing (see `createUser`) */
 export const EMAIL_ALREADY_EXISTS_MESSAGE = 'An account with this email already exists.';
-export const SLUG_USED_MESSAGE = 'An account with this URL already exists. Please choose another one.';
+const SLUG_USED_MESSAGE = 'An account with this URL already exists. Please choose another one.';
 
 /** Messages for the unique constraints users commonly hit, by table and column */
 const UNIQUE_CONSTRAINT_ERRORS: Record<string, Record<string, { message: string; code: string }>> = {
@@ -66,7 +66,7 @@ const UNIQUE_CONSTRAINT_ERRORS: Record<string, Record<string, { message: string;
 /** A plain column name, as Postgres reports it in the key of a unique violation (quoted when not lowercase) */
 const PLAIN_COLUMN_REGEX = /^"?([A-Za-z_][A-Za-z0-9_]*)"?$/;
 
-export type UniqueConstraintPublicError = {
+type UniqueConstraintPublicError = {
   message: string;
   code: string;
   /**
