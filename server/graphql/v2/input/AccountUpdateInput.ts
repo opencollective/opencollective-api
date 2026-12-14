@@ -19,8 +19,12 @@ export const GraphQLAccountUpdateInput = new GraphQLInputObjectType({
   name: 'AccountUpdateInput',
   fields: () => ({
     id: {
-      type: new GraphQLNonNull(GraphQLString),
-      description: `The public id identifying the account (ie: dgm9bnk8-0437xqry-ejpvzeol-jdayw5re, ${EntityShortIdPrefix.Collective}_xxxxxxxx)`,
+      type: GraphQLString,
+      description: `The public id identifying the account (ie: dgm9bnk8-0437xqry-ejpvzeol-jdayw5re, ${EntityShortIdPrefix.Collective}_xxxxxxxx). Exactly one of \`id\` or \`legacyId\` must be provided.`,
+    },
+    legacyId: {
+      type: GraphQLInt,
+      description: 'The legacy id of the account. Exactly one of `id` or `legacyId` must be provided.',
     },
     name: { type: GraphQLString },
     legalName: { type: GraphQLString },
@@ -31,6 +35,8 @@ export const GraphQLAccountUpdateInput = new GraphQLInputObjectType({
     slug: { type: GraphQLString },
     description: { type: GraphQLString },
     image: { type: GraphQLURL },
+    backgroundImage: { type: GraphQLURL },
+    contributionPolicy: { type: GraphQLString },
     longDescription: { type: GraphQLString },
     company: { type: GraphQLString },
     tags: { type: new GraphQLList(GraphQLString) },

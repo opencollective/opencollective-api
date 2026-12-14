@@ -673,7 +673,14 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
     async resolve(_: void, args, req: express.Request): Promise<Collective> {
       checkRemoteUserCanUseAccount(req);
 
-      const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      if (Boolean(args.account.id) === Boolean(args.account.legacyId)) {
+        throw new ValidationFailed('Exactly one of `id` or `legacyId` must be provided');
+      }
+
+      const account = await fetchAccountWithReference(
+        { id: args.account.id, legacyId: args.account.legacyId },
+        { loaders: req.loaders, throwIfMissing: true },
+      );
 
       if (!req.remoteUser.isAdminOfCollective(account)) {
         checkRemoteUserCanRoot(req, { rootOnlyMessage: 'You are authenticated but forbidden to perform this action' });
@@ -720,6 +727,8 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
           case 'address':
           case 'timezone':
           case 'image':
+          case 'backgroundImage':
+          case 'contributionPolicy':
           case 'startsAt':
           case 'endsAt': {
             if (args.account[key] !== account[key as keyof Collective]) {

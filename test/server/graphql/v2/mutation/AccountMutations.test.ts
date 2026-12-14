@@ -2777,6 +2777,102 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       });
     });
 
+    describe('legacyId reference and backgroundImage', () => {
+      const editMutation = gql`
+        mutation EditAccountLegacy($account: AccountUpdateInput!) {
+          editAccount(account: $account) {
+            id
+            description
+          }
+        }
+      `;
+
+      it('edits an account referenced by legacyId', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+        const result = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, description: 'Edited by legacy id' } },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+        expect((await account.reload()).description).to.equal('Edited by legacy id');
+      });
+
+      it('fails when neither id nor legacyId is given, or when both are', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+
+        const neither = await graphqlQueryV2(editMutation, { account: { description: 'Nope' } }, admin);
+        expect(neither.errors).to.exist;
+        expect(neither.errors![0].message).to.match(/Exactly one of `id` or `legacyId`/);
+
+        const both = await graphqlQueryV2(
+          editMutation,
+          { account: { id: idEncode(account.id, 'account'), legacyId: account.id, description: 'Nope' } },
+          admin,
+        );
+        expect(both.errors).to.exist;
+        expect(both.errors![0].message).to.match(/Exactly one of `id` or `legacyId`/);
+        expect((await account.reload()).description).to.not.equal('Nope');
+      });
+
+      it('sets and clears the background image', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+        const backgroundImage = 'https://opencollective.com/static/images/default-background.png';
+
+        const setResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, backgroundImage } },
+          admin,
+        );
+        expect(setResult.errors).to.not.exist;
+        expect((await account.reload()).backgroundImage).to.equal(backgroundImage);
+
+        const clearResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, backgroundImage: null } },
+          admin,
+        );
+        expect(clearResult.errors).to.not.exist;
+        expect((await account.reload()).backgroundImage).to.be.null;
+      });
+
+      it('sets and clears the contribution policy', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+
+        const setResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, contributionPolicy: 'Be kind' } },
+          admin,
+        );
+        expect(setResult.errors).to.not.exist;
+        expect((await account.reload()).contributionPolicy).to.equal('Be kind');
+
+        const clearResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, contributionPolicy: null } },
+          admin,
+        );
+        expect(clearResult.errors).to.not.exist;
+        expect((await account.reload()).contributionPolicy).to.be.null;
+      });
+
+      it('refuses non-admins', async () => {
+        const account = await fakeCollective({ admin: await fakeUser() });
+        const result = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, description: 'Hacked' } },
+          await fakeUser(),
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors![0].extensions.code).to.equal('Forbidden');
+        expect((await account.reload()).description).to.not.equal('Hacked');
+      });
+    });
+
     it('requires root scope to edit an unrelated account', async () => {
       const root = await fakeUser({ data: { isRoot: true } });
       const platform = await getOrCreatePlatformAccount();
