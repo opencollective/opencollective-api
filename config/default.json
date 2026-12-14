@@ -131,6 +131,11 @@
     "userRefreshTokenPerHourPerIp": 50,
     "wiseBatchPaymentPerHour": 30,
     "collectiveEmailMessagePerHour": 5,
+    "commentsPerUser": {
+      "perMinute": 20,
+      "perHour": 150,
+      "publicOnUpdatesAndConversationsPerHourAsNonAdmin": 25
+    },
     "maxCoreContributorsPerAccount": 60,
     "transactionsImports": {
       "perHourPerUser": 30,
