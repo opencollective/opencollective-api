@@ -117,6 +117,9 @@ const populatePayoutMethodId = async (
   }
 };
 
+/** Fields of `ExpenseUpdateInput` that apply to the payee's profile */
+const DRAFT_PAYEE_FIELDS = ['payee', 'payoutMethod', 'payeeLocation'] as const;
+
 const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createExpense: {
     type: new GraphQLNonNull(GraphQLExpense),
@@ -223,7 +226,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         type: new GraphQLNonNull(GraphQLBoolean),
         defaultValue: false,
         description:
-          'When true, a draft is never submitted: its author saves changes to the draft, the invitee or holder of the draft key gets an error, other users go through the regular edit permissions.',
+          'When true, a draft is never submitted: its author saves changes to the draft, other users go through the regular edit permissions. The invitee or holder of the draft key cannot change the payee, payout method or payee location this way.',
       },
       draftKey: {
         type: GraphQLString,
@@ -345,15 +348,23 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         return editExpenseDraft(req, expenseData, args);
       }
       // Draft can be submitted with a draft key, by the invited account/email, or by the author of a recurring draft.
-      else if (isDraft && (args.draftKey || userIsOriginalPayee || (userIsAuthor && isRecurring))) {
-        // `isDraftEdit` never submits a draft. The regular edit path is not an option either: it would keep the author
-        // as the payee, letting the invitee attach a payout method to the author's profile.
-        if (args.isDraftEdit) {
-          throw new ValidationFailed(
-            'Only the author of a draft expense can save changes without submitting it. Use `isDraftEdit: false` to submit it.',
-          );
-        }
+      // `isDraftEdit` never submits a draft.
+      else if (
+        isDraft &&
+        !args.isDraftEdit &&
+        (args.draftKey || userIsOriginalPayee || (userIsAuthor && isRecurring))
+      ) {
         return submitExpenseDraft(req, expenseData, { args, requestedPayee, originalPayee });
+      } else if (
+        isDraft &&
+        (args.draftKey || userIsOriginalPayee) &&
+        DRAFT_PAYEE_FIELDS.some(field => expense[field] !== undefined)
+      ) {
+        // The regular edit path keeps the author as the payee of the draft: the invitee's payout method or address
+        // would end up on the author's profile
+        throw new ValidationFailed(
+          'Only the author of a draft expense can change its payee, payout method or payee location without submitting it. Use `isDraftEdit: false` to submit it.',
+        );
       } else {
         // Regular edit permissions. If the expense is a draft, it stays one.
         return editExpense(req, expenseData);

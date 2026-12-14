@@ -3,11 +3,14 @@ import { expect } from 'chai';
 import { activities } from '../../../../../server/constants';
 import ExpenseStatus from '../../../../../server/constants/expense-status';
 import ExpenseType from '../../../../../server/constants/expense-type';
+import FEATURE from '../../../../../server/constants/feature';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { Expense, User } from '../../../../../server/models';
 import {
+  fakeAccountingCategory,
   fakeActiveHost,
   fakeCollective,
+  fakePlatformSubscription,
   fakeRecurringExpense,
   fakeUser,
   randEmail,
@@ -25,7 +28,8 @@ const editExpenseMutation = `
 
 const DRAFT_KEY = 'draft-routing-key';
 const DRAFT_EDIT_NOT_AUTHOR_ERROR =
-  'Only the author of a draft expense can save changes without submitting it. Use `isDraftEdit: false` to submit it.';
+  'Only the author of a draft expense can change its payee, payout method or payee location without submitting it. Use `isDraftEdit: false` to submit it.';
+const CURRENCY_WITHOUT_ITEMS_ERROR = 'The items must be provided when changing the currency of a draft';
 const PAYEE_LOCATION = { address: '123 Draft Street', country: 'FR', structured: { address1: '123 Draft Street' } };
 
 /**
@@ -36,11 +40,14 @@ const createDraft = async ({
   payee,
   RecurringExpenseId,
   onHost = false,
+  collectiveAdmins = [],
 }: {
   payee?: Record<string, unknown>;
   RecurringExpenseId?: number;
   /** Creates the draft on the host itself, so its admins are also admins of the collective */
   onHost?: boolean;
+  /** Additional admins of the collective */
+  collectiveAdmins?: User[];
 } = {}) => {
   const author = await fakeUser();
   const invitee = await fakeUser();
@@ -49,7 +56,11 @@ const createDraft = async ({
   const host = await fakeActiveHost({ admin: hostAdmin, currency: 'USD' });
   const collective = onHost
     ? host
-    : await fakeCollective({ HostCollectiveId: host.id, currency: 'USD', admin: collectiveAdmin });
+    : await fakeCollective({
+        HostCollectiveId: host.id,
+        currency: 'USD',
+        admin: [collectiveAdmin, ...collectiveAdmins],
+      });
   const incurredAt = new Date('2025-01-01T00:00:00Z');
   const draft = await Expense.create({
     UserId: author.id,
@@ -105,6 +116,23 @@ const editDescription = async (
   const expense = { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), description: 'Updated draft service' };
   return graphqlQueryV2(editExpenseMutation, { expense, isDraftEdit, draftKey }, user);
 };
+
+/** The items of a draft are read from `data.items` (e.g. by the website's draft form) */
+const expectDraftItems = (draft: Expense, expectedItems: Array<Record<string, unknown>>) => {
+  expect(draft.data.items).to.have.length(expectedItems.length);
+  expectedItems.forEach((expectedItem, index) => expect(draft.data.items[index]).to.deep.include(expectedItem));
+};
+
+const INITIAL_DRAFT_ITEMS = [
+  { description: 'Service in USD', amount: 2500, currency: 'USD', expenseCurrencyFxRate: 1 },
+  {
+    description: 'Service in EUR',
+    amount: 1000,
+    currency: 'EUR',
+    expenseCurrencyFxRate: 1.1,
+    expenseCurrencyFxRateSource: 'USER',
+  },
+];
 
 const expectStillDraft = async (draft: Expense) => {
   await draft.reload();
@@ -208,6 +236,62 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       expect(draft.PayoutMethodId).to.be.null;
     });
 
+    for (const field of ['payee', 'payoutMethod', 'payeeLocation'] as const) {
+      it(`refuses ${field} from the invitee with isDraftEdit, even if they can edit the expense`, async () => {
+        const invitee = await fakeUser();
+        const { draft } = await createDraft({ payee: invitee.collective.minimal, collectiveAdmins: [invitee] });
+        const values = {
+          ...submitInput(draft, invitee.CollectiveId),
+          payeeLocation: { address: 'Somewhere', country: 'BE' },
+        };
+        const result = await graphqlQueryV2(
+          editExpenseMutation,
+          { expense: { id: values.id, [field]: values[field] }, isDraftEdit: true },
+          invitee,
+        );
+
+        expect(result.errors?.[0].message).to.equal(DRAFT_EDIT_NOT_AUTHOR_ERROR);
+        await expectStillDraft(draft);
+      });
+    }
+
+    it('keeps a draft as a draft when an invitee who is also a collective admin edits other fields with isDraftEdit', async () => {
+      const invitee = await fakeUser();
+      const { draft } = await createDraft({ payee: invitee.collective.minimal, collectiveAdmins: [invitee] });
+      const result = await editDescription(draft, invitee, { isDraftEdit: true });
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.editExpense.status).to.equal('DRAFT');
+      await expectStillDraft(draft);
+      expect(draft.description).to.equal('Updated draft service');
+      expect(draft.amount).to.equal(3600);
+      expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
+    });
+
+    it('lets an invitee who is also a collective admin edit only the tags or accounting category of a draft', async () => {
+      const invitee = await fakeUser();
+      const { draft, host } = await createDraft({ payee: invitee.collective.minimal, collectiveAdmins: [invitee] });
+      await fakePlatformSubscription({
+        CollectiveId: host.id,
+        plan: { features: { [FEATURE.CHART_OF_ACCOUNTS]: true } },
+      });
+      const category = await fakeAccountingCategory({ CollectiveId: host.id, kind: 'EXPENSE' });
+      const expenseId = idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE);
+      const accountingCategory = { id: idEncode(category.id, 'accounting-category') };
+      for (const expense of [
+        { id: expenseId, tags: ['draft-tag'] },
+        { id: expenseId, accountingCategory },
+      ]) {
+        const result = await graphqlQueryV2(editExpenseMutation, { expense, isDraftEdit: true }, invitee);
+        expect(result.errors).to.not.exist;
+      }
+
+      await expectStillDraft(draft);
+      expect(draft.tags).to.deep.equal(['draft-tag']);
+      expect(draft.AccountingCategoryId).to.equal(category.id);
+      expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
+    });
+
     it('submits a draft when a logged-out user has the draft key', async () => {
       const email = randEmail();
       const { draft } = await createDraft({ payee: { email, name: 'Invited payee' } });
@@ -234,7 +318,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       const { draft } = await createDraft();
       const result = await editDescription(draft, null, { isDraftEdit: true, draftKey: DRAFT_KEY });
 
-      expect(result.errors?.[0].message).to.equal(DRAFT_EDIT_NOT_AUTHOR_ERROR);
+      expect(result.errors?.[0].message).to.equal('You need to be logged in to edit an expense');
       await expectStillDraft(draft);
     });
 
@@ -298,6 +382,31 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       const items = await draft.getItems();
       expect(items).to.have.length(1);
       expect(items[0].amount).to.equal(4200);
+      expectDraftItems(draft, [{ id: items[0].id, description: 'Fixed by the host', amount: 4200, currency: 'USD' }]);
+    });
+
+    it('keeps the items of a draft in data.items when an admin of the collective and its host edits its title', async () => {
+      const { hostAdmin, invitee, draft } = await createDraft({ onHost: true });
+      const result = await editDescription(draft, hostAdmin, { isDraftEdit: true });
+
+      expect(result.errors).to.not.exist;
+      await expectStillDraft(draft);
+      expect(draft.description).to.equal('Updated draft service');
+      expect(draft.amount).to.equal(3600);
+      expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
+
+      // The invitee can still submit it, with the same items
+      const submitResult = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: submitInput(draft, invitee.CollectiveId) },
+        invitee,
+      );
+      expect(submitResult.errors).to.not.exist;
+      await expectSubmitted(draft);
+      expect(draft.amount).to.equal(3600);
+      const items = await draft.getItems({ order: [['order', 'ASC']] });
+      expect(items).to.have.length(2);
+      expect(items[1]).to.deep.include({ amount: 1000, currency: 'EUR', expenseCurrencyFxRate: 1.1 });
     });
 
     it('does not let a collective admin (not author, not host admin) edit a draft', async () => {
@@ -356,6 +465,34 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       await expectSubmitted(draft);
       expect(draft.payeeLocation).to.deep.equal(PAYEE_LOCATION);
       expect(draft.data.payeeLocation).to.deep.equal(PAYEE_LOCATION);
+    });
+
+    it('uses the saved location of the payee when payeeLocation is missing', async () => {
+      const { invitee, draft } = await createDraft();
+      const inviteeLocation = { address: '1 Payee Avenue', country: 'BE', structured: { address1: '1 Payee Avenue' } };
+      await invitee.collective.setLocation(inviteeLocation);
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: submitInput(draft, invitee.CollectiveId) },
+        invitee,
+      );
+
+      expect(result.errors).to.not.exist;
+      await expectSubmitted(draft);
+      expect(draft.payeeLocation).to.deep.equal(inviteeLocation);
+    });
+
+    it('returns a validation error when changing the currency without items', async () => {
+      const { invitee, draft } = await createDraft();
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { ...submitInput(draft, invitee.CollectiveId), currency: 'EUR' } },
+        invitee,
+      );
+
+      expect(result.errors?.[0].message).to.equal(CURRENCY_WITHOUT_ITEMS_ERROR);
+      await expectStillDraft(draft);
+      expect(draft.currency).to.equal('USD');
     });
   });
 });

@@ -3337,10 +3337,22 @@ export async function submitExpenseDraft(
     throw new ValidationFailed('A payee is required to submit this draft expense');
   }
 
-  // Keep the location entered when the draft was created if the submitter doesn't send one.
-  // Items are handled in `editExpense`, which falls back to the ones stored in the draft.
+  // Items are handled in `editExpense`, which falls back to the ones stored in the draft. Their FX rates are relative
+  // to the current currency of the draft.
+  if (!expenseData.items && expenseData.currency && expenseData.currency !== existingExpense.currency) {
+    throw new ValidationFailed('The items must be provided when changing the currency of a draft');
+  }
+
+  // Use the location entered when the draft was created if the submitter doesn't send one and the payee doesn't have
+  // its own (`editExpense` prefers a submitted location over the one saved on the payee)
   if (expenseData.payeeLocation === undefined && existingExpense.data?.payeeLocation) {
-    expenseData = { ...expenseData, payeeLocation: existingExpense.data.payeeLocation as ExpenseData['payeeLocation'] };
+    const payeeLocation = requestedPayee ? await requestedPayee.getLocation() : null;
+    if (!payeeLocation?.address && !payeeLocation?.structured && !payeeLocation?.country) {
+      expenseData = {
+        ...expenseData,
+        payeeLocation: existingExpense.data.payeeLocation as ExpenseData['payeeLocation'],
+      };
+    }
   }
 
   await checkLockedFields(existingExpense, { ...expenseData, payee: requestedPayee || args!.expense.payee });
@@ -4031,10 +4043,11 @@ export async function editExpense(
   }
 
   const expenseCurrency = expenseData.currency || expense.currency;
-  const updatedItemsData: Partial<ExpenseItem>[] =
-    (await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, { isEditing: true })) ||
-    getPreparedDraftItems(expense) ||
-    expense.items!;
+  const preparedItemInputs = await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, {
+    isEditing: true,
+  });
+  const draftItems = !preparedItemInputs ? getPreparedDraftItems(expense) : null;
+  const updatedItemsData: Partial<ExpenseItem>[] = preparedItemInputs || draftItems || expense.items!;
   const [hasItemChanges, itemsDiff] = await getItemsChanges(expense.items!, updatedItemsData);
   const taxes = expenseData.tax || (expense.data?.taxes as ExpenseTaxDefinition[]) || [];
   checkTaxes(expense.collective!, expense.collective!.host, expenseType, taxes);
@@ -4047,10 +4060,16 @@ export async function editExpense(
 
     const changes = getExpenseEditChanges(expense, expenseData, {
       updatedItems: updatedItemsData,
-      itemsDiff,
+      // Items of a draft that move from `data.items` to item rows are not changed by this edit
+      itemsDiff: draftItems ? [[], [], []] : itemsDiff,
       taxes,
     });
     await assertExpenseFieldEditPermissions(req, expense, changes);
+  }
+
+  if (draftItems && isChangingCurrency) {
+    // The FX rates of the stored items are relative to the current currency of the draft
+    throw new ValidationFailed('The items must be provided when changing the currency of a draft');
   }
 
   // The premise is "adding missing information": only charges that came in as a stub (`missingDetails`)
@@ -4091,7 +4110,8 @@ export async function editExpense(
     await fromCollective!.setLocation(expenseData.payeeLocation);
   }
 
-  // Only `submitExpenseDraft` can take an expense out of DRAFT. Other edits (e.g. by host admins) keep it as a draft.
+  // Only `submitExpenseDraft` can take an expense out of DRAFT. Other edits (e.g. by host admins, or by invitees passing
+  // `isDraftEdit` who can edit the expense) keep it as a draft.
   const isKeepingDraft = expense.status === ExpenseStatus.DRAFT && !options?.isSubmittingDraft;
   const cleanExpenseData: Pick<ExpenseData, ExpenseEditableFieldsUnion> & {
     data: Expense['data'] | null;
@@ -4332,6 +4352,15 @@ export async function editExpense(
 
     if (isPaidChargeExpense && expense.data?.missingDetails) {
       set(updatedExpenseProps, 'data.missingDetails', false);
+    }
+    if (isKeepingDraft) {
+      // `data.items` stays the source of truth of a draft (the website builds the draft form from it): keep it in sync
+      // with the item rows. Ids are kept so that submitting the draft later updates these rows.
+      set(
+        updatedExpenseProps,
+        'data.items',
+        expense.items!.map(item => pick(item.dataValues, ['id', ...ExpenseItem.editableFields])),
+      );
     }
     if (!isEqual(expense.data?.taxes, taxes)) {
       set(updatedExpenseProps, 'data.taxes', taxes);
