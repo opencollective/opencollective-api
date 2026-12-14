@@ -3924,6 +3924,11 @@ export async function editExpense(
      * Runs the edit in this transaction instead of a new one, for callers that must commit the edit together
      * with their own changes (e.g. `submitExpenseDraft` creating the payee account). Side effects that happen
      * after the update (activities, tax forms, payout method change hooks...) then run once it's committed.
+     *
+     * /!\ Only the writes and the lookups that must see the caller's rows use it. The checks that run before
+     * the update (loading the expense, `checkExpenseType`, `checkFromCollective`, 2FA, items preparation...) still
+     * run on other connections, so they can't see rows created in this transaction (e.g. a new payee): pass the
+     * transaction to any of them that starts reading such rows. The transaction also stays open while they run.
      */
     transaction?: SequelizeTransaction;
   } = {},

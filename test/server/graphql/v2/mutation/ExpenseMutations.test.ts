@@ -3886,6 +3886,41 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
       });
 
+      it('sends the sign-in link once submitted, and still submits the expense if it cannot be sent', async () => {
+        const expense = await fakeExpense({
+          type: ExpenseTypes.INVOICE,
+          data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+          status: expenseStatus.DRAFT,
+        });
+        const email = randEmail();
+        const originalSend = emailLib.send;
+        const sendStub = sandbox
+          .stub(emailLib, 'send')
+          .callsFake((template, ...args) =>
+            template === activities.USER_NEW_TOKEN
+              ? Promise.reject(new Error('Email provider is down'))
+              : originalSend.call(emailLib, template, ...args),
+          );
+
+        const result = await graphqlQueryV2(editExpenseMutation, {
+          expense: {
+            id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+            payee: { name: 'New Folk', email },
+            payoutMethod: { type: 'OTHER', data: { content: 'Pay me', currency: 'USD' } },
+          },
+          draftKey: 'fake-key',
+        });
+
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editExpense.status).to.eq(expenseStatus.UNVERIFIED);
+        const user = await models.User.findOne({ where: { email: email.toLowerCase() } });
+        expect(user).to.exist;
+        const signInEmails = sendStub.getCalls().filter(call => call.args[0] === activities.USER_NEW_TOKEN);
+        expect(signInEmails).to.have.length(1);
+        expect(signInEmails[0].args[1]).to.eq(user!.email);
+      });
+
       it('does not leave the new account behind if the expense cannot be submitted', async () => {
         const expense = await fakeExpense({
           type: ExpenseTypes.INVOICE,

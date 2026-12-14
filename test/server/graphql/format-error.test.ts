@@ -5,7 +5,7 @@ import { DatabaseError, ForeignKeyConstraintError, UniqueConstraintError } from 
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { formatGraphQLError } from '../../../server/graphql/format-error';
-import { DATABASE_ERROR_PUBLIC_MESSAGE } from '../../../server/lib/database-errors';
+import { DATABASE_ERROR_PUBLIC_MESSAGE, getUniqueConstraintPublicError } from '../../../server/lib/database-errors';
 import models, { sequelize } from '../../../server/models';
 import { fakeAccountingCategory, fakeCollective, fakeUser } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
@@ -79,6 +79,8 @@ describe('server/graphql/format-error', () => {
       expect(result.message).to.eq('An account with this URL already exists. Please choose another one.');
       expect(result.path).to.deep.eq(['orders']);
       expect(result.extensions).to.deep.eq({ code: 'SLUG_USED' });
+      // Expected, so not reported to Sentry
+      expect(getUniqueConstraintPublicError(originalError)?.isExpected).to.be.true;
     });
 
     it('explains that the email of a user is taken', async () => {
@@ -88,12 +90,12 @@ describe('server/graphql/format-error', () => {
       expect(originalError).to.be.instanceOf(UniqueConstraintError);
 
       const result = formatGraphQLError(...toApolloArgs(originalError));
-      expect(result.message).to.eq('An account with this email already exists. Please sign in instead.');
+      expect(result.message).to.eq('An account with this email already exists.');
       expect(result.extensions).to.deep.eq({ code: 'EMAIL_ALREADY_EXISTS' });
       expect(JSON.stringify(result)).to.not.include(existingUser.email);
     });
 
-    it('names the fields that clashed for other constraints, without their values', async () => {
+    it('uses a generic message for other constraints, without schema details or values', async () => {
       const category = await fakeAccountingCategory({ code: 'UNIQUE-CODE-123' });
       const originalError = await fakeAccountingCategory({
         CollectiveId: category.CollectiveId,
@@ -102,9 +104,23 @@ describe('server/graphql/format-error', () => {
       expect(originalError).to.be.instanceOf(UniqueConstraintError);
 
       const result = formatGraphQLError(...toApolloArgs(originalError));
-      expect(result.message).to.eq('An item with the same collective id and code already exists.');
+      expect(result.message).to.eq('This item already exists.');
       expect(result.extensions).to.deep.eq({ code: 'ValidationFailed' });
       expect(JSON.stringify(result)).to.not.include('UNIQUE-CODE-123');
+      expect(JSON.stringify(result)).to.not.include('CollectiveId');
+      // Not expected: may come from a race or a bug, so still reported to Sentry
+      expect(getUniqueConstraintPublicError(originalError)?.isExpected).to.be.false;
+    });
+
+    it('does not match a known constraint from an expression index', () => {
+      const originalError = new UniqueConstraintError({
+        message: 'Validation error', // As set by Sequelize for Postgres unique violations
+        fields: { 'lower((slug)::text)': 'taken' },
+        parent: Object.assign(new Error('duplicate key'), { table: 'Collectives', sql: '' }),
+      } as ConstructorParameters<typeof UniqueConstraintError>[0]);
+      const result = formatGraphQLError(...toApolloArgs(originalError));
+      expect(result.message).to.eq('This item already exists.');
+      expect(getUniqueConstraintPublicError(originalError)?.isExpected).to.be.false;
     });
 
     it('falls back to a generic message when the fields are unknown', () => {

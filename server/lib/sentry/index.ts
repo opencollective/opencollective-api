@@ -466,8 +466,8 @@ export const SentryGraphQLPlugin: ApolloServerPlugin = {
 
         for (const err of ctx.errors) {
           // Only report internal server errors, all errors extending ApolloError should be user-facing
-          // Unique violations are returned to the user as validation errors (see `formatGraphQLError`)
-          if (err.extensions?.code || isIgnoredGQLError(err) || getUniqueConstraintPublicError(err)) {
+          // Expected unique violations (e.g. a taken slug) are returned to the user as validation errors (see `formatGraphQLError`)
+          if (err.extensions?.code || isIgnoredGQLError(err) || getUniqueConstraintPublicError(err)?.isExpected) {
             debug('Ignoring GraphQL error:', err.message);
             continue;
           }

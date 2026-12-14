@@ -12,6 +12,7 @@ import { CollectiveType } from '../../constants/collectives';
 import roles from '../../constants/roles';
 import cache from '../../lib/cache';
 import { isUniqueConstraintError } from '../../lib/data';
+import { EMAIL_ALREADY_EXISTS_MESSAGE } from '../../lib/database-errors';
 import emailLib from '../../lib/email';
 import logger from '../../lib/logger';
 import RateLimit from '../../lib/rate-limit';
@@ -42,6 +43,9 @@ type CreateUserOptions = {
   };
   transaction?: Sequelize.Transaction;
 };
+
+// `createUser` runs for visitors who are not signed in (signup, expense invites), who can sign in instead
+const EMAIL_ALREADY_EXISTS_SIGN_IN_MESSAGE = `${EMAIL_ALREADY_EXISTS_MESSAGE} Please sign in instead.`;
 
 const getSlugUsedMessage = (slug: string) =>
   `The URL "${slug}" is already used by another account. Please choose another one.`;
@@ -98,10 +102,7 @@ export const createUser = (
     }
 
     if (throwIfExists !== false && user) {
-      throw new ValidationFailed(
-        'It looks like that email already exists, please sign in instead',
-        'EMAIL_ALREADY_EXISTS',
-      );
+      throw new ValidationFailed(EMAIL_ALREADY_EXISTS_SIGN_IN_MESSAGE, 'EMAIL_ALREADY_EXISTS');
     } else if (!user) {
       // Create user
       user = await models.User.createUserWithCollective({ ...userData, email }, transaction);
@@ -113,10 +114,7 @@ export const createUser = (
     if (organizationData) {
       // Never bind an organization (and its ADMIN role) to an account that was not created here.
       if (isExistingUser) {
-        throw new ValidationFailed(
-          'It looks like that email already exists, please sign in instead',
-          'EMAIL_ALREADY_EXISTS',
-        );
+        throw new ValidationFailed(EMAIL_ALREADY_EXISTS_SIGN_IN_MESSAGE, 'EMAIL_ALREADY_EXISTS');
       }
 
       const organizationParams = {
