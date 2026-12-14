@@ -9,6 +9,7 @@ import models, { Collective, PaymentMethod, User } from '../../../../server/mode
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeMember,
   FakeOrder,
   fakeOrder,
   fakeOrganization,
@@ -20,35 +21,45 @@ import {
 import * as utils from '../../../utils';
 
 const paymentMethodFromTransactionsQuery = gqlV1 /* GraphQL */ `
-  query AllTransactions($collectiveId: Int!) {
-    allTransactions(CollectiveId: $collectiveId, type: "CREDIT") {
+  query CollectiveTransactions($collectiveId: Int!) {
+    Collective(id: $collectiveId) {
       id
-      ... on Order {
-        paymentMethod {
+      members(role: "BACKER") {
+        id
+        transactions {
           id
           type
-          balance
-          initialBalance
-          monthlyLimitPerMember
-          orders {
-            id
-            totalAmount
-            status
-            fromCollective {
+          ... on Order {
+            paymentMethod {
               id
-              slug
+              type
+              balance
+              initialBalance
+              monthlyLimitPerMember
+              orders {
+                id
+                totalAmount
+                status
+                fromCollective {
+                  id
+                  slug
+                }
+                collective {
+                  id
+                  slug
+                }
+                interval
+              }
             }
-            collective {
-              id
-              slug
-            }
-            interval
           }
         }
       }
     }
   }
 `;
+
+const getCreditTransactions = result =>
+  result.data.Collective.members.flatMap(member => member.transactions).filter(t => t.type === 'CREDIT');
 
 let host: Collective, admin: User, collective: Collective;
 
@@ -160,6 +171,7 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
       },
       { withTransactions: true },
     );
+    await fakeMember({ CollectiveId: destA.id, MemberCollectiveId: owner.CollectiveId, role: roles.BACKER });
   });
 
   const queryDestA = (remoteUser = undefined) =>
@@ -167,8 +179,9 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
 
   const creditPaymentMethod = result => {
     expect(result.errors).to.not.exist;
-    const credit = result.data.allTransactions.find(transaction => transaction.paymentMethod);
-    return credit?.paymentMethod || result.data.allTransactions[0]?.paymentMethod;
+    const transactions = getCreditTransactions(result);
+    const credit = transactions.find(transaction => transaction.paymentMethod);
+    return credit?.paymentMethod || transactions[0]?.paymentMethod;
   };
 
   it('returns Transaction.paymentMethod type publicly without orders or balances', async () => {
@@ -240,10 +253,11 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
       },
       { withTransactions: true },
     );
+    await fakeMember({ CollectiveId: destA.id, MemberCollectiveId: claimant.CollectiveId, role: roles.BACKER });
 
     const result = await queryDestA(emitter);
     expect(result.errors).to.not.exist;
-    const pm = result.data.allTransactions
+    const pm = getCreditTransactions(result)
       .map(transaction => transaction.paymentMethod)
       .find(method => method?.id === giftCard.id);
     expect(pm).to.exist;
@@ -254,7 +268,7 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
     expect(pm.orders.map(order => order.id)).to.include(giftCardOrder.id);
 
     const strangerResult = await queryDestA(stranger);
-    const strangerPm = strangerResult.data.allTransactions
+    const strangerPm = getCreditTransactions(strangerResult)
       .map(transaction => transaction.paymentMethod)
       .find(method => method?.id === giftCard.id);
     expect(strangerPm).to.exist;
@@ -266,20 +280,27 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
 
   describe('collective and emitter', () => {
     const paymentMethodAccountsQuery = gqlV1 /* GraphQL */ `
-      query AllTransactions($collectiveId: Int!) {
-        allTransactions(CollectiveId: $collectiveId, type: "CREDIT") {
+      query CollectiveTransactions($collectiveId: Int!) {
+        Collective(id: $collectiveId) {
           id
-          description
-          ... on Order {
-            paymentMethod {
+          members(role: "BACKER") {
+            id
+            transactions {
               id
-              collective {
-                id
-                slug
-              }
-              emitter {
-                id
-                slug
+              type
+              description
+              ... on Order {
+                paymentMethod {
+                  id
+                  collective {
+                    id
+                    slug
+                  }
+                  emitter {
+                    id
+                    slug
+                  }
+                }
               }
             }
           }
@@ -330,13 +351,19 @@ describe('server/graphql/v1/paymentMethods privacy', () => {
           PaymentMethodId: giftCard.id,
         });
       }
+      await fakeMember({ CollectiveId: publicHost.id, MemberCollectiveId: publicCollective.id, role: roles.BACKER });
+      await fakeMember({
+        CollectiveId: publicCollective.id,
+        MemberCollectiveId: claimant.CollectiveId,
+        role: roles.BACKER,
+      });
     });
 
     const fetchPaymentMethods = async (remoteUser = undefined) => {
       const getPaymentMethod = async (collectiveId, description) => {
         const result = await utils.graphqlQuery(paymentMethodAccountsQuery, { collectiveId }, remoteUser);
         expect(result.errors).to.not.exist;
-        const transaction = result.data.allTransactions.find(t => t.description === description);
+        const transaction = getCreditTransactions(result).find(t => t.description === description);
         expect(transaction.paymentMethod).to.exist;
         return transaction.paymentMethod;
       };

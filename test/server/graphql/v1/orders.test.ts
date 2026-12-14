@@ -3,6 +3,7 @@ import gqlV1 from 'fake-tag';
 import { before, describe, it } from 'mocha';
 
 import OrderStatuses from '../../../../server/constants/order-status';
+import MemberRoles from '../../../../server/constants/roles';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { Collective } from '../../../../server/models';
 import {
@@ -254,11 +255,11 @@ describe('server/graphql/v1/orders', () => {
         HostCollectiveId: host.id,
       });
       // Transactions are reached through memberships (Member.transactions)
-      await fakeMember({ CollectiveId: host.id, MemberCollectiveId: publicCollective.id, role: 'BACKER' });
+      await fakeMember({ CollectiveId: host.id, MemberCollectiveId: publicCollective.id, role: MemberRoles.BACKER });
       await fakeMember({
         CollectiveId: tipRecipient.id,
         MemberCollectiveId: contributorUser.CollectiveId,
-        role: 'BACKER',
+        role: MemberRoles.BACKER,
       });
 
       // Contributions from a public profile, with a tip: one to the private organization, one to the public collective
