@@ -1263,17 +1263,6 @@ export const generateLoaders = req => {
       ...context.loaders.Member,
       byPublicId: generateEntityByPublicIdLoader(Member),
       idByPublicId: generateEntityIdByPublicIdLoader(Member),
-      transactions: new DataLoader<string, Transaction[]>(combinedKeys =>
-        Transaction.findAll({
-          where: {
-            CollectiveId: { [Op.in]: [...new Set(combinedKeys.map(k => k.split(':')[0]))] },
-            FromCollectiveId: {
-              [Op.in]: [...new Set(combinedKeys.map(k => k.split(':')[1]))],
-            },
-          },
-          order: [['createdAt', 'DESC']],
-        }).then(results => sortResults(combinedKeys, results, 'CollectiveId:FromCollectiveId', []) as Transaction[][]),
-      ),
       adminUserEmailsForCollective: generateAdminUsersEmailsForCollectiveLoader(),
       adminMemberCollectiveIdsOfCollective: generateAdminMemberCollectiveIdsOfCollectiveLoader(),
       isActive: generateMemberIsActiveLoader(req),

@@ -377,39 +377,6 @@ describe('private profile information entrypoints', () => {
         expect(result.data.Collective).to.include({ email: null, newsletterOptIn: null, location: null });
       }
     });
-
-    it('also redacts UserType.email reached through a transaction creator', async () => {
-      await fakeTransaction({
-        CollectiveId: collective.id,
-        FromCollectiveId: target.CollectiveId,
-        CreatedByUserId: target.id,
-        HostCollectiveId: host.id,
-        type: 'CREDIT',
-      });
-      await fakeExpense({
-        CollectiveId: collective.id,
-        FromCollectiveId: target.CollectiveId,
-        HostCollectiveId: host.id,
-        status: 'PAID',
-      });
-      await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: target.CollectiveId, role: roles.BACKER });
-      const query = `
-        query($id: Int!) {
-          Collective(id: $id) { members(role: "BACKER") { transactions { createdByUser { email } } } }
-        }
-      `;
-      const getTransactions = result => result.data.Collective.members.flatMap(member => member.transactions);
-      const allowed = await graphqlQuery(query, { id: collective.id }, hostAdmin);
-      expect(allowed.errors).to.not.exist;
-      expect(getTransactions(allowed)).to.have.length(1);
-      expect(getTransactions(allowed)[0].createdByUser.email).to.equal(target.email);
-      for (const viewer of deniedViewers()) {
-        const result = await graphqlQuery(query, { id: collective.id }, viewer);
-        expect(result.errors).to.not.exist;
-        expect(getTransactions(result)).to.have.length(1);
-        expect(getTransactions(result)[0].createdByUser.email).to.be.null;
-      }
-    });
   });
 
   describe('production export sanitizers', () => {
