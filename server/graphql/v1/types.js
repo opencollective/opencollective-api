@@ -33,7 +33,6 @@ import { hasSeenLatestChangelogEntry } from '../common/user';
 import { idEncode, IDENTIFIER_TYPES } from '../v2/identifiers';
 
 import { CollectiveInterfaceType } from './CollectiveInterface';
-import { TransactionInterfaceType } from './TransactionInterface';
 
 export const DateString = new GraphQLScalarType({
   name: 'DateString',
@@ -274,32 +273,6 @@ export const MemberType = new GraphQLObjectType({
         type: DateString,
         resolve(member) {
           return member.createdAt;
-        },
-      },
-      transactions: {
-        type: new GraphQLList(TransactionInterfaceType),
-        args: {
-          limit: { type: GraphQLInt },
-          offset: { type: GraphQLInt },
-        },
-        resolve(member, args, req) {
-          return req.loaders.Member.transactions
-            .load(`${member.CollectiveId}:${member.MemberCollectiveId}`)
-            .then(transactions => {
-              /**
-               * xdamman: note: we can't pass a limit to the loader
-               * because the limit would be applied to the entire result set
-               * that includes the transactions from other members
-               * Given that the number of transaction for a given member to a given collective
-               * is expected to always be < 100, the tradeoff is in favor of using the DataLoader
-               */
-              const { limit, offset } = args;
-              if (limit) {
-                return transactions.splice(offset || 0, limit);
-              } else {
-                return transactions;
-              }
-            });
         },
       },
       collective: {
@@ -1343,7 +1316,7 @@ export const PaymentMethodType = new GraphQLObjectType({
 
 // TODO: Do we even need this type? It's 1:1 mapping with Order.
 // Already linked interval and isActive directly in Order table
-export const SubscriptionType = new GraphQLObjectType({
+const SubscriptionType = new GraphQLObjectType({
   name: 'Subscription',
   description: 'Subscription model',
   fields: () => {

@@ -170,7 +170,7 @@ const AccountsCollectionQuery = {
     const { offset, limit } = args;
     const cleanTerm = args.searchTerm?.trim();
 
-    // Same rule as v1 `search`: exact email match for logged-in users (not OAuth/personal tokens; root keeps its own matching).
+    // Exact email match for logged-in users (not OAuth/personal tokens; root keeps its own matching).
     // Skipped when a restricting filter is set, so scoped searches (host, tag, ...) stay scoped. `includeVendorsForHost` is additive.
     const types = args.type?.length ? args.type : null;
     const hasRestrictingFilter =

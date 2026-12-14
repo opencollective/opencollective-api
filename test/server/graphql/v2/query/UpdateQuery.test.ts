@@ -3,8 +3,10 @@ import gql from 'fake-tag';
 import { times } from 'lodash';
 
 import MemberRoles from '../../../../../server/constants/roles';
+import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import GraphQLUpdate from '../../../../../server/graphql/v2/object/Update';
 import { Collective, User } from '../../../../../server/models';
+import { UPDATE_NOTIFICATION_AUDIENCE } from '../../../../../server/models/Update';
 import {
   fakeCollective,
   fakeEmojiReaction,
@@ -364,6 +366,106 @@ describe('server/graphql/v2/query/UpdateQuery', () => {
         for (const user of [...backers, ...notAllowedUsers]) {
           const response = await graphqlQueryV2(updateQuery, queryParams, user);
           expect(response.data.update.userCanSeeUpdate).to.be.false;
+        }
+      });
+    });
+
+    describe('host admins', () => {
+      const updateHtmlQuery = gql`
+        query UpdateHtml($id: String!) {
+          update(id: $id) {
+            id
+            userCanSeeUpdate
+            html
+          }
+        }
+      `;
+
+      const audiences = [
+        UPDATE_NOTIFICATION_AUDIENCE.FINANCIAL_CONTRIBUTORS,
+        UPDATE_NOTIFICATION_AUDIENCE.COLLECTIVE_ADMINS,
+        UPDATE_NOTIFICATION_AUDIENCE.ALL,
+        UPDATE_NOTIFICATION_AUDIENCE.NO_ONE,
+      ];
+
+      let otherHost: Collective, otherHostAdmin: User, collectiveAdmin: User, communityManager: User, backer: User;
+
+      before(async () => {
+        otherHost = await fakeHost();
+        otherHostAdmin = await addFakeUserMember(otherHost, 'ADMIN');
+        collectiveAdmin = await fakeUser();
+        communityManager = await fakeUser();
+        backer = await fakeUser();
+      });
+
+      const createAccountWithMembers = async (data: Parameters<typeof fakeCollective>[0]) => {
+        const account = await fakeCollective({ admin: collectiveAdmin, ...data });
+        await account.addUserWithRole(communityManager, MemberRoles.COMMUNITY_MANAGER);
+        await account.addUserWithRole(backer, MemberRoles.BACKER);
+        return account;
+      };
+
+      const fetchUpdate = async (update, user) => {
+        const response = await graphqlQueryV2(updateHtmlQuery, { id: idEncode(update.id, 'update') }, user);
+        expect(response.errors).to.not.exist;
+        return response.data.update;
+      };
+
+      it('only admins of an approved host can see private updates', async () => {
+        const pendingAccount = await createAccountWithMembers({
+          HostCollectiveId: otherHost.id,
+          isActive: false,
+          approvedAt: null,
+        });
+
+        for (const audience of audiences) {
+          const update = await fakeUpdate({
+            CollectiveId: pendingAccount.id,
+            publishedAt: new Date(),
+            isPrivate: true,
+            notificationAudience: audience,
+            html: '<div>Private content</div>',
+          });
+
+          const result = await fetchUpdate(update, otherHostAdmin);
+          expect(result.userCanSeeUpdate, audience).to.be.false;
+          expect(result.html, audience).to.be.null;
+
+          // Collective admins and community managers keep their access
+          for (const user of [collectiveAdmin, communityManager]) {
+            const result = await fetchUpdate(update, user);
+            expect(result.userCanSeeUpdate, audience).to.be.true;
+            expect(result.html, audience).to.contain('Private content');
+          }
+
+          // Backers keep their access when the update is for them
+          const backerResult = await fetchUpdate(update, backer);
+          const backerCanSee =
+            audience === UPDATE_NOTIFICATION_AUDIENCE.FINANCIAL_CONTRIBUTORS ||
+            audience === UPDATE_NOTIFICATION_AUDIENCE.ALL;
+          expect(backerResult.userCanSeeUpdate, audience).to.eq(backerCanSee);
+        }
+      });
+
+      it('admins of an approved host can see private updates', async () => {
+        const approvedAccount = await createAccountWithMembers({ HostCollectiveId: otherHost.id });
+        const approvedProject = await fakeProject({ ParentCollectiveId: approvedAccount.id });
+        expect(approvedProject.approvedAt).to.exist;
+
+        for (const account of [approvedAccount, approvedProject]) {
+          for (const audience of audiences) {
+            const update = await fakeUpdate({
+              CollectiveId: account.id,
+              publishedAt: new Date(),
+              isPrivate: true,
+              notificationAudience: audience,
+              html: '<div>Private content</div>',
+            });
+
+            const result = await fetchUpdate(update, otherHostAdmin);
+            expect(result.userCanSeeUpdate, audience).to.be.true;
+            expect(result.html, audience).to.contain('Private content');
+          }
         }
       });
     });

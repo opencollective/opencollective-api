@@ -814,6 +814,206 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(email[3].attachments[0].content).to.contain('DESCRIPTION:Short description\\n\\nLonger description');
           expect(email[3].attachments[0].content).to.contain('ORGANIZER;CN="Test Collective');
         });
+
+        describe('contributions without a tier', () => {
+          const makeUpcomingEvent = (data: Record<string, unknown> = {}) =>
+            fakeEvent({
+              ParentCollectiveId: toCollective.id,
+              isActive: true,
+              approvedAt: new Date(),
+              startsAt: moment().add(7, 'days').toDate(),
+              endsAt: moment().add(8, 'days').toDate(),
+              ...data,
+            });
+
+          it('need a positive amount on an event', async () => {
+            const event = await makeUpcomingEvent({ settings: { disableCustomContributions: true } });
+            await fakeTier({
+              CollectiveId: event.id,
+              type: 'TICKET',
+              amount: 5000,
+              amountType: 'FIXED',
+              interval: null,
+            });
+            const user = await fakeUser();
+            const result = await callCreateOrder(
+              {
+                order: {
+                  toAccount: { legacyId: event.id },
+                  amount: { valueInCents: 0, currency: event.currency },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+
+            expect(result.errors).to.exist;
+            expect(result.errors![0].message).to.eq('Contributions without a tier must have an amount');
+            expect(await models.Order.count({ where: { CollectiveId: event.id } })).to.eq(0);
+            expect(
+              await models.Member.count({ where: { CollectiveId: event.id, MemberCollectiveId: user.CollectiveId } }),
+            ).to.eq(0);
+            const activity = await models.Activity.findOne({
+              where: { type: activities.TICKET_CONFIRMED, CollectiveId: event.id, UserId: user.id },
+            });
+            expect(activity).to.not.exist;
+          });
+
+          it('need a positive amount on a collective, the platform tip does not count', async () => {
+            const user = await fakeUser();
+            const ordersCount = await models.Order.count({ where: { CollectiveId: toCollective.id } });
+            const result = await callCreateOrder(
+              {
+                order: {
+                  toAccount: { legacyId: toCollective.id },
+                  amount: { valueInCents: 0 },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+            expect(result.errors).to.exist;
+            expect(result.errors![0].message).to.eq('Contributions without a tier must have an amount');
+
+            const resultWithTip = await callCreateOrder(
+              {
+                order: {
+                  ...validOrderParams,
+                  fromAccount: { legacyId: user.CollectiveId },
+                  amount: { valueInCents: 0 },
+                  platformTipAmount: { valueInCents: 500 },
+                },
+              },
+              user,
+            );
+            expect(resultWithTip.errors).to.exist;
+            expect(resultWithTip.errors![0].message).to.eq('Contributions without a tier must have an amount');
+            expect(await models.Order.count({ where: { CollectiveId: toCollective.id } })).to.eq(ordersCount);
+            expect(
+              await models.Member.count({
+                where: { CollectiveId: toCollective.id, MemberCollectiveId: user.CollectiveId },
+              }),
+            ).to.eq(0);
+          });
+
+          it('still work with a positive amount', async () => {
+            const user = await fakeUser(undefined, { legalName: 'Contributor Legal Name' });
+            const result = await callCreateOrder(
+              {
+                order: {
+                  ...validOrderParams,
+                  fromAccount: { legacyId: user.CollectiveId },
+                  amount: { valueInCents: 1000 },
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+            expect(result.data.createOrder.order.amount.valueInCents).to.eq(1000);
+            const member = await models.Member.findOne({
+              where: { CollectiveId: toCollective.id, MemberCollectiveId: user.CollectiveId, role: roles.BACKER },
+            });
+            expect(member).to.exist;
+          });
+
+          it('free ticket tiers still register the contributor as an attendee', async () => {
+            const event = await makeUpcomingEvent();
+            const freeTicket = await fakeTier({
+              CollectiveId: event.id,
+              type: 'TICKET',
+              amount: 0,
+              amountType: 'FIXED',
+              interval: null,
+            });
+            const user = await fakeUser();
+            const result = await callCreateOrder(
+              {
+                order: {
+                  tier: { legacyId: freeTicket.id },
+                  toAccount: { legacyId: event.id },
+                  amount: { valueInCents: 0 },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+
+            const member = await models.Member.findOne({
+              where: { CollectiveId: event.id, MemberCollectiveId: user.CollectiveId, role: roles.ATTENDEE },
+            });
+            expect(member).to.exist;
+            expect(member!.TierId).to.eq(freeTicket.id);
+            const activity = await models.Activity.findOne({
+              where: { type: activities.TICKET_CONFIRMED, CollectiveId: event.id, UserId: user.id },
+            });
+            expect(activity).to.exist;
+          });
+
+          it('free tiers that are not tickets still accept a zero amount', async () => {
+            const flexibleTier = await fakeTier({
+              CollectiveId: toCollective.id,
+              type: 'TIER',
+              amountType: 'FLEXIBLE',
+              amount: 0,
+              minimumAmount: 0,
+              presets: [0, 1000],
+              interval: null,
+            });
+            const user = await fakeUser();
+            const result = await callCreateOrder(
+              {
+                order: {
+                  tier: { legacyId: flexibleTier.id },
+                  toAccount: { legacyId: toCollective.id },
+                  amount: { valueInCents: 0 },
+                  frequency: 'ONETIME',
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+            expect(result.data.createOrder.order.amount.valueInCents).to.eq(0);
+          });
+
+          it('paid tickets still work', async () => {
+            const event = await makeUpcomingEvent();
+            const paidTicket = await fakeTier({
+              CollectiveId: event.id,
+              type: 'TICKET',
+              amount: 2000,
+              amountType: 'FIXED',
+              interval: null,
+            });
+            const user = await fakeUser(undefined, { legalName: 'Contributor Legal Name' });
+            const result = await callCreateOrder(
+              {
+                order: {
+                  ...validOrderParams,
+                  fromAccount: { legacyId: user.CollectiveId },
+                  tier: { legacyId: paidTicket.id },
+                  toAccount: { legacyId: event.id },
+                  amount: { valueInCents: 2000 },
+                },
+              },
+              user,
+            );
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.createOrder.order.status).to.eq('PAID');
+            const member = await models.Member.findOne({
+              where: { CollectiveId: event.id, MemberCollectiveId: user.CollectiveId, role: roles.ATTENDEE },
+            });
+            expect(member).to.exist;
+            expect(member!.TierId).to.eq(paidTicket.id);
+          });
+        });
       });
 
       describe('Guest', () => {
@@ -1981,7 +2181,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       it('cannot be used to debit an account the host admin does not own or host', async () => {
         const result = await callCreateOrder({ order: getOrderInput(foreignCollective) }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors![0].message).to.include("You don't have the permission to add funds from accounts");
+        expect(result.errors![0].message).to.include("You don't have sufficient permissions to create an order");
         const ordersCount = await models.Order.count({ where: { FromCollectiveId: foreignCollective.id } });
         expect(ordersCount).to.eq(0);
       });
@@ -1990,7 +2190,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         const randomUser = await fakeUser();
         const result = await callCreateOrder({ order: getOrderInput(randomUser.collective) }, hostAdmin);
         expect(result.errors).to.exist;
-        expect(result.errors![0].message).to.include("You don't have the permission to add funds from accounts");
+        expect(result.errors![0].message).to.include("You don't have sufficient permissions to create an order");
       });
 
       it('cannot be used by the admin of the source account if they are not a host admin', async () => {
@@ -2006,6 +2206,130 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         result.errors && console.error(result.errors);
         expect(result.errors).to.not.exist;
         expect(result.data.createOrder.order.status).to.eq('PAID');
+      });
+    });
+
+    describe('Contributions from an account the caller does not administer', () => {
+      type HostSetup = { admin: User; host: Collective; collective: Collective; providerId: string };
+      let mainHost: HostSetup, trustedHost: HostSetup, otherHost: Collective;
+
+      const setupHostWithManualPayments = async (hostData = {}): Promise<HostSetup> => {
+        const admin = await fakeUser();
+        const host = await fakeActiveHost({ admin, currency: 'USD', ...hostData });
+        const collective = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+        const provider = await fakeManualPaymentProvider({ CollectiveId: host.id });
+        const providerId = idEncode(provider.id, IDENTIFIER_TYPES.MANUAL_PAYMENT_PROVIDER);
+        return { admin, host, collective, providerId };
+      };
+
+      const manualOrderInput = (to: HostSetup, fromAccount: { id: number }, extra: Record<string, unknown> = {}) => ({
+        amount: { valueInCents: 1000, currency: 'USD' },
+        frequency: 'ONETIME',
+        fromAccount: { legacyId: fromAccount.id },
+        toAccount: { legacyId: to.collective.id },
+        paymentMethod: { service: 'OPENCOLLECTIVE', type: 'MANUAL', manualPaymentProvider: { id: to.providerId } },
+        ...extra,
+      });
+
+      const expectRefused = async (result: Awaited<ReturnType<typeof callCreateOrder>>, fromAccount: Collective) => {
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.include("You don't have sufficient permissions to create an order");
+        expect(await models.Order.count({ where: { FromCollectiveId: fromAccount.id } })).to.eq(0);
+      };
+
+      before(async () => {
+        mainHost = await setupHostWithManualPayments();
+        trustedHost = await setupHostWithManualPayments({ data: { isTrustedHost: true } });
+        otherHost = await fakeActiveHost({ currency: 'USD' });
+      });
+
+      it('refuses a source account hosted by another host', async () => {
+        const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: otherHost.id });
+        await expectRefused(await callCreateOrder({ order: manualOrderInput(mainHost, fund) }, mainHost.admin), fund);
+      });
+
+      it('refuses a source account that is its own host', async () => {
+        const selfHostedOrg = await fakeActiveHost({ currency: 'USD' });
+        const result = await callCreateOrder({ order: manualOrderInput(mainHost, selfHostedOrg) }, mainHost.admin);
+        await expectRefused(result, selfHostedOrg);
+      });
+
+      it('refuses a free contribution from an unrelated user', async () => {
+        const user = await fakeUser();
+        const freeTier = await fakeTier({ CollectiveId: mainHost.collective.id, amount: 0, amountType: 'FIXED' });
+        const order = {
+          ...manualOrderInput(mainHost, user.collective!),
+          amount: { valueInCents: 0 },
+          tier: { legacyId: freeTier.id },
+        };
+        delete order.paymentMethod;
+        await expectRefused(await callCreateOrder({ order }, mainHost.admin), user.collective!);
+      });
+
+      it('accepts a source account hosted by the same host', async () => {
+        const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: mainHost.host.id });
+        const result = await callCreateOrder({ order: manualOrderInput(mainHost, fund) }, mainHost.admin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createOrder.order.status).to.eq('PENDING');
+      });
+
+      it('accepts a vendor of the host', async () => {
+        const vendor = await fakeVendor({ ParentCollectiveId: mainHost.host.id, currency: 'USD' });
+        const result = await callCreateOrder({ order: manualOrderInput(mainHost, vendor) }, mainHost.admin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createOrder.order.status).to.eq('PENDING');
+      });
+
+      it('accepts any source account for a trusted host, without updating its profile', async () => {
+        const user = await fakeUser();
+        const fromAccountInfo = { legalName: 'Another Legal Name', location: { country: 'FR', address: '1 rue X' } };
+        const order = manualOrderInput(trustedHost, user.collective!, { fromAccountInfo });
+        const result = await callCreateOrder({ order }, trustedHost.admin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createOrder.order.status).to.eq('PENDING');
+
+        await user.collective!.reload();
+        expect(user.collective!.legalName).to.be.null;
+        expect((await user.collective!.getLocation())?.address).to.not.eq('1 rue X');
+
+        const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: otherHost.id });
+        const fundResult = await callCreateOrder({ order: manualOrderInput(trustedHost, fund) }, trustedHost.admin);
+        fundResult.errors && console.error(fundResult.errors);
+        expect(fundResult.errors).to.not.exist;
+      });
+
+      it('saves the profile info of the contributor when they contribute from their own profile', async () => {
+        const user = await fakeUser();
+        const fromAccountInfo = { legalName: 'Own Legal Name', location: { country: 'FR', address: '1 rue X' } };
+        const order = manualOrderInput(mainHost, user.collective!, { fromAccountInfo });
+        const result = await callCreateOrder({ order }, user);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+
+        await user.collective!.reload();
+        expect(user.collective!.legalName).to.eq('Own Legal Name');
+        expect((await user.collective!.getLocation())?.address).to.eq('1 rue X');
+      });
+
+      it('lets the host mark as paid a contribution created by an admin of an organization hosted elsewhere', async () => {
+        const orgAdmin = await fakeUser();
+        const org = await fakeOrganization({ admin: orgAdmin, HostCollectiveId: otherHost.id, approvedAt: new Date() });
+        const result = await callCreateOrder({ order: manualOrderInput(mainHost, org) }, orgAdmin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.createOrder.order.status).to.eq('PENDING');
+
+        const paid = await graphqlQueryV2(
+          processPendingOrderMutation,
+          { order: { id: result.data.createOrder.order.id }, action: 'MARK_AS_PAID' },
+          mainHost.admin,
+        );
+        paid.errors && console.error(paid.errors);
+        expect(paid.errors).to.not.exist;
+        expect(paid.data.processPendingOrder.status).to.eq('PAID');
       });
     });
 
@@ -2503,9 +2827,17 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       it('does not name a contributing profile that the user cannot see', async () => {
         const privateOrganization = await fakeOrganization({ isPrivate: true });
         const publicCollective = await fakeCollective({ HostCollectiveId: (await fakeHost()).id });
+        const publicFreeTier = await fakeTier({
+          CollectiveId: publicCollective.id,
+          type: 'TIER',
+          amount: 0,
+          amountType: 'FIXED',
+          currency: publicCollective.currency,
+        });
         const order = {
           fromAccount: { legacyId: privateOrganization.id },
           toAccount: { legacyId: publicCollective.id },
+          tier: { legacyId: publicFreeTier.id },
           frequency: 'ONETIME',
           amount: { valueInCents: 0 },
         };
@@ -4210,13 +4542,13 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             totalAmount: 1000,
             subscription: { paypalSubscriptionId, isActive: false, isManagedExternally: true },
             PaymentMethodId: paypalPaymentMethod.id,
-            data: { pausedBy: 'HOST' },
+            data: { pausedBy: 'HOST', pausedByFreezeOfHostId: paypalHost.id },
           },
           { withTier: true, withSubscription: true, withTransactions: true },
         );
 
         // Host resumes the paused contributions: the reactivation is scheduled for the batch cron
-        await models.Order.resumePausedSubscriptions(paypalCollective.id, { messageSource: 'HOST' });
+        await models.Order.resumePausedSubscriptions(paypalCollective.id, paypalHost.id, { messageSource: 'HOST' });
         await pausedOrder.reload();
         expect(pausedOrder.data.needsAsyncReactivation).to.be.true;
 
@@ -5294,6 +5626,52 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
           await pendingOrder.reload();
           expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+        });
+
+        it('only root can mark as paid a contribution created by a host admin from an account hosted elsewhere', async () => {
+          const otherHost = await fakeActiveHost({ currency: 'USD' });
+          const fund = await fakeCollective({ type: CollectiveType.FUND, HostCollectiveId: otherHost.id });
+          const pendingOrder = await fakeOrder({
+            CreatedByUserId: hostAdminUser.id,
+            FromCollectiveId: fund.id,
+            CollectiveId: collective.id,
+            status: OrderStatuses.PENDING,
+            frequency: 'ONETIME',
+            totalAmount: 10000,
+            currency: 'USD',
+          } as any);
+
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.include(
+            "You don't have the permission to mark contributions from this account as paid",
+          );
+          await pendingOrder.reload();
+          expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+          expect(await models.Transaction.count({ where: { OrderId: pendingOrder.id } })).to.eq(0);
+        });
+
+        it('lets the host mark as paid a contribution from an organization hosted elsewhere created by a former admin of the organization', async () => {
+          const otherHost = await fakeActiveHost({ currency: 'USD' });
+          const organization = await fakeCollective({
+            type: CollectiveType.ORGANIZATION,
+            HostCollectiveId: otherHost.id,
+          });
+          const formerAdmin = await fakeUser();
+          const pendingOrder = await fakeOrder({
+            CreatedByUserId: formerAdmin.id,
+            FromCollectiveId: organization.id,
+            CollectiveId: collective.id,
+            status: OrderStatuses.PENDING,
+            frequency: 'ONETIME',
+            totalAmount: 10000,
+            currency: 'USD',
+          } as any);
+
+          const result = await markAsPaid(pendingOrder, hostAdminUser);
+          expect(result.errors).to.not.exist;
+          await pendingOrder.reload();
+          expect(pendingOrder.status).to.eq(OrderStatuses.PAID);
         });
 
         for (const type of [CollectiveType.COLLECTIVE, CollectiveType.ORGANIZATION]) {

@@ -782,8 +782,10 @@ describe('GraphQL max limit (opencollective/opencollective#9087)', () => {
     });
 
     it('does not check GraphQL V1', async () => {
-      // Fails in the resolver (no account given), after the checks
-      await post('/graphql/v1').send({ query: '{ allTransactions(limit: 2000) { id } }' }).expect(200);
+      // Fails in the resolver (unknown account), after the checks
+      await post('/graphql/v1')
+        .send({ query: '{ Collective(slug: "does-not-exist") { members(limit: 2000) { id } } }' })
+        .expect(200);
       expect(getLimitReports()).to.have.length(0);
     });
   });

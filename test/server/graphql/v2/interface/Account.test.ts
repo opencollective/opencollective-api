@@ -1,10 +1,12 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
+import { graphql } from 'graphql';
 import nock from 'nock';
 import sinon from 'sinon';
 
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
+import schemaV2 from '../../../../../server/graphql/v2/schema';
 import models, { Collective, User } from '../../../../../server/models';
 import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
@@ -26,7 +28,7 @@ import {
   fakeTransaction,
   fakeUser,
 } from '../../../../test-helpers/fake-data';
-import { graphqlQueryV2, nockFixerRates, resetCaches, resetTestDB } from '../../../../utils';
+import { graphqlQueryV2, makeRequest, nockFixerRates, resetCaches, resetTestDB } from '../../../../utils';
 
 describe('server/graphql/v2/interface/Account', () => {
   describe('kycVerificationRequests', () => {
@@ -1383,6 +1385,56 @@ describe('server/graphql/v2/interface/Account', () => {
         ]);
         expect(result.data.otherHost.payoutMethods).to.be.null;
       });
+    });
+  });
+
+  describe('rawImageUrl and rawBackgroundImageUrl', () => {
+    const query = gql`
+      query RawImageUrls($slug: String!) {
+        account(slug: $slug) {
+          rawImageUrl
+          rawBackgroundImageUrl
+        }
+      }
+    `;
+
+    const run = async (slug: string, service?: { name: string; verified: boolean }) => {
+      const req = makeRequest(null, query);
+      req.service = service;
+      return graphql({ schema: schemaV2, source: query, contextValue: req, variableValues: { slug } });
+    };
+
+    let collective;
+    before(async () => {
+      collective = await fakeCollective({
+        image: 'https://example.com/logo.png',
+        backgroundImage: 'https://example.com/background.png',
+      });
+    });
+
+    it('returns the stored URLs to the verified images service', async () => {
+      const result = await run(collective.slug, { name: 'images', verified: true });
+      expect(result.errors).to.not.exist;
+      expect(result.data.account).to.deep.equal({
+        rawImageUrl: 'https://example.com/logo.png',
+        rawBackgroundImageUrl: 'https://example.com/background.png',
+      });
+    });
+
+    it('is forbidden without a service', async () => {
+      const result = await run(collective.slug);
+      expect(result.errors![0].message).to.match(/images service/);
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
+    });
+
+    it('is forbidden to another verified service', async () => {
+      const result = await run(collective.slug, { name: 'rest', verified: true });
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
+    });
+
+    it('is forbidden to the images service when not verified', async () => {
+      const result = await run(collective.slug, { name: 'images', verified: false });
+      expect(result.errors![0].extensions.code).to.equal('Forbidden');
     });
   });
 });

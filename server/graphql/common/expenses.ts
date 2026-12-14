@@ -2128,17 +2128,25 @@ export const validateExpenseCustomData = (value: Record<string, unknown> | null)
 };
 
 /**
- * Expenses to a payee hosted by another fiscal host are paid to a payout method of the payee's host.
- * Payees without a host (or with only a pending host application) and payees on the same host are not affected.
+ * Paying an expense credits a hosted payee's balance on its host (see `Transaction.createDoubleEntry`), so the money
+ * must stay with that host: on the payee's balance when it is on the same host, or sent to a payout method of the
+ * payee's host otherwise. Payees without a host (or with only a pending host application) and hosts paying
+ * themselves are not affected.
  */
-const checkPayoutMethodForPayeeOnAnotherHost = async (
+const checkPayoutMethodForHostedPayee = async (
   req: express.Request,
-  host: Collective,
+  host: Collective | null | undefined,
   payee: Collective | null | undefined,
   payoutMethod: PayoutMethod | null | undefined,
 ): Promise<void> => {
   const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
-  if (payeeHost && payeeHost.id !== host.id && payoutMethod?.CollectiveId !== payeeHost.id) {
+  if (!payeeHost || payeeHost.id === payee!.id) {
+    return;
+  } else if (payeeHost.id === host?.id) {
+    if (payoutMethod?.type !== PayoutMethodTypes.ACCOUNT_BALANCE) {
+      throw new ValidationFailed('This payee is on the same fiscal host: the expense must be paid on its balance.');
+    }
+  } else if (payoutMethod?.CollectiveId !== payeeHost.id) {
     throw new ValidationFailed(
       'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
     );
@@ -2172,7 +2180,7 @@ export const scheduleExpenseForPayment = async (
     expense.PayoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
     await checkHasBalanceToPayExpense(host, expense, expense.PayoutMethod);
     const payee = expense.fromCollective || (await req.loaders.Collective.byId.load(expense.FromCollectiveId));
-    await checkPayoutMethodForPayeeOnAnotherHost(req, host, payee, expense.PayoutMethod);
+    await checkPayoutMethodForHostedPayee(req, host, payee, expense.PayoutMethod);
     // Scheduling a PayPal payout is what authorizes it: the hourly cron pays it without anyone else involved. A Wise
     // payout only moves money when the batch is paid, which counts it towards the rolling limit at that point.
     const countedTowards2FARollingLimit = await enforcePayout2FA(req, host, expense, {
@@ -2268,12 +2276,14 @@ const checkExpenseItems = (
     throw new ValidationFailed('Expenses cannot have more than 300 items');
   }
 
-  // Check amounts
+  // Check amounts and dates
   items.forEach((item, idx) => {
+    const itemLabel = item.description ? `"${item.description}"` : `number ${idx}`;
     if (isNil(item.amount)) {
-      throw new ValidationFailed(
-        `Amount not set for item ${item.description ? `"${item.description}"` : `number ${idx}`}`,
-      );
+      throw new ValidationFailed(`Amount not set for item ${itemLabel}`);
+    } else if (item.incurredAt === null) {
+      // `undefined` is fine: it keeps the current date on update and defaults to now on create
+      throw new ValidationFailed(`Date not set for item ${itemLabel}`);
     }
   });
 
@@ -3080,6 +3090,10 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
       ? await fromCollective.getPayoutMethods({ where: { isSaved: true } }).then(payoutMethods => first(payoutMethods))
       : await getPayoutMethodFromExpenseData(expenseData, remoteUser, fromCollective, collective, null);
 
+  if (payoutMethod) {
+    await checkPayoutMethodForHostedPayee(req, collective.host, fromCollective, payoutMethod);
+  }
+
   if (
     payoutMethod?.type === PayoutMethodTypes.STRIPE &&
     ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expenseData.type!)
@@ -3136,7 +3150,7 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     }
 
     // The expense is marked as paid right away
-    await checkPayoutMethodForPayeeOnAnotherHost(req, collective.host, fromCollective, payoutMethod);
+    await checkPayoutMethodForHostedPayee(req, collective.host, fromCollective, payoutMethod);
 
     if (!balanceAccountingCategoryId) {
       balanceAccountingCategoryId = getBalanceAccountingCategoryIdForImportRow(
@@ -4057,6 +4071,20 @@ export async function editExpense(
     data: !expense.data ? null : cloneDeep(omit(expense.data, ['items', 'draftKey', 'recipient', 'quote'])), // Make sure we omit draft key and items
   };
 
+  // Keep the address saved on the expense in sync with its payee
+  const isChangingPayee = fromCollective!.id !== expense.FromCollectiveId;
+  if (isChangingPayee) {
+    const { address, structured, country } = expenseData.payeeLocation || {};
+    if (address || structured || country) {
+      // Set explicitly: `payeeLocation` is not in the editable fields of paid card charges
+      cleanExpenseData.payeeLocation = expenseData.payeeLocation;
+    } else {
+      cleanExpenseData.payeeLocation = existingLocation
+        ? pick(existingLocation, ['address', 'country', 'structured'])
+        : null;
+    }
+  }
+
   // Update the accounting category
   if (!isUndefined(modifiedFields['accountingCategory'])) {
     if (!(await canEditExpenseAccountingCategory(req, expense))) {
@@ -4127,6 +4155,10 @@ export async function editExpense(
           collective!,
           null,
         );
+      }
+
+      if (payoutMethod) {
+        await checkPayoutMethodForHostedPayee(req, host, fromCollective, payoutMethod);
       }
 
       if (
@@ -4812,7 +4844,7 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
 
     // Paying a payee on the Open Collective balance has its own same-host check below
     if (forceManual || payoutMethodType !== PayoutMethodTypes.ACCOUNT_BALANCE) {
-      await checkPayoutMethodForPayeeOnAnotherHost(req, host, expense.fromCollective, payoutMethod);
+      await checkPayoutMethodForHostedPayee(req, host, expense.fromCollective, payoutMethod);
     }
 
     // 2FA for payouts

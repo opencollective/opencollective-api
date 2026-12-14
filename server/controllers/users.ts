@@ -8,7 +8,7 @@ import { omit } from 'lodash';
 import { activities } from '../constants';
 import { ENGINEERING_DOMAINS } from '../constants/engineering-domains';
 import * as auth from '../lib/auth';
-import cache, { sessionCache } from '../lib/cache';
+import { sessionCache } from '../lib/cache';
 import { checkCaptcha, isCaptchaSetup } from '../lib/check-captcha';
 import emailLib from '../lib/email';
 import { generateKey } from '../lib/encryption';
@@ -17,7 +17,7 @@ import { confirmGuestAccount } from '../lib/guest-accounts';
 import logger from '../lib/logger';
 import { lockUntilOrThrow, MutexLockError } from '../lib/mutex';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../lib/rate-limit';
-import { HandlerType, reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
+import { HandlerType, reportErrorToSentry } from '../lib/sentry';
 import twoFactorAuthLib, { TwoFactorMethod } from '../lib/two-factor-authentication';
 import * as webauthn from '../lib/two-factor-authentication/webauthn';
 import { isValidEmail, parseToBoolean } from '../lib/utils';
@@ -259,36 +259,6 @@ function logOtpForDebug(email: string, otp: string): void {
 type OtpSecurityEventName = 'otp_session_killed' | 'otp_confirmed_user_rejected' | 'otp_rate_limited';
 
 /**
- * Sentry quota is finite and `otp_rate_limited` can be triggered by any anonymous caller, so those
- * reports are deduplicated: one per rate-limit bucket per window, and at most
- * `MAX_RATE_LIMIT_REPORTS` per window overall. The markers live in the default cache with the same
- * TTL as the window, so they expire on their own - the keys are attacker-controlled and must never
- * accumulate.
- *
- * Logs are deliberately *not* throttled: they are cheap and carry the detail (masked email, IP,
- * route) that triage needs.
- */
-const MAX_RATE_LIMIT_REPORTS = 20;
-const RATE_LIMIT_REPORTS_KEY = 'otp_rate_limit_sentry_reports';
-
-async function shouldReportRateLimitToSentry(rateLimitKey: string): Promise<boolean> {
-  const bucketKey = `otp_rate_limit_sentry_reported_${rateLimitKey}`;
-  if (await cache.has(bucketKey)) {
-    return false;
-  }
-
-  // The counter is a best-effort ceiling: a lost race only lets a few extra events through.
-  const reported = ((await cache.get(RATE_LIMIT_REPORTS_KEY)) as number) ?? 0;
-  if (reported >= MAX_RATE_LIMIT_REPORTS) {
-    return false;
-  }
-
-  await cache.set(bucketKey, true, auth.OTP_RATE_LIMIT_WINDOW);
-  await cache.set(RATE_LIMIT_REPORTS_KEY, reported + 1, auth.OTP_RATE_LIMIT_WINDOW);
-  return true;
-}
-
-/**
  * Emit a security-relevant OTP event.
  *
  * OWASP Authentication CS ("Logging and Monitoring") requires authentication failures and account
@@ -300,10 +270,14 @@ async function shouldReportRateLimitToSentry(rateLimitKey: string): Promise<bool
  * resend are all routine and are not logged, so the events stay a useful signal. The OTP and the
  * session id are never included - the Email CS forbids logging verification tokens.
  *
+ * These events go to the logger only, never to Sentry: they are the protections working as intended,
+ * and any anonymous caller can trigger a rate limit (OC-API-8A5). The logs carry the detail (masked
+ * email, IP, route) that triage needs.
+ *
  * Note: log emissions are deliberately *not* rate limited, which means an attacker can generate
- * unbounded log volume. Accepted trade-off - Sentry, which is billed and finite, is deduplicated.
+ * unbounded log volume. Accepted trade-off.
  */
-async function logOtpSecurityEvent(event: {
+function logOtpSecurityEvent(event: {
   event: OtpSecurityEventName;
   /** Always masked before logging - never a raw address */
   email?: string;
@@ -311,9 +285,7 @@ async function logOtpSecurityEvent(event: {
   clientIP?: string;
   route?: 'signup' | 'resend-otp' | 'verify-email';
   tries?: number;
-  /** Rate-limit bucket key. Throttles Sentry reporting only - it is never logged. */
-  rateLimitKey?: string;
-}): Promise<void> {
+}): void {
   const payload: Record<string, unknown> = { event: event.event, clientIP: event.clientIP };
   if (event.email) {
     payload.email = maskEmailForLogs(event.email);
@@ -329,22 +301,14 @@ async function logOtpSecurityEvent(event: {
   }
 
   logger.warn(event.event, payload);
-  if (event.event === 'otp_rate_limited' && (await shouldReportRateLimitToSentry(event.rateLimitKey ?? 'unknown'))) {
-    reportMessageToSentry('OTP rate limit exceeded', {
-      severity: 'warning',
-      extra: payload,
-      domain: ENGINEERING_DOMAINS.INDIVIDUAL_ONBOARDING,
-    });
-  }
 }
 
 /** Reject with `RATE_LIMIT_EXCEEDED`, emitting the security event in the same place. */
-async function rejectRateLimited(
+function rejectRateLimited(
   res: express.Response,
-  rateLimitKey: string,
   ctx: { email?: string; clientIP?: string; route: 'signup' | 'resend-otp' | 'verify-email' },
-): Promise<void> {
-  await logOtpSecurityEvent({ event: 'otp_rate_limited', rateLimitKey, ...ctx });
+): void {
+  logOtpSecurityEvent({ event: 'otp_rate_limited', ...ctx });
   res.status(403).send({
     error: { message: 'Rate limit exceeded', type: 'RATE_LIMIT_EXCEEDED' },
   });
@@ -377,7 +341,7 @@ export async function signup(req: express.Request, res: express.Response) {
     auth.OTP_RATE_LIMIT_WINDOW,
   );
   if (!(await ipRateLimit.registerCall())) {
-    await rejectRateLimited(res, ipRateLimit.cacheKey, { email: req.body.email, clientIP: req.ip, route: 'signup' });
+    rejectRateLimited(res, { email: req.body.email, clientIP: req.ip, route: 'signup' });
     return;
   }
 
@@ -397,7 +361,7 @@ export async function signup(req: express.Request, res: express.Response) {
     auth.OTP_RATE_LIMIT_WINDOW,
   );
   if (!(await emailRateLimit.registerCall())) {
-    await rejectRateLimited(res, emailRateLimit.cacheKey, { email: sanitizedEmail, clientIP: req.ip, route: 'signup' });
+    rejectRateLimited(res, { email: sanitizedEmail, clientIP: req.ip, route: 'signup' });
     return;
   }
 
@@ -497,7 +461,7 @@ export async function resendEmailVerificationOTP(req: express.Request, res: expr
     auth.OTP_RATE_LIMIT_WINDOW,
   );
   if (!(await ipRateLimit.registerCall())) {
-    await rejectRateLimited(res, ipRateLimit.cacheKey, {
+    rejectRateLimited(res, {
       email: req.body.email,
       clientIP: req.ip,
       route: 'resend-otp',
@@ -533,7 +497,7 @@ export async function resendEmailVerificationOTP(req: express.Request, res: expr
     auth.OTP_RATE_LIMIT_WINDOW,
   );
   if (!(await emailRateLimit.registerCall())) {
-    await rejectRateLimited(res, emailRateLimit.cacheKey, {
+    rejectRateLimited(res, {
       email: sanitizedEmail,
       clientIP: req.ip,
       route: 'resend-otp',
@@ -559,7 +523,7 @@ export async function resendEmailVerificationOTP(req: express.Request, res: expr
   // unconfirmed users (guests), which never carry `data.requiresVerification`.
   if (!user || user.confirmedAt) {
     if (user?.confirmedAt) {
-      await logOtpSecurityEvent({
+      logOtpSecurityEvent({
         event: 'otp_confirmed_user_rejected',
         email: sanitizedEmail,
         userId: user.id,
@@ -625,7 +589,7 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
     auth.OTP_RATE_LIMIT_WINDOW,
   );
   if (!(await ipRateLimit.registerCall())) {
-    await rejectRateLimited(res, ipRateLimit.cacheKey, {
+    rejectRateLimited(res, {
       email: sanitizedEmail,
       clientIP: req.ip,
       route: 'verify-email',
@@ -647,7 +611,7 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
     auth.OTP_RATE_LIMIT_WINDOW,
   );
   if (!(await emailRateLimit.registerCall())) {
-    await rejectRateLimited(res, emailRateLimit.cacheKey, {
+    rejectRateLimited(res, {
       email: sanitizedEmail,
       clientIP: req.ip,
       route: 'verify-email',
@@ -698,7 +662,7 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
         // measurably faster for confirmed accounts and leak account state through latency.
         if (user.confirmedAt) {
           challengeIsOver = true;
-          await logOtpSecurityEvent({
+          logOtpSecurityEvent({
             event: 'otp_confirmed_user_rejected',
             email: sanitizedEmail,
             userId: user.id,
@@ -735,7 +699,7 @@ export async function verifyEmail(req: express.Request, res: express.Response) {
           // account. The only thing they authorize is invalidating the OTP session - never a
           // persistent change to a User/Collective the caller may not own.
           challengeIsOver = true;
-          await logOtpSecurityEvent({
+          logOtpSecurityEvent({
             event: 'otp_session_killed',
             email: sanitizedEmail,
             userId: user.id,

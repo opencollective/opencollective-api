@@ -196,6 +196,7 @@ enum ActivityTypes {
   PLATFORM_SUBSCRIPTION_UPDATED = 'platform.subscription.updated',
   PLATFORM_BILLING_OVERDUE_REMINDER = 'platform.billing.overdue.reminder',
   PLATFORM_BILLING_ADDITIONAL_CHARGES_NOTIFICATION = 'platform.billing.additional.charges.notification',
+  PLATFORM_SUBSCRIPTION_MISSING_ADDRESS_REMINDER = 'platform.subscription.missing.address.reminder',
 
   // Not used anymore, leaving for historical reference
   ADDED_FUND_TO_ORG = 'added.fund.to.org',
@@ -243,6 +244,7 @@ export const TransactionalActivities = [
   ActivityTypes.PLATFORM_SUBSCRIPTION_UPDATED,
   ActivityTypes.PLATFORM_BILLING_OVERDUE_REMINDER,
   ActivityTypes.PLATFORM_BILLING_ADDITIONAL_CHARGES_NOTIFICATION,
+  ActivityTypes.PLATFORM_SUBSCRIPTION_MISSING_ADDRESS_REMINDER,
   ActivityTypes.EXPORT_REQUEST_COMPLETED,
   ActivityTypes.EXPORT_REQUEST_FAILED,
 ];

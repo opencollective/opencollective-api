@@ -757,7 +757,7 @@ describe('server/graphql/v1/mutation', () => {
           },
           utils.makeRequest(user),
         ),
-      ).to.be.rejectedWith('Invalid net amount for collective');
+      ).to.be.rejectedWith('Contributions without a tier must have an amount');
     });
   });
 });

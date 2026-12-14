@@ -347,10 +347,13 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
         throw new ValidationFailed(`Cannot unhost projects/events with a parent. Please unhost the parent instead.`);
       }
 
-      const host = await req.loaders.Collective.host.load(account);
+      // Not `req.loaders.Collective.host`: it ignores the host of a pending application, which this mutation withdraws
+      const host = account.HostCollectiveId && (await req.loaders.Collective.byId.load(account.HostCollectiveId));
       if (!host) {
         return account;
       }
+
+      const isPendingApplication = !account.approvedAt;
 
       // A fiscal host is its own host: removing it would strip hosting while it still hosts other accounts
       if (host.id === account.id) {
@@ -374,7 +377,7 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const isAccountAdmin = req.remoteUser.isAdminOfCollective(account);
       if (!isHostAdmin && !isAccountAdmin && !(req.remoteUser.isRoot() && checkScope(req, 'root'))) {
         throw new Forbidden('Only the host admin or the account admin can trigger this action');
-      } else if (host.isPrivate && !isHostAdmin) {
+      } else if (host.isPrivate && !isHostAdmin && !isPendingApplication) {
         throw new Forbidden('Only the host admin can trigger this action');
       }
 
@@ -386,22 +389,25 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
         messageSource: isHostAdmin ? 'HOST' : 'COLLECTIVE',
       });
 
-      await models.Activity.create({
-        type: activities.COLLECTIVE_UNHOSTED,
-        UserId: req.remoteUser?.id,
-        UserTokenId: req.userToken?.id,
-        CollectiveId: account.id,
-        HostCollectiveId: host.id,
-        data: {
-          collective: account.info,
-          host: host.info,
-          message: args.message,
-          messageForContributors: args.messageForContributors,
-          pauseContributions: args.pauseContributions,
-          isHostAdmin,
-          isAccountAdmin,
-        },
-      });
+      // A withdrawn application is not an unhosting: no "un-hosted" email, and the account was never hosted
+      if (!isPendingApplication) {
+        await models.Activity.create({
+          type: activities.COLLECTIVE_UNHOSTED,
+          UserId: req.remoteUser?.id,
+          UserTokenId: req.userToken?.id,
+          CollectiveId: account.id,
+          HostCollectiveId: host.id,
+          data: {
+            collective: account.info,
+            host: host.info,
+            message: args.message,
+            messageForContributors: args.messageForContributors,
+            pauseContributions: args.pauseContributions,
+            isHostAdmin,
+            isAccountAdmin,
+          },
+        });
+      }
 
       await Promise.all([purgeAllCachesForAccount(account), purgeAllCachesForAccount(host)]);
       return account.reload();
@@ -426,6 +432,13 @@ const approveApplication = async (host: Collective, collective: Collective, req:
     throw new Forbidden(
       `Your host policy requires at least ${minAdminsPolicy!.numberOfAdmins} admins for this account.`,
     );
+  }
+
+  // Like when leaving a host, an account (or one of its children) cannot join one with a balance
+  for (const account of [collective, ...(await collective.getChildren())]) {
+    if ((await account.getBalance({ currency: host.currency })) > 0) {
+      throw new ValidationFailed(`${account.name} (@${account.slug}) has a balance and cannot be approved`);
+    }
   }
   // Run updates in a transaction to make sure we don't end up approving half accounts if something goes wrong
   await sequelize.transaction(async transaction => {
