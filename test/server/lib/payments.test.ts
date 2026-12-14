@@ -1480,7 +1480,7 @@ describe('server/lib/payments', () => {
       expect(emailData.instructions).to.include(`ID: ${order!.id}`);
     });
 
-    it('uses the collective name in the instructions and its slug in the payment reference', async () => {
+    it('uses the collective slug in both the instructions and the payment reference', async () => {
       const provider = await models.ManualPaymentProvider.findByPk(order!.ManualPaymentProviderId);
       await provider!.update({
         instructions: '<p>Pay {collective}</p><p>Reference: {reference}</p>',
@@ -1492,7 +1492,8 @@ describe('server/lib/payments', () => {
       await utils.waitForCondition(() => emailSendSpy.callCount > 0);
 
       const emailData = emailSendSpy.lastCall.args[2];
-      expect(emailData.instructions).to.include('Pay Pending Email Collective');
+      expect(emailData.instructions).to.include('Pay pending-email-collective');
+      expect(emailData.instructions).to.not.include('Pending Email Collective');
       expect(emailData.instructions).to.include(`Reference: pending-email-collective-${order!.id}`);
     });
 

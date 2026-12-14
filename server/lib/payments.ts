@@ -1353,7 +1353,8 @@ export const sendOrderPendingEmail = async (order: Order): Promise<void> => {
       account: providerAccount,
       reference: order.data?.paymentReference || getOrderPaymentReference(order, manualPaymentProvider, collective),
       amount: formatCurrency(order.totalAmount, order.currency, 2),
-      collective: order.collective!.name,
+      // Slug, like in the payment reference: names can contain characters that banks reject in references
+      collective: order.collective!.slug,
       contributionId: order.id,
       // @deprecated but we still have some entries in the DB
       OrderId: order.id,
