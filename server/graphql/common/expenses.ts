@@ -3292,7 +3292,13 @@ export const isAccountHolderNameAndLegalNameMatch = (accountHolderName: string, 
  * them: only an explicit `invoiceFile: null` or `attachedFiles: []` removes them. Files are passed as protected
  * URLs scoped to the draft, so they go through the same permission checks as the ones sent by the form.
  */
-async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData): Promise<ExpenseData> {
+const SHARED_DRAFT_INVOICE_FILE_ERROR =
+  'The invoice file provided with this invitation is already used by another expense. Please upload the invoice again.';
+
+async function withDraftFilesFallback(
+  draft: Expense,
+  expenseData: ExpenseData,
+): Promise<{ expenseData: ExpenseData; recoveredInvoiceFile: boolean }> {
   const getDraftFileUrl = (uploadedFile: UploadedFile) =>
     UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(uploadedFile, {
       expenseId: draft.id,
@@ -3311,6 +3317,7 @@ async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData):
   const draftInvoiceFile = draft.data?.invoiceFile as { url: string } | null | undefined;
   const draftAttachedFiles = draft.data?.attachedFiles as ExpenseData['attachedFiles'] | null | undefined;
   const result = { ...expenseData };
+  let recoveredInvoiceFile = false;
   if (
     isUndefined(expenseData.invoiceFile) &&
     draftInvoiceFile?.url &&
@@ -3321,19 +3328,18 @@ async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData):
       // Replacing or deleting the invoice of an expense destroys its file: never link one file to two expenses
       // (e.g. when the inviter attached the same uploaded file to several invites)
       if (await models.Expense.count({ where: { InvoiceFileId: uploadedFile.id } })) {
-        throw new ValidationFailed(
-          'The invoice file provided with this invitation is already used by another expense. Please upload the invoice again.',
-        );
+        throw new ValidationFailed(SHARED_DRAFT_INVOICE_FILE_ERROR);
       }
 
       result.invoiceFile = { url: getDraftFileUrl(uploadedFile) };
+      recoveredInvoiceFile = true;
     }
   }
   if (isNil(expenseData.attachedFiles) && size(draftAttachedFiles) > 0) {
     result.attachedFiles = compact(await Promise.all(draftAttachedFiles!.map(toDraftFileInput)));
   }
 
-  return result;
+  return { expenseData: result, recoveredInvoiceFile };
 }
 
 export async function submitExpenseDraft(
@@ -3463,7 +3469,11 @@ export async function submitExpenseDraft(
     status = ExpenseStatus.UNVERIFIED;
   }
 
-  existingExpense = await editExpense(req, await withDraftFilesFallback(existingExpense, expenseData), options);
+  const fallback = await withDraftFilesFallback(existingExpense, expenseData);
+  existingExpense = await editExpense(req, fallback.expenseData, {
+    ...options,
+    requireExclusiveInvoiceFile: fallback.recoveredInvoiceFile,
+  });
 
   await existingExpense.update({
     status,
@@ -3936,6 +3946,8 @@ export async function editExpense(
     overrideRemoteUser?: User;
     skipPermissionCheck?: boolean;
     draftKey?: string;
+    /** Refuse to link an invoice file that another expense already uses (set when recovering a draft's file) */
+    requireExclusiveInvoiceFile?: boolean;
   } = {},
 ): Promise<Expense> {
   const remoteUser = options?.overrideRemoteUser || req.remoteUser;
@@ -4284,6 +4296,18 @@ export async function editExpense(
       }
 
       if (newInvoiceUploadedFile) {
+        if (options.requireExclusiveInvoiceFile && newInvoiceUploadedFile.id !== expense.InvoiceFileId) {
+          // Lock the file so that a concurrent submission linking it waits for this transaction, then re-check
+          await UploadedFile.findByPk(newInvoiceUploadedFile.id, { lock: transaction.LOCK.UPDATE, transaction });
+          const expensesWithFile = await models.Expense.count({
+            where: { InvoiceFileId: newInvoiceUploadedFile.id },
+            transaction,
+          });
+          if (expensesWithFile > 0) {
+            throw new ValidationFailed(SHARED_DRAFT_INVOICE_FILE_ERROR);
+          }
+        }
+
         cleanExpenseData['InvoiceFileId'] = newInvoiceUploadedFile.id;
       }
     }

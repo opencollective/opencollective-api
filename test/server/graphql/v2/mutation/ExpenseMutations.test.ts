@@ -3667,6 +3667,22 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           expect(second.expense.InvoiceFileId).to.be.null;
         });
 
+        it('links a shared invoice file to at most one expense when submissions are concurrent', async () => {
+          const first = await createDraftWithFiles();
+          const second = await createDraftWithFiles({ inviter: first.inviter, invoiceFile: first.invoiceFile });
+
+          const results = await Promise.all([
+            submitWithoutFiles(first.expense, first.invitee),
+            submitWithoutFiles(second.expense, second.invitee),
+          ]);
+
+          const failures = results.filter(r => r.errors);
+          expect(failures).to.have.length(1);
+          expect(failures[0].errors[0].message).to.match(/already used by another expense/);
+          const linked = await models.Expense.count({ where: { InvoiceFileId: first.invoiceFile.id } });
+          expect(linked).to.equal(1);
+        });
+
         it('unless the payee explicitly removes them', async () => {
           const { invitee, expense } = await createDraftWithFiles();
           const result = await graphqlQueryV2(
