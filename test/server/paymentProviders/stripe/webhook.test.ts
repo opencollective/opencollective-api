@@ -621,6 +621,16 @@ describe('webhook', () => {
         expect(transactions.map(tx => tx.isInReview)).to.eql([false, false, false, false]);
       });
 
+      it('does not resume a paused recurring contribution', async () => {
+        await order.update({ status: OrderStatuses.PAUSED, data: { ...order.data, pausedBy: 'HOST' } });
+
+        await webhook.reviewOpened(stripeMocks.webhook_review_opened);
+        await webhook.reviewClosed(stripeMocks.webhook_review_closed_approved);
+
+        await order.reload();
+        expect(order.status).to.eql(OrderStatuses.PAUSED);
+      });
+
       it('stops retries of a recurring contribution in ERROR during the review, then resumes it', async () => {
         await order.update({ status: OrderStatuses.ERROR });
 
@@ -681,6 +691,21 @@ describe('webhook', () => {
 
           await order.reload();
           expect(order.status).to.eql(OrderStatuses.CANCELLED);
+        });
+      });
+
+      describe('when the Order is PAUSED (e.g. frozen account)', () => {
+        it('cancels the contribution and deactivates its Subscription so it cannot be resumed', async () => {
+          await order.update({ status: OrderStatuses.PAUSED, data: { ...order.data, pausedBy: 'HOST' } });
+
+          await webhook.reviewOpened(stripeMocks.webhook_review_opened);
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.PAUSED);
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.CANCELLED);
+          expect((await order.getSubscription()).isActive).to.eql(false);
         });
       });
 

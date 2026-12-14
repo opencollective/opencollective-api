@@ -1444,8 +1444,14 @@ export const reviewClosed = async (event: Stripe.Event) => {
 
     // closedReasons: approved, refunded, refunded_as_fraud, disputed, redacted
     if (closedReason === 'refunded_as_fraud' || closedReason === 'refunded') {
-      // Also close live orders that never went IN_REVIEW, e.g. when review.opened arrived before the charge was recorded
-      if (order.status === OrderStatuses.IN_REVIEW || REVIEWABLE_ORDER_STATUSES.includes(order.status)) {
+      // Also close live orders that never went IN_REVIEW, e.g. when review.opened arrived before the charge was recorded.
+      // A PAUSED order (e.g. frozen account) is closed too, otherwise it could be resumed later. It is deliberately not
+      // part of REVIEWABLE_ORDER_STATUSES: opening or approving a review must not touch it.
+      if (
+        order.status === OrderStatuses.IN_REVIEW ||
+        order.status === OrderStatuses.PAUSED ||
+        REVIEWABLE_ORDER_STATUSES.includes(order.status)
+      ) {
         if (order.SubscriptionId) {
           await order.update({ status: OrderStatuses.CANCELLED, data: { ...order.data, closedReason } });
           if (order.Subscription?.isActive) {
