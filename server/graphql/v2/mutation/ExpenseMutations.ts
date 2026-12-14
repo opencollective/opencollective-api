@@ -222,7 +222,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       isDraftEdit: {
         type: new GraphQLNonNull(GraphQLBoolean),
         defaultValue: false,
-        description: 'Edit draft without submiting it',
+        description:
+          'When true, a draft is never submitted: its author saves changes to the draft, the invitee or holder of the draft key gets an error, other users go through the regular edit permissions.',
       },
       draftKey: {
         type: GraphQLString,
@@ -337,20 +338,24 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         ? req.remoteUser?.isAdminOfCollective(originalPayee)
         : !userIsAuthor && (await isDraftPayee(req, existingExpense));
       const isRecurring = Boolean(existingExpense.RecurringExpenseId);
-      // Draft can be edited by the author of the expense if the expense is not recurring
-      if (
-        (existingExpense.status === expenseStatus.DRAFT && !userIsOriginalPayee && userIsAuthor && !isRecurring) ||
-        (existingExpense.status === expenseStatus.DRAFT && userIsAuthor && isRecurring && args.isDraftEdit)
-      ) {
+      const isDraft = existingExpense.status === expenseStatus.DRAFT;
+      // The author saves changes to the draft when asking for it (`isDraftEdit`), and by default unless they're
+      // also the invited payee or it's a recurring draft (they submit it then)
+      if (isDraft && userIsAuthor && (args.isDraftEdit || (!userIsOriginalPayee && !isRecurring))) {
         return editExpenseDraft(req, expenseData, args);
       }
       // Draft can be submitted with a draft key, by the invited account/email, or by the author of a recurring draft.
-      else if (
-        existingExpense.status === expenseStatus.DRAFT &&
-        (args.draftKey || userIsOriginalPayee || (userIsAuthor && isRecurring))
-      ) {
+      else if (isDraft && (args.draftKey || userIsOriginalPayee || (userIsAuthor && isRecurring))) {
+        // `isDraftEdit` never submits a draft. The regular edit path is not an option either: it would keep the author
+        // as the payee, letting the invitee attach a payout method to the author's profile.
+        if (args.isDraftEdit) {
+          throw new ValidationFailed(
+            'Only the author of a draft expense can save changes without submitting it. Use `isDraftEdit: false` to submit it.',
+          );
+        }
         return submitExpenseDraft(req, expenseData, { args, requestedPayee, originalPayee });
       } else {
+        // Regular edit permissions. If the expense is a draft, it stays one.
         return editExpense(req, expenseData);
       }
     },

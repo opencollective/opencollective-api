@@ -3332,6 +3332,17 @@ export async function submitExpenseDraft(
     allowContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, existingExpense.id);
   }
 
+  // Without a payee there is no one to submit the expense for: the payee of the draft is only a suggestion
+  if (!requestedPayee && !args?.expense?.payee) {
+    throw new ValidationFailed('A payee is required to submit this draft expense');
+  }
+
+  // Keep the location entered when the draft was created if the submitter doesn't send one.
+  // Items are handled in `editExpense`, which falls back to the ones stored in the draft.
+  if (expenseData.payeeLocation === undefined && existingExpense.data?.payeeLocation) {
+    expenseData = { ...expenseData, payeeLocation: existingExpense.data.payeeLocation as ExpenseData['payeeLocation'] };
+  }
+
   await checkLockedFields(existingExpense, { ...expenseData, payee: requestedPayee || args!.expense.payee });
 
   const collective = await models.Collective.findByPk(existingExpense.CollectiveId, {
@@ -3357,10 +3368,16 @@ export async function submitExpenseDraft(
     req,
   );
 
-  const options: { overrideRemoteUser: User | undefined; skipPermissionCheck: boolean; skipActivity: boolean } = {
+  const options: {
+    overrideRemoteUser: User | undefined;
+    skipPermissionCheck: boolean;
+    skipActivity: boolean;
+    isSubmittingDraft: true;
+  } = {
     overrideRemoteUser: undefined,
     skipPermissionCheck: true,
     skipActivity: true,
+    isSubmittingDraft: true,
   };
   if (requestedPayee) {
     if (!req.remoteUser) {
@@ -3879,6 +3896,28 @@ const assertExpenseFieldEditPermissions = async (
   }
 };
 
+/**
+ * Drafts keep their items in `data.items` until they are submitted (invitations, recurring drafts, author edits),
+ * often without any item row. Returns them, or null if the expense is not a draft or has none.
+ *
+ * They are already prepared: running them through `prepareExpenseItemInputs` again would treat them as legacy
+ * `amount` inputs and reset their currency and FX rate. Ids that don't match one of the expense's item rows are dropped,
+ * so the items get created instead of failing the diff.
+ */
+const getPreparedDraftItems = (expense: Expense): Array<Partial<ExpenseItem>> | null => {
+  const draftItems = expense.data?.items as Array<Partial<ExpenseItem>> | undefined;
+  if (expense.status !== ExpenseStatus.DRAFT || !draftItems?.length) {
+    return null;
+  }
+
+  const existingItemIds = new Set((expense.items || []).map(item => item.id));
+  return draftItems.map((item, index) => ({
+    ...pick(item, ExpenseItem.editableFields),
+    ...(item.id && existingItemIds.has(item.id) ? { id: item.id } : {}),
+    order: index,
+  }));
+};
+
 export async function editExpense(
   req: express.Request,
   expenseData: ExpenseData,
@@ -3887,6 +3926,8 @@ export async function editExpense(
     overrideRemoteUser?: User;
     skipPermissionCheck?: boolean;
     draftKey?: string;
+    /** Set by `submitExpenseDraft`. Without it, editing a draft keeps it as a draft. */
+    isSubmittingDraft?: boolean;
   } = {},
 ): Promise<Expense> {
   const remoteUser = options?.overrideRemoteUser || req.remoteUser;
@@ -3991,7 +4032,9 @@ export async function editExpense(
 
   const expenseCurrency = expenseData.currency || expense.currency;
   const updatedItemsData: Partial<ExpenseItem>[] =
-    (await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, { isEditing: true })) || expense.items!;
+    (await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, { isEditing: true })) ||
+    getPreparedDraftItems(expense) ||
+    expense.items!;
   const [hasItemChanges, itemsDiff] = await getItemsChanges(expense.items!, updatedItemsData);
   const taxes = expenseData.tax || (expense.data?.taxes as ExpenseTaxDefinition[]) || [];
   checkTaxes(expense.collective!, expense.collective!.host, expenseType, taxes);
@@ -4048,6 +4091,8 @@ export async function editExpense(
     await fromCollective!.setLocation(expenseData.payeeLocation);
   }
 
+  // Only `submitExpenseDraft` can take an expense out of DRAFT. Other edits (e.g. by host admins) keep it as a draft.
+  const isKeepingDraft = expense.status === ExpenseStatus.DRAFT && !options?.isSubmittingDraft;
   const cleanExpenseData: Pick<ExpenseData, ExpenseEditableFieldsUnion> & {
     data: Expense['data'] | null;
     AccountingCategoryId?: number | null;
@@ -4056,7 +4101,10 @@ export async function editExpense(
     ...(<Pick<ExpenseData, ExpenseEditableFieldsUnion>>(
       pick(expenseData, isPaidChargeExpense ? EXPENSE_PAID_CHARGE_EDITABLE_FIELDS : EXPENSE_EDITABLE_FIELDS)
     )),
-    data: !expense.data ? null : cloneDeep(omit(expense.data, ['items', 'draftKey', 'recipient', 'quote'])), // Make sure we omit draft key and items
+    // Make sure we omit draft key and items. A draft that stays a draft keeps its key, so the invitation link still works.
+    data: !expense.data
+      ? null
+      : cloneDeep(omit(expense.data, ['items', 'recipient', 'quote', ...(isKeepingDraft ? [] : ['draftKey'])])),
   };
 
   // Keep the address saved on the expense in sync with its payee
@@ -4262,6 +4310,10 @@ export async function editExpense(
       // across hosts). Either way the money goes to the payee or to the host that holds the payee's funds, so the expense can go
       // back to APPROVED without a new review.
       status = changesRequireStatusUpdate(expense, expenseDataForStatusUpdate, hasItemChanges) ? 'PENDING' : 'APPROVED';
+    } else if (status === ExpenseStatus.DRAFT) {
+      // Submitting a draft always makes it PENDING (`submitExpenseDraft` may then mark it UNVERIFIED), even without
+      // item or payout method changes. Any other edit keeps it as a draft.
+      status = options?.isSubmittingDraft ? ExpenseStatus.PENDING : ExpenseStatus.DRAFT;
     } else if (shouldUpdateStatus) {
       status = 'PENDING';
     }

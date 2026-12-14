@@ -27252,7 +27252,7 @@ type Mutation {
     expense: ExpenseUpdateInput!
 
     """
-    Edit draft without submiting it
+    When true, a draft is never submitted: its author saves changes to the draft, the invitee or holder of the draft key gets an error, other users go through the regular edit permissions.
     """
     isDraftEdit: Boolean! = false
 
