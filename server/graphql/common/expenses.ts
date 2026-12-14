@@ -3469,12 +3469,12 @@ const getDraftPayeeAccount = async (expense: Expense): Promise<Collective | null
   return isEmpty(payeeReference) ? null : (await fetchAccountWithReference(payeeReference)) || null;
 };
 
-const isDifferentInvitedPayee = async (
+const isDifferentInvitedPayee = (
   expense: Expense,
+  currentPayeeAccount: Collective | null,
   payee: ExpenseDraftArgs['expense']['payee'],
   requestedPayeeAccount: Collective | null,
-): Promise<boolean> => {
-  const currentPayeeAccount = await getDraftPayeeAccount(expense);
+): boolean => {
   if (currentPayeeAccount) {
     return requestedPayeeAccount?.id !== currentPayeeAccount.id;
   } else if (expense.data?.payee?.email) {
@@ -3622,18 +3622,55 @@ export const getDraftExpenseValues = async (
     );
   }
 
-  if (expenseData.payoutMethod === null) {
-    values.PayoutMethodId = null;
-    data.payoutMethod = null;
-  } else if (expenseData.payoutMethod && payeeAccount && remoteUser.isAdminOfCollective(payeeAccount)) {
-    // Same rules as when submitting an expense for this payee
-    const payoutMethod = await getPayoutMethodFromExpenseData(expenseData, remoteUser, payeeAccount, collective);
+  if (!isUndefined(expenseData.payeeLocation)) {
+    data.payeeLocation = expenseData.payeeLocation;
+  }
+
+  if (!isUndefined(expenseData.customData)) {
+    validateExpenseCustomData(expenseData.customData);
+    data.customData = expenseData.customData;
+  }
+
+  // Last, as it can create a payout method: everything that can be rejected must be checked before
+  const assertCanUsePayoutMethodType = (type: unknown) => {
     if (
-      payoutMethod?.type === PayoutMethodTypes.STRIPE &&
+      type === PayoutMethodTypes.STRIPE &&
       ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expenseType as ExpenseType)
     ) {
       throw new ValidationFailed('Stripe payout method can only be used with settlement expenses.');
     }
+  };
+
+  if (expenseData.payoutMethod === null) {
+    values.PayoutMethodId = null;
+    data.payoutMethod = null;
+  } else if (expenseData.payoutMethod && payeeAccount?.type === CollectiveType.VENDOR) {
+    // Like `createExpense`, vendors are paid with their saved payout method
+    const canUseVendor =
+      payeeAccount.ParentCollectiveId === collective.HostCollectiveId &&
+      Boolean(collective.host) &&
+      (await canUserUseVendor({
+        remoteUser,
+        vendor: payeeAccount,
+        collective,
+        host: collective.host!,
+        loaders: req.loaders,
+      }));
+    if (!canUseVendor) {
+      throw new Forbidden("You don't have the permission to use this payout method.");
+    }
+    const payoutMethod = first(await payeeAccount.getPayoutMethods({ where: { isSaved: true } }));
+    assert(payoutMethod, new ValidationFailed('The vendor payee must have a saved payout method'));
+    assertCanUsePayoutMethodType(payoutMethod.type);
+    values.PayoutMethodId = payoutMethod.id;
+    data.payoutMethod = null;
+  } else if (expenseData.payoutMethod && payeeAccount && remoteUser.isAdminOfCollective(payeeAccount)) {
+    // Same rules as when submitting an expense for this payee. A new payout method is checked before it's created.
+    if (!expenseData.payoutMethod.id) {
+      assertCanUsePayoutMethodType(expenseData.payoutMethod.type);
+    }
+    const payoutMethod = await getPayoutMethodFromExpenseData(expenseData, remoteUser, payeeAccount, collective);
+    assertCanUsePayoutMethodType(payoutMethod!.type);
     values.PayoutMethodId = payoutMethod!.id;
     data.payoutMethod = null;
   } else if (expenseData.payoutMethod?.id) {
@@ -3642,15 +3679,6 @@ export const getDraftExpenseValues = async (
     // The details of a payout method for a payee the user can't act for, for the invited payee to confirm
     values.PayoutMethodId = null;
     data.payoutMethod = expenseData.payoutMethod;
-  }
-
-  if (!isUndefined(expenseData.payeeLocation)) {
-    data.payeeLocation = expenseData.payeeLocation;
-  }
-
-  if (!isUndefined(expenseData.customData)) {
-    validateExpenseCustomData(expenseData.customData);
-    data.customData = expenseData.customData;
   }
 
   return { values, data };
@@ -3752,20 +3780,33 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
   await checkLockedFields(existingExpense, expenseData);
 
   const requestedPayee = args.expense.payee;
+  const hasRequestedPayee = Boolean(requestedPayee) && Object.values(requestedPayee).some(value => !isNil(value));
   const hasPayeeAccountReference = Boolean(requestedPayee?.id || requestedPayee?.legacyId || requestedPayee?.slug);
   // The payee can be an existing account, given by reference or by slug
   const requestedPayeeAccount =
-    (requestedPayee &&
+    (hasRequestedPayee &&
       (expenseData.fromCollective ||
         (requestedPayee.slug ? await req.loaders.Collective.bySlug.load(requestedPayee.slug.toLowerCase()) : null))) ||
     null;
-  // Recurring drafts always go to the payee of the recurring expense
-  const isChangingPayee =
-    Boolean(requestedPayee) &&
-    !existingExpense.RecurringExpenseId &&
-    (await isDifferentInvitedPayee(existingExpense, requestedPayee, requestedPayeeAccount));
+  const currentPayeeAccount = await getDraftPayeeAccount(existingExpense);
 
-  let payeeAccount: Collective | null;
+  let isChangingPayee = false;
+  if (hasRequestedPayee && existingExpense.RecurringExpenseId) {
+    // Recurring drafts always go to the payee of the recurring expense
+    const currentPayeeId = currentPayeeAccount?.id ?? existingExpense.FromCollectiveId;
+    if (requestedPayeeAccount?.id !== currentPayeeId) {
+      throw new ValidationFailed('The payee of a recurring expense cannot be changed');
+    }
+  } else if (hasRequestedPayee) {
+    isChangingPayee = isDifferentInvitedPayee(
+      existingExpense,
+      currentPayeeAccount,
+      requestedPayee,
+      requestedPayeeAccount,
+    );
+  }
+
+  let payeeAccount = currentPayeeAccount;
   if (isChangingPayee) {
     if (hasPayeeAccountReference && !requestedPayeeAccount) {
       throw new NotFound('Payee not found');
@@ -3777,18 +3818,16 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
         expenseData.type || existingExpense.type,
       );
       newExpenseValues.data['payee'] = requestedPayeeAccount.minimal;
+    } else if (!requestedPayee.email) {
+      throw new ValidationFailed('An email is required to invite a payee');
     } else {
-      if (requestedPayee.email) {
-        requestedPayee.email = requestedPayee.email.toLowerCase();
-      }
       // Not an existing account (no reference): an email invite
+      requestedPayee.email = requestedPayee.email.toLowerCase();
       newExpenseValues.data['payee'] = requestedPayee as { email: string; name?: string };
     }
 
     newExpenseValues.data['draftKey'] = uuid();
     payeeAccount = requestedPayeeAccount;
-  } else {
-    payeeAccount = await getDraftPayeeAccount(existingExpense);
   }
 
   const draftValues = await getDraftExpenseValues(req, expenseData, {
@@ -3798,9 +3837,10 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
     existingExpense,
   });
 
-  // A payout method picked for the previous payee can't be used for the new one
-  if (isChangingPayee && isUndefined(draftValues.values.PayoutMethodId)) {
+  // A payout method picked or entered for the previous payee can't be used for the new one
+  if (isChangingPayee && isUndefined(expenseData.payoutMethod)) {
     draftValues.values.PayoutMethodId = null;
+    draftValues.data.payoutMethod = null;
   }
 
   await existingExpense.update({

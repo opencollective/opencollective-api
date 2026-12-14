@@ -26,6 +26,7 @@ import {
   fakePayoutMethod,
   fakePlatformSubscription,
   fakeUser,
+  fakeVendor,
 } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -44,6 +45,15 @@ const draftExpenseAndInviteUserMutation = gql`
     draftExpenseAndInviteUser(expense: $expense, account: $account, skipInvite: true) {
       id
       publicId
+    }
+  }
+`;
+
+const draftQuery = gql`
+  query DraftExpense($expense: ExpenseReferenceInput!, $draftKey: String) {
+    expense(expense: $expense, draftKey: $draftKey) {
+      id
+      draft
     }
   }
 `;
@@ -105,7 +115,6 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
         },
         inviter,
       );
-      result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       return models.Expense.findOne({ where: { publicId: result.data.draftExpenseAndInviteUser.publicId } });
     };
@@ -157,6 +166,38 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
         });
         expect(draft.PayoutMethodId).to.eq(organizationPayoutMethod.id);
         expect(draft.data.payoutMethod).to.be.null;
+      });
+
+      it('uses the saved payout method of a vendor payee, like for expenses', async () => {
+        const hostAdmin = await fakeUser({ data: { limits: { draftExpenses: 'bypass' } } });
+        await host.addUserWithRole(hostAdmin, 'ADMIN');
+        const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+        const vendorPayoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+        const expense = {
+          description: 'Vendor invite draft',
+          type: 'INVOICE',
+          payee: { legacyId: vendor.id },
+          items: [{ amount: 1000, incurredAt: '2026-01-01', description: 'Item' }],
+        };
+        const nbPayoutMethods = await models.PayoutMethod.count({ where: { CollectiveId: vendor.id } });
+
+        for (const payoutMethod of [
+          { id: encodePayoutMethod(vendorPayoutMethod) },
+          { type: 'OTHER', data: { content: 'New vendor payout content', currency: 'USD' } },
+        ]) {
+          const result = await graphqlQueryV2(
+            draftExpenseAndInviteUserMutation,
+            { account: { legacyId: collective.id }, expense: { ...expense, payoutMethod } },
+            hostAdmin,
+          );
+          expect(result.errors).to.not.exist;
+          const draft = await models.Expense.findOne({
+            where: { publicId: result.data.draftExpenseAndInviteUser.publicId },
+          });
+          expect(draft.PayoutMethodId).to.eq(vendorPayoutMethod.id);
+          expect(draft.data.payoutMethod).to.be.null;
+        }
+        expect(await models.PayoutMethod.count({ where: { CollectiveId: vendor.id } })).to.eq(nbPayoutMethods);
       });
 
       it('rejects an existing payout method of a payee the author is not an admin of', async () => {
@@ -328,6 +369,51 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
       await draft.reload();
       expect(draft.data.payee.id).to.eq(otherInvitee.CollectiveId);
       expect(draft.PayoutMethodId).to.be.null;
+      expect(draft.data.payoutMethod).to.be.null;
+    });
+
+    it("doesn't show the previous invitee's payout details to the new one", async () => {
+      const draft = await createInviteDraft({ payee: { name: 'Jane', email: 'jane@example.com' } });
+      expect(draft.data.payoutMethod).to.deep.include({ type: 'OTHER' });
+      const result = await editDraft(draft, { payee: { name: 'Bob', email: 'bob@example.com' } }, inviter);
+      expect(result.errors).to.not.exist;
+      await draft.reload();
+      expect(draft.data.payee.email).to.eq('bob@example.com');
+      expect(draft.data.payoutMethod).to.be.null;
+
+      const queryResult = await graphqlQueryV2(draftQuery, {
+        expense: { id: encodeExpense(draft) },
+        draftKey: draft.data.draftKey,
+      });
+      expect(queryResult.errors).to.not.exist;
+      expect(queryResult.data.expense.draft.payee.email).to.eq('bob@example.com');
+      expect(queryResult.data.expense.draft.payoutMethod).to.not.exist;
+    });
+
+    it('keeps the payout method details given with a new payee', async () => {
+      const draft = await createInviteDraft({ payee: { name: 'Jane', email: 'jane@example.com' } });
+      const result = await editDraft(
+        draft,
+        {
+          payee: { name: 'Bob', email: 'bob@example.com' },
+          payoutMethod: { type: 'OTHER', data: { content: 'Bob payout content', currency: 'USD' } },
+        },
+        inviter,
+      );
+      expect(result.errors).to.not.exist;
+      await draft.reload();
+      expect(draft.data.payoutMethod).to.deep.include({ data: { content: 'Bob payout content', currency: 'USD' } });
+    });
+
+    it('rejects a new payee without an email or an account', async () => {
+      for (const initialPayee of [{ legacyId: invitee.CollectiveId }, { name: 'Jane', email: 'jane@example.com' }]) {
+        const draft = await createInviteDraft({ payee: initialPayee });
+        const previousDraftKey = draft.data.draftKey;
+        const result = await editDraft(draft, { payee: { name: 'Nobody' } }, inviter);
+        expect(result.errors?.[0].message).to.eq('An email is required to invite a payee');
+        await draft.reload();
+        expect(draft.data.draftKey).to.eq(previousDraftKey);
+      }
     });
 
     it('keeps the payee and the draft key when the same account is given', async () => {
@@ -371,7 +457,6 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
         invitee,
         false,
       );
-      submitResult.errors && console.error(submitResult.errors);
       expect(submitResult.errors).to.not.exist;
       await draft.reload();
       expect(draft.status).to.eq(expenseStatus.PENDING);
@@ -470,6 +555,44 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
       expect(draft.PayoutMethodId).to.eq(pm1.id);
     });
 
+    it("doesn't leave a new payout method behind when the edit is rejected", async () => {
+      const draft = await createRecurringDraft();
+      const nbPayoutMethods = await models.PayoutMethod.count({ where: { CollectiveId: author.CollectiveId } });
+      const result = await editDraft(
+        draft,
+        {
+          payoutMethod: { type: 'OTHER', data: { content: 'PM3', currency: 'USD' }, isSaved: false },
+          customData: { field: 'x'.repeat(20e3) },
+        },
+        author,
+      );
+      expect(result.errors?.[0].message).to.match(/Expense custom data cannot exceed 10kB/);
+      expect(await models.PayoutMethod.count({ where: { CollectiveId: author.CollectiveId } })).to.eq(nbPayoutMethods);
+      await draft.reload();
+      expect(draft.PayoutMethodId).to.eq(pm1.id);
+    });
+
+    it('rejects a payee change', async () => {
+      const draft = await createRecurringDraft();
+      const otherUser = await fakeUser();
+      const result = await editDraft(draft, { payee: { legacyId: otherUser.CollectiveId } }, author);
+      expect(result.errors?.[0].message).to.eq('The payee of a recurring expense cannot be changed');
+      await draft.reload();
+      expect(draft.data.payee.id).to.eq(author.CollectiveId);
+    });
+
+    it('accepts its own payee', async () => {
+      const draft = await createRecurringDraft();
+      const result = await editDraft(
+        draft,
+        { payee: { slug: author.collective.slug }, description: 'New description' },
+        author,
+      );
+      expect(result.errors).to.not.exist;
+      await draft.reload();
+      expect(draft.description).to.eq('New description');
+    });
+
     it('stores the payee location', async () => {
       const draft = await createRecurringDraft();
       const result = await editDraft(draft, { payeeLocation: NEW_LOCATION }, author);
@@ -535,7 +658,6 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
         author,
         false,
       );
-      submitResult.errors && console.error(submitResult.errors);
       expect(submitResult.errors).to.not.exist;
       await draft.reload();
       expect(draft.status).to.eq(expenseStatus.PENDING);
