@@ -146,6 +146,13 @@ export default {
             transaction,
           );
         }
+        if (args.organization.location) {
+          const location = args.organization.location;
+          await organization.setLocation(
+            { ...location, country: location.country || args.organization.countryISO || null },
+            transaction,
+          );
+        }
         if (args.organization.currency) {
           await organization.setCurrency(args.organization.currency, { transaction });
         }
