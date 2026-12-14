@@ -2815,6 +2815,34 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         expect(both.errors).to.exist;
         expect(both.errors![0].message).to.match(/Exactly one of `id` or `legacyId`/);
         expect((await account.reload()).description).to.not.equal('Nope');
+
+        // A falsy legacyId still counts as given
+        const zero = await graphqlQueryV2(
+          editMutation,
+          { account: { id: idEncode(account.id, 'account'), legacyId: 0, description: 'Nope' } },
+          admin,
+        );
+        expect(zero.errors).to.exist;
+        expect(zero.errors![0].message).to.match(/Exactly one of `id` or `legacyId`/);
+        expect((await account.reload()).description).to.not.equal('Nope');
+      });
+
+      it('records the saved contribution policy in the activity, not the submitted one', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin, contributionPolicy: null });
+        const result = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, contributionPolicy: '', description: 'With an empty policy' } },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+        expect((await account.reload()).contributionPolicy).to.be.null;
+        const activity = await models.Activity.findOne({
+          where: { CollectiveId: account.id, type: ACTIVITY.COLLECTIVE_EDITED },
+          order: [['id', 'DESC']],
+        });
+        expect(activity.data.newData).to.not.have.property('contributionPolicy');
+        expect(activity.data.newData.description).to.equal('With an empty policy');
       });
 
       it('sets and clears the background image', async () => {

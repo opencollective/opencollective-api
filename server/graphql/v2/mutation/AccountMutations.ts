@@ -673,7 +673,7 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
     async resolve(_: void, args, req: express.Request): Promise<Collective> {
       checkRemoteUserCanUseAccount(req);
 
-      if (Boolean(args.account.id) === Boolean(args.account.legacyId)) {
+      if (isNil(args.account.id) === isNil(args.account.legacyId)) {
         throw new ValidationFailed('Exactly one of `id` or `legacyId` must be provided');
       }
 
@@ -829,6 +829,21 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
             );
           }
           throw e;
+        }
+        // The model setters normalize these fields (empty policy stored as null, proxied image URLs ignored): record what was saved
+        for (const key of ['backgroundImage', 'contributionPolicy'] as const) {
+          if (key in newData) {
+            if (account[key] === previousData[key]) {
+              delete previousData[key];
+              delete newData[key];
+            } else {
+              newData[key] = account[key];
+            }
+          }
+        }
+        purgeCacheForCollective(account.slug); // The collective page shows these fields
+        if (previousData.slug && previousData.slug !== account.slug) {
+          purgeCacheForCollective(previousData.slug as string);
         }
         await models.Activity.create({
           type: activities.COLLECTIVE_EDITED,
