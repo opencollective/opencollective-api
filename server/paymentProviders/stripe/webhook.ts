@@ -1453,7 +1453,11 @@ export const reviewClosed = async (event: Stripe.Event) => {
         REVIEWABLE_ORDER_STATUSES.includes(order.status)
       ) {
         if (order.SubscriptionId) {
-          await order.update({ status: OrderStatuses.CANCELLED, data: { ...order.data, closedReason } });
+          // Drop pending async pause/reactivation so the batch cron does not revive the cancelled subscription
+          await order.update({
+            status: OrderStatuses.CANCELLED,
+            data: { ...omit(order.data, ['needsAsyncReactivation', 'needsAsyncPause']), closedReason },
+          });
           if (order.Subscription?.isActive) {
             await order.Subscription.deactivate();
           }

@@ -707,6 +707,19 @@ describe('webhook', () => {
           expect(order.status).to.eql(OrderStatuses.CANCELLED);
           expect((await order.getSubscription()).isActive).to.eql(false);
         });
+
+        it('drops a pending reactivation so the batch cannot revive the cancelled contribution', async () => {
+          await order.update({
+            status: OrderStatuses.PAUSED,
+            data: { ...order.data, pausedBy: 'HOST', needsAsyncReactivation: true },
+          });
+
+          await webhook.reviewClosed(stripeMocks.webhook_review_closed_refunded_as_fraud);
+          await order.reload();
+          expect(order.status).to.eql(OrderStatuses.CANCELLED);
+          expect(order.data).to.not.have.property('needsAsyncReactivation');
+          expect(order.data).to.not.have.property('needsAsyncPause');
+        });
       });
 
       describe('when the Order does not have a Subscription', () => {
