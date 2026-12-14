@@ -3,14 +3,16 @@ import gql from 'fake-tag';
 import httpMocks from 'node-mocks-http';
 import { createSandbox } from 'sinon';
 
+import OAuthScopes from '../../../server/constants/oauth-scopes';
 import * as FilesController from '../../../server/controllers/files';
 import { generateLoaders } from '../../../server/graphql/loaders';
 import * as awsS3 from '../../../server/lib/awsS3';
-import { User } from '../../../server/models';
+import { PersonalToken, User } from '../../../server/models';
 import {
   fakeActiveHost,
   fakeAgreement,
   fakeCollective,
+  fakePersonalToken,
   fakeTransactionsImport,
   fakeUploadedFile,
   fakeUser,
@@ -32,13 +34,14 @@ const AGREEMENTS = gql`
   }
 `;
 
-const openFile = async (publicId: string, user: User | null) => {
+const openFile = async (publicId: string, user: User | null, personalToken?: PersonalToken) => {
   const request = httpMocks.createRequest({
     method: 'GET',
     url: `/api/files/${publicId}`,
     params: { uploadedFileId: publicId },
   });
   request.remoteUser = user;
+  request.personalToken = personalToken;
   request.loaders = generateLoaders({ remoteUser: user });
   const response = httpMocks.createResponse();
   await FilesController.getFile(request, response);
@@ -99,6 +102,13 @@ describe('server/controllers/files - permissions for files not linked to an expe
       expect((await openFile(publicId, accountant)).statusCode).to.eq(307);
     });
 
+    it('a personal token needs the `host` scope', async () => {
+      const withoutScope = await fakePersonalToken({ user: otherAdmin, scope: [OAuthScopes.account] });
+      expect((await openFile(publicId, otherAdmin, withoutScope)).statusCode).to.eq(403);
+      const withScope = await fakePersonalToken({ user: otherAdmin, scope: [OAuthScopes.host] });
+      expect((await openFile(publicId, otherAdmin, withScope)).statusCode).to.eq(307);
+    });
+
     it('a user with no role on the host gets 403', async () => {
       expect((await openFile(publicId, await fakeUser())).statusCode).to.eq(403);
     });
@@ -152,6 +162,13 @@ describe('server/controllers/files - permissions for files not linked to an expe
 
     it('an accountant of the account gets 403 (same as the transactionsImport query)', async () => {
       expect((await openFile(publicId, accountant)).statusCode).to.eq(403);
+    });
+
+    it('a personal token needs the `transactions` scope', async () => {
+      const withoutScope = await fakePersonalToken({ user: otherAdmin, scope: [OAuthScopes.account] });
+      expect((await openFile(publicId, otherAdmin, withoutScope)).statusCode).to.eq(403);
+      const withScope = await fakePersonalToken({ user: otherAdmin, scope: [OAuthScopes.transactions] });
+      expect((await openFile(publicId, otherAdmin, withScope)).statusCode).to.eq(307);
     });
 
     it('a user with no role on the account gets 403', async () => {
