@@ -203,6 +203,9 @@ Comment.init(
 
     html: {
       type: DataTypes.TEXT,
+      validate: {
+        notEmpty: { msg: 'Comment is empty' }, // e.g. when it only contained content removed by the sanitizer
+      },
       set(value: string) {
         if (value) {
           const cleanHtml = sanitizeHTML(value, sanitizeOptions).trim();

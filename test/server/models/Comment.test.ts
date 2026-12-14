@@ -108,6 +108,25 @@ describe('server/models/Comment', () => {
       expect(comment.html).to.eq('<p>Edited</p>');
     });
 
+    it('rejects a comment left empty once its images are removed', async () => {
+      await expect(
+        models.Comment.create({ ...commentParams, html: '<img src="https://example.com/a.png" />' }),
+      ).to.be.rejectedWith('Comment is empty');
+
+      // Editing the root comment of a conversation keeps both the comment and the conversation summary
+      const conversation = await models.Conversation.create(validConversationParams);
+      const rootComment = await models.Comment.create({ ...commentParams, ConversationId: conversation.id });
+      await conversation.update({ RootCommentId: rootComment.id });
+      const summaryBefore = conversation.summary;
+      await expect(rootComment.update({ html: '<img src="https://example.com/a.png" />' })).to.be.rejectedWith(
+        'Comment is empty',
+      );
+      await rootComment.reload();
+      await conversation.reload();
+      expect(rootComment.html).to.eq(validCommentParams.html);
+      expect(conversation.summary).to.eq(summaryBefore);
+    });
+
     it('keeps links', async () => {
       const comment = await models.Comment.create({
         ...commentParams,
