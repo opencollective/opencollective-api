@@ -49,6 +49,7 @@ import {
   DRAFT_EXPENSE_FIELDS,
   editExpense,
   editExpenseDraft,
+  getDraftExpenseValues,
   holdExpense,
   isDraftPayee,
   markAsPaidWithStripe,
@@ -772,9 +773,9 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const assertCanUseAsPayee = (payeeAccount: Collective): Promise<void> =>
         assertCanUseAsDraftPayee(req, payeeAccount, collective, expenseData.type);
 
-      let payee;
+      let payee, payeeAccount: Collective | null;
       if (expenseData.payee?.legacyId || expenseData.payee?.id) {
-        const payeeAccount = await fetchAccountWithReference(
+        payeeAccount = await fetchAccountWithReference(
           { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
           { throwIfMissing: true },
         );
@@ -782,8 +783,10 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         payee = payeeAccount.minimal;
       } else {
         // An existing account can also be referenced by its slug
-        const payeeAccount =
-          expenseData.payee?.slug && (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()));
+        payeeAccount =
+          (expenseData.payee?.slug &&
+            (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()))) ||
+          null;
         if (payeeAccount) {
           await assertCanUseAsPayee(payeeAccount);
         }
@@ -810,6 +813,21 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         assert(amount > 0, new ValidationFailed('The total amount must be greater than 0'));
       }
 
+      await populatePayoutMethodId(expenseData.payoutMethod, { loaders: req.loaders });
+      const draftValues = await getDraftExpenseValues(
+        req,
+        {
+          ...pick(expenseData, ['currency', 'payoutMethod', 'payeeLocation', 'customData']),
+          accountingCategory:
+            expenseData.accountingCategory &&
+            (await fetchAccountingCategoryWithReference(expenseData.accountingCategory, {
+              throwIfMissing: true,
+              loaders: req.loaders,
+            })),
+        },
+        { collective, expenseType: expenseData.type, payeeAccount },
+      );
+
       const expense = await models.Expense.create({
         ...pick(expenseData, DRAFT_EXPENSE_FIELDS),
         status: expenseStatus.DRAFT,
@@ -817,7 +835,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         FromCollectiveId: fromCollective.id,
         lastEditedById: remoteUser.id,
         UserId: remoteUser.id,
-        currency: expenseData.currency || collective.currency,
+        currency: collective.currency,
+        ...draftValues.values,
         incurredAt: new Date(),
         amount,
         data: {
@@ -832,9 +851,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
           invitedByCollectiveId: fromCollective.id,
           draftKey,
           recipientNote: expenseData.recipientNote,
-          payoutMethod: expenseData.payoutMethod,
-          payeeLocation: expenseData.payeeLocation,
-          customData: expenseData.customData,
+          ...draftValues.data,
           taxes: expenseData.tax,
           reference: expenseData.reference,
           notify: !args.skipInvite,
