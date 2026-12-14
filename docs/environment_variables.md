@@ -6,6 +6,7 @@
 | OC_ENV                                        | .env                                                   | Application Environment variable                                                   |
 | ENABLE_SERVICE_SERVER                         | .services.server                                       | Enable server service                                                              |
 | MAILPIT_CLIENT                                | .mailpit.client                                        | Mailpit client configuration                                                       |
+| TRANSACTIONS_STATEMENT_TIMEOUT                | .performance.transactionsStatementTimeout              | GraphQL v2 `transactions` statement budget in ms (`0` disables). Default `25000`   |
 | SEARCH_POSTGRES_ENABLED                       | .search.postgres.enabled                               | Search kill switch (`false`: every search fails). Default `true`                   |
 | SEARCH_POSTGRES_CONCURRENCY_PER_REQUEST       | .search.postgres.concurrencyPerRequest                 | PostgreSQL search: entity queries run in parallel per request. Default `2`         |
 | SEARCH_POSTGRES_MAX_CONCURRENT_QUERIES        | .search.postgres.maxConcurrentQueries                  | PostgreSQL search: concurrent search statements per API process. Default `8`       |

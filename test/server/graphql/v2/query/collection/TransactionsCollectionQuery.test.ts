@@ -1754,3 +1754,60 @@ describe('server/graphql/v2/collection/TransactionCollection - platform-wide que
     expect(result.data.transactions.totalCount).to.eq(1);
   });
 });
+
+describe('server/graphql/v2/collection/TransactionCollection - statement budget', () => {
+  const query = gql`
+    query TransactionsBudget($account: [AccountReferenceInput!]) {
+      transactions(account: $account) {
+        totalCount
+        nodes {
+          id
+        }
+        kinds
+      }
+    }
+  `;
+
+  let sandbox: SinonSandbox, collective: Collective;
+
+  before(async () => {
+    await resetTestDB();
+    collective = await fakeCollective();
+    await fakeTransaction({ kind: TransactionKind.CONTRIBUTION, CollectiveId: collective.id });
+  });
+
+  beforeEach(async () => {
+    sandbox = sinon.createSandbox();
+    await cache.clear();
+  });
+
+  afterEach(() => {
+    sandbox.restore();
+  });
+
+  it('returns the transactions within the budget', async () => {
+    const result = await graphqlQueryV2(query, { account: [{ legacyId: collective.id }] });
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.totalCount).to.eq(1);
+    expect(result.data.transactions.nodes).to.have.length(1);
+    expect(result.data.transactions.kinds).to.deep.eq(['CONTRIBUTION']);
+  });
+
+  it('still works when the budget is disabled', async () => {
+    sandbox.stub(config, 'performance').value({ ...config.performance, transactionsStatementTimeout: 0 });
+    const result = await graphqlQueryV2(query, { account: [{ legacyId: collective.id }] });
+    expect(result.errors).to.not.exist;
+    expect(result.data.transactions.nodes).to.have.length(1);
+  });
+
+  it('returns a clear error when PostgreSQL cancels the statement', async () => {
+    const canceled = Object.assign(new Error('canceling statement due to statement timeout'), {
+      parent: { code: '57014' },
+    });
+    sandbox.stub(Transaction, 'findAll').rejects(canceled);
+    const result = await graphqlQueryV2(query, { account: [{ legacyId: collective.id }] });
+    expect(result.errors).to.exist;
+    expect(result.errors[0].extensions.code).to.eq('QueryTimeout');
+    expect(result.errors[0].message).to.include('narrow your filters');
+  });
+});
