@@ -7,6 +7,7 @@ import { roles } from '../../../../../server/constants';
 import ActivityTypes from '../../../../../server/constants/activities';
 import ExpenseStatuses from '../../../../../server/constants/expense-status';
 import { idDecode, idEncode } from '../../../../../server/graphql/v2/identifiers';
+import { sessionCache } from '../../../../../server/lib/cache';
 import emailLib from '../../../../../server/lib/email';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
 import models, { Collective, Comment, Conversation, Expense, User } from '../../../../../server/models';
@@ -1297,6 +1298,182 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         expect(result.data.createComment.fromAccount.name).to.eq('Private Profile');
         expect(result.data.createComment.account.slug).to.eq(convCollective.slug);
       });
+    });
+  });
+
+  describe('limits on comment creation', () => {
+    const createCommentMutation = gql`
+      mutation CreateComment($comment: CommentCreateInput!) {
+        createComment(comment: $comment) {
+          id
+        }
+      }
+    `;
+
+    const limitMessage = 'Too many comments posted in a limited time frame. Please try again later.';
+    const html = '<p>Hello</p>';
+
+    let limitsHost: Collective, limitsHostAdmin: User, limitsCollective: Collective, limitsCollectiveAdmin: User;
+
+    before(async () => {
+      limitsHostAdmin = await fakeUser();
+      limitsHost = await fakeActiveHost({ admin: limitsHostAdmin });
+      limitsCollectiveAdmin = await fakeUser();
+      limitsCollective = await fakeCollective({ HostCollectiveId: limitsHost.id, admin: limitsCollectiveAdmin });
+    });
+
+    beforeEach(async () => {
+      await sessionCache.clear();
+    });
+
+    const postComment = (user: User, comment: Record<string, unknown>) =>
+      utils.graphqlQueryV2(createCommentMutation, { comment: { html, ...comment } }, user);
+
+    const postComments = async (nb: number, user: User, comment: Record<string, unknown>) => {
+      for (let i = 0; i < nb; i++) {
+        utils.expectNoErrorsFromResult(await postComment(user, comment));
+      }
+    };
+
+    const expectRefused = (result: Awaited<ReturnType<typeof utils.graphqlQueryV2>>) => {
+      expect(result.errors).to.have.length(1);
+      expect(result.errors![0].message).to.equal(limitMessage);
+      expect(result.errors![0].extensions.code).to.equal('RateLimitExceeded');
+    };
+
+    /** Starts a new minute for the per-minute limit only, keeping the hourly counters */
+    const startNewMinute = (user: User) => sessionCache.delete(`comment_create_per_minute_${user.id}`);
+
+    const makePublicUpdate = () =>
+      fakeUpdate({
+        CollectiveId: limitsCollective.id,
+        FromCollectiveId: limitsCollectiveAdmin.CollectiveId,
+        CreatedByUserId: limitsCollectiveAdmin.id,
+        publishedAt: new Date(),
+        isPrivate: false,
+      });
+
+    it('refuses the 21st comment in a minute and creates nothing', async () => {
+      const submitter = await fakeUser();
+      const expense = await fakeExpense({
+        FromCollectiveId: submitter.CollectiveId,
+        UserId: submitter.id,
+        CollectiveId: limitsCollective.id,
+      });
+
+      await postComments(20, submitter, { expense: { legacyId: expense.id } });
+      expectRefused(await postComment(submitter, { expense: { legacyId: expense.id } }));
+
+      expect(await models.Comment.count({ where: { ExpenseId: expense.id } })).to.equal(20);
+      const activities = await models.Activity.count({
+        where: { type: ActivityTypes.EXPENSE_COMMENT_CREATED, ExpenseId: expense.id },
+      });
+      expect(activities).to.equal(20);
+    });
+
+    it('refuses the 151st comment in an hour', async () => {
+      const submitter = await fakeUser();
+      const expense = await fakeExpense({
+        FromCollectiveId: submitter.CollectiveId,
+        UserId: submitter.id,
+        CollectiveId: limitsCollective.id,
+      });
+
+      // 149 comments already posted in the last hour
+      await sessionCache.increment(`comment_create_per_hour_${submitter.id}`, 149, 60 * 60);
+
+      await postComments(1, submitter, { expense: { legacyId: expense.id } });
+      expectRefused(await postComment(submitter, { expense: { legacyId: expense.id } }));
+      expect(await models.Comment.count({ where: { ExpenseId: expense.id } })).to.equal(1);
+    });
+
+    it('refuses the 26th public comment in an hour on updates by a user who is not an admin', async () => {
+      const user = await fakeUser();
+      const update = await makePublicUpdate();
+      const otherUpdate = await makePublicUpdate();
+
+      await postComments(20, user, { update: { id: idEncode(update.id, 'update') } });
+      await startNewMinute(user);
+      await postComments(5, user, { update: { id: idEncode(otherUpdate.id, 'update') } });
+      expectRefused(await postComment(user, { update: { id: idEncode(otherUpdate.id, 'update') } }));
+
+      expect(await models.Comment.count({ where: { UpdateId: [update.id, otherUpdate.id] } })).to.equal(25);
+    });
+
+    it('refuses the 26th public comment in an hour on conversations by a user who is not an admin', async () => {
+      const user = await fakeUser();
+      const conversation = await fakeConversation({
+        CollectiveId: limitsCollective.id,
+        CreatedByUserId: user.id,
+        FromCollectiveId: user.CollectiveId,
+      });
+
+      await postComments(20, user, { conversation: { legacyId: conversation.id } });
+      await startNewMinute(user);
+      await postComments(5, user, { conversation: { legacyId: conversation.id } });
+      expectRefused(await postComment(user, { conversation: { legacyId: conversation.id } }));
+
+      expect(await models.Comment.count({ where: { ConversationId: conversation.id } })).to.equal(25);
+    });
+
+    it('only applies the per-minute and per-hour limits to admins of the account on updates and conversations', async () => {
+      const update = await makePublicUpdate();
+      const conversation = await fakeConversation({
+        CollectiveId: limitsCollective.id,
+        CreatedByUserId: limitsCollectiveAdmin.id,
+        FromCollectiveId: limitsCollectiveAdmin.CollectiveId,
+      });
+
+      // Admin of the account
+      await postComments(20, limitsCollectiveAdmin, { update: { id: idEncode(update.id, 'update') } });
+      await startNewMinute(limitsCollectiveAdmin);
+      await postComments(20, limitsCollectiveAdmin, { update: { id: idEncode(update.id, 'update') } });
+      expectRefused(await postComment(limitsCollectiveAdmin, { update: { id: idEncode(update.id, 'update') } }));
+      expect(await models.Comment.count({ where: { UpdateId: update.id } })).to.equal(40);
+
+      // Admin of its host
+      await postComments(20, limitsHostAdmin, { conversation: { legacyId: conversation.id } });
+      await startNewMinute(limitsHostAdmin);
+      await postComments(10, limitsHostAdmin, { conversation: { legacyId: conversation.id } });
+      expect(await models.Comment.count({ where: { ConversationId: conversation.id } })).to.equal(30);
+
+      // Still held to the hourly limit
+      await sessionCache.increment(`comment_create_per_hour_${limitsHostAdmin.id}`, 120, 60 * 60);
+      expectRefused(await postComment(limitsHostAdmin, { conversation: { legacyId: conversation.id } }));
+    });
+
+    it('only applies the per-minute and per-hour limits to private notes of host admins on expenses', async () => {
+      const expenses = await Promise.all(
+        [1, 2, 3].map(() => fakeExpense({ CollectiveId: limitsCollective.id, status: ExpenseStatuses.PENDING })),
+      );
+      const privateNote = (expense: Expense) => ({ expense: { legacyId: expense.id }, type: CommentType.PRIVATE_NOTE });
+
+      await postComments(20, limitsHostAdmin, privateNote(expenses[0]));
+      expectRefused(await postComment(limitsHostAdmin, privateNote(expenses[1])));
+      await startNewMinute(limitsHostAdmin);
+      await postComments(20, limitsHostAdmin, privateNote(expenses[1]));
+      await startNewMinute(limitsHostAdmin);
+      await postComments(10, limitsHostAdmin, privateNote(expenses[2]));
+
+      const notes = await models.Comment.count({
+        where: { ExpenseId: expenses.map(e => e.id), type: CommentType.PRIVATE_NOTE },
+      });
+      expect(notes).to.equal(50);
+    });
+
+    it('counts each createComment of a request', async () => {
+      const user = await fakeUser();
+      const update = await makePublicUpdate();
+      const updateId = idEncode(update.id, 'update');
+      const aliases = Array.from({ length: 21 }, (_, i) => `c${i}: createComment(comment: $comment) { id }`);
+      const query = `mutation CreateComments($comment: CommentCreateInput!) { ${aliases.join('\n')} }`;
+
+      const result = await utils.graphqlQueryV2(query, { comment: { html, update: { id: updateId } } }, user);
+
+      expectRefused(result);
+      expect(result.errors![0].path).to.deep.equal(['c20']);
+      expect(Object.values(result.data).filter(Boolean)).to.have.length(20);
+      expect(await models.Comment.count({ where: { UpdateId: update.id } })).to.equal(20);
     });
   });
 
