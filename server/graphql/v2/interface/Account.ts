@@ -576,6 +576,7 @@ const accountFieldsDefinition = () => ({
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLPaymentReceipt))),
     description:
       'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.',
+    extensions: { cost: { weight: CostTier.Aggregate, listSize: 50 } },
   },
   webhooks: {
     type: new GraphQLNonNull(GraphQLWebhookCollection),
@@ -1569,6 +1570,7 @@ const accountPaymentReceipts = {
   },
   description:
     'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.',
+  extensions: { cost: { weight: CostTier.Aggregate, listSize: 50 } },
   async resolve(collective: Collective, _: unknown, req: express.Request) {
     await assertCanSeeAccount(req, collective);
     if (
