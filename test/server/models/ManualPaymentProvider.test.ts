@@ -220,6 +220,13 @@ describe('server/models/ManualPaymentProvider', () => {
       expect(provider.referenceTemplate).to.eq('A&B {collective} donation {contributionId}');
     });
 
+    it('is stable when the stored template is saved again', async () => {
+      const provider = await createWithTemplate('Invoice &lt;b&gt;42&lt;/b&gt; A&amp;B');
+      expect(provider.referenceTemplate).to.eq('Invoice 42 A&B');
+      await provider.update({ referenceTemplate: provider.referenceTemplate });
+      expect(provider.referenceTemplate).to.eq('Invoice 42 A&B');
+    });
+
     it('stores blank templates as null', async () => {
       const provider = await createWithTemplate('  <i></i> ');
       expect(provider.referenceTemplate).to.be.null;
@@ -245,6 +252,12 @@ describe('server/models/ManualPaymentProvider', () => {
     it('replaces known variables and leaves unknown ones', () => {
       expect(resolveManualPaymentReference('{collective} donation {contributionId} {OrderId} {foo}', values)).to.eq(
         'my-collective donation 42 42 {foo}',
+      );
+    });
+
+    it('leaves placeholders matching inherited object properties as they are', () => {
+      expect(resolveManualPaymentReference('{constructor} {toString} {__proto__} {contributionId}', values)).to.eq(
+        '{constructor} {toString} {__proto__} 42',
       );
     });
   });

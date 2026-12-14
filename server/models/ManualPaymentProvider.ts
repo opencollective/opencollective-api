@@ -46,10 +46,11 @@ export const DEFAULT_MANUAL_PAYMENT_REFERENCE_TEMPLATE = '{contributionId}';
 
 /**
  * Plain-text template for payment reference: strips HTML (without encoding entities) and collapses
- * whitespace, since line breaks would corrupt the EPC QR code payload.
+ * whitespace, since line breaks would corrupt the EPC QR code payload. Entities are decoded before
+ * stripping, so that saving a returned template again leaves it unchanged (`&lt;b&gt;` does not become `<b>`).
  */
 const sanitizeManualPaymentProviderReferenceTemplate = (value: string): string | null => {
-  const trimmed = unescape(stripHTML(value ?? ''))
+  const trimmed = unescape(stripHTML(unescape(value ?? '')))
     .replace(/\s+/g, ' ')
     .trim();
   return trimmed === '' ? null : trimmed;
@@ -71,7 +72,9 @@ export const resolveManualPaymentReference = (
     amount: values.amount,
     collective: values.collectiveSlug,
   };
-  return template.replace(/{([^\s{}][\s\S]*?)}/g, (match, key: string) => replacements[key] ?? match);
+  return template.replace(/{([^\s{}][\s\S]*?)}/g, (match, key: string) =>
+    Object.hasOwn(replacements, key) ? replacements[key] : match,
+  );
 };
 
 /**
