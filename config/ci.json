@@ -21,11 +21,6 @@
   "log": {
     "level": "warn"
   },
-  "aws": {
-    "s3": {
-      "bucket": "opencollective-test"
-    }
-  },
   "taxForms": {
     "aws": {
       "s3": {

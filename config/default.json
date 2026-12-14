@@ -131,6 +131,11 @@
     "userRefreshTokenPerHourPerIp": 50,
     "wiseBatchPaymentPerHour": 30,
     "collectiveEmailMessagePerHour": 5,
+    "commentsPerUser": {
+      "perMinute": 20,
+      "perHour": 150,
+      "publicOnUpdatesAndConversationsPerHourAsNonAdmin": 25
+    },
     "maxCoreContributorsPerAccount": 60,
     "transactionsImports": {
       "perHourPerUser": 30,
@@ -151,7 +156,7 @@
   },
   "aws": {
     "s3": {
-      "bucket": "opencollective-test",
+      "bucket": null,
       "region": "us-west-1",
       "apiVersion": "2006-03-01",
       "sslEnabled": true

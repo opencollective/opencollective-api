@@ -1,3 +1,4 @@
+import config from 'config';
 import type express from 'express';
 import { lowerCase, pick } from 'lodash';
 
@@ -6,6 +7,7 @@ import ExpenseStatuses from '../../constants/expense-status';
 import MemberRoles from '../../constants/roles';
 import { mustBeLoggedInTo } from '../../lib/auth';
 import { assertCanSeeAccount, canSeePrivateAccount } from '../../lib/private-accounts';
+import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../lib/rate-limit';
 import { reportErrorToSentry } from '../../lib/sentry';
 import models, { HostApplication, sequelize, User } from '../../models';
 import Comment, { CommentMainRole, CommentType } from '../../models/Comment';
@@ -14,12 +16,12 @@ import Expense from '../../models/Expense';
 import Order from '../../models/Order';
 import Update from '../../models/Update';
 import { canComment as canCommentOrder } from '../common/orders';
-import { NotFound, Unauthorized, ValidationFailed } from '../errors';
+import { NotFound, RateLimitExceeded, Unauthorized, ValidationFailed } from '../errors';
 import type { Loaders } from '../loaders';
 
 import { canComment as canCommentExpense, canUsePrivateNotes as canUseExpensePrivateNotes } from './expenses';
 import { canCommentHostApplication, canMakePrivateNoteOnHostApplication } from './host-applications';
-import { checkRemoteUserCanUseComment } from './scope-check';
+import { checkRemoteUserCanUseComment, isRemoteUserRoot } from './scope-check';
 import { canSeeUpdate } from './update';
 
 type CommentableEntity = Update | Expense | Conversation | Order | HostApplication;
@@ -368,7 +370,75 @@ function computeMainCommenterRole(remoteUser: User, commentedEntity: Commentable
   }
 }
 
-async function createComment(commentData: CreateCommentData, req: express.Request): Promise<Comment> {
+/**
+ * Whether the user counts as an admin of the account that owns the commented entity: an admin of the account itself
+ * (or of its parent), or an admin of the host that approved it.
+ */
+const isAdminOfCommentedAccount = (remoteUser: User, commentedEntity: CommentableEntity): boolean => {
+  const collective = commentedEntity.collective;
+  if (!collective) {
+    return false;
+  } else if (remoteUser.isAdminOfCollective(collective)) {
+    return true;
+  } else {
+    return Boolean(
+      collective.approvedAt && collective.HostCollectiveId && remoteUser.isAdmin(collective.HostCollectiveId),
+    );
+  }
+};
+
+const COMMENTS_RATE_LIMIT_MESSAGE = 'Too many comments posted in a limited time frame. Please try again later.';
+
+/**
+ * Registers the comment in the user's limits, and throws if one of them is reached. Every call counts, including
+ * several `createComment` in the same request.
+ * - All comments: `perMinute` and `perHour`
+ * - Public comments on updates and conversations, by users who are not admins of the account: also
+ *   `publicOnUpdatesAndConversationsPerHourAsNonAdmin`
+ */
+const registerCommentInRateLimits = async (req: express.Request, commentedEntity: CommentableEntity): Promise<void> => {
+  const { remoteUser } = req;
+  const limits = config.limits.commentsPerUser;
+  const rateLimits = [
+    new RateLimit(`comment_create_per_minute_${remoteUser!.id}`, limits.perMinute, 60),
+    new RateLimit(`comment_create_per_hour_${remoteUser!.id}`, limits.perHour, ONE_HOUR_IN_SECONDS),
+  ];
+
+  if (
+    (commentedEntity instanceof Update || commentedEntity instanceof Conversation) &&
+    !isAdminOfCommentedAccount(remoteUser!, commentedEntity) &&
+    !isRemoteUserRoot(req)
+  ) {
+    rateLimits.push(
+      new RateLimit(
+        `comment_create_public_per_hour_${remoteUser!.id}`,
+        limits.publicOnUpdatesAndConversationsPerHourAsNonAdmin,
+        ONE_HOUR_IN_SECONDS,
+      ),
+    );
+  }
+
+  const registered: RateLimit[] = [];
+  for (const rateLimit of rateLimits) {
+    if (!(await rateLimit.registerCall())) {
+      // Give back the calls registered in the other limits, since no comment is created
+      await Promise.all(registered.map(registeredLimit => registeredLimit.unregisterCall()));
+      throw new RateLimitExceeded(COMMENTS_RATE_LIMIT_MESSAGE);
+    }
+    registered.push(rateLimit);
+  }
+};
+
+/**
+ * Creates a comment.
+ * @param options.skipRateLimits - for comments posted along with another action (e.g. a message when processing an
+ * expense), where that action has already been done
+ */
+async function createComment(
+  commentData: CreateCommentData,
+  req: express.Request,
+  { skipRateLimits = false }: { skipRateLimits?: boolean } = {},
+): Promise<Comment> {
   const { remoteUser } = req;
   mustBeLoggedInTo(remoteUser, 'create a comment');
 
@@ -409,6 +479,11 @@ async function createComment(commentData: CreateCommentData, req: express.Reques
     throw new ValidationFailed(
       `Private notes are not allowed on ${commentedEntity instanceof Update ? 'updates' : 'conversations'}`,
     );
+  }
+
+  // Count the comment before creating it, so a refused comment creates nothing and notifies no one
+  if (!skipRateLimits) {
+    await registerCommentInRateLimits(req, commentedEntity);
   }
 
   // Create comment

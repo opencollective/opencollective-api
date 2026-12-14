@@ -20,7 +20,7 @@
   },
   "aws": {
     "s3": {
-      "bucket": "opencollective-test",
+      "bucket": "opencollective-e2e",
       "endpoint": "http://localhost:9000",
       "key": "user",
       "secret": "password",
