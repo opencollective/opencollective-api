@@ -1,12 +1,15 @@
 import { expect } from 'chai';
+import config from 'config';
 import gql from 'fake-tag';
 import { describe, it } from 'mocha';
 import { assert, createSandbox, SinonSandbox, SinonSpy } from 'sinon';
+import { v4 as uuid } from 'uuid';
 
 import { roles } from '../../../../../server/constants';
 import ActivityTypes from '../../../../../server/constants/activities';
 import ExpenseStatuses from '../../../../../server/constants/expense-status';
 import { idDecode, idEncode } from '../../../../../server/graphql/v2/identifiers';
+import { getS3URL } from '../../../../../server/lib/awsS3';
 import emailLib from '../../../../../server/lib/email';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
 import models, { Collective, Comment, Conversation, Expense, User } from '../../../../../server/models';
@@ -325,6 +328,19 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
             call.lastArg.template === 'host.application.comment.created.host',
         );
       expect(isOtherHostAdminEmailSent).to.be.true;
+    });
+    it('only keeps images uploaded to Open Collective', async () => {
+      const uploadedImageUrl = getS3URL(config.aws.s3.bucket, `comment/${uuid()}/receipt.png`);
+      const html = `<p>See <a href="https://github.com/opencollective">the doc</a></p><img src="https://example.com/a.png" /><figure><img src="${uploadedImageUrl}" /></figure>`;
+      const result = await utils.graphqlQueryV2(
+        createCommentMutation,
+        { comment: { ...validCommentData, html } },
+        expenseSubmitter,
+      );
+      utils.expectNoErrorsFromResult(result);
+      expect(result.data.createComment.html).to.equal(
+        `<p>See <a href="https://github.com/opencollective">the doc</a></p><figure><img src="${uploadedImageUrl}" /></figure>`,
+      );
     });
   });
 
@@ -1443,6 +1459,19 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
       // Check the database has the correct value.
       const commentFromDb = (await models.Comment.findByPk(comment.id))!;
       expect(commentFromDb.html).to.equal(html);
+    });
+    it('only keeps images uploaded to Open Collective when editing', async () => {
+      const uploadedImageUrl = getS3URL(config.aws.s3.bucket, `comment/${uuid()}/receipt.png`);
+      const html = `<p>Updated</p><img src="https://example.com/a.png" /><figure><img src="${uploadedImageUrl}" /></figure>`;
+      const result = await utils.graphqlQueryV2(
+        editCommentMutation,
+        { comment: { id: idEncode(comment.id, 'comment'), html } },
+        admin,
+      );
+      utils.expectNoErrorsFromResult(result);
+      const expectedHtml = `<p>Updated</p><figure><img src="${uploadedImageUrl}" /></figure>`;
+      expect(result.data.editComment.html).to.equal(expectedHtml);
+      expect((await models.Comment.findByPk(comment.id))!.html).to.equal(expectedHtml);
     });
   });
 
