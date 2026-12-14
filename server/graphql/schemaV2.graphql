@@ -257,6 +257,14 @@ interface Account {
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -3178,6 +3186,14 @@ type Host implements Account & AccountWithContributions & AccountWithPlatformSub
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -10900,6 +10916,14 @@ type Bot implements Account {
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -11999,6 +12023,14 @@ type Collective implements Account & AccountWithHost & AccountWithContributions 
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -13688,6 +13720,14 @@ type Event implements Account & AccountWithHost & AccountWithContributions & Acc
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -15086,6 +15126,14 @@ type Individual implements Account {
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -16524,6 +16572,14 @@ type Organization implements Account & AccountWithContributions & AccountWithPla
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -18025,6 +18081,14 @@ type Platform implements Account & AccountWithHost & AccountWithParent {
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -19233,6 +19297,14 @@ type Vendor implements Account & AccountWithContributions {
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -23635,6 +23707,14 @@ type Fund implements Account & AccountWithHost & AccountWithContributions {
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation
@@ -24891,6 +24971,14 @@ type Project implements Account & AccountWithHost & AccountWithContributions & A
   mainProfile: Account
   imageUrl(height: Int, format: ImageFormat): String
   backgroundImageUrl(height: Int, format: ImageFormat): String
+  """
+  The stored image URL. Only for the Open Collective images service.
+  """
+  rawImageUrl: String
+  """
+  The stored background image URL. Only for the Open Collective images service.
+  """
+  rawBackgroundImageUrl: String
 
   """
   The time of creation

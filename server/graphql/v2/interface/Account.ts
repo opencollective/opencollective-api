@@ -133,6 +133,13 @@ import { CollectionArgs } from './Collection';
 import { HasMembersFields } from './HasMembers';
 import { IsMemberOfFields } from './IsMemberOf';
 
+// Always check the name: a service that is not verified, or another one, must not read the stored URLs
+const assertImagesService = (req: express.Request) => {
+  if (!(req.service?.verified && req.service.name === 'images')) {
+    throw new Forbidden('Only the Open Collective images service can read the stored image URLs');
+  }
+};
+
 const accountFieldsDefinition = () => ({
   id: {
     type: new GraphQLNonNull(GraphQLString),
@@ -338,6 +345,14 @@ const accountFieldsDefinition = () => ({
         type: GraphQLImageFormat,
       },
     },
+  },
+  rawImageUrl: {
+    type: GraphQLString,
+    description: 'The stored image URL. Only for the Open Collective images service.',
+  },
+  rawBackgroundImageUrl: {
+    type: GraphQLString,
+    description: 'The stored background image URL. Only for the Open Collective images service.',
   },
   createdAt: {
     type: GraphQLDateTime,
@@ -1581,6 +1596,22 @@ export const AccountFields = {
     },
     resolve(collective: Collective, args: { height?: number; format?: string }) {
       return collective.getBackgroundImageUrl(args);
+    },
+  },
+  rawImageUrl: {
+    type: GraphQLString,
+    description: 'The stored image URL. Only for the Open Collective images service.',
+    resolve(collective: Collective, _args: unknown, req: express.Request) {
+      assertImagesService(req);
+      return collective.image;
+    },
+  },
+  rawBackgroundImageUrl: {
+    type: GraphQLString,
+    description: 'The stored background image URL. Only for the Open Collective images service.',
+    resolve(collective: Collective, _args: unknown, req: express.Request) {
+      assertImagesService(req);
+      return collective.backgroundImage;
     },
   },
   updatedAt: {
