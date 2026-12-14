@@ -1,0 +1,36 @@
+Subject: {{#if isReminder}}Reminder: {{else}}Action required: {{/if}}add {{{collective.name}}}'s address on Open Collective
+
+{{> header}}
+
+{{#if recipientName}}
+<p>Hi {{recipientName}},</p>
+{{else}}
+<p>Hi,</p>
+{{/if}}
+
+<p>
+  {{#if isReminder}}We recently asked you to add an address to <strong>{{collective.name}}</strong>'s profile, and it is
+  still missing.{{else}}<strong>{{collective.name}}</strong> does not have an address on its Open Collective profile.{{/if}}
+</p>
+
+<p>
+  This address is printed on the receipts and invoices issued by {{collective.name}}, such as the receipts sent to
+  your contributors. Without it, these documents miss information that is usually legally required, and your
+  contributors may not be able to use them, for example for their accounting or tax deductions.
+</p>
+
+<p>
+  The button below will take you to {{collective.name}}'s profile settings, where you can add the full address in the
+  <strong>Location</strong> field.
+</p>
+
+<div style="text-align: center; margin: 32px 0;">
+  <a class="btn blue" href="{{config.host.website}}/dashboard/{{collective.slug}}/info">Add the address</a>
+</div>
+
+<p>
+  We will remind you every month until an address is set. If you have any questions, please
+  <a href="{{config.host.website}}/contact">contact us</a>.
+</p>
+
+{{> footer}}
