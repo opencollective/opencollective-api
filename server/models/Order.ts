@@ -506,8 +506,12 @@ class Order extends ModelWithPublicId<
     HostCollectiveId: number;
   }) {
     return models.Order.count({
-      where: { status: { [Op.or]: [OrderStatus.ACTIVE, OrderStatus.ERROR] } },
+      where: {
+        status: { [Op.or]: [OrderStatus.ACTIVE, OrderStatus.ERROR] },
+        SubscriptionId: { [Op.not]: null },
+      },
       include: [
+        { model: models.Subscription, where: { isActive: true }, required: true },
         { where: { service }, association: 'paymentMethod', required: true },
         {
           where: { HostCollectiveId, isActive: true, approvedAt: { [Op.not]: null } },
