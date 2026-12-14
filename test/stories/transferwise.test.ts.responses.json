@@ -2,7 +2,7 @@
   {
     "scope": "http://localhost:9000",
     "method": "HEAD",
-    "path": "/opencollective-test/",
+    "path": "/opencollective-e2e/",
     "body": "",
     "status": 200,
     "response": "",

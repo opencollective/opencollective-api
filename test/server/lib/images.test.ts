@@ -40,6 +40,12 @@ describe('server/lib/images', () => {
         expect(isValidUploadedImage('https://valid-bucket.s3.us-west-1.amazonaws.com@maliciousdomain.com/image.jpg')).to
           .be.false;
       });
+
+      it('returns false for every S3 URL when no bucket is configured', () => {
+        sandbox.stub(config, 'aws').value({ s3: { bucket: null } });
+        expect(isValidUploadedImage('https://null.s3.us-west-1.amazonaws.com/image.jpg')).to.be.false;
+        expect(isValidUploadedImage('https://undefined.s3.us-west-1.amazonaws.com/image.jpg')).to.be.false;
+      });
     });
   });
 });

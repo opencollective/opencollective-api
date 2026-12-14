@@ -151,7 +151,7 @@
   },
   "aws": {
     "s3": {
-      "bucket": "opencollective-test",
+      "bucket": null,
       "region": "us-west-1",
       "apiVersion": "2006-03-01",
       "sslEnabled": true
