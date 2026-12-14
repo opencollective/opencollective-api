@@ -641,7 +641,7 @@ describe('server/graphql/v1/collective', () => {
   });
 });
 
-// Private organizations must not leak via the GraphQL V1 API (Collective query, members, memberOf, allTransactions).
+// Private organizations must not leak via the GraphQL V1 API (Collective query, members, memberOf).
 const collectiveV1PrivateAccountQuery = gqlV1`
   query Collective($slug: String!) {
     Collective(slug: $slug) {
@@ -658,15 +658,6 @@ const collectiveV1PrivateAccountQuery = gqlV1`
           slug
         }
       }
-    }
-  }
-`;
-
-const allTransactionsV1PrivateAccountQuery = gqlV1`
-  query AllTransactions($collectiveSlug: String!) {
-    allTransactions(collectiveSlug: $collectiveSlug) {
-      id
-      type
     }
   }
 `;
@@ -784,34 +775,6 @@ describe('server/graphql/v1/Collective - private accounts', () => {
       expect(result.errors).to.be.undefined;
       const memberOfSlugs = (result.data.Collective.memberOf || []).map(m => m.collective.slug);
       expect(memberOfSlugs).to.include(ctx.privateCollective.slug);
-    });
-  });
-
-  describe('allTransactions query', () => {
-    it('returns Forbidden for unauthenticated users', async () => {
-      const result = await utils.graphqlQuery(allTransactionsV1PrivateAccountQuery, {
-        collectiveSlug: ctx.privateCollective.slug,
-      });
-      expectPrivateAccountV1ForbiddenError(result);
-    });
-
-    it('returns Forbidden for random users', async () => {
-      const result = await utils.graphqlQuery(
-        allTransactionsV1PrivateAccountQuery,
-        { collectiveSlug: ctx.privateCollective.slug },
-        ctx.randomUser,
-      );
-      expectPrivateAccountV1ForbiddenError(result);
-    });
-
-    it('allows host admin to query transactions', async () => {
-      const result = await utils.graphqlQuery(
-        allTransactionsV1PrivateAccountQuery,
-        { collectiveSlug: ctx.privateCollective.slug },
-        ctx.privateHostAdmin,
-      );
-      expect(result.errors).to.be.undefined;
-      expect(Array.isArray(result.data.allTransactions)).to.be.true;
     });
   });
 });

@@ -4108,24 +4108,6 @@ type Query {
   Tier(id: Int!): Tier @deprecated(reason: "2023-05-04: Please use GraphQL V2")
   LoggedInUser: UserDetails @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   allInvoices(fromCollectiveSlug: String!): [InvoiceType] @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-
-  "\n    Given a collective, returns all its transactions:\n    - Debit transactions made by collective without using a gift card\n    - Debit transactions made using a gift card from collective\n    - Credit transactions made to collective\n    "
-  allTransactions(
-    CollectiveId: Int
-    collectiveSlug: String
-    type: String
-    limit: Int
-    offset: Int
-    dateFrom: String
-    dateTo: String
-    kinds: [String]
-
-    """
-    If false, only the transactions not linked to an expense (orders/refunds) will be returned
-    """
-    includeExpenseTransactions: Boolean = true
-    includeHostedCollectivesTransactions: Boolean
-  ): [Transaction] @deprecated(reason: "2025-07-10: Please use GraphQL V2")
 }
 
 """

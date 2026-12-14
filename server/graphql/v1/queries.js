@@ -4,10 +4,9 @@ import { roles } from '../../constants';
 import { getConsolidatedInvoicesData } from '../../lib/pdf';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
 import models from '../../models';
-import { BadRequest, NotFound, Unauthorized } from '../errors';
+import { NotFound, Unauthorized } from '../errors';
 
 import { CollectiveInterfaceType } from './CollectiveInterface';
-import { TransactionInterfaceType } from './TransactionInterface';
 import { InvoiceType, TierType, UserType } from './types';
 
 const queries = {
@@ -99,66 +98,6 @@ const queries = {
       const invoices = await getConsolidatedInvoicesData(fromCollective);
 
       return invoices;
-    },
-  },
-
-  /*
-   * Given a collective slug or id, returns all its transactions
-   * Still used by the REST API v1 endpoints.
-   */
-  allTransactions: {
-    type: new GraphQLList(TransactionInterfaceType),
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    description: `
-    Given a collective, returns all its transactions:
-    - Debit transactions made by collective without using a gift card
-    - Debit transactions made using a gift card from collective
-    - Credit transactions made to collective
-    `,
-    args: {
-      CollectiveId: { type: GraphQLInt },
-      collectiveSlug: { type: GraphQLString },
-      type: { type: GraphQLString },
-      limit: { type: GraphQLInt },
-      offset: { type: GraphQLInt },
-      dateFrom: { type: GraphQLString },
-      dateTo: { type: GraphQLString },
-      kinds: { type: new GraphQLList(GraphQLString) },
-      includeExpenseTransactions: {
-        type: GraphQLBoolean,
-        default: { value: true },
-        description: 'If false, only the transactions not linked to an expense (orders/refunds) will be returned',
-      },
-      includeHostedCollectivesTransactions: {
-        type: GraphQLBoolean,
-      } /** flag to determine
-        whether we should include the transactions of the collectives of that host(if it's a host collective) */,
-    },
-    async resolve(_, args, req) {
-      // Load collective
-      const { CollectiveId, collectiveSlug } = args;
-      if (!CollectiveId && !collectiveSlug) {
-        throw new BadRequest('You must specify a collective ID or a Slug');
-      }
-      const where = CollectiveId ? { id: CollectiveId } : { slug: collectiveSlug };
-      const collective = await models.Collective.findOne({ where });
-      if (!collective) {
-        throw new NotFound('This collective does not exist');
-      }
-
-      await assertCanSeeAccount(req, collective);
-
-      return collective.getTransactions({
-        order: [['createdAt', 'DESC'], ['kind'], ['type']],
-        type: args.type,
-        limit: args.limit,
-        offset: args.offset,
-        startDate: args.dateFrom,
-        endDate: args.dateTo,
-        includeExpenseTransactions: args.includeExpenseTransactions,
-        kinds: args.kinds,
-        excludePrivateAccounts: true,
-      });
     },
   },
 };
