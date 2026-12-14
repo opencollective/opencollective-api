@@ -1719,20 +1719,6 @@ type TAX_FORM_THRESHOLDS {
 }
 
 """
-The results from searching for collectives with pagination info
-"""
-type CollectiveSearchResults {
-  """
-  A unique identifier for this search (for caching)
-  """
-  id: String
-  collectives: [CollectiveInterface]
-  limit: Int
-  offset: Int
-  total: Int
-}
-
-"""
 Stats for the collective
 """
 type CollectiveStatsType {
@@ -4140,72 +4126,6 @@ type Query {
     includeExpenseTransactions: Boolean = true
     includeHostedCollectivesTransactions: Boolean
   ): [Transaction] @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-
-  """
-  Search for collectives. Results are returned with best matches first.
-  """
-  search(
-    """
-    Fetch collectives related to this term based on name, description, tags, slug, and location
-    """
-    term: String
-
-    """
-    Limit the search to collectives under these hosts
-    """
-    hostCollectiveIds: [Int]
-
-    """
-    Limit the search to collectives under these parent collectives
-    """
-    parentCollectiveIds: [Int]
-
-    """
-    Only return collectives of this type
-    """
-    types: [TypeOfCollective]
-
-    """
-    Filter on whether account is a host
-    """
-    isHost: Boolean
-
-    """
-    Included collectives which are archived
-    """
-    includeArchived: Boolean
-
-    """
-    Included vendors for specific host ID
-    """
-    includeVendorsForHostId: Int
-
-    """
-    Only return vendors visible to given account ids
-    """
-    vendorVisibleToAccountIds: [Int]
-
-    """
-    Include all vendors. Cannot be used together with includeVendorsForHostId. Must be root.
-    """
-    includeAllVendors: Boolean! = false
-
-    """
-    Whether to skip recent accounts (48h)
-    """
-    skipRecentAccounts: Boolean = false
-
-    """
-    Whether to skip guest accounts
-    """
-    skipGuests: Boolean = true
-
-    """
-    Limit the amount of results. Defaults to 20
-    """
-    limit: Int = 20
-    offset: Int = 0
-  ): CollectiveSearchResults @deprecated(reason: "2025-07-10: Please use GraphQL V2")
 }
 
 """
@@ -4228,18 +4148,6 @@ type InvoiceType {
   currency: String @deprecated(reason: "2021-09-09: Not used, so we stop returning it.")
   host: CollectiveInterface
   fromCollective: CollectiveInterface
-}
-
-enum TypeOfCollective {
-  COLLECTIVE
-  EVENT
-  ORGANIZATION
-  USER
-  BOT
-  PROJECT
-  FUND
-  VENDOR
-  PLATFORM
 }
 
 """

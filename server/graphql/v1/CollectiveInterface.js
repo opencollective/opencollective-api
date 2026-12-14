@@ -1,6 +1,5 @@
 import {
   GraphQLBoolean,
-  GraphQLEnumType,
   GraphQLFloat,
   GraphQLInt,
   GraphQLInterfaceType,
@@ -47,21 +46,6 @@ import {
   PaymentMethodType,
   TierType,
 } from './types';
-
-export const TypeOfCollectiveType = new GraphQLEnumType({
-  name: 'TypeOfCollective',
-  values: {
-    COLLECTIVE: {},
-    EVENT: {},
-    ORGANIZATION: {},
-    USER: {},
-    BOT: {},
-    PROJECT: {},
-    FUND: {},
-    VENDOR: {},
-    PLATFORM: {},
-  },
-});
 
 const BackersStatsType = new GraphQLObjectType({
   name: 'BackersStatsType',
@@ -1471,29 +1455,6 @@ export const VendorCollectiveType = new GraphQLObjectType({
 
         return req.loaders.Collective.byId.loadMany(canBeUsedWithAccountIds);
       },
-    },
-  }),
-});
-
-export const CollectiveSearchResultsType = new GraphQLObjectType({
-  name: 'CollectiveSearchResults',
-  description: 'The results from searching for collectives with pagination info',
-  fields: () => ({
-    id: {
-      type: GraphQLString,
-      description: 'A unique identifier for this search (for caching)',
-    },
-    collectives: {
-      type: new GraphQLList(CollectiveInterfaceType),
-    },
-    limit: {
-      type: GraphQLInt,
-    },
-    offset: {
-      type: GraphQLInt,
-    },
-    total: {
-      type: GraphQLInt,
     },
   }),
 });

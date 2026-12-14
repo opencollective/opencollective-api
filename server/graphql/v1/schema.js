@@ -2,7 +2,6 @@ import { GraphQLObjectType, GraphQLSchema } from 'graphql';
 
 import {
   CollectiveInterfaceType,
-  CollectiveSearchResultsType,
   CollectiveStatsType,
   CollectiveType,
   EventCollectiveType,
@@ -36,7 +35,6 @@ const Mutation = new GraphQLObjectType({
 const Schema = new GraphQLSchema({
   types: [
     CollectiveInterfaceType,
-    CollectiveSearchResultsType,
     CollectiveStatsType,
     CollectiveType,
     EventCollectiveType,

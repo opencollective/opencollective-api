@@ -1,17 +1,12 @@
 import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
-import { isEmail } from 'validator';
 
 import { roles } from '../../constants';
-import { CollectiveType } from '../../constants/collectives';
-import logger from '../../lib/logger';
 import { getConsolidatedInvoicesData } from '../../lib/pdf';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
-import { searchCollectivesByEmail, searchCollectivesInDBWithLazyTotal } from '../../lib/sql-search';
 import models from '../../models';
-import { isRemoteUserRoot } from '../common/scope-check';
 import { BadRequest, NotFound, Unauthorized } from '../errors';
 
-import { CollectiveInterfaceType, CollectiveSearchResultsType, TypeOfCollectiveType } from './CollectiveInterface';
+import { CollectiveInterfaceType } from './CollectiveInterface';
 import { TransactionInterfaceType } from './TransactionInterface';
 import { InvoiceType, TierType, UserType } from './types';
 
@@ -164,141 +159,6 @@ const queries = {
         kinds: args.kinds,
         excludePrivateAccounts: true,
       });
-    },
-  },
-
-  /*
-   * Given a search term, return a list of related Collectives
-   * Still used by the collective picker.
-   */
-  search: {
-    type: CollectiveSearchResultsType,
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    description: `Search for collectives. Results are returned with best matches first.`,
-    args: {
-      term: {
-        type: GraphQLString,
-        description: 'Fetch collectives related to this term based on name, description, tags, slug, and location',
-      },
-      hostCollectiveIds: {
-        type: new GraphQLList(GraphQLInt),
-        description: 'Limit the search to collectives under these hosts',
-      },
-      parentCollectiveIds: {
-        type: new GraphQLList(GraphQLInt),
-        description: 'Limit the search to collectives under these parent collectives',
-      },
-      types: {
-        type: new GraphQLList(TypeOfCollectiveType),
-        description: 'Only return collectives of this type',
-      },
-      isHost: {
-        type: GraphQLBoolean,
-        description: 'Filter on whether account is a host',
-      },
-      includeArchived: {
-        type: GraphQLBoolean,
-        description: 'Included collectives which are archived',
-      },
-      includeVendorsForHostId: {
-        type: GraphQLInt,
-        description: 'Included vendors for specific host ID',
-      },
-      vendorVisibleToAccountIds: {
-        type: new GraphQLList(GraphQLInt),
-        description: 'Only return vendors visible to given account ids',
-      },
-      includeAllVendors: {
-        type: new GraphQLNonNull(GraphQLBoolean),
-        description: 'Include all vendors. Cannot be used together with includeVendorsForHostId. Must be root.',
-        defaultValue: false,
-      },
-      skipRecentAccounts: {
-        type: GraphQLBoolean,
-        description: 'Whether to skip recent accounts (48h)',
-        defaultValue: false,
-      },
-      skipGuests: {
-        type: GraphQLBoolean,
-        description: 'Whether to skip guest accounts',
-        defaultValue: true,
-      },
-      limit: {
-        type: GraphQLInt,
-        description: 'Limit the amount of results. Defaults to 20',
-        defaultValue: 20,
-      },
-      offset: {
-        type: GraphQLInt,
-        defaultValue: 0,
-      },
-    },
-    async resolve(_, args, req) {
-      const {
-        limit,
-        offset,
-        term,
-        types,
-        isHost,
-        hostCollectiveIds,
-        parentCollectiveIds,
-        skipRecentAccounts,
-        skipGuests,
-        includeArchived,
-        includeVendorsForHostId,
-        includeAllVendors,
-      } = args;
-
-      if (includeAllVendors && !isRemoteUserRoot(req)) {
-        throw new Unauthorized('You must be root to include all vendors');
-      }
-
-      // Host admins bypass the vendor WHERE-scope, drop `vendorVisibleToAccountIds` so they see
-      // every vendor regardless of scope.
-      const isHostAdminForVendors = Boolean(
-        includeVendorsForHostId && req.remoteUser?.isAdmin(includeVendorsForHostId),
-      );
-      const vendorVisibleToAccountIds = isHostAdminForVendors ? undefined : args.vendorVisibleToAccountIds;
-
-      const cleanTerm = term ? term.trim() : '';
-      logger.info(`Search Query: ${cleanTerm}`);
-      const listToStr = list => (list ? list.join('_') : '');
-      const generateResults = (collectives, total) => {
-        const optionalParamsKey = `${listToStr(types)}-${listToStr(hostCollectiveIds)}-${listToStr(
-          parentCollectiveIds,
-        )}`;
-        const skipRecentKey = skipRecentAccounts ? 'skipRecent' : 'all';
-        const skipGuestsKey = skipGuests ? '-withGuests-' : '';
-        return {
-          id: `search-${optionalParamsKey}-${cleanTerm}${skipGuestsKey}-${skipRecentKey}-${offset}-${limit}`,
-          total,
-          collectives,
-          limit,
-          offset,
-        };
-      };
-
-      if (isEmail(cleanTerm) && req.remoteUser && (!types || types.includes(CollectiveType.USER))) {
-        // If an email is provided, search in the user table. Users must be authenticated
-        // because we limit the rate of queries for this feature.
-        const [collectives, total] = await searchCollectivesByEmail(cleanTerm, req.remoteUser);
-        return generateResults(collectives, total);
-      } else {
-        // `total` is resolved by calling `getTotal`, so the count only runs when the field is requested
-        const { collectives, getTotal } = await searchCollectivesInDBWithLazyTotal(req, cleanTerm, offset, limit, {
-          types,
-          hostCollectiveIds,
-          parentCollectiveIds,
-          isHost,
-          skipRecentAccounts,
-          skipGuests,
-          includeArchived,
-          includeVendorsForHostId,
-          includeAllVendors,
-          vendorVisibleToAccountIds,
-        });
-        return generateResults(collectives, getTotal);
-      }
     },
   },
 };
