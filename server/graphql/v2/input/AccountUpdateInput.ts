@@ -25,6 +25,7 @@ export const GraphQLAccountUpdateInput = new GraphQLInputObjectType({
     legacyId: {
       type: GraphQLInt,
       description: 'The legacy id of the account. Exactly one of `id` or `legacyId` must be provided.',
+      deprecationReason: '2026-12-14: use id. Only for callers still on GraphQL v1 data',
     },
     name: { type: GraphQLString },
     legalName: { type: GraphQLString },

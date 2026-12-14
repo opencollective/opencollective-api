@@ -29578,7 +29578,7 @@ input AccountUpdateInput {
   """
   The legacy id of the account. Exactly one of `id` or `legacyId` must be provided.
   """
-  legacyId: Int
+  legacyId: Int @deprecated(reason: "2026-12-14: use id. Only for callers still on GraphQL v1 data")
   name: String
   legalName: String
 
