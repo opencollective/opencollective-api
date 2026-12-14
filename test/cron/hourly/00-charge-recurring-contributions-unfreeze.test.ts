@@ -75,7 +75,13 @@ describe('cron/hourly/00-charge-recurring-contributions (freeze and unfreeze)', 
     sandbox.restore();
   });
 
+  /** Only fakes `Date`, so DB queries and timers keep working */
+  const setCurrentDate = (date: moment.Moment) => sandbox.useFakeTimers({ now: date.toDate(), toFake: ['Date'] });
+
   it('does not charge the missed periods after a long freeze', async () => {
+    // Mid-month, so that the expected next period doesn't depend on the day the test runs (see the next test)
+    setCurrentDate(moment().startOf('month').add(14, 'days').add(12, 'hours'));
+
     // The last 5 due dates went by while the collective was frozen
     const order = await fakeMonthlyOrder(moment().subtract(5, 'months').startOf('month').toDate());
 
@@ -101,6 +107,22 @@ describe('cron/hourly/00-charge-recurring-contributions (freeze and unfreeze)', 
       .true;
     await runChargeJobHourly(8);
     expect(processOrderStub.callCount).to.equal(0);
+  });
+
+  it('charges once on the first day of the month after a long freeze', async () => {
+    // On the 1st, the next period is the current month, which is already due
+    setCurrentDate(moment().startOf('month').add(12, 'hours'));
+    const order = await fakeMonthlyOrder(moment().subtract(5, 'months').startOf('month').toDate());
+
+    await collective.freeze('Frozen', true, 'Paused');
+    await runBatchSubscriptionsUpdate();
+    await collective.unfreeze('Unfrozen', '');
+    await runBatchSubscriptionsUpdate();
+    await reload(order);
+    expect(moment(order.Subscription!.nextChargeDate).isSame(moment().startOf('month'), 'day')).to.be.true;
+
+    await runChargeJobHourly(8);
+    expect(chargedOrderIds()).to.deep.equal([order.id]);
   });
 
   it('charges once if the freeze was short', async () => {
