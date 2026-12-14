@@ -93,7 +93,6 @@ export const collectiveSlugReservedList = [
   'new-pricing',
   'oauth',
   'onboarding',
-  'opensource',
   'order',
   'orders',
   'organisation',
