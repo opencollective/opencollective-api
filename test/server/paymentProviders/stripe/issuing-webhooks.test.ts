@@ -2,7 +2,7 @@
 
 import { expect } from 'chai';
 import type { Request } from 'express';
-import { createSandbox } from 'sinon';
+import { createSandbox, match as sinonMatch, SinonStub } from 'sinon';
 import Stripe from 'stripe';
 
 import { activities } from '../../../../server/constants';
@@ -13,15 +13,18 @@ import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import VirtualCardProviders from '../../../../server/constants/virtual-card-providers';
 import * as budget from '../../../../server/lib/budget';
 import emailLib from '../../../../server/lib/email';
+import * as SentryLib from '../../../../server/lib/sentry';
 import * as stripeLib from '../../../../server/lib/stripe';
-import models, { Expense, VirtualCard } from '../../../../server/models';
+import models, { Collective, Expense, VirtualCard } from '../../../../server/models';
 import * as virtualCards from '../../../../server/paymentProviders/stripe/virtual-cards';
 import { webhook } from '../../../../server/paymentProviders/stripe/webhook';
 import {
   fakeActiveHost,
   fakeCollective,
   fakeConnectedAccount,
+  fakeEvent,
   fakeExpense,
+  fakeProject,
   fakeUser,
   fakeVirtualCard,
 } from '../../../test-helpers/fake-data';
@@ -198,6 +201,174 @@ describe('Stripe issuing webhook host isolation', () => {
 
     expect(await getWriteState()).to.deep.equal(before);
   });
+
+  it("processes an event for a card on the host's own account", async () => {
+    const host = await models.Collective.findByPk(victimCard.HostCollectiveId);
+    const hostCard = await fakeVirtualCard({
+      id: 'ic_host_own',
+      CollectiveId: host.id,
+      HostCollectiveId: host.id,
+      UserId: victimCard.UserId,
+      provider: VirtualCardProviders.STRIPE,
+      currency: 'USD',
+    });
+
+    await webhook(makeSignedRequest(makeEvent('issuing_transaction.created', hostCard.id), victimSecret));
+
+    const debit = await models.Transaction.findOne({ where: { type: 'DEBIT', kind: TransactionKind.EXPENSE } });
+    expect(debit).to.include({ CollectiveId: host.id, HostCollectiveId: host.id });
+  });
+
+  for (const childType of ['project', 'event'] as const) {
+    it(`processes an event for a card on a ${childType} of a hosted collective`, async () => {
+      const fakeChild = childType === 'project' ? fakeProject : fakeEvent;
+      const child = await fakeChild({ ParentCollectiveId: victimCard.CollectiveId, currency: 'USD' });
+      expect(child.HostCollectiveId).to.equal(victimCard.HostCollectiveId);
+      const childCard = await fakeVirtualCard({
+        id: `ic_${childType}`,
+        CollectiveId: child.id,
+        HostCollectiveId: victimCard.HostCollectiveId,
+        UserId: victimCard.UserId,
+        provider: VirtualCardProviders.STRIPE,
+        currency: 'USD',
+      });
+
+      await webhook(makeSignedRequest(makeEvent('issuing_transaction.created', childCard.id), victimSecret));
+
+      const debit = await models.Transaction.findOne({ where: { type: 'DEBIT', kind: TransactionKind.EXPENSE } });
+      expect(debit).to.include({ CollectiveId: child.id, HostCollectiveId: victimCard.HostCollectiveId });
+    });
+  }
+
+  const moveCollective = async (collective: Collective, newHostId: number | null) => {
+    // Moving requires an empty balance; restore the default afterwards so events would otherwise be processed
+    const getBalanceAmount = budget.getBalanceAmount as SinonStub;
+    getBalanceAmount.resolves({ value: 0, currency: 'USD' });
+    await collective.changeHost(newHostId, await fakeUser(), { shouldAutomaticallyApprove: true });
+    getBalanceAmount.resolves({ value: 100000, currency: 'USD' });
+    await collective.reload();
+    expect(collective.HostCollectiveId).to.equal(newHostId);
+  };
+
+  it('does not record a reconciled transaction for a paused card whose collective moved to another host', async () => {
+    // Canceling a paused card can fail on Stripe while the collective moves: the card then stays paused locally
+    await victimCard.update({ data: { ...victimCard.data, status: 'inactive' } });
+    sandbox.stub(stripeClient.issuing.cards, 'update').rejects(new Error('Stripe unavailable'));
+    sandbox.stub(SentryLib, 'reportErrorToSentry');
+    const reportMessageStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+    const collective = await models.Collective.findByPk(victimCard.CollectiveId);
+    const newHost = await fakeActiveHost({ currency: 'USD' });
+    await moveCollective(collective, newHost.id);
+    await victimCard.reload();
+    expect(victimCard.data.status).to.equal('inactive');
+
+    const stripeTransaction = makeEvent('issuing_transaction.created', victimCard.id).data
+      .object as Stripe.Issuing.Transaction;
+    const before = await getWriteState();
+    reportMessageStub.resetHistory();
+
+    expect(await virtualCards.processTransaction(stripeTransaction)).to.be.undefined;
+
+    expect(await getWriteState()).to.deep.equal(before);
+    expect(reportMessageStub).to.have.been.calledOnceWith(
+      "Stripe Issuing: ignored event for a card whose collective is no longer hosted by the card's host",
+      sinonMatch({
+        extra: sinonMatch({
+          virtualCard: sinonMatch({ id: victimCard.id, HostCollectiveId: victimCard.HostCollectiveId }),
+          collectiveHostCollectiveId: newHost.id,
+          stripeTransactionId: stripeTransaction.id,
+        }),
+      }),
+    );
+  });
+
+  for (const moveTo of ['another host', 'no host'] as const) {
+    describe(`when the card's collective moved to ${moveTo}`, () => {
+      const cases = [
+        ...eventTypes.map(type => ({ type, transactionType: 'capture' as const })),
+        { type: 'issuing_transaction.created' as const, transactionType: 'refund' as const },
+      ];
+      let reportMessageStub: SinonStub;
+      let collective: Collective;
+
+      beforeEach(async () => {
+        sandbox
+          .stub(stripeClient.issuing.cards, 'update')
+          .resolves({ status: 'canceled' } as Stripe.Response<Stripe.Issuing.Card>);
+        reportMessageStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        collective = await models.Collective.findByPk(victimCard.CollectiveId);
+        const newHost = moveTo === 'another host' ? await fakeActiveHost({ currency: 'USD' }) : null;
+        await moveCollective(collective, newHost?.id ?? null);
+        await victimCard.reload();
+        expect(victimCard.HostCollectiveId).to.not.equal(collective.HostCollectiveId);
+        (stripeClient.issuing.cards.update as SinonStub).resetHistory();
+      });
+
+      for (const { type, transactionType } of cases) {
+        const label = type === 'issuing_transaction.created' ? `${type} (${transactionType})` : type;
+        it(`ignores ${label} signed by the card's host without writes or outgoing API calls`, async () => {
+          if (type === 'issuing_authorization.updated') {
+            await fakeExpense({
+              CollectiveId: victimCard.CollectiveId,
+              HostCollectiveId: victimCard.HostCollectiveId,
+              VirtualCardId: victimCard.id,
+              UserId: victimCard.UserId,
+              status: ExpenseStatus.PROCESSING,
+              data: { authorizationId: 'ia_test' },
+            });
+          }
+
+          const event = makeEvent(type, victimCard.id);
+          if (transactionType === 'refund') {
+            Object.assign(event.data.object, { type: 'refund', amount: 50000 });
+          }
+          const before = await getWriteState();
+          reportMessageStub.resetHistory(); // Only look at what the webhook reports
+
+          await webhook(makeSignedRequest(event, victimSecret));
+
+          expect(await getWriteState()).to.deep.equal(before);
+          expect(stripeClient.issuing.authorizations.approve).not.to.have.been.called;
+          if (type === 'issuing_authorization.request') {
+            expect(stripeClient.issuing.authorizations.decline).to.have.been.calledOnceWith(
+              'ia_test',
+              sinonMatch({ metadata: { oc_decline_code: 'collective_host_changed' } }),
+            );
+          } else {
+            expect(stripeClient.issuing.authorizations.decline).not.to.have.been.called;
+          }
+          expect(stripeClient.issuing.cards.update).not.to.have.been.called;
+          expect(reportMessageStub).to.have.been.calledOnceWith(
+            "Stripe Issuing: ignored event for a card whose collective is no longer hosted by the card's host",
+            sinonMatch({
+              extra: sinonMatch({
+                virtualCard: sinonMatch({ id: victimCard.id, HostCollectiveId: victimCard.HostCollectiveId }),
+                collectiveHostCollectiveId: collective.HostCollectiveId,
+                eventId: event.id,
+                eventType: type,
+              }),
+            }),
+          );
+        });
+      }
+
+      it('still ignores issuing_authorization.request when declining it fails', async () => {
+        (stripeClient.issuing.authorizations.decline as SinonStub).rejects(new Error('Stripe unavailable'));
+        const reportErrorStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+        const before = await getWriteState();
+
+        await webhook(makeSignedRequest(makeEvent('issuing_authorization.request', victimCard.id), victimSecret));
+
+        expect(await getWriteState()).to.deep.equal(before);
+        expect(stripeClient.issuing.authorizations.decline).to.have.been.calledOnce;
+        expect(stripeClient.issuing.authorizations.approve).not.to.have.been.called;
+        expect(reportErrorStub).to.have.been.calledOnceWith(
+          sinonMatch({ message: 'Stripe unavailable' }),
+          sinonMatch({ extra: sinonMatch({ authorizationId: 'ia_test' }) }),
+        );
+      });
+    });
+  }
 
   for (const type of eventTypes) {
     describe(type, () => {

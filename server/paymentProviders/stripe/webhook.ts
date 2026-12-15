@@ -31,7 +31,7 @@ import {
 } from '../../lib/payments';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates, MAX_RETRIES } from '../../lib/recurring-contributions';
 import { cleanOrdersLimitForOrder } from '../../lib/security/limit';
-import { reportMessageToSentry } from '../../lib/sentry';
+import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import {
   mapErrorToType,
   MetricEvent,
@@ -1716,6 +1716,33 @@ async function handleIssuingWebhooks(request: Request<unknown, Stripe.Event>) {
   const verifiedCard = verifiedCardId && (await getVirtualCardForTransaction(verifiedCardId));
   if (!verifiedCard || verifiedCard.HostCollectiveId !== secretOwnerHost.id) {
     throw new Error('Source of event not recognized');
+  }
+
+  if (virtualcard.isCollectiveNoLongerHostedByCardHost(verifiedCard)) {
+    reportMessageToSentry(virtualcard.IGNORED_EVENT_FOR_CARD_OF_FORMER_HOST_MESSAGE, {
+      tags: { stripeIssuingEventType: verifiedEvent.type },
+      extra: {
+        virtualCard: verifiedCard.info,
+        collectiveHostCollectiveId: verifiedCard.collective.HostCollectiveId,
+        eventId: verifiedEvent.id,
+        eventType: verifiedEvent.type,
+      },
+    });
+    // Decline explicitly rather than leaving the outcome to the host's Stripe timeout setting
+    if (verifiedEvent.type === 'issuing_authorization.request') {
+      const authorizationId = (<Stripe.Issuing.Authorization>verifiedEvent.data.object).id;
+      try {
+        await stripeClient.issuing.authorizations.decline(authorizationId, {
+          // eslint-disable-next-line camelcase
+          metadata: { oc_decline_code: 'collective_host_changed' },
+        });
+      } catch (e) {
+        reportErrorToSentry(e as Error, {
+          extra: { virtualCard: verifiedCard.info, authorizationId, eventId: verifiedEvent.id },
+        });
+      }
+    }
+    return;
   }
 
   switch (verifiedEvent.type) {
