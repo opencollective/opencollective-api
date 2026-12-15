@@ -308,6 +308,145 @@ describe('scripts/uploaded-files/record-existing-files', () => {
     expect(invoice.deletedAt).to.be.null;
   });
 
+  it('does not restore an expense file only used by rich text', async () => {
+    const file = await fakeUploadedFile({ kind: 'EXPENSE_ITEM' });
+    await file.destroy();
+    const grant = await fakeExpense({ type: 'GRANT', items: [] });
+    const html = `<p><img src="${file.getDataValue('url')}" /></p>`;
+    const grantItem = await fakeExpenseItem({ ExpenseId: grant.id, description: html });
+    const logs = sandbox.spy(logger, 'warn');
+
+    const summary = await main({ dryRun: false });
+
+    const references = [{ source: 'ExpenseItems.description', sourceId: grantItem.id }];
+    expect(summary.notRestored).to.deep.eq([
+      { id: file.id, url: file.getDataValue('url'), reason: 'noExactReference', references },
+    ]);
+    expect(summary.restored).to.be.empty;
+    expect(getFileInfoFromS3.called).to.be.false;
+    await expectUnchanged(file);
+    const notRestoredLogs = logs.args.map(args => String(args[0])).filter(log => log.startsWith('Not restoring'));
+    expect(notRestoredLogs).to.have.length(1);
+    expect(notRestoredLogs[0]).to.include(`#${file.id}`);
+    expect(notRestoredLogs[0]).to.include(`ExpenseItems.description #${grantItem.id}`);
+  });
+
+  describe('owner of the recorded files', () => {
+    it('is the creator of an expense item, not of the rich text that uses the same file', async () => {
+      const url = fakeRootURL();
+      const html = `<p><img src="${url}" /></p>`;
+      const comment = await fakeComment({ html });
+      const grantItem = await fakeExpenseItem({ description: html }); // Rich text too, of the same kind
+      const item = await fakeExpenseItem({ url });
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.recorded.map(file => [file.url, file.kind])).to.deep.eq([[url, 'EXPENSE_ITEM']]);
+      const file = await findFile(url);
+      expect(file.CreatedByUserId).to.eq(item.CreatedByUserId);
+      expect([comment.CreatedByUserId, grantItem.CreatedByUserId]).to.not.include(item.CreatedByUserId);
+    });
+
+    it('is left empty when only rich text uses the file', async () => {
+      const url = fakeRootURL();
+      const comment = await fakeComment({ html: `<p><img src="${url}" /></p>` });
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.recorded.map(file => [file.url, file.kind])).to.deep.eq([[url, 'COMMENT']]);
+      expect(comment.CreatedByUserId).to.be.a('number');
+      expect((await findFile(url)).CreatedByUserId).to.be.null;
+    });
+  });
+
+  describe('URLs of the same S3 object', () => {
+    // S3 decodes the key from the path of the URL: these spellings point at the same objects
+    const fakeSpellings = (extension: string) => {
+      const folder = uuid();
+      return {
+        encoded: fakeOpenCollectiveS3URL({ key: `${folder}/sc%61n%281%29.${extension}` }),
+        plain: fakeOpenCollectiveS3URL({ key: `${folder}/scan(1).${extension}` }),
+      };
+    };
+
+    it('does not record a URL whose object has a row with another URL, deleted or not', async () => {
+      const ofLiveFile = fakeSpellings('pdf');
+      const liveFile = await fakeUploadedFile({ kind: 'EXPENSE_ATTACHED_FILE', url: ofLiveFile.plain });
+      const attachedFile = await fakeExpenseAttachedFile({ url: ofLiveFile.encoded });
+      const ofDeletedFile = fakeSpellings('png');
+      const deletedFile = await fakeUploadedFile({ kind: 'EXPENSE_ITEM', url: ofDeletedFile.encoded });
+      await deletedFile.destroy();
+      const item = await fakeExpenseItem({ url: ofDeletedFile.plain });
+      const logs = sandbox.spy(logger, 'warn');
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.skipped).to.have.deep.members([
+        {
+          url: ofLiveFile.encoded,
+          reason: 'sameKeyAsUploadedFile',
+          uploadedFileIds: [liveFile.id],
+          references: [{ source: 'ExpenseAttachedFiles.url', sourceId: attachedFile.id }],
+        },
+        {
+          url: ofDeletedFile.plain,
+          reason: 'sameKeyAsUploadedFile',
+          uploadedFileIds: [deletedFile.id],
+          references: [{ source: 'ExpenseItems.url', sourceId: item.id }],
+        },
+      ]);
+      expect(summary.recorded).to.be.empty;
+      expect(summary.restored).to.be.empty;
+      expect(getFileInfoFromS3.called).to.be.false;
+      expect(await models.UploadedFile.count({ paranoid: false })).to.eq(2);
+      await expectUnchanged(deletedFile);
+      const notRecordedLogs = logs.args.map(args => String(args[0])).filter(log => log.startsWith('Not recording'));
+      expect(notRecordedLogs).to.have.length(2);
+      expect(notRecordedLogs.find(log => log.includes(`#${liveFile.id} ${ofLiveFile.plain}`))).to.exist;
+      expect(notRecordedLogs.find(log => log.includes(`#${deletedFile.id} ${ofDeletedFile.encoded} (deleted)`))).to
+        .exist;
+    });
+
+    it('records one URL per object, the first used outside rich text, else the first, in dry run too', async () => {
+      // Its encoded URL comes first, but only a comment uses it
+      const ofComment = fakeSpellings('png');
+      const comment = await fakeComment({ html: `<p><img src="${ofComment.encoded}" /></p>` });
+      const attachedFile = await fakeExpenseAttachedFile({ url: ofComment.plain });
+      // Both used outside rich text
+      const ofItems = fakeSpellings('pdf');
+      const encodedItem = await fakeExpenseItem({ url: ofItems.encoded });
+      const plainItem = await fakeExpenseItem({ url: ofItems.plain });
+
+      const dryRunSummary = await main({ dryRun: true });
+      const summary = await main({ dryRun: false });
+
+      expect(summary.recorded.map(file => file.url)).to.have.members([ofComment.plain, ofItems.encoded]);
+      expect(summary.skipped).to.have.deep.members([
+        {
+          url: ofComment.encoded,
+          reason: 'sameKeyAsAnotherURL',
+          recordedURL: ofComment.plain,
+          references: [{ source: 'Comments.html', sourceId: comment.id }],
+        },
+        {
+          url: ofItems.plain,
+          reason: 'sameKeyAsAnotherURL',
+          recordedURL: ofItems.encoded,
+          references: [{ source: 'ExpenseItems.url', sourceId: plainItem.id }],
+        },
+      ]);
+      expect(dryRunSummary.recorded).to.have.deep.members(summary.recorded);
+      expect(dryRunSummary.skipped).to.have.deep.members(summary.skipped);
+      expect((await findFile(ofComment.plain)).CreatedByUserId).to.eq(attachedFile.CreatedByUserId);
+      expect((await findFile(ofItems.encoded)).CreatedByUserId).to.eq(encodedItem.CreatedByUserId);
+      expect(await findFile(ofComment.encoded)).to.be.null;
+      expect(await findFile(ofItems.plain)).to.be.null;
+      const checkedOnS3 = getFileInfoFromS3.args.map(args => args[0]);
+      expect(checkedOnS3).to.not.include(ofComment.encoded);
+      expect(checkedOnS3).to.not.include(ofItems.plain);
+    });
+  });
+
   describe('on AWS', () => {
     const bucket = 'oc-test-files';
     const canonicalURL = (key: string) => `https://${bucket}.s3.us-west-1.amazonaws.com/${key}`;
@@ -354,23 +493,58 @@ describe('scripts/uploaded-files/record-existing-files', () => {
       expect(collective.backgroundImage).to.eq(legacyURL); // The references are left as written
     });
 
-    it('restores a soft-deleted file used with another spelling of its URL', async () => {
-      const key = `${uuid()}.pdf`;
-      const file = await fakeUploadedFile({ kind: 'EXPENSE_ITEM', url: canonicalURL(key) });
+    it('restores a soft-deleted banner used with another spelling of its URL', async () => {
+      const key = `${uuid()}.png`;
+      const file = await fakeUploadedFile({ kind: 'ACCOUNT_BANNER', url: canonicalURL(key) });
       await file.destroy();
-      const attachedFile = await fakeExpenseAttachedFile();
-      await sequelize.query(`UPDATE "ExpenseAttachedFiles" SET "url" = :url WHERE "id" = :id`, {
-        replacements: { id: attachedFile.id, url: `https://s3-us-west-1.amazonaws.com/${bucket}/${key}` },
-      });
+      const collective = await fakeCollective();
+      await setText(
+        'Collectives',
+        'backgroundImage',
+        collective.id,
+        `https://s3-us-west-1.amazonaws.com/${bucket}/${key}`,
+      );
 
       const summary = await main({ dryRun: false });
 
       expect(summary.restored.map(restored => [restored.id, restored.url, restored.kind])).to.deep.eq([
-        [file.id, canonicalURL(key), 'EXPENSE_ATTACHED_FILE'],
+        [file.id, canonicalURL(key), 'ACCOUNT_BANNER'],
       ]);
       expect(getFileInfoFromS3.args).to.deep.eq([[canonicalURL(key)]]);
       await file.reload({ paranoid: false });
       expect(file.deletedAt).to.be.null;
+    });
+
+    it('does not restore a soft-deleted expense file used with other spellings of its URL only', async () => {
+      const key = `${uuid()}.pdf`;
+      const file = await fakeUploadedFile({ kind: 'EXPENSE_ITEM', url: canonicalURL(key) });
+      await file.destroy();
+      const otherSpellings = [
+        `http://${bucket}.s3.us-west-1.amazonaws.com/${key}`,
+        `https://${bucket}.s3-us-west-1.amazonaws.com/${key}`,
+      ];
+      const items = [];
+      for (const url of otherSpellings) {
+        const item = await fakeExpenseItem();
+        await sequelize.query(`UPDATE "ExpenseItems" SET "url" = :url WHERE "id" = :id`, {
+          replacements: { id: item.id, url },
+        });
+        items.push(item);
+      }
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.notRestored).to.deep.eq([
+        {
+          id: file.id,
+          url: canonicalURL(key),
+          reason: 'noExactReference',
+          references: items.map(item => ({ source: 'ExpenseItems.url', sourceId: item.id })),
+        },
+      ]);
+      expect(summary.restored).to.be.empty;
+      expect(getFileInfoFromS3.called).to.be.false;
+      await expectUnchanged(file);
     });
 
     it('ignores the URLs of other buckets and hosts', async () => {

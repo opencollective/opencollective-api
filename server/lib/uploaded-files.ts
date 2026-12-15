@@ -35,6 +35,12 @@ export type FileReference = {
    * spelling of the reference, so that it can be compared with `UploadedFiles.url`. The key is left as written.
    */
   url: string;
+  /**
+   * Whether the reference writes `url` exactly so: always for foreign keys, whose URL is the one of their row, else
+   * when it uses the scheme and host that `UploadedFiles` stores. The API looks files up by exact URL: it only finds the
+   * row of a reference written this way.
+   */
+  isStoredSpelling: boolean;
   /** The kind of file this use implies */
   kind: FileKind;
   /**
@@ -297,7 +303,8 @@ const getBucketURLStartRegExp = (prefix: string): string => {
  * it reads large tables. Throws when no bucket is configured.
  *
  * The URLs of the references are spelled as `UploadedFiles` stores them: other spellings of our bucket's URLs (see
- * `getBucketURLStartRegExp`) get the scheme and host of `getOpenCollectiveS3BucketURLPrefix`. The data is not changed.
+ * `getBucketURLStartRegExp`) get the scheme and host of `getOpenCollectiveS3BucketURLPrefix`, and `isStoredSpelling`
+ * says which references were written so. The data is not changed.
  */
 export const getFileReferencesQuery = (): { sql: string; replacements: Record<string, string> } => {
   const prefix = getRequiredBucketURLPrefix();
@@ -322,10 +329,12 @@ export const getFileReferencesQuery = (): { sql: string; replacements: Record<st
         source.type === 'foreignKey' ? '"url"' : 'regexp_replace("url", :fileRefUrlStartRegex, :fileRefUrlPrefix)';
       selects.push(`
         SELECT
-          "url", :fileRefKind${index}::text AS "kind", "deletedAt", "UserId", "isStaleDraftCopy", "UploadedFileId",
-          :fileRefSource${index}::text AS "source", "sourceId"
+          "url", "url" = "writtenUrl" AS "isStoredSpelling", :fileRefKind${index}::text AS "kind", "deletedAt", "UserId",
+          "isStaleDraftCopy", "UploadedFileId", :fileRefSource${index}::text AS "source", "sourceId"
         FROM (
-          SELECT ${urlSQL} AS "url", "deletedAt", "UserId", "isStaleDraftCopy", "UploadedFileId", "sourceId"
+          SELECT
+            ${urlSQL} AS "url", "url" AS "writtenUrl", "deletedAt", "UserId", "isStaleDraftCopy", "UploadedFileId",
+            "sourceId"
           FROM (${source.sql}) AS "reference"
           WHERE "url" ILIKE :fileRefBucketLike
         ) AS "canonicalReference"
@@ -409,6 +418,19 @@ export const FILE_KINDS_BY_PRIORITY = (Object.keys(FILE_KIND_PRIORITY) as FileKi
 const EXPENSE_FILE_KINDS: readonly FileKind[] = ['EXPENSE_INVOICE', 'EXPENSE_ATTACHED_FILE', 'EXPENSE_ITEM'];
 
 const isExpenseFileKind = (kind: FileKind): boolean => EXPENSE_FILE_KINDS.includes(kind);
+
+/**
+ * The kinds whose files are served through `/api/files` rather than by their S3 URL, as the `url` getter of
+ * `UploadedFile` does
+ */
+const PROTECTED_FILE_KINDS: readonly FileKind[] = [
+  ...EXPENSE_FILE_KINDS,
+  'TRANSACTIONS_CSV_EXPORT',
+  'AGREEMENT_ATTACHMENT',
+  'TRANSACTIONS_IMPORT',
+];
+
+export const isProtectedFileKind = (kind: FileKind): boolean => PROTECTED_FILE_KINDS.includes(kind);
 
 /**
  * The kind of a file given the kinds of its live references: its current kind if one of them has it, else the most

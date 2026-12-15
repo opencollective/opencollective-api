@@ -11,10 +11,11 @@ import {
   getFileKindFromReferences,
   getFileReferencesQuery,
   getKindToRestore,
+  isProtectedFileKind,
   sqlIsFileReferenceInUse,
   sqlIsLiveFileReference,
 } from '../../../server/lib/uploaded-files';
-import { sequelize } from '../../../server/models';
+import models, { sequelize } from '../../../server/models';
 import {
   fakeCollective,
   fakeExpense,
@@ -78,6 +79,18 @@ describe('server/lib/uploaded-files', () => {
 
     it('returns null without live references', () => {
       expect(getKindToRestore('EXPENSE_ITEM', [])).to.be.null;
+    });
+  });
+
+  describe('isProtectedFileKind', () => {
+    it('matches the kinds whose URL the model replaces with an /api/files one', () => {
+      for (const kind of SUPPORTED_FILE_KINDS) {
+        const file = models.UploadedFile.build({ kind, url: fakeOpenCollectiveS3URL({ key: `${uuid()}.png` }) });
+        expect(isProtectedFileKind(kind), kind).to.eq(file.url.startsWith(`${config.host.website}/api/files/`));
+      }
+
+      expect(isProtectedFileKind('EXPENSE_ITEM')).to.be.true;
+      expect(isProtectedFileKind('COMMENT')).to.be.false;
     });
   });
 
@@ -156,6 +169,7 @@ describe('server/lib/uploaded-files', () => {
       ]);
       expect(references.map(ref => ref.isStaleDraftCopy)).to.deep.eq([false, false, false]);
       expect(references.map(ref => ref.deletedAt)).to.deep.eq([null, null, null]);
+      expect(references.map(ref => ref.isStoredSpelling)).to.deep.eq([true, true, true]);
     });
 
     it('does not read the AWS spellings of our URLs with a local S3 server', async () => {
@@ -231,6 +245,13 @@ describe('server/lib/uploaded-files', () => {
           expect(urls.sort(), source).to.deep.eq(expectedURLs);
         }
         expect(references).to.have.length(3 * ours.length);
+
+        // Only the references written with the stored scheme and host spell the URL as stored
+        const writtenPrefixes = new Map(ours.map(({ prefix, key }) => [`${canonicalPrefix}${key}`, prefix]));
+        for (const ref of references) {
+          const writtenPrefix = writtenPrefixes.get(ref.url);
+          expect(ref.isStoredSpelling, `${ref.source}: ${writtenPrefix}`).to.eq(writtenPrefix === canonicalPrefix);
+        }
       });
 
       it('reads the foreign keys with the URL of their UploadedFiles row', async () => {
@@ -238,9 +259,9 @@ describe('server/lib/uploaded-files', () => {
         const expense = await fakeExpense({ items: [], InvoiceFileId: invoice.id });
 
         const references = await getReferences();
-        expect(references.map(ref => [ref.source, ref.url, ref.UploadedFileId, ref.sourceId])).to.deep.eq([
-          ['Expenses.InvoiceFileId', invoice.getDataValue('url'), invoice.id, expense.id],
-        ]);
+        expect(
+          references.map(ref => [ref.source, ref.url, ref.isStoredSpelling, ref.UploadedFileId, ref.sourceId]),
+        ).to.deep.eq([['Expenses.InvoiceFileId', invoice.getDataValue('url'), true, invoice.id, expense.id]]);
       });
     });
   });
