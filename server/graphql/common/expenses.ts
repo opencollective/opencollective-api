@@ -70,6 +70,7 @@ import { isBlockedForUnpaidPlatformBilling } from '../../lib/platform-subscripti
 import { getPolicy } from '../../lib/policies';
 import { assertCanSeeAccount, canSeeAllPrivateAccounts } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
+import { type QueueSideEffect, transactionWithSideEffects } from '../../lib/sequelize-transactions';
 import { notifyTeamAboutSpamExpense } from '../../lib/spam';
 import { deepJSONBSet } from '../../lib/sql';
 import { createTransactionsForManuallyPaidExpense, createTransactionsFromPaidExpense } from '../../lib/transactions';
@@ -3390,7 +3391,7 @@ export async function submitExpenseDraft(
   const updateSubmittedExpense = async (
     draft: Expense,
     transaction: SequelizeTransaction,
-    queueSideEffect: (sideEffect: () => Promise<void>) => void,
+    queueSideEffect: QueueSideEffect,
   ) => {
     const status = getSubmittedStatus(draft);
     const updatedExpense = await editExpense(req, expenseData, { ...options, transaction, queueSideEffect });
@@ -3959,28 +3960,7 @@ type EditExpenseOptions = {
    * transaction to any of them that starts reading such rows. The transaction also stays open while they run.
    */
   transaction?: SequelizeTransaction;
-  queueSideEffect?: (sideEffect: () => Promise<void>) => void;
-};
-
-/**
- * Runs `callback` in a transaction, then the side effects it queued, in order, once the transaction is committed.
- * Unlike Sequelize's `afterCommit` hooks, which also run when the COMMIT fails, side effects never run on data
- * that was rolled back.
- */
-const transactionWithSideEffects = async <T>(
-  callback: (
-    transaction: SequelizeTransaction,
-    queueSideEffect: (sideEffect: () => Promise<void>) => void,
-  ) => Promise<T>,
-): Promise<T> => {
-  const sideEffects: Array<() => Promise<void>> = [];
-  const result = await sequelize.transaction(transaction =>
-    callback(transaction, sideEffect => sideEffects.push(sideEffect)),
-  );
-  for (const sideEffect of sideEffects) {
-    await sideEffect();
-  }
-  return result;
+  queueSideEffect?: QueueSideEffect;
 };
 
 export async function editExpense(
