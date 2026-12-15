@@ -3807,29 +3807,6 @@ type Query {
   ): CollectiveInterface @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   Tier(id: Int!): Tier @deprecated(reason: "2023-05-04: Please use GraphQL V2")
   LoggedInUser: UserDetails @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-  allInvoices(fromCollectiveSlug: String!): [InvoiceType] @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-}
-
-"""
-This represents an Invoice
-"""
-type InvoiceType {
-  slug: String
-
-  """
-  year will be set for an invoice for a single transaction. Otherwise, prefer dateFrom, dateTo
-  """
-  year: Int
-
-  """
-  month will be set for an invoice for a single transaction.
-  """
-  month: Int
-  totalAmount: Int @deprecated(reason: "2021-09-09: Not used, so we stop computing it.")
-  totalTransactions: Float
-  currency: String @deprecated(reason: "2021-09-09: Not used, so we stop returning it.")
-  host: CollectiveInterface
-  fromCollective: CollectiveInterface
 }
 
 """
@@ -3837,12 +3814,6 @@ This is the root mutation
 """
 type Mutation {
   editCollective(collective: CollectiveInputType!): CollectiveInterface
-
-  """
-  Updates all the core contributors (role = ADMIN or MEMBER) for this collective.
-  """
-  editCoreContributors(collectiveId: Int!, members: [MemberInputType!]!): CollectiveInterface
-    @deprecated(reason: "2021-07-02: Please use inviteMember, editMember or removeMember mutations from GraphQLV2")
 }
 
 """

@@ -517,67 +517,6 @@ export const LocationType = new GraphQLObjectType({
   }),
 });
 
-export const InvoiceType = new GraphQLObjectType({
-  name: 'InvoiceType',
-  description: 'This represents an Invoice',
-  fields: () => {
-    return {
-      slug: {
-        type: GraphQLString,
-        resolve(invoice) {
-          return invoice.slug;
-        },
-      },
-      year: {
-        type: GraphQLInt,
-        description: 'year will be set for an invoice for a single transaction. Otherwise, prefer dateFrom, dateTo',
-        resolve(invoice) {
-          return invoice.year;
-        },
-      },
-      month: {
-        type: GraphQLInt,
-        description: 'month will be set for an invoice for a single transaction.',
-        resolve(invoice) {
-          return invoice.month;
-        },
-      },
-      totalAmount: {
-        type: GraphQLInt,
-        deprecationReason: '2021-09-09: Not used, so we stop computing it.',
-        resolve(invoice) {
-          return invoice.totalAmount;
-        },
-      },
-      totalTransactions: {
-        type: GraphQLFloat,
-        resolve(invoice) {
-          return invoice.totalTransactions;
-        },
-      },
-      currency: {
-        type: GraphQLString,
-        deprecationReason: '2021-09-09: Not used, so we stop returning it.',
-        resolve(invoice) {
-          return invoice.currency;
-        },
-      },
-      host: {
-        type: CollectiveInterfaceType,
-        resolve(invoice, args, req) {
-          return req.loaders.Collective.byId.load(invoice.HostCollectiveId);
-        },
-      },
-      fromCollective: {
-        type: CollectiveInterfaceType,
-        async resolve(invoice, args, req) {
-          return req.loaders.Collective.byId.load(invoice.FromCollectiveId);
-        },
-      },
-    };
-  },
-});
-
 export const NotificationType = new GraphQLObjectType({
   name: 'NotificationType',
   description: 'This represents a Notification',
