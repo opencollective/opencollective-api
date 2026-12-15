@@ -26,13 +26,18 @@ import {
 import { type Options, Progress, Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import config from 'config';
+import { escapeRegExp } from 'lodash';
 
 import logger from '../lib/logger';
 
+import { getOpenCollectiveS3BucketURLPrefix } from './images';
 import { reportErrorToSentry } from './sentry';
 import { parseToBoolean } from './utils';
 
 export const S3_TRASH_PREFIX = 'trash/';
+
+/** An object of a bucket, by key: unlike URLs, keys are not encoded */
+export type S3ObjectLocation = { bucket: string; key: string };
 
 const FORCE_PATH_STYLE = parseToBoolean(config.aws.s3.forcePathStyle) ?? false;
 
@@ -191,6 +196,93 @@ export const getS3URL = (bucket: string, key: string): string => {
   return `https://${bucket}.s3.${config.aws.s3.region}.amazonaws.com/${fullKey}`;
 };
 
+const isValidEscapeSequence = (value: string): boolean => {
+  try {
+    decodeURIComponent(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Decodes a run of escape sequences (`%XX`), keeping escaped the bytes that are not part of a valid UTF-8 character */
+const decodeEscapeSequences = (run: string): string => {
+  const bytes = run.match(/%[0-9a-f]{2}/gi) || [];
+  let decoded = '';
+  let index = 0;
+  while (index < bytes.length) {
+    // A character takes 1 to 4 bytes: decode the longest sequence of up to 4 bytes that is valid, else this byte alone
+    let length = Math.min(4, bytes.length - index);
+    while (length > 0 && !isValidEscapeSequence(bytes.slice(index, index + length).join(''))) {
+      length--;
+    }
+
+    decoded += length ? decodeURIComponent(bytes.slice(index, index + length).join('')) : bytes[index];
+    index += length || 1;
+  }
+
+  return decoded;
+};
+
+/**
+ * Decodes the path of an S3 URL into a key, like `decodeURIComponent` but without throwing: the `%` that do not start a
+ * valid escape sequence stay as they are (e.g. in the folders, which `getS3URL` does not encode).
+ */
+export const decodeS3URLPath = (path: string): string => {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path.replace(/(?:%[0-9a-f]{2})+/gi, decodeEscapeSequences);
+  }
+};
+
+let awsBucketURLRegex: { bucket: string; regex: RegExp } | null = null;
+
+/**
+ * Matches the start of the URLs of `bucket` on AWS, in all the ways they were written: virtual-hosted, with the region
+ * or not (`<bucket>.s3.us-west-1.amazonaws.com`, `<bucket>.s3-us-west-1.amazonaws.com`, `<bucket>.s3.amazonaws.com`),
+ * or path-style (`s3.amazonaws.com/<bucket>/`).
+ */
+const getAWSBucketURLRegex = (bucket: string): RegExp => {
+  if (awsBucketURLRegex?.bucket !== bucket) {
+    const host = 's3(?:[.-][a-z0-9-]+)*\\.amazonaws\\.com';
+    const regex = new RegExp(`^https?://(?:${escapeRegExp(bucket)}\\.${host}|${host}/${escapeRegExp(bucket)})/`, 'i');
+    awsBucketURLRegex = { bucket, regex };
+  }
+
+  return awsBucketURLRegex.regex;
+};
+
+/**
+ * The key of the object of our bucket (`config.aws.s3.bucket`) that `url` points at, or `null` if `url` is not a URL of
+ * our bucket. Keys are written in several ways in URLs, all read back to the same key here:
+ * - `getS3URL` (`uploadToS3`) only encodes the last segment, with `encodeURIComponent`: `(` and `)` stay as they are
+ * - `@aws-sdk/lib-storage` (`streamToS3`) encodes every segment, `(` and `)` included (`%28`, `%29`)
+ * - files recorded by older scripts may use other hosts of the bucket on AWS (see `getAWSBucketURLRegex`)
+ * The query string and the fragment are not part of the key: S3 keys with `?` or `#` are always encoded in URLs.
+ */
+export const getKeyFromOpenCollectiveS3BucketURL = (url: string): string | null => {
+  const prefix = getOpenCollectiveS3BucketURLPrefix();
+  if (typeof url !== 'string' || !prefix) {
+    return null;
+  }
+
+  let path: string;
+  if (url.startsWith(prefix)) {
+    path = url.slice(prefix.length);
+  } else {
+    const match = getAWSBucketURLRegex(config.aws.s3.bucket).exec(url);
+    if (!match) {
+      return null;
+    }
+
+    path = url.slice(match[0].length);
+  }
+
+  path = path.replace(/[?#][\s\S]*$/, '');
+  return path ? decodeS3URLPath(path) : null;
+};
+
 export const getFileInfoFromS3 = async (s3Url: string): Promise<HeadObjectOutput> => {
   if (!s3) {
     throw new Error('S3 is not set');
@@ -230,10 +322,7 @@ export const getFileFromS3 = async (s3Url: string): Promise<Buffer> => {
 /**
  * A wrapper around S3.listObjectsV2 that handles pagination to get more than 1000 files.
  */
-export const listFilesInS3 = async (
-  bucket: string,
-  keyPrefix = undefined,
-): Promise<ListObjectsV2Output['Contents']> => {
+export const listFilesInS3 = async (bucket: string, keyPrefix?: string): Promise<ListObjectsV2Output['Contents']> => {
   if (!s3) {
     throw new Error('S3 is not set');
   }
@@ -260,95 +349,145 @@ export const listFilesInS3 = async (
   return allObjects;
 };
 
-export const copyFileInS3 = async (
-  s3Url: string,
-  newKey: string,
-  params: Omit<CopyObjectRequest, 'Bucket' | 'CopySource' | 'Key'> = {},
-) => {
+type CopyParams = Omit<CopyObjectRequest, 'Bucket' | 'CopySource' | 'Key'>;
+
+/** `CopySource` must be URL-encoded, unlike the other keys */
+const getCopySource = ({ bucket, key }: S3ObjectLocation): string => `${bucket}/${encodeURIComponent(key)}`;
+
+/**
+ * Copy an object to a new key, within the same bucket.
+ */
+export const copyObjectInS3 = async (source: S3ObjectLocation, newKey: string, params: CopyParams = {}) => {
   if (!s3) {
     throw new Error('S3 is not set');
   }
 
-  const { bucket, key } = parseS3Url(s3Url);
-  logger.debug(`Copying S3 file ${s3Url} (${key}) to ${newKey}`);
-
+  logger.debug(`Copying S3 object ${source.key} to ${newKey} in bucket ${source.bucket}`);
   try {
-    return s3.send(
+    return await s3.send(
       new CopyObjectCommand({
         MetadataDirective: 'COPY',
-        Bucket: bucket,
-        CopySource: `${bucket}/${encodeURIComponent(key)}`,
+        Bucket: source.bucket,
+        CopySource: getCopySource(source),
         Key: newKey,
         ...params,
       }),
     );
   } catch (e) {
-    logger.error(`Error copying S3 file ${s3Url} (${key}) to ${newKey}:`, e);
+    logger.error(`Error copying S3 object ${source.key} to ${newKey}:`, e);
     throw e;
   }
 };
 
 /**
- * Move S3 file to a new key, within the same bucket.
+ * Same as `copyObjectInS3`, for the object at `s3Url`.
  */
-export const moveFileInS3 = async (
-  s3Url: string,
-  newKey: string,
-  params: Omit<CopyObjectRequest, 'Bucket' | 'CopySource' | 'Key'> = {},
-): Promise<void> => {
+export const copyFileInS3 = async (s3Url: string, newKey: string, params: CopyParams = {}) => {
+  return copyObjectInS3(parseS3Url(s3Url), newKey, params);
+};
+
+/**
+ * Move an object to a new key, within the same bucket.
+ */
+export const moveObjectInS3 = async (source: S3ObjectLocation, newKey: string, params: CopyParams = {}) => {
   if (!s3) {
     throw new Error('S3 is not set');
+  } else if (newKey === source.key) {
+    // S3 accepts to copy an object onto itself when its storage class changes: the delete would then lose it
+    throw new Error(`Cannot move S3 object ${source.key} onto itself`);
   }
 
-  const { bucket, key } = parseS3Url(s3Url);
-  logger.debug(`Moving S3 file ${s3Url} (${key}) to ${newKey}`);
+  logger.debug(`Moving S3 object ${source.key} to ${newKey} in bucket ${source.bucket}`);
 
   // Unfortunately, s3 has no `moveObject` method, so we have to copy and delete. See https://docs.aws.amazon.com/sdk-for-java/v1/developer-guide/examples-s3-objects.html#copy-object
   try {
-    // Copy
     await s3.send(
       new CopyObjectCommand({
         MetadataDirective: 'COPY',
-        Bucket: bucket,
-        CopySource: `${bucket}/${encodeURIComponent(key)}`,
+        Bucket: source.bucket,
+        CopySource: getCopySource(source),
         Key: newKey,
         ...params,
       }),
     );
 
-    // Delete old file
-    await s3.send(
-      new DeleteObjectCommand({
-        Bucket: bucket,
-        Key: key,
-      }),
-    );
+    await s3.send(new DeleteObjectCommand({ Bucket: source.bucket, Key: source.key }));
   } catch (e) {
-    logger.error(`Error moving S3 file ${s3Url} (${key}) to ${newKey}:`, e);
+    logger.error(`Error moving S3 object ${source.key} to ${newKey}:`, e);
     throw e;
   }
 };
 
-// To differentiate between files that were deleted and files that were never recorded in the DB
-type TrashType = 'deleted' | 'neverRecorded';
-
 /**
- * Until we're confident permanently deleting files from S3, we'll just move them to a trash folder.
+ * Same as `moveObjectInS3`, for the object at `s3Url`.
  */
-export const trashFileFromS3 = async (s3Url: string, trashType: TrashType): Promise<void> => {
-  const { key } = parseS3Url(s3Url);
-  const trashKey = `${S3_TRASH_PREFIX}${trashType}/${key}`;
-  return moveFileInS3(s3Url, trashKey, { StorageClass: 'GLACIER' });
+export const moveFileInS3 = async (s3Url: string, newKey: string, params: CopyParams = {}): Promise<void> => {
+  return moveObjectInS3(parseS3Url(s3Url), newKey, params);
+};
+
+/** To differentiate between files that were deleted and files that were never recorded in the DB */
+const S3_TRASH_TYPES = ['deleted', 'neverRecorded'] as const;
+
+export type TrashType = (typeof S3_TRASH_TYPES)[number];
+
+/** Where `trashObjectFromS3` moves the object at `key` */
+export const getS3TrashKey = (key: string, trashType: TrashType): string => `${S3_TRASH_PREFIX}${trashType}/${key}`;
+
+/** The original key of an object moved to the trash by `trashObjectFromS3`, or `null` for other keys */
+export const parseS3TrashKey = (trashKey: string): { key: string; trashType: TrashType } | null => {
+  for (const trashType of S3_TRASH_TYPES) {
+    const prefix = getS3TrashKey('', trashType);
+    if (trashKey.startsWith(prefix) && trashKey.length > prefix.length) {
+      return { key: trashKey.slice(prefix.length), trashType };
+    }
+  }
+
+  return null;
 };
 
 /**
- * Restore the file from the trash folder to its original location.
- * Remember to specify the `ACL` to `public-read` if you want the file to be public.
+ * Until we're confident permanently deleting files from S3, we'll just move them to a trash folder. They are stored in
+ * Glacier there: restoring one takes an S3 `RestoreObject` first (see `restoreObjectFromS3Trash`).
  */
-export const restoreFileFromS3Trash = (s3Url: string, trashType: TrashType, acl?: ObjectCannedACL): Promise<void> => {
-  const { key } = parseS3Url(s3Url);
-  const originalKey = key.replace(new RegExp(`^${S3_TRASH_PREFIX}${trashType}/`), '');
-  return moveFileInS3(s3Url, originalKey, { StorageClass: 'STANDARD', ACL: acl });
+export const trashObjectFromS3 = async (object: S3ObjectLocation, trashType: TrashType): Promise<void> => {
+  return moveObjectInS3(object, getS3TrashKey(object.key, trashType), { StorageClass: 'GLACIER' });
+};
+
+/**
+ * Same as `trashObjectFromS3`, for the object at `s3Url`.
+ */
+export const trashFileFromS3 = async (s3Url: string, trashType: TrashType): Promise<void> => {
+  return trashObjectFromS3(parseS3Url(s3Url), trashType);
+};
+
+/**
+ * Restore an object of the trash folder (`trashObjectFromS3`) to its original location.
+ * Remember to specify the `ACL` to `public-read` if you want the file to be public.
+ * Objects stored in Glacier, as `trashObjectFromS3` does, cannot be copied before an S3 `RestoreObject` of them is done.
+ */
+export const restoreObjectFromS3Trash = async (
+  trashedObject: S3ObjectLocation,
+  trashType: TrashType,
+  acl?: ObjectCannedACL,
+): Promise<void> => {
+  const trashPrefix = getS3TrashKey('', trashType);
+  if (!trashedObject.key.startsWith(trashPrefix) || trashedObject.key === trashPrefix) {
+    throw new Error(`S3 object ${trashedObject.key} is not in the trash folder ${trashPrefix}`);
+  }
+
+  const originalKey = trashedObject.key.slice(trashPrefix.length);
+  return moveObjectInS3(trashedObject, originalKey, { StorageClass: 'STANDARD', ACL: acl });
+};
+
+/**
+ * Same as `restoreObjectFromS3Trash`, for the object at `s3Url`.
+ */
+export const restoreFileFromS3Trash = async (
+  s3Url: string,
+  trashType: TrashType,
+  acl?: ObjectCannedACL,
+): Promise<void> => {
+  return restoreObjectFromS3Trash(parseS3Url(s3Url), trashType, acl);
 };
 
 /**
@@ -361,7 +500,7 @@ export const permanentlyDeleteFileFromS3 = async (bucket: string, key: string): 
   }
 
   try {
-    return s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    return await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
   } catch (e) {
     logger.error(`Error deleting S3 file ${key}:`, e);
     throw e;
@@ -443,6 +582,10 @@ const ensureBucketReadableFromWebsite = async (bucket: string): Promise<void> =>
 export const dangerouslyInitNonProductionBuckets = async ({
   dropExisting = false,
 }: { dropExisting?: boolean } = {}) => {
+  if (config.env === 'production') {
+    throw new Error('Buckets cannot be initialized in production');
+  }
+
   const buckets = [
     { name: config.aws.s3.bucket, policy: s3BucketNonProductionPolicy, readableFromWebsite: true },
     { name: config.taxForms.aws.s3.bucket, policy: s3TaxFormsBucketNonProductionPolicy, readableFromWebsite: false },
@@ -520,9 +663,12 @@ const s3BucketNonProductionPolicy = `
                 "s3:GetObject"
             ],
             "Resource": [
+                "arn:aws:s3:::*/agreement-attachment/*",
                 "arn:aws:s3:::*/expense-attached-file/*",
                 "arn:aws:s3:::*/expense-invoice/*",
-                "arn:aws:s3:::*/expense-item/*"
+                "arn:aws:s3:::*/expense-item/*",
+                "arn:aws:s3:::*/transactions-csv-export/*",
+                "arn:aws:s3:::*/transactions-import/*"
             ],
             "Condition": {
                 "StringNotEquals": {

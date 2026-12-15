@@ -1,24 +1,34 @@
 /**
- * This script assumes that all files still being used have been recorded to the `UploadedFile` table (using `scripts/uploaded-files/record-existing-files.ts`).
- * It will move all files that are in S3 but not in the database to a trash folder by prepending `trash/` to the key.
+ * Moves to the trash folder of our bucket (`trash/neverRecorded/` or `trash/deleted/`, see `trashObjectFromS3`) the
+ * objects that the database does not need anymore:
+ * - the objects that have no row in `UploadedFiles`
+ * - with `--includeSoftDeleted`, the objects whose rows are all soft-deleted
+ *
+ * An object is never trashed while it has a live row, or while a reference uses it: any place of
+ * `FILE_REFERENCE_SOURCES` (`server/lib/uploaded-files.ts`), live or deleted less than `--olderThan` days ago. The
+ * objects used by a reference without a live row are reported instead: run `record-existing-files.ts` to record or
+ * restore their rows. Rows and references are matched to objects by key, whatever the way their URL encodes it (see
+ * `getKeyFromOpenCollectiveS3BucketURL`). Objects modified less than a week ago, already in the trash or in
+ * `IGNORED_FILES` are left alone.
+ *
+ * The list of objects is cached in `output/s3-files.json` (`--ignoreCache` to list them again). The decisions are saved
+ * to `output/files-to-delete.json`. Dry run by default, run with `DRY_RUN=false` to trash.
  */
 
 import '../../server/env';
 
 import fs from 'fs';
+import path from 'path';
 
 import { Command } from 'commander';
 import config from 'config';
 import moment from 'moment';
-import PQueue from 'p-queue';
-import { QueryTypes } from 'sequelize';
 
-import { listFilesInS3, S3_TRASH_PREFIX, trashFileFromS3 } from '../../server/lib/awsS3';
+import { listFilesInS3, S3_TRASH_PREFIX, trashObjectFromS3, TrashType } from '../../server/lib/awsS3';
 import logger from '../../server/lib/logger';
-import { sequelize } from '../../server/models';
 
-const DRY_RUN = process.env.DRY_RUN !== 'false';
-const LOCAL_CACHE_FILE = 'output/s3-files.json';
+import { getS3ObjectsUsage, parseDays, parsePositiveInteger, runTasks, writeJSONFile } from './lib/s3-objects';
+
 const IGNORED_FILES = [
   'robots.txt',
   // Old platform settlements
@@ -36,26 +46,73 @@ const IGNORED_FILES = [
   'Open Source Collective 501(c)(6)-November-2020.7FGan5.csv',
 ];
 
-const getNonTrashedFilesFromS3 = async (ignoreCache: boolean) => {
-  let objects: NonNullable<Awaited<ReturnType<typeof listFilesInS3>>>;
-  let message;
+type S3Objects = NonNullable<Awaited<ReturnType<typeof listFilesInS3>>>;
 
-  if (!ignoreCache && fs.existsSync(LOCAL_CACHE_FILE)) {
+type Options = {
+  dryRun: boolean;
+  /** References deleted less than this number of days ago still use their file */
+  olderThan?: number;
+  /** Number of concurrent requests to S3 */
+  concurrency?: number;
+  /** List the objects of the bucket again instead of reading the cache */
+  ignoreCache?: boolean;
+  /** Also trash the objects whose rows are all soft-deleted */
+  includeSoftDeleted?: boolean;
+  /** Only the objects at the root of the bucket */
+  onlyRootFolder?: boolean;
+  /** Where the cache and the report are written */
+  outputDir?: string;
+};
+
+type ObjectToTrash = { key: string; trashType: TrashType; deletedFileIds: number[] };
+
+type Summary = {
+  /** The objects to move to the trash */
+  toTrash: ObjectToTrash[];
+  /** The objects moved to the trash (none in dry run) */
+  trashed: ObjectToTrash[];
+  /**
+   * The objects that have no live row but that a reference uses: never trashed. Those with a live reference must be
+   * recorded or restored with `record-existing-files.ts`.
+   */
+  inUse: Array<{ key: string; deletedFileIds: number[]; hasLiveReference: boolean; references: string[] }>;
+  /** The objects whose rows are all soft-deleted and that nothing uses, kept without `--includeSoftDeleted` */
+  softDeleted: Array<{ key: string; deletedFileIds: number[] }>;
+  /** The number of objects that have a live row */
+  recorded: number;
+  /** The objects that were not in the bucket anymore when trashing them (e.g. listed in the cache of a previous run) */
+  missing: string[];
+  /** The objects that could not be trashed */
+  errors: Array<{ key: string; error: string }>;
+};
+
+const getNonTrashedFilesFromS3 = async ({
+  ignoreCache,
+  cacheFile,
+}: {
+  ignoreCache: boolean;
+  cacheFile: string;
+}): Promise<S3Objects> => {
+  let objects: S3Objects;
+  let message: string;
+
+  if (!ignoreCache && fs.existsSync(cacheFile)) {
     // Load the list from local file if it exists
-    objects = JSON.parse(fs.readFileSync(LOCAL_CACHE_FILE, 'utf8'));
+    objects = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
     message = `Found ${objects.length} files in local cache`;
   } else {
     // Otherwise fetch all files from S3 and save the list locally (in case we need to restart the script)
     objects = (await listFilesInS3(config.aws.s3.bucket))!;
     message = `Found ${objects.length} files in S3. Saving list to local cache`;
-    fs.writeFileSync(LOCAL_CACHE_FILE, JSON.stringify(objects, null, 2));
+    fs.writeFileSync(cacheFile, JSON.stringify(objects, null, 2));
   }
 
+  const oneWeekAgo = moment().subtract(1, 'week');
   const filteredList = objects
     // Filters out files that are already in the trash
     .filter(o => !o.Key!.startsWith(S3_TRASH_PREFIX))
     // Filters out files recently uploaded (less than 1 week old to be safe) as they might not have been recorded yet
-    .filter(o => moment(o.LastModified).isBefore(moment().subtract(1, 'week')))
+    .filter(o => moment(o.LastModified).isBefore(oneWeekAgo))
     // Some static files are not recorded in the database
     .filter(o => !IGNORED_FILES.includes(o.Key!));
 
@@ -64,101 +121,126 @@ const getNonTrashedFilesFromS3 = async (ignoreCache: boolean) => {
   return filteredList;
 };
 
-/**
- * S3 encodes all special characters (including `(` and `)`) in the key. We however want to preserve
- * the `/` characters as they are used to create a folder structure.
- */
-const formatKey = (key: string) => {
-  return key.split('/').map(encodeURIComponent).join('/');
-};
+const isNoSuchKeyError = (error: unknown): boolean => (error as { name?: string })?.name === 'NoSuchKey';
 
-const main = async (options: {
-  concurrency: string;
-  ignoreCache?: boolean;
-  includeSoftDeleted?: boolean;
-  onlyRootFolder?: boolean;
-  ignoreDeprecation?: boolean;
-}) => {
-  if (!options.ignoreDeprecation) {
-    logger.warn(
-      'This script currently has issues with parentheses we ran in subfolders. It seems that the way S3 encoded them changed through time. Please be extra careful when running without "--onlyRootFolder". Use `ignoreDeprecation` to ignore this warning.',
-    );
-    process.exit(1);
+export const main = async (options: Options): Promise<Summary> => {
+  const { dryRun, olderThan = 60, concurrency = 3, outputDir = 'output' } = options;
+  const logPrefix = dryRun ? '[DRY RUN] ' : '';
+  fs.mkdirSync(outputDir, { recursive: true });
+
+  const allObjects = await getNonTrashedFilesFromS3({
+    ignoreCache: Boolean(options.ignoreCache),
+    cacheFile: path.join(outputDir, 's3-files.json'),
+  });
+  const objects = options.onlyRootFolder ? allObjects.filter(o => !o.Key!.includes('/')) : allObjects;
+  const usages = await getS3ObjectsUsage(
+    objects.map(o => o.Key!),
+    { inUseSince: moment().subtract(olderThan, 'days').toDate() },
+  );
+
+  const summary: Summary = {
+    toTrash: [],
+    trashed: [],
+    inUse: [],
+    softDeleted: [],
+    recorded: 0,
+    missing: [],
+    errors: [],
+  };
+  for (const [key, { status, deletedFileIds, hasLiveReference, references }] of usages) {
+    if (status === 'recorded') {
+      summary.recorded++;
+    } else if (status === 'inUse') {
+      summary.inUse.push({ key, deletedFileIds, hasLiveReference, references });
+    } else if (status === 'deleted' && !options.includeSoftDeleted) {
+      summary.softDeleted.push({ key, deletedFileIds });
+    } else {
+      summary.toTrash.push({ key, trashType: status, deletedFileIds });
+    }
   }
 
-  const concurrency = parseInt(options['concurrency']) || 3;
-  const allObjects = await getNonTrashedFilesFromS3(Boolean(options['ignoreCache']));
-  const includeSoftDeleted = Boolean(options['includeSoftDeleted']);
-  const onlyRootFolder = Boolean(options['onlyRootFolder']);
-  const filteredObjects = onlyRootFolder ? allObjects.filter(o => !o.Key!.includes('/')) : allObjects;
+  for (const { key, deletedFileIds, hasLiveReference, references } of summary.inUse) {
+    const rows = deletedFileIds.length
+      ? `soft-deleted uploaded files #${deletedFileIds.join(', #')}`
+      : 'no uploaded file';
+    const action = hasLiveReference ? ': record or restore it with record-existing-files.ts' : '';
+    logger.warn(`Not trashing ${key} (${rows}), used by ${references.join(', ')}${action}`);
+  }
 
-  // Get a report for all S3 files presence in the database
-  const results = await sequelize.query<{ key: string; uploadedFileId: number; deletedAt: Date }>(
-    `
-      SELECT
-        "key",
-        "uf"."id" AS "uploadedFileId",
-        "uf"."deletedAt" AS "deletedAt",
-        "uf".url AS url
-      FROM UNNEST(ARRAY[:keys]) "key"
-      LEFT JOIN "UploadedFiles" "uf"
-        ON "uf"."url" = 'https://${config.aws.s3.bucket}.s3.us-west-1.amazonaws.com/' || "key"
-    `,
-    {
-      type: QueryTypes.SELECT,
-      replacements: { keys: filteredObjects.map(o => formatKey(o.Key!)) },
-    },
+  logger.info(
+    `${summary.recorded} files with a live uploaded file, ${summary.inUse.length} in use without one, ` +
+      `${summary.softDeleted.length} soft-deleted files kept${options.includeSoftDeleted ? '' : ' (see --includeSoftDeleted)'}`,
   );
+  const reportFile = writeJSONFile(outputDir, 'files-to-delete.json', summary);
+  logger.info(`${logPrefix}${summary.toTrash.length} files to trash, saved with the decisions to ${reportFile}`);
 
-  // Log report
-  const filesDeletedInDbButNotInS3 = !includeSoftDeleted ? [] : results.filter(r => r.uploadedFileId && r.deletedAt);
-  const filesNotInLocalDb = results.filter(r => !r.uploadedFileId);
-  logger.info(`Found ${filesDeletedInDbButNotInS3.length} files trashed in database but not in S3`);
-  logger.info(`Found ${filesNotInLocalDb.length} files in S3 but not in database`);
-  logger.info('Saving the list of files to delete to `output/files-to-delete.json`');
-  fs.writeFileSync(
-    'output/files-to-delete.json',
-    JSON.stringify({ filesDeletedInDbButNotInS3, filesNotInLocalDb }, null, 2),
-  );
-
-  // Actually trash files
-  if (!DRY_RUN) {
-    const queue = new PQueue({ concurrency });
-    const s3UrlFromKey = (key: string) => `https://${config.aws.s3.bucket}.s3.us-west-1.amazonaws.com/${key}`; // We don't care about the exact URL format here, just need to make sure it includes the bucket and the key
-    filesDeletedInDbButNotInS3.forEach(file => queue.add(() => trashFileFromS3(s3UrlFromKey(file.key), 'deleted')));
-    filesNotInLocalDb.forEach(file => queue.add(() => trashFileFromS3(s3UrlFromKey(file.key), 'neverRecorded')));
-
-    // Show progress
-    let curFile = 0;
-    const totalFiles = filesDeletedInDbButNotInS3.length + filesNotInLocalDb.length;
-    const logProgress = () => {
-      if (curFile++ % 100 === 0) {
-        logger.info(`Trashed ${curFile}/${totalFiles} files (${((curFile / totalFiles) * 100).toFixed(2)}%)`);
-      }
-    };
-    queue.addEventListener('active', logProgress);
-
-    // Process the queue
-    await queue.onIdle();
-  } else {
+  if (dryRun) {
     logger.info('DRY_RUN is enabled, skipping actual trashing of files');
+    return summary;
   }
 
-  logger.info('Done');
+  const bucket = config.aws.s3.bucket;
+  const failures = await runTasks(
+    summary.toTrash,
+    async object => {
+      try {
+        await trashObjectFromS3({ bucket, key: object.key }, object.trashType);
+        summary.trashed.push(object);
+      } catch (e) {
+        if (!isNoSuchKeyError(e)) {
+          throw e;
+        }
+
+        summary.missing.push(object.key);
+      }
+    },
+    { concurrency, progressLabel: 'Trashed' },
+  );
+
+  summary.errors = failures.map(({ item, error }) => ({ key: item.key, error: error?.message || String(error) }));
+  for (const { key, error } of summary.errors) {
+    logger.error(`Could not trash ${key}: ${error}`);
+  }
+
+  writeJSONFile(outputDir, 'files-to-delete.json', summary);
+  logger.info(
+    `Done: ${summary.trashed.length} files trashed, ${summary.missing.length} already gone, ${summary.errors.length} errors`,
+  );
+
+  return summary;
 };
 
-const program = new Command()
-  .option('--concurrency <number>', 'Number of concurrent requests to S3', '3')
-  .option('--ignoreCache', 'Ignore local cache and fetch all files from S3')
-  .option('--includeSoftDeleted', 'Include files that have been soft deleted in the database')
-  .option('--onlyRootFolder', 'Only consider files in the root folder (no subfolders)')
-  .option('--ignoreDeprecation', 'Ignore the deprecation block')
-  .parse(process.argv);
+export const getProgram = () =>
+  new Command()
+    .description(
+      'Moves to the trash folder the files of our bucket that the database does not need anymore. Dry run unless DRY_RUN=false.',
+    )
+    .option('--concurrency <number>', 'Number of concurrent requests to S3', parsePositiveInteger, 3)
+    .option('--ignoreCache', 'Ignore local cache and fetch all files from S3')
+    .option('--includeSoftDeleted', 'Also trash the files whose uploaded files are all soft deleted in the database')
+    .option('--onlyRootFolder', 'Only consider files in the root folder (no subfolders)')
+    .option(
+      '--olderThan <days>',
+      'Keep the files used by references deleted less than X days ago (the grace period)',
+      parseDays,
+      60,
+    )
+    .option('--ignoreDeprecation', 'Does nothing: kept for the commands written when the script had to be unlocked');
 
 if (require.main === module) {
-  main(program.opts())
-    .then(() => {
-      process.exit(0);
+  const { concurrency, ignoreCache, includeSoftDeleted, onlyRootFolder, olderThan } = getProgram()
+    .parse(process.argv)
+    .opts();
+  main({
+    dryRun: process.env.DRY_RUN !== 'false',
+    concurrency,
+    ignoreCache,
+    includeSoftDeleted,
+    onlyRootFolder,
+    olderThan,
+  })
+    .then(summary => {
+      process.exit(summary.errors.length ? 1 : 0);
     })
     .catch(e => {
       console.error(e);

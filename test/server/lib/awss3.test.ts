@@ -1,15 +1,29 @@
-import { GetBucketCorsCommand, PutBucketCorsCommand } from '@aws-sdk/client-s3';
+import { DeleteBucketCorsCommand, GetBucketCorsCommand, PutBucketCorsCommand } from '@aws-sdk/client-s3';
 import { expect } from 'chai';
 import config from 'config';
 import sinon from 'sinon';
+import { v4 as uuid } from 'uuid';
 
 import s3, {
   checkS3Configured,
+  copyObjectInS3,
   dangerouslyInitNonProductionBuckets,
+  decodeS3URLPath,
+  getFileFromS3,
+  getKeyFromOpenCollectiveS3BucketURL,
+  getS3TrashKey,
   getS3URL,
   isUnambiguousS3Url,
+  listFilesInS3,
+  moveFileInS3,
+  moveObjectInS3,
+  parseS3TrashKey,
   parseS3Url,
+  permanentlyDeleteFileFromS3,
+  restoreObjectFromS3Trash,
+  uploadToS3,
 } from '../../../server/lib/awsS3';
+import logger from '../../../server/lib/logger';
 
 describe('/server/lib/awss3', () => {
   describe('getS3URL', () => {
@@ -71,10 +85,158 @@ describe('/server/lib/awss3', () => {
     });
   });
 
+  describe('decodeS3URLPath', () => {
+    it('reads the keys written by getS3URL and by @aws-sdk/lib-storage alike', () => {
+      expect(decodeS3URLPath('expense-item/abc/Receipt%20(1).pdf')).to.eq('expense-item/abc/Receipt (1).pdf');
+      expect(decodeS3URLPath('expense-item/abc/Receipt%20%281%29.pdf')).to.eq('expense-item/abc/Receipt (1).pdf');
+      expect(decodeS3URLPath('expense-item/abc/100%25%20%E2%82%AC.pdf')).to.eq('expense-item/abc/100% €.pdf');
+    });
+
+    it('keeps the `%` that do not start a valid escape sequence', () => {
+      expect(decodeS3URLPath('legacy-100%/abc.pdf')).to.eq('legacy-100%/abc.pdf'); // Folders are not encoded
+      expect(decodeS3URLPath('abc/50%off%20now.pdf')).to.eq('abc/50%off now.pdf');
+      expect(decodeS3URLPath('abc/%FF.pdf')).to.eq('abc/%FF.pdf'); // Not UTF-8
+      expect(decodeS3URLPath('%zz%FF%E2%82%AC%C3%A9%C3.pdf')).to.eq('%zz%FF€é%C3.pdf');
+    });
+  });
+
+  describe('getKeyFromOpenCollectiveS3BucketURL', () => {
+    it('reads the key of the URLs of our bucket, decoded', () => {
+      const prefix = `${config.aws.s3.endpoint}/${config.aws.s3.bucket}`;
+      expect(getKeyFromOpenCollectiveS3BucketURL(`${prefix}/expense-item/abc/Receipt%20(1).pdf`)).to.eq(
+        'expense-item/abc/Receipt (1).pdf',
+      );
+      expect(getKeyFromOpenCollectiveS3BucketURL(`${prefix}/expense-item/abc/Receipt%20%281%29.pdf`)).to.eq(
+        'expense-item/abc/Receipt (1).pdf',
+      );
+      expect(getKeyFromOpenCollectiveS3BucketURL(getS3URL(config.aws.s3.bucket, 'a/100% (1).pdf'))).to.eq(
+        'a/100% (1).pdf',
+      );
+      expect(getKeyFromOpenCollectiveS3BucketURL(`${prefix}/abc.pdf?expenseId=abc#page=2`)).to.eq('abc.pdf');
+    });
+
+    it('returns null for the other URLs', () => {
+      expect(getKeyFromOpenCollectiveS3BucketURL(`${config.aws.s3.endpoint}/another-bucket/abc.pdf`)).to.be.null;
+      expect(getKeyFromOpenCollectiveS3BucketURL(`${config.aws.s3.endpoint}/${config.aws.s3.bucket}/`)).to.be.null;
+      expect(getKeyFromOpenCollectiveS3BucketURL('https://example.com/abc.pdf')).to.be.null;
+      expect(getKeyFromOpenCollectiveS3BucketURL(null)).to.be.null;
+    });
+
+    it('reads the URLs of our bucket on AWS, with the hosts of older URLs', () => {
+      const sandbox = sinon.createSandbox();
+      sandbox.stub(config.aws.s3, 'endpoint').value(undefined);
+      sandbox.stub(config.aws.s3, 'bucket').value('my-bucket');
+      try {
+        for (const url of [
+          'https://my-bucket.s3.us-west-1.amazonaws.com/a/Receipt%20(1).pdf',
+          'https://my-bucket.s3.us-west-1.amazonaws.com/a/Receipt%20%281%29.pdf',
+          'https://my-bucket.s3-us-west-1.amazonaws.com/a/Receipt%20(1).pdf',
+          'http://my-bucket.s3.amazonaws.com/a/Receipt%20(1).pdf',
+          'https://s3.amazonaws.com/my-bucket/a/Receipt%20(1).pdf',
+          'https://s3-us-west-1.amazonaws.com/my-bucket/a/Receipt%20(1).pdf',
+        ]) {
+          expect(getKeyFromOpenCollectiveS3BucketURL(url), url).to.eq('a/Receipt (1).pdf');
+        }
+
+        for (const url of [
+          'https://my-bucket-2.s3.us-west-1.amazonaws.com/a.pdf',
+          'https://s3.amazonaws.com/my-bucket-2/a.pdf',
+          'https://my-bucket.s3.us-west-1.amazonaws.com.example.com/a.pdf',
+          'https://example.com/my-bucket.s3.us-west-1.amazonaws.com/a.pdf',
+          'https://my-bucket.example.com/a.pdf',
+        ]) {
+          expect(getKeyFromOpenCollectiveS3BucketURL(url), url).to.be.null;
+        }
+      } finally {
+        sandbox.restore();
+      }
+    });
+  });
+
+  describe('trash keys', () => {
+    it('reads back the original key of a trashed object', () => {
+      expect(getS3TrashKey('a/b (1).pdf', 'deleted')).to.eq('trash/deleted/a/b (1).pdf');
+      expect(parseS3TrashKey('trash/neverRecorded/a/b.pdf')).to.deep.eq({ key: 'a/b.pdf', trashType: 'neverRecorded' });
+      expect(parseS3TrashKey('trash/deleted/a/b.pdf')).to.deep.eq({ key: 'a/b.pdf', trashType: 'deleted' });
+      expect(parseS3TrashKey('trash/other/a.pdf')).to.be.null;
+      expect(parseS3TrashKey('trash/deleted/')).to.be.null;
+      expect(parseS3TrashKey('a/b.pdf')).to.be.null;
+    });
+  });
+
+  describe('copying and moving objects', () => {
+    before(function () {
+      if (!checkS3Configured()) {
+        this.skip();
+      }
+    });
+
+    it('moves an object by key, whatever its characters, and restores it from the trash', async () => {
+      const bucket = config.aws.s3.bucket;
+      const folder = `test-awss3/${uuid()}/`;
+      const key = `${folder}Receipt (1) 100% a+b.pdf`;
+      const trashKey = getS3TrashKey(key, 'deleted');
+      const listKeys = async (prefix: string) => (await listFilesInS3(bucket, prefix)).map(object => object.Key);
+      try {
+        await uploadToS3({ Bucket: bucket, Key: key, Body: 'Hello', ContentType: 'application/pdf' });
+
+        await moveObjectInS3({ bucket, key }, trashKey);
+        expect(await listKeys(folder)).to.be.empty;
+        expect(await listKeys(getS3TrashKey(folder, 'deleted'))).to.deep.eq([trashKey]);
+
+        await restoreObjectFromS3Trash({ bucket, key: trashKey }, 'deleted');
+        expect(await listKeys(getS3TrashKey(folder, 'deleted'))).to.be.empty;
+        expect((await getFileFromS3(getS3URL(bucket, key))).toString()).to.eq('Hello');
+
+        // By URL
+        await moveFileInS3(getS3URL(bucket, key), trashKey);
+        expect(await listKeys(getS3TrashKey(folder, 'deleted'))).to.deep.eq([trashKey]);
+      } finally {
+        await permanentlyDeleteFileFromS3(bucket, key);
+        await permanentlyDeleteFileFromS3(bucket, trashKey);
+      }
+    });
+
+    it('refuses to move an object onto itself, or to restore an object that is not in the trash', async () => {
+      const object = { bucket: config.aws.s3.bucket, key: 'a.pdf' };
+      await expect(moveObjectInS3(object, 'a.pdf')).to.be.rejectedWith('Cannot move S3 object a.pdf onto itself');
+      await expect(restoreObjectFromS3Trash(object, 'deleted')).to.be.rejectedWith('is not in the trash folder');
+      await expect(
+        restoreObjectFromS3Trash({ ...object, key: 'trash/neverRecorded/a.pdf' }, 'deleted'),
+      ).to.be.rejectedWith('is not in the trash folder');
+    });
+
+    it('logs the errors of S3 before throwing them', async () => {
+      const sandbox = sinon.createSandbox();
+      try {
+        sandbox.stub(s3, 'send').rejects(new Error('Access Denied'));
+        const logError = sandbox.stub(logger, 'error');
+
+        await expect(permanentlyDeleteFileFromS3('my-bucket', 'a.pdf')).to.be.rejectedWith('Access Denied');
+        await expect(copyObjectInS3({ bucket: 'my-bucket', key: 'a.pdf' }, 'b.pdf')).to.be.rejectedWith(
+          'Access Denied',
+        );
+        expect(logError.callCount).to.eq(2);
+      } finally {
+        sandbox.restore();
+      }
+    });
+  });
+
   describe('dangerouslyInitNonProductionBuckets', () => {
     before(function () {
       if (!checkS3Configured()) {
         this.skip();
+      }
+    });
+
+    it('refuses to run in production', async () => {
+      const sandbox = sinon.createSandbox();
+      sandbox.stub(config, 'env').value('production');
+      try {
+        await expect(dangerouslyInitNonProductionBuckets()).to.be.rejectedWith('cannot be initialized in production');
+      } finally {
+        sandbox.restore();
       }
     });
 
@@ -87,7 +249,9 @@ describe('/server/lib/awss3', () => {
     const corsRules = async () => (await s3.send(new GetBucketCorsCommand({ Bucket: config.aws.s3.bucket }))).CORSRules;
 
     it('lets the website read files from the uploads bucket, as the production bucket does', async () => {
-      // Runs again on existing buckets: the rule must reach buckets created before it existed.
+      // Runs again on existing buckets: the rule must reach buckets created before it existed. Without CORS rules, as
+      // the last test leaves a rule that already lets the website read files.
+      await s3.send(new DeleteBucketCorsCommand({ Bucket: config.aws.s3.bucket }));
       await dangerouslyInitNonProductionBuckets();
       expect(await corsRules()).to.deep.include(websiteRule);
     });
