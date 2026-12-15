@@ -1581,7 +1581,8 @@ const accountPaymentReceipts = {
     ) {
       throw new Unauthorized("You don't have permission to access payment receipts for this account");
     }
-    const includeIncognito = checkScope(req, 'incognito');
+    // Like in the orders query, accountants do not see the incognito contributions
+    const includeIncognito = req.remoteUser.isAdminOfCollective(collective) && checkScope(req, 'incognito');
     if (collective.isIncognito && !includeIncognito) {
       return [];
     }

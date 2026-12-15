@@ -45,6 +45,7 @@ describe('server/graphql/v2/object/PaymentReceipt', () => {
     randomUser = await fakeUser();
     contributor = await fakeCollective({ type: CollectiveType.ORGANIZATION, admin });
     await contributor.addUserWithRole(accountant, roles.ACCOUNTANT);
+    await admin.collective.addUserWithRole(accountant, roles.ACCOUNTANT);
     host = await fakeHost();
     const collective = await fakeCollective({ HostCollectiveId: host.id });
     incognitoHost = await fakeHost();
@@ -134,6 +135,11 @@ describe('server/graphql/v2/object/PaymentReceipt', () => {
         });
       });
     }
+
+    it('leaves incognito contributions out for an accountant of the profile', async () => {
+      const result = await graphqlQueryV2(query, { slug: admin.collective.slug }, accountant);
+      expect(getHostSlugs(result)).to.deep.equal([host.slug]);
+    });
 
     it('includes incognito contributions for a session', async () => {
       const result = await graphqlQueryV2(query, { slug: admin.collective.slug }, admin);
