@@ -831,12 +831,16 @@ export async function confirmOrder(order, remoteUser, guestToken) {
   }
 
   let confirmedOrder;
-  await order.lock(async () => {
-    // Reload to see changes made by a request that held the lock before this one, and to keep the lock flag in
-    // `order.data`, which is written while processing the order
-    await order.reload();
-    confirmedOrder = await processOrderConfirmation(order, remoteUser);
-  });
+  await order.lock(
+    async () => {
+      // Reload to see changes made by a request that held the lock before this one, and to keep the lock flag in
+      // `order.data`, which is written while processing the order
+      await order.reload();
+      confirmedOrder = await processOrderConfirmation(order, remoteUser);
+    },
+    // Wait for a concurrent confirmation to finish, to report the status it left the order in
+    { retries: 10, retryDelay: 500 },
+  );
 
   // Drop the lock flag from this instance
   await order.reload();

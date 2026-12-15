@@ -125,9 +125,10 @@ describe('server/graphql/v1/mutations/orders', () => {
 
       const results = await Promise.all([confirm(order), confirm(order), confirm(order)]);
       expect(results.filter(result => !result.errors)).to.have.length(1);
+      // The other requests wait for the first one, then report the status it left the order in
       results
         .filter(result => result.errors)
-        .forEach(result => expect(result.errors[0].message).to.match(/already been (processed|confirmed)/));
+        .forEach(result => expect(result.errors[0].message).to.match(/already been confirmed/));
       expect(processOrder.callCount).to.eq(1);
       expect(await countContributionCredits(order)).to.eq(1);
 
@@ -148,6 +149,18 @@ describe('server/graphql/v1/mutations/orders', () => {
       await order.reload();
       expect(order.status).to.eq(OrderStatuses.ACTIVE);
       expect(order.data?.lockedAt).to.not.exist;
+    });
+
+    it('returns a coded error when the contribution stays locked by another process', async function () {
+      this.timeout(30000);
+      const processOrder = stubCharge(creditcard);
+      const order = await createOrderToConfirm();
+      await order.update({ data: { ...order.data, lockedAt: new Date() } });
+
+      const result = await confirm(order);
+      expect(result.errors[0].message).to.match(/already been processed, please try again later/);
+      expect(result.errors[0].extensions.code).to.eq('OrderLocked');
+      expect(processOrder.callCount).to.eq(0);
     });
 
     it('returns the payment processor response when the payment requires an action, and can be confirmed again', async () => {

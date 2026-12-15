@@ -993,7 +993,7 @@ const orderMutations = {
       checkRemoteUserCanUseOrders(req);
 
       let order = (await fetchOrderWithReference(args.order))!;
-      const fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
+      let fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
       const toAccount = await req.loaders.Collective.byId.load(order.CollectiveId);
       await assertCanSeeAccount(req, toAccount);
       if (toAccount.deactivatedAt) {
@@ -1011,194 +1011,205 @@ const orderMutations = {
 
       if (args.action === 'MARK_AS_PAID') {
         // Mark the contribution as paid only once, even when several requests to do so run at the same time
-        await order.lock(async () => {
-          // Reload to see changes made by a request that held the lock before this one, and to keep the lock flag in
-          // `order.data`, which is written below
-          await order.reload();
+        await order.lock(
+          async () => {
+            // Reload to see changes made by a request that held the lock before this one, and to keep the lock flag in
+            // `order.data`, which is written below
+            await order.reload();
+            // The contributor may have been changed since the order was loaded
+            fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
 
-          if (!(await OrdersLib.canMarkAsPaid(req, order))) {
-            throw new ValidationFailed(
-              `Only pending/expired contributions can be marked as paid, this one is ${order.status}`,
-            );
-          }
-
-          // Check the tier before writing anything
-          if (order.TierId) {
-            const tierForValidation = await req.loaders.Tier.byId.load(order.TierId);
-            OrdersLib.assertTierBelongsToAccount(tierForValidation, toAccount);
-          }
-
-          // The source of a pending contribution may have left the host since it was created. Contributors that
-          // never hold a balance with a host (users, vendors) are not concerned. Contributions created by a host admin for
-          // an account they do not administer must come from an account the host can add funds from, like in `createOrder`.
-          const isSourceHostedOrHostable =
-            Boolean(fromAccount.HostCollectiveId) ||
-            ![CollectiveType.USER, CollectiveType.VENDOR].includes(fromAccount.type);
-          if (
-            isSourceHostedOrHostable &&
-            ((order.data?.isPendingContribution && !canHostRecordContributionFromAccount(host, fromAccount)) ||
-              (!order.data?.isPendingContribution &&
-                !OrdersLib.canAddFundsFromAccount(fromAccount, host, req) &&
-                (await isCreatedByHostAdminForAnotherAccount(order, host, fromAccount))))
-          ) {
-            checkRemoteUserCanRoot(req, {
-              rootOnlyMessage:
-                "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
-            });
-          }
-
-          // Edits are saved before `markAsPaid`, which cannot run in the same DB transaction. Keep what we need
-          // to put them back if it fails without recording the payment.
-          let restoreEdits: (() => Promise<void>) | null = null;
-          const hasChanges = !isEmpty(difference(keys(args.order), ['id', 'legacyId', 'publicId']));
-          if (hasChanges) {
-            const originalOrderValues = cloneDeep(order.dataValues);
-            const { amount, paymentProcessorFee, platformTip, hostFeePercent, processedAt, tax } = args.order;
-
-            // Ensure amounts are provided with the right currency
-            ['amount', 'paymentProcessorFee', 'platformTip', 'tax.amount'].forEach(field => {
-              if (!isNil(get(args.order, field))) {
-                assertAmountInputCurrency(get(args.order, field), order.currency, { name: field });
-              }
-            });
-
-            if (!isNil(amount)) {
-              const amountInCents = getValueInCentsFromAmountInput(amount);
-              const platformTipInCents = platformTip ? getValueInCentsFromAmountInput(platformTip) : 0;
-              if (platformTipInCents < 0) {
-                throw new ValidationFailed('Platform tip amount cannot be negative');
-              }
-              const totalAmount = amountInCents + platformTipInCents;
-              order.set('totalAmount', totalAmount);
-            }
-            if (!isNil(paymentProcessorFee)) {
-              if (!order.data) {
-                order.set('data', {});
-              }
-
-              const paymentProcessorFeeInCents = getValueInCentsFromAmountInput(paymentProcessorFee);
-              if (paymentProcessorFeeInCents < 0) {
-                throw new ValidationFailed('Payment processor fee cannot be negative');
-              }
-              order.set('data', { ...order.data, paymentProcessorFee: paymentProcessorFeeInCents });
-            }
-            // Read the base amount before `taxAmount` or `platformTipAmount` change: without a new amount, it stays the same
-            const existingBaseAmount = getOrderBaseAmount(order);
-            if (!isNil(tax)) {
-              const quantity = 1; // Not supported yet by OrderUpdateInput
-              const { taxInfo, taxAmount } = getOrderTaxInfo(
-                args.order.tax,
-                quantity,
-                args.order.amount ?? { valueInCents: existingBaseAmount },
-                fromAccount,
-                toAccount,
-                host,
-                order.currency,
+            if (!(await OrdersLib.canMarkAsPaid(req, order))) {
+              throw new ValidationFailed(
+                `Only pending/expired contributions can be marked as paid, this one is ${order.status}`,
               );
-              order.set('taxAmount', taxAmount);
-              order.set('data', { ...order.data, tax: taxInfo });
-            }
-            if (!isNil(platformTip)) {
-              const platformTipInCents = getValueInCentsFromAmountInput(platformTip);
-              if (platformTipInCents < 0) {
-                throw new ValidationFailed('Platform tip amount cannot be negative');
-              }
-              order.set('platformTipAmount', platformTipInCents);
-            }
-            if (!isNil(hostFeePercent)) {
-              order.set('data', { ...order.data, hostFeePercent });
             }
 
-            if (!isNil(processedAt)) {
-              order.set('processedAt', processedAt);
+            // Check the tier before writing anything
+            if (order.TierId) {
+              const tierForValidation = await req.loaders.Tier.byId.load(order.TierId);
+              OrdersLib.assertTierBelongsToAccount(tierForValidation, toAccount);
             }
 
-            // Re-compute total amount
-            let baseAmount;
-            if (!isNil(args.order.amount)) {
-              baseAmount = getValueInCentsFromAmountInput(args.order.amount);
-              if (isNil(tax) && order.data?.tax) {
-                // The stored tax applies to the new amount
-                order.set('taxAmount', getTaxAmount(baseAmount, order.data.tax, order.currency));
-              }
-            } else {
-              baseAmount = existingBaseAmount;
-            }
-            order.set(
-              'totalAmount',
-              getTotalAmountForOrderInput(
-                baseAmount,
-                order.platformTipAmount,
-                args.order.tax || order.data?.tax,
-                order.currency,
-              ),
-            );
-
-            // The payment processor fee is taken from the contribution, it cannot be higher than it
-            if ((order.data?.paymentProcessorFee as number) > order.totalAmount - (order.platformTipAmount || 0)) {
-              throw new ValidationFailed('Payment processor fee cannot be higher than the contribution amount');
+            // The source of a pending contribution may have left the host since it was created. Contributors that
+            // never hold a balance with a host (users, vendors) are not concerned. Contributions created by a host admin for
+            // an account they do not administer must come from an account the host can add funds from, like in `createOrder`.
+            const isSourceHostedOrHostable =
+              Boolean(fromAccount.HostCollectiveId) ||
+              ![CollectiveType.USER, CollectiveType.VENDOR].includes(fromAccount.type);
+            if (
+              isSourceHostedOrHostable &&
+              ((order.data?.isPendingContribution && !canHostRecordContributionFromAccount(host, fromAccount)) ||
+                (!order.data?.isPendingContribution &&
+                  !OrdersLib.canAddFundsFromAccount(fromAccount, host, req) &&
+                  (await isCreatedByHostAdminForAnotherAccount(order, host, fromAccount))))
+            ) {
+              checkRemoteUserCanRoot(req, {
+                rootOnlyMessage:
+                  "You don't have the permission to mark contributions from this account as paid. Please contact support@opencollective.com if you want to enable this.",
+              });
             }
 
-            // Link transactions import row
-            let transactionsImportRow: Awaited<ReturnType<typeof fetchTransactionsImportRowWithReference>> | undefined;
-            if (args.order.transactionsImportRow) {
-              transactionsImportRow = (await fetchTransactionsImportRowWithReference(args.order.transactionsImportRow, {
-                throwIfMissing: true,
-              }))!;
-              if (transactionsImportRow.isProcessed()) {
-                throw new ValidationFailed('This import row has already been processed');
-              }
+            // Edits are saved before `markAsPaid`, which cannot run in the same DB transaction. Keep what we need
+            // to put them back if it fails without recording the payment.
+            let restoreEdits: (() => Promise<void>) | null = null;
+            const hasChanges = !isEmpty(difference(keys(args.order), ['id', 'legacyId', 'publicId']));
+            if (hasChanges) {
+              const originalOrderValues = cloneDeep(order.dataValues);
+              const { amount, paymentProcessorFee, platformTip, hostFeePercent, processedAt, tax } = args.order;
 
-              const transactionsImport = await transactionsImportRow.getImport();
-              if (!transactionsImport) {
-                throw new NotFound('TransactionsImport not found');
-              } else if (transactionsImport.CollectiveId !== host.id) {
-                throw new ValidationFailed('This import does not belong to the host');
-              }
-
-              // Default the balance accounting category from the bank sub-account the row belongs to
-              if (!order.BalanceAccountingCategoryId) {
-                order.set(
-                  'BalanceAccountingCategoryId',
-                  getBalanceAccountingCategoryIdForImportRow(transactionsImportRow, transactionsImport),
-                );
-              }
-            }
-
-            const previousOrderValues = pick(originalOrderValues, order.changed() || []);
-            const previousImportRowValues = transactionsImportRow && pick(transactionsImportRow, ['OrderId', 'status']);
-            await sequelize.transaction(async transaction => {
-              await order.save({ transaction });
-              if (transactionsImportRow) {
-                await transactionsImportRow.update({ OrderId: order.id, status: 'LINKED' }, { transaction });
-              }
-            });
-
-            const orderId = order.id;
-            restoreEdits = async () => {
-              await sequelize.transaction(async transaction => {
-                await models.Order.update(previousOrderValues, { where: { id: orderId }, transaction });
-                if (transactionsImportRow) {
-                  await transactionsImportRow.update(previousImportRowValues, { transaction });
+              // Ensure amounts are provided with the right currency
+              ['amount', 'paymentProcessorFee', 'platformTip', 'tax.amount'].forEach(field => {
+                if (!isNil(get(args.order, field))) {
+                  assertAmountInputCurrency(get(args.order, field), order.currency, { name: field });
                 }
               });
-            };
-          }
 
-          try {
-            order = await order.markAsPaid(req.remoteUser);
-          } catch (error) {
-            // Only put the edits back if no payment was recorded: otherwise they match the ledger
-            if (restoreEdits && !(await models.Transaction.count({ where: { OrderId: order.id } }))) {
-              try {
-                await restoreEdits();
-              } catch (restoreError) {
-                reportErrorToSentry(restoreError as Error, { req, extra: { orderId: order.id } });
+              if (!isNil(amount)) {
+                const amountInCents = getValueInCentsFromAmountInput(amount);
+                const platformTipInCents = platformTip ? getValueInCentsFromAmountInput(platformTip) : 0;
+                if (platformTipInCents < 0) {
+                  throw new ValidationFailed('Platform tip amount cannot be negative');
+                }
+                const totalAmount = amountInCents + platformTipInCents;
+                order.set('totalAmount', totalAmount);
               }
+              if (!isNil(paymentProcessorFee)) {
+                if (!order.data) {
+                  order.set('data', {});
+                }
+
+                const paymentProcessorFeeInCents = getValueInCentsFromAmountInput(paymentProcessorFee);
+                if (paymentProcessorFeeInCents < 0) {
+                  throw new ValidationFailed('Payment processor fee cannot be negative');
+                }
+                order.set('data', { ...order.data, paymentProcessorFee: paymentProcessorFeeInCents });
+              }
+              // Read the base amount before `taxAmount` or `platformTipAmount` change: without a new amount, it stays the same
+              const existingBaseAmount = getOrderBaseAmount(order);
+              if (!isNil(tax)) {
+                const quantity = 1; // Not supported yet by OrderUpdateInput
+                const { taxInfo, taxAmount } = getOrderTaxInfo(
+                  args.order.tax,
+                  quantity,
+                  args.order.amount ?? { valueInCents: existingBaseAmount },
+                  fromAccount,
+                  toAccount,
+                  host,
+                  order.currency,
+                );
+                order.set('taxAmount', taxAmount);
+                order.set('data', { ...order.data, tax: taxInfo });
+              }
+              if (!isNil(platformTip)) {
+                const platformTipInCents = getValueInCentsFromAmountInput(platformTip);
+                if (platformTipInCents < 0) {
+                  throw new ValidationFailed('Platform tip amount cannot be negative');
+                }
+                order.set('platformTipAmount', platformTipInCents);
+              }
+              if (!isNil(hostFeePercent)) {
+                order.set('data', { ...order.data, hostFeePercent });
+              }
+
+              if (!isNil(processedAt)) {
+                order.set('processedAt', processedAt);
+              }
+
+              // Re-compute total amount
+              let baseAmount;
+              if (!isNil(args.order.amount)) {
+                baseAmount = getValueInCentsFromAmountInput(args.order.amount);
+                if (isNil(tax) && order.data?.tax) {
+                  // The stored tax applies to the new amount
+                  order.set('taxAmount', getTaxAmount(baseAmount, order.data.tax, order.currency));
+                }
+              } else {
+                baseAmount = existingBaseAmount;
+              }
+              order.set(
+                'totalAmount',
+                getTotalAmountForOrderInput(
+                  baseAmount,
+                  order.platformTipAmount,
+                  args.order.tax || order.data?.tax,
+                  order.currency,
+                ),
+              );
+
+              // The payment processor fee is taken from the contribution, it cannot be higher than it
+              if ((order.data?.paymentProcessorFee as number) > order.totalAmount - (order.platformTipAmount || 0)) {
+                throw new ValidationFailed('Payment processor fee cannot be higher than the contribution amount');
+              }
+
+              // Link transactions import row
+              let transactionsImportRow:
+                Awaited<ReturnType<typeof fetchTransactionsImportRowWithReference>> | undefined;
+              if (args.order.transactionsImportRow) {
+                transactionsImportRow = (await fetchTransactionsImportRowWithReference(
+                  args.order.transactionsImportRow,
+                  {
+                    throwIfMissing: true,
+                  },
+                ))!;
+                if (transactionsImportRow.isProcessed()) {
+                  throw new ValidationFailed('This import row has already been processed');
+                }
+
+                const transactionsImport = await transactionsImportRow.getImport();
+                if (!transactionsImport) {
+                  throw new NotFound('TransactionsImport not found');
+                } else if (transactionsImport.CollectiveId !== host.id) {
+                  throw new ValidationFailed('This import does not belong to the host');
+                }
+
+                // Default the balance accounting category from the bank sub-account the row belongs to
+                if (!order.BalanceAccountingCategoryId) {
+                  order.set(
+                    'BalanceAccountingCategoryId',
+                    getBalanceAccountingCategoryIdForImportRow(transactionsImportRow, transactionsImport),
+                  );
+                }
+              }
+
+              const previousOrderValues = pick(originalOrderValues, order.changed() || []);
+              const previousImportRowValues =
+                transactionsImportRow && pick(transactionsImportRow, ['OrderId', 'status']);
+              await sequelize.transaction(async transaction => {
+                await order.save({ transaction });
+                if (transactionsImportRow) {
+                  await transactionsImportRow.update({ OrderId: order.id, status: 'LINKED' }, { transaction });
+                }
+              });
+
+              const orderId = order.id;
+              restoreEdits = async () => {
+                await sequelize.transaction(async transaction => {
+                  await models.Order.update(previousOrderValues, { where: { id: orderId }, transaction });
+                  if (transactionsImportRow) {
+                    await transactionsImportRow.update(previousImportRowValues, { transaction });
+                  }
+                });
+              };
             }
-            throw error;
-          }
-        });
+
+            try {
+              order = await order.markAsPaid(req.remoteUser);
+            } catch (error) {
+              // Only put the edits back if no payment was recorded: otherwise they match the ledger
+              if (restoreEdits && !(await models.Transaction.count({ where: { OrderId: order.id } }))) {
+                try {
+                  await restoreEdits();
+                } catch (restoreError) {
+                  reportErrorToSentry(restoreError as Error, { req, extra: { orderId: order.id } });
+                }
+              }
+              throw error;
+            }
+          },
+          // Wait for a concurrent request to finish, to report the status it left the order in
+          { retries: 10, retryDelay: 500 },
+        );
 
         // Drop the lock flag from this instance
         await order.reload();
@@ -1225,16 +1236,19 @@ const orderMutations = {
         return order;
       } else if (args.action === 'MARK_AS_EXPIRED') {
         // Under the same lock as `MARK_AS_PAID`, so that a contribution that was just paid is not marked as expired
-        await order.lock(async () => {
-          await order.reload();
-          if (!(await OrdersLib.canMarkAsExpired(req, order))) {
-            throw new ValidationFailed(
-              `Only pending contributions can be marked as expired, this one is ${order.status}`,
-            );
-          }
+        await order.lock(
+          async () => {
+            await order.reload();
+            if (!(await OrdersLib.canMarkAsExpired(req, order))) {
+              throw new ValidationFailed(
+                `Only pending contributions can be marked as expired, this one is ${order.status}`,
+              );
+            }
 
-          await order.markAsExpired(req.remoteUser);
-        });
+            await order.markAsExpired(req.remoteUser);
+          },
+          { retries: 10, retryDelay: 500 },
+        );
 
         // Drop the lock flag from this instance
         await order.reload();

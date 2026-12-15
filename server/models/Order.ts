@@ -30,6 +30,7 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymen
 import PlatformConstants from '../constants/platform';
 import TierType from '../constants/tiers';
 import { TransactionTypes } from '../constants/transactions';
+import { ApolloError } from '../graphql/errors';
 import { executeOrder } from '../lib/payments';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../lib/sanitize-html';
@@ -57,11 +58,11 @@ const debug = debugLib('models:Order');
 
 /**
  * Thrown when an order is already locked by another process (see `Order.prototype.lock`).
- * Usually transient: callers like webhooks can retry later.
+ * Usually transient: callers like webhooks can retry later. Returned to GraphQL clients as an `OrderLocked` error.
  */
-export class OrderLockedError extends Error {
+export class OrderLockedError extends ApolloError {
   constructor() {
-    super('This order is already been processed, please try again later');
+    super('This order is already been processed, please try again later', 'OrderLocked');
     this.name = 'OrderLockedError';
   }
 }

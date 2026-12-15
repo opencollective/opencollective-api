@@ -5567,11 +5567,10 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
 
           expect(results.filter(result => !result.errors)).to.have.length(1);
+          // The other requests wait for the first one, then report the status it left the order in
           results
             .filter(result => result.errors)
-            .forEach(result =>
-              expect(result.errors![0].message).to.match(/already been processed|Only pending\/expired contributions/),
-            );
+            .forEach(result => expect(result.errors![0].message).to.match(/Only pending\/expired contributions/));
           expect(await countContributionCredits()).to.eq(1);
 
           await order.reload();
@@ -5609,10 +5608,11 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             // Make marking as expired slow enough to overlap with marking as paid
             const markAsExpired = models.Order.prototype.markAsExpired;
             expireSandbox.stub(models.Order.prototype, 'markAsExpired').callsFake(async function (this: Order, user) {
-              await new Promise(resolve => setTimeout(resolve, 300));
+              await new Promise(resolve => setTimeout(resolve, 1000));
               return markAsExpired.call(this, user);
             });
 
+            // Either request can go first: expired then paid is a valid sequence, paid then expired is not
             const orderReference = { id: idEncode(order.id, 'order') };
             await Promise.all([
               graphqlQueryV2(
@@ -5627,16 +5627,16 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
               ),
             ]);
 
-            await order.reload();
-            expect(order.status).to.eq(OrderStatuses.PAID);
-            expect(order.data?.lockedAt).to.not.exist;
-
+            // Whatever the order, the contribution ends up paid once and can't be paid again
             const again = await graphqlQueryV2(
               processPendingOrderMutation,
               { order: orderReference, action: 'MARK_AS_PAID' },
               hostAdminUser,
             );
             expect(again.errors![0].message).to.match(/Only pending\/expired contributions/);
+            await order.reload();
+            expect(order.status).to.eq(OrderStatuses.PAID);
+            expect(order.data?.lockedAt).to.not.exist;
             expect(await countContributionCredits()).to.eq(1);
           } finally {
             expireSandbox.restore();
