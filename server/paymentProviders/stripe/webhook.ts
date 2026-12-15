@@ -1664,12 +1664,16 @@ async function handleIssuingWebhooks(request: Request<unknown, Stripe.Event>) {
     throw new Error('Source of event not recognized');
   }
 
-  if (
-    virtualcard.isCollectiveNoLongerHostedByCardHost(verifiedCard, {
+  if (virtualcard.isCollectiveNoLongerHostedByCardHost(verifiedCard)) {
+    reportMessageToSentry(virtualcard.IGNORED_EVENT_FOR_CARD_OF_FORMER_HOST_MESSAGE, {
       tags: { stripeIssuingEventType: verifiedEvent.type },
-      extra: { eventId: verifiedEvent.id, eventType: verifiedEvent.type },
-    })
-  ) {
+      extra: {
+        virtualCard: verifiedCard.info,
+        collectiveHostCollectiveId: verifiedCard.collective.HostCollectiveId,
+        eventId: verifiedEvent.id,
+        eventType: verifiedEvent.type,
+      },
+    });
     // Decline explicitly rather than leaving the outcome to the host's Stripe timeout setting
     if (verifiedEvent.type === 'issuing_authorization.request') {
       const authorizationId = (<Stripe.Issuing.Authorization>verifiedEvent.data.object).id;
