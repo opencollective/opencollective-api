@@ -243,6 +243,21 @@ describe('/server/lib/awss3', () => {
       }
     });
 
+    it('refuses to run without a local S3 server, whatever the environment', async () => {
+      const sandbox = sinon.createSandbox();
+      sandbox.stub(config, 'env').value('staging');
+      sandbox.stub(config.aws.s3, 'endpoint').value(undefined);
+      const send = sandbox.spy(s3, 'send');
+      try {
+        await expect(dangerouslyInitNonProductionBuckets()).to.be.rejectedWith(
+          'Buckets can only be initialized on a local S3 server',
+        );
+        expect(send.called).to.be.false;
+      } finally {
+        sandbox.restore();
+      }
+    });
+
     const websiteRule = {
       AllowedOrigins: [config.host.website],
       AllowedMethods: ['GET', 'HEAD'],

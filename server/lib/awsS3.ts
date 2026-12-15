@@ -579,13 +579,16 @@ const ensureBucketReadableFromWebsite = async (bucket: string): Promise<void> =>
 };
 
 /**
- * This function initializes the S3 buckets for non-production environments.
+ * Initializes the buckets of a local S3 server (`AWS_S3_ENDPOINT`, see `docs/s3.md`) for development and tests. Without
+ * a custom endpoint, S3 is AWS: the function refuses to run there, whatever the environment, as it does in production.
  */
 export const dangerouslyInitNonProductionBuckets = async ({
   dropExisting = false,
 }: { dropExisting?: boolean } = {}) => {
   if (config.env === 'production') {
     throw new Error('Buckets cannot be initialized in production');
+  } else if (!config.aws.s3.endpoint) {
+    throw new Error('Buckets can only be initialized on a local S3 server: set AWS_S3_ENDPOINT (see docs/s3.md)');
   }
 
   const buckets = [
