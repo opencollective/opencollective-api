@@ -5618,7 +5618,9 @@ export const getExpenseAmountInDifferentCurrency = async (
   // TODO: Can we retrieve something for virtual cards?
   if (expense.status === 'PAID') {
     const transactions = await req.loaders.Transaction.byExpenseId.load(expense.id);
-    const transaction = find(transactions, { kind: TransactionKind.EXPENSE, isRefund: false, type: 'CREDIT' });
+    const transaction = transactions.find(
+      t => t.kind === TransactionKind.EXPENSE && t.isRefund === false && t.type === 'CREDIT',
+    );
     // If requested currency matches the Host, return the precise amount in which the expense was accounted for.
     if (transaction && transaction.hostCurrency === toCurrency) {
       return {
@@ -5632,7 +5634,9 @@ export const getExpenseAmountInDifferentCurrency = async (
     if (!isNil(result?.rate) && (!expense.collective || expense.collective.currency === result.currency)) {
       // `result.rate` converts the expense currency to the host currency: use it as-is only for the host currency,
       // and go through the recorded collective -> host rate for the collective currency.
-      const debit = find(transactions, { kind: TransactionKind.EXPENSE, isRefund: false, type: 'DEBIT' });
+      const debit = transactions.find(
+        t => t.kind === TransactionKind.EXPENSE && t.isRefund === false && t.type === 'DEBIT',
+      );
       if (debit?.hostCurrency === toCurrency) {
         return buildAmount(result.rate, OPENCOLLECTIVE, false, expense.createdAt);
       } else if (debit?.currency === toCurrency && debit!.hostCurrencyFxRate) {
