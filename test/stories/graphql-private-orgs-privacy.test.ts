@@ -231,6 +231,10 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'PaymentMethod.account': 'entry-gate',
   'PaymentMethod.limitedToHosts': 'admin-only',
 
+  // ---- PaymentReceipt (Account.paymentReceipts is for admins and accountants only) ----
+  'PaymentReceipt.fromAccount': 'admin-only',
+  'PaymentReceipt.host': 'admin-only',
+
   // ---- ConnectedAccount ----
   'ConnectedAccount.accountsMirrored': 'admin-only',
   'ConnectedAccount.createdByAccount': 'admin-only',

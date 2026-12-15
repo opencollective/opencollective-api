@@ -3,6 +3,7 @@
 exports[`server/graphql/cost weights matches the snapshot of every weighted field and its tier 1`] = `
 "Account.communityStats: Query
 Account.expensesTags: Aggregate
+Account.paymentReceipts: Aggregate
 Account.transactionReports: Report
 Account.transactions: Query to Aggregate (arguments)
 AccountStats.activeRecurringContributions: Query
