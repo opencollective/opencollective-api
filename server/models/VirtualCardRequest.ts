@@ -35,30 +35,30 @@ class VirtualCardRequest extends ModelWithPublicId<
   declare id: CreationOptional<number>;
   declare purpose: string;
   declare notes: string;
-  declare status: VirtualCardRequestStatus;
+  declare status: CreationOptional<VirtualCardRequestStatus>;
   declare currency: SupportedCurrency;
   declare spendingLimitAmount: number;
   declare spendingLimitInterval: VirtualCardLimitIntervals;
 
-  declare UserId: ForeignKey<User['id']>;
+  declare UserId: ForeignKey<User['id']> | null;
   declare user?: NonAttribute<User>;
   declare getUser: BelongsToGetAssociationMixin<User>;
 
-  declare HostCollectiveId: ForeignKey<Collective['id']>;
+  declare HostCollectiveId: ForeignKey<Collective['id']> | null;
   declare host?: NonAttribute<Collective>;
   declare getHost: BelongsToGetAssociationMixin<Collective>;
 
-  declare CollectiveId: ForeignKey<Collective['id']>;
+  declare CollectiveId: ForeignKey<Collective['id']> | null;
   declare collective?: NonAttribute<Collective>;
   declare getCollective: BelongsToGetAssociationMixin<Collective>;
 
-  declare VirtualCardId: ForeignKey<VirtualCard['id']>;
+  declare VirtualCardId: ForeignKey<VirtualCard['id']> | null;
   declare virtualCard?: NonAttribute<VirtualCard>;
   declare getVirtualCard: BelongsToGetAssociationMixin<VirtualCard>;
 
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
-  declare deletedAt: CreationOptional<Date>;
+  declare deletedAt: CreationOptional<Date | null>;
 
   get info(): NonAttribute<
     Pick<

@@ -60,16 +60,16 @@ class UserTwoFactorMethod<T extends Exclude<TwoFactorMethod, TwoFactorMethod.REC
   declare id: CreationOptional<number>;
   declare method: T;
 
-  declare UserId: ForeignKey<User['id']>;
+  declare UserId: ForeignKey<User['id']> | null;
   declare User?: User;
   declare getUser: BelongsToGetAssociationMixin<User>;
 
   declare name: string;
-  declare data: CreationOptional<UserTwoFactorMethodData[T]>;
+  declare data: CreationOptional<UserTwoFactorMethodData[T] | null>;
 
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
-  declare deletedAt: CreationOptional<Date>;
+  declare deletedAt: CreationOptional<Date | null>;
 
   static async userMethods(userId: number): Promise<TwoFactorMethod[]> {
     const result = await UserTwoFactorMethod.findAll({

@@ -1,4 +1,11 @@
-import { HasOneGetAssociationMixin, InferAttributes, InferCreationAttributes, Model, Transaction } from 'sequelize';
+import {
+  CreationOptional,
+  HasOneGetAssociationMixin,
+  InferAttributes,
+  InferCreationAttributes,
+  Model,
+  Transaction,
+} from 'sequelize';
 
 import { SupportedCurrency } from '../constants/currencies';
 import sequelize, { DataTypes } from '../lib/sequelize';
@@ -12,26 +19,26 @@ import type Order from './Order';
 class Subscription extends Model<InferAttributes<Subscription>, InferCreationAttributes<Subscription>> {
   public static readonly tableName = 'Subscriptions' as const;
 
-  declare id: number;
-  declare currency: SupportedCurrency;
+  declare id: CreationOptional<number>;
+  declare currency: SupportedCurrency | null;
   declare interval: 'month' | 'year' | null;
-  declare isActive: boolean;
-  declare nextChargeDate: Date;
+  declare isActive: CreationOptional<boolean | null>;
+  declare nextChargeDate: Date | null;
 
   declare getOrder: HasOneGetAssociationMixin<Order>;
-  declare nextPeriodStart: Date;
-  declare chargeRetryCount: number;
-  declare chargeNumber: number;
-  declare data: Record<string, unknown>;
-  declare stripeSubscriptionId: string;
-  declare paypalSubscriptionId: string;
-  declare isManagedExternally: boolean;
-  declare activatedAt: Date;
-  declare lastChargedAt: Date;
-  declare deactivatedAt: Date;
+  declare nextPeriodStart: Date | null;
+  declare chargeRetryCount: number | null;
+  declare chargeNumber: number | null;
+  declare data: Record<string, unknown> | null;
+  declare stripeSubscriptionId: string | null;
+  declare paypalSubscriptionId: string | null;
+  declare isManagedExternally: CreationOptional<boolean | null>;
+  declare activatedAt: Date | null;
+  declare lastChargedAt: Date | null;
+  declare deactivatedAt: Date | null;
   declare createdAt: Date;
   declare updatedAt: Date;
-  declare deletedAt: Date;
+  declare deletedAt: Date | null;
 
   // Class methods
   declare activate: () => Promise<Subscription>;

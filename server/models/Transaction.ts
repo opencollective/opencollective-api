@@ -152,16 +152,16 @@ class Transaction extends ModelWithPublicId<
   public static readonly tableName = 'Transactions' as const;
 
   declare id: CreationOptional<number>;
-  declare type: TransactionTypes | `${TransactionTypes}`;
-  declare kind: TransactionKind;
-  declare uuid: CreationOptional<string>;
-  declare description: string;
-  declare amount: number;
-  declare currency: SupportedCurrency;
-  declare hostCurrency: SupportedCurrency;
-  declare hostCurrencyFxRate: number;
-  declare netAmountInCollectiveCurrency: number;
-  declare amountInHostCurrency: number;
+  declare type: TransactionTypes | `${TransactionTypes}` | null;
+  declare kind: TransactionKind | null;
+  declare uuid: CreationOptional<string | null>;
+  declare description: string | null;
+  declare amount: number | null;
+  declare currency: SupportedCurrency | null;
+  declare hostCurrency: SupportedCurrency | null;
+  declare hostCurrencyFxRate: CreationOptional<number>;
+  declare netAmountInCollectiveCurrency: number | null;
+  declare amountInHostCurrency: number | null;
   /** @deprecated host fees are now recorded as separate transactions */
   declare hostFeeInHostCurrency: number | null;
   /** @deprecated payment processor fees are now recorded as separate transactions */
@@ -170,32 +170,32 @@ class Transaction extends ModelWithPublicId<
   declare platformFeeInHostCurrency: number | null;
   declare taxAmount: number | null;
   declare data: TransactionData | null;
-  declare TransactionGroup: string;
-  declare isRefund: boolean;
-  declare isDebt: boolean;
-  declare isDisputed: boolean;
-  declare isInReview: boolean;
-  declare isInternal: boolean;
+  declare TransactionGroup: string | null;
+  declare isRefund: CreationOptional<boolean>;
+  declare isDebt: CreationOptional<boolean>;
+  declare isDisputed: CreationOptional<boolean | null>;
+  declare isInReview: CreationOptional<boolean | null>;
+  declare isInternal: CreationOptional<boolean>;
   declare refundKind: RefundKind | null;
 
   // Timestamps
-  declare createdAt: Date;
-  declare updatedAt: Date;
-  declare deletedAt: Date;
+  declare createdAt: CreationOptional<Date | null>;
+  declare updatedAt: CreationOptional<Date>;
+  declare deletedAt: Date | null;
   /** The effective date the transaction was settled outside the platform, in the account it transacted. */
-  declare clearedAt: Date;
+  declare clearedAt: CreationOptional<Date | null>;
 
   // Foreign keys
-  declare CreatedByUserId: number;
-  declare FromCollectiveId: number;
+  declare CreatedByUserId: number | null;
+  declare FromCollectiveId: number | null;
   declare CollectiveId: number;
-  declare HostCollectiveId: number;
-  declare UsingGiftCardFromCollectiveId: number;
-  declare OrderId: number;
-  declare ExpenseId: number;
-  declare PayoutMethodId: number;
-  declare PaymentMethodId: number;
-  declare RefundTransactionId: number;
+  declare HostCollectiveId: number | null;
+  declare UsingGiftCardFromCollectiveId: number | null;
+  declare OrderId: number | null;
+  declare ExpenseId: number | null;
+  declare PayoutMethodId: number | null;
+  declare PaymentMethodId: number | null;
+  declare RefundTransactionId: number | null;
 
   // Associations
   declare createdByUser?: User;

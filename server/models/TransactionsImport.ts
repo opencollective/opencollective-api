@@ -2,6 +2,7 @@ import { mapValues, omit, uniq } from 'lodash';
 import { Plaid } from 'plaid';
 import type {
   BelongsToGetAssociationMixin,
+  CreationOptional,
   ForeignKey,
   HasManyCreateAssociationMixin,
   HasManyGetAssociationsMixin,
@@ -130,19 +131,19 @@ class TransactionsImport extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.TransactionsImport;
   public static readonly tableName = 'TransactionsImports' as const;
 
-  declare public id: number;
+  declare public id: CreationOptional<number>;
   declare public CollectiveId: ForeignKey<Collective['id']>;
-  declare public UploadedFileId: ForeignKey<UploadedFile['id']>;
-  declare public ConnectedAccountId: ForeignKey<ConnectedAccount['id']>;
+  declare public UploadedFileId: ForeignKey<UploadedFile['id']> | null;
+  declare public ConnectedAccountId: ForeignKey<ConnectedAccount['id']> | null;
   declare public source: string;
   declare public name: string;
   declare public type: (typeof TransactionsImportTypes)[number];
   declare public settings: TransactionsImportSettings | null;
   declare public data: TransactionsImportData | null;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
-  declare public lastSyncAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
+  declare public lastSyncAt: Date | null;
 
   declare public collective?: Collective;
   declare public getCollective: BelongsToGetAssociationMixin<Collective>;

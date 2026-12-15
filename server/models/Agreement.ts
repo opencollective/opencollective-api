@@ -27,28 +27,28 @@ class Agreement extends ModelWithPublicId<
 
   declare id: CreationOptional<number>;
   declare title: string;
-  declare notes: string;
-  declare expiresAt: CreationOptional<Date>;
+  declare notes: string | null;
+  declare expiresAt: CreationOptional<Date | null>;
 
-  declare UserId: ForeignKey<User['id']>;
+  declare UserId: ForeignKey<User['id']> | null;
   declare User?: User;
   declare getUser: BelongsToGetAssociationMixin<User>;
 
-  declare HostCollectiveId: ForeignKey<Collective['id']>;
+  declare HostCollectiveId: ForeignKey<Collective['id']> | null;
   declare Host?: NonAttribute<Collective>;
   declare getHost: BelongsToGetAssociationMixin<Collective>;
 
-  declare CollectiveId: ForeignKey<Collective['id']>;
+  declare CollectiveId: ForeignKey<Collective['id']> | null;
   declare Collective?: NonAttribute<Collective>;
   declare getCollective: BelongsToGetAssociationMixin<Collective>;
 
-  declare UploadedFileId: ForeignKey<UploadedFile['id']>;
+  declare UploadedFileId: ForeignKey<UploadedFile['id']> | null;
   declare UploadedFile?: NonAttribute<UploadedFile>;
   declare getUploadedFile: BelongsToGetAssociationMixin<UploadedFile>;
 
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
-  declare deletedAt: CreationOptional<Date>;
+  declare deletedAt: CreationOptional<Date | null>;
 
   get info(): NonAttribute<
     Pick<

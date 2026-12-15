@@ -1,7 +1,7 @@
 import config from 'config';
 import { pick } from 'lodash';
 import moment from 'moment';
-import { NonAttribute } from 'sequelize';
+import { CreationOptional, NonAttribute } from 'sequelize';
 import { v4 as uuid } from 'uuid';
 
 import { activities } from '../constants';
@@ -49,16 +49,16 @@ class RecurringExpense extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.RecurringExpense;
   public static readonly tableName = 'RecurringExpenses' as const;
 
-  declare public id: number;
+  declare public id: CreationOptional<number>;
   declare public interval: string;
   declare public CollectiveId: number;
   declare public FromCollectiveId: number;
   declare public fromCollective?: NonAttribute<Collective>;
-  declare public lastDraftedAt: Date;
-  declare public endsAt: Date;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
+  declare public lastDraftedAt: Date | null;
+  declare public endsAt: Date | null;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
 
   public static RecurringExpenseIntervals = RecurringExpenseIntervals;
 

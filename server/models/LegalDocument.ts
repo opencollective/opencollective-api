@@ -3,6 +3,7 @@ import { get, uniq } from 'lodash';
 import moment from 'moment';
 import {
   BelongsToGetAssociationMixin,
+  CreationOptional,
   DataTypes,
   InferAttributes,
   InferCreationAttributes,
@@ -119,25 +120,25 @@ class LegalDocument extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.LegalDocument;
   public static readonly tableName = 'LegalDocuments' as const;
 
-  declare public id: number;
+  declare public id: CreationOptional<number>;
   declare public year: number;
-  declare public documentType: string;
-  declare public documentLink: string;
-  declare public requestStatus: LEGAL_DOCUMENT_REQUEST_STATUS | `${LEGAL_DOCUMENT_REQUEST_STATUS}`;
-  declare public service: LEGAL_DOCUMENT_SERVICE | `${LEGAL_DOCUMENT_SERVICE}`;
+  declare public documentType: CreationOptional<string>;
+  declare public documentLink: string | null;
+  declare public requestStatus: CreationOptional<LEGAL_DOCUMENT_REQUEST_STATUS | `${LEGAL_DOCUMENT_REQUEST_STATUS}`>;
+  declare public service: CreationOptional<LEGAL_DOCUMENT_SERVICE | `${LEGAL_DOCUMENT_SERVICE}`>;
 
   declare public CollectiveId: number;
   declare public collective?: Collective;
   declare public getCollective: BelongsToGetAssociationMixin<Collective>;
 
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
   declare public deletedAt?: Date;
 
   // LegalDocument.data holds varying tax-form payloads (reminder flags, encrypted form blobs) that are
   // deep-read in tests and scripts; narrowing it would cascade errors without a versioned payload schema.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  declare public data: any;
+  declare public data: any | null;
 
   static findByTypeYearCollective = ({
     documentType,

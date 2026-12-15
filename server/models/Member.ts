@@ -36,13 +36,13 @@ class Member extends ModelWithPublicId<
   declare public CreatedByUserId: ForeignKey<User['id']>;
   declare public MemberCollectiveId: ForeignKey<Collective['id']>;
   declare public CollectiveId: ForeignKey<Collective['id']>;
-  declare public TierId: ForeignKey<Tier['id']>;
+  declare public TierId: ForeignKey<Tier['id']> | null;
   declare public role: roles;
-  declare public description: string;
-  declare public publicMessage: string;
-  declare public since: Date;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
+  declare public description: string | null;
+  declare public publicMessage: string | null;
+  declare public since: CreationOptional<Date>;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
   declare public deletedAt?: Date;
 
   declare public tier?: NonAttribute<Tier>;

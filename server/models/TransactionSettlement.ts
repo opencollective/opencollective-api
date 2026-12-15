@@ -32,10 +32,10 @@ class TransactionSettlement extends Model<
   declare public TransactionGroup: string;
   declare public kind: TransactionKind | `${TransactionKind}`;
   declare public status: TransactionSettlementStatus;
-  declare public ExpenseId: ForeignKey<Expense['id']>;
+  declare public ExpenseId: ForeignKey<Expense['id']> | null;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   declare public getExpense: BelongsToGetAssociationMixin<Expense>;
 

@@ -15,9 +15,9 @@ class Location extends Model<InferAttributes<Location>, InferCreationAttributes<
 
   declare id: CreationOptional<number>;
 
-  declare name: CreationOptional<string>;
-  declare country: CreationOptional<string>;
-  declare address: CreationOptional<string>;
+  declare name: CreationOptional<string | null>;
+  declare country: CreationOptional<string | null>;
+  declare address: CreationOptional<string | null>;
   declare structured: CreationOptional<null | StructuredAddress>;
 
   declare geoLocationLatLong: CreationOptional<null | GeoLocationLatLong>;
@@ -27,11 +27,11 @@ class Location extends Model<InferAttributes<Location>, InferCreationAttributes<
   declare long: number;
 
   // Relationships
-  declare CollectiveId: ForeignKey<number>;
+  declare CollectiveId: ForeignKey<number> | null;
 
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
-  declare deletedAt: CreationOptional<Date>;
+  declare deletedAt: CreationOptional<Date | null>;
 }
 
 Location.init(

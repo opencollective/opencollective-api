@@ -25,9 +25,9 @@ class SuspendedAsset extends Model<InferAttributes<SuspendedAsset>, InferCreatio
   declare public type: AssetType;
   declare public reason: string;
   declare public fingerprint: string;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
 
   static async assertAssetIsNotSuspended({
     type,

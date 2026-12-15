@@ -1,4 +1,4 @@
-import { CreationOptional, InferAttributes, Model } from 'sequelize';
+import { CreationOptional, InferAttributes, InferCreationAttributes, Model } from 'sequelize';
 
 import sequelize, { DataTypes } from '../lib/sequelize';
 
@@ -6,17 +6,17 @@ import { LEGAL_DOCUMENT_TYPE } from './LegalDocument';
 
 class RequiredLegalDocument extends Model<
   InferAttributes<RequiredLegalDocument>,
-  InferAttributes<RequiredLegalDocument>
+  InferCreationAttributes<RequiredLegalDocument>
 > {
   public static readonly tableName = 'RequiredLegalDocuments' as const;
 
   declare public readonly id: CreationOptional<number>;
-  declare public documentType: LEGAL_DOCUMENT_TYPE;
+  declare public documentType: CreationOptional<LEGAL_DOCUMENT_TYPE>;
   declare public HostCollectiveId: number;
 
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 }
 
 RequiredLegalDocument.init(
