@@ -3971,6 +3971,18 @@ class Collective extends ModelWithPublicId<
       }
     }
 
+    // Expense policies are rich text (HTML) edited with the simplified editor: sanitize them like `expensePolicy`
+    const expensePolicies = policies[POLICIES.EXPENSE_POLICIES];
+    if (expensePolicies) {
+      const sanitizedExpensePolicies = { ...expensePolicies };
+      for (const key of ['invoicePolicy', 'receiptPolicy', 'grantPolicy', 'titlePolicy'] as const) {
+        if (typeof sanitizedExpensePolicies[key] === 'string') {
+          sanitizedExpensePolicies[key] = sanitizeHTML(sanitizedExpensePolicies[key], optsSanitizeHtmlForSimplified);
+        }
+      }
+      policies = { ...policies, [POLICIES.EXPENSE_POLICIES]: sanitizedExpensePolicies };
+    }
+
     return this.update({ data: { ...this.data, policies: policies } });
   };
 
