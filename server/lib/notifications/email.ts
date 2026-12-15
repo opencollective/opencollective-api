@@ -24,6 +24,7 @@ import { getTransactionPdf } from '../pdf';
 import { reportErrorToSentry, reportMessageToSentry } from '../sentry';
 import { toIsoDateStr } from '../utils';
 
+import type { TypedActivity } from './typed-activity';
 import { replaceVideosByImagePreviews } from './utils';
 
 const debug = debugLib('notifications');
@@ -31,7 +32,7 @@ const debug = debugLib('notifications');
 const VENDOR_SUBSCRIBED_ACTIVITIES = [ActivityTypes.ORDER_PROCESSED];
 
 /** The activity to notify about: a full `Activity` or a partial one, but it always has a type */
-type NotifiableActivity = Partial<Activity> & Pick<Activity, 'type'>;
+type NotifiableActivity = Partial<Activity> & { type: ActivityTypes };
 
 type NotifySubscribersOptions = {
   attachments?: NonNullable<SendMailOptions['attachments']>;
@@ -197,7 +198,13 @@ export const notify = {
   },
 };
 
-const populateCommentActivity = async (activity: Activity) => {
+const populateCommentActivity = async (
+  activity: TypedActivity<
+    | ActivityTypes.CONVERSATION_COMMENT_CREATED
+    | ActivityTypes.UPDATE_COMMENT_CREATED
+    | ActivityTypes.EXPENSE_COMMENT_CREATED
+  >,
+) => {
   const collective = (await models.Collective.findByPk(activity.CollectiveId))!;
   activity.data.collective = collective.info;
   const fromCollective = (await models.Collective.findByPk(activity.FromCollectiveId))!;
@@ -206,7 +213,10 @@ const populateCommentActivity = async (activity: Activity) => {
   return { collective, fromCollective };
 };
 
-export const notifyByEmail = async (activity: Activity) => {
+export const notifyByEmail = async (createdActivity: Activity) => {
+  // An activity is dispatched right after its creation (or re-sent by a script), so it has what its creation site set:
+  // see `TypedActivity`
+  const activity = createdActivity as TypedActivity;
   debug('notifyByEmail', activity.type);
   switch (activity.type) {
     case ActivityTypes.COLLECTIVE_EXPENSE_CREATED:
