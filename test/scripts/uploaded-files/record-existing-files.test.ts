@@ -50,6 +50,14 @@ describe('scripts/uploaded-files/record-existing-files', () => {
       replacements: { id, deletedAt },
     });
 
+  // Raw queries: the models would not take every spelling
+  const setText = (
+    table: 'Collectives' | 'Comments' | 'ExpenseAttachedFiles' | 'ExpenseItems',
+    column: 'backgroundImage' | 'html' | 'url',
+    id: number,
+    value: string,
+  ) => sequelize.query(`UPDATE "${table}" SET "${column}" = :value WHERE "id" = :id`, { replacements: { id, value } });
+
   /** A URL used by a deleted expense item and by a live attached file (group A), with where it is referenced */
   const fakeURLUsedByDeletedItemAndAttachedFile = async () => {
     const url = fakeRootURL();
@@ -445,6 +453,100 @@ describe('scripts/uploaded-files/record-existing-files', () => {
       expect(checkedOnS3).to.not.include(ofComment.encoded);
       expect(checkedOnS3).to.not.include(ofItems.plain);
     });
+
+    it('records the URL of a live reference, even in rich text, over one only used by a deleted item', async () => {
+      // Its encoded URL comes first, but only a deleted item uses it
+      const { encoded, plain } = fakeSpellings('pdf');
+      const item = await fakeExpenseItem({ url: encoded });
+      await softDelete('ExpenseItems', item.id, daysAgo(10));
+      const comment = await fakeComment({ html: `<p><img src="${plain}" /></p>` });
+      const logs = sandbox.spy(logger, 'info');
+
+      const summary = await main({ dryRun: false });
+
+      const commentReferences = [{ source: 'Comments.html', sourceId: comment.id }];
+      expect(summary.recorded).to.deep.eq([
+        { url: plain, kind: 'COMMENT', deletedAt: null, references: commentReferences },
+      ]);
+      expect(summary.skipped).to.deep.eq([
+        {
+          url: encoded,
+          reason: 'sameKeyAsAnotherURL',
+          recordedURL: plain,
+          references: [{ source: 'ExpenseItems.url', sourceId: item.id }],
+        },
+      ]);
+      expect((await findFile(plain)).CreatedByUserId).to.be.null;
+      expect(await findFile(encoded)).to.be.null;
+      const notRecordedLogs = logs.args.map(args => String(args[0])).filter(log => log.startsWith('Not recording'));
+      expect(notRecordedLogs).to.have.length(1);
+      expect(notRecordedLogs[0]).to.include(`${encoded} from ExpenseItems.url #${item.id}`);
+      expect(notRecordedLogs[0]).to.include(`${plain} is the URL to record for its S3 object`);
+    });
+  });
+
+  describe('URLs whose path S3 reads differently', () => {
+    it('does not record a URL whose path S3 reads as the key of another object, and reports it', async () => {
+      const folder = `expense-invoice/${uuid()}`;
+      const invoiceURL = fakeOpenCollectiveS3URL({ key: `${folder}/invoice.pdf` });
+      await fakeUploadedFile({ kind: 'EXPENSE_INVOICE', url: invoiceURL });
+      // `new URL()` resolves the dot segments, encoded or not, and reads `\` as `/`
+      const keys = [`${folder}/x/../invoice.pdf`, `${folder}/x/%2E%2E/invoice.pdf`, `${folder}\\invoice.pdf`];
+      const urls = keys.map(key => fakeOpenCollectiveS3URL({ key }));
+      const comment = await fakeComment();
+      await setText('Comments', 'html', comment.id, urls.map(url => `<img src="${url}" />`).join(''));
+      const logs = sandbox.spy(logger, 'warn');
+
+      const summary = await main({ dryRun: false });
+
+      const references = [{ source: 'Comments.html', sourceId: comment.id }];
+      expect(summary.skipped).to.have.deep.members(urls.map(url => ({ url, reason: 'unreadableURL', references })));
+      expect(summary.recorded).to.be.empty;
+      expect(summary.errors).to.be.empty;
+      expect(getFileInfoFromS3.called).to.be.false;
+      expect(await models.UploadedFile.count({ paranoid: false })).to.eq(1);
+      const notRecordedLogs = logs.args.map(args => String(args[0])).filter(log => log.startsWith('Not recording'));
+      expect(notRecordedLogs).to.have.length(3);
+      for (const log of notRecordedLogs) {
+        expect(log).to.include(`S3 reads its path as another key, "${folder}/invoice.pdf"`);
+        expect(log).to.include(`The URL is to fix in Comments.html #${comment.id}`);
+      }
+    });
+
+    it('does not record a URL whose path S3 cannot decode, nor picks it over another URL of its object', async () => {
+      const folder = uuid();
+      const malformedURL = fakeOpenCollectiveS3URL({ key: `${folder}/100%.pdf` }); // Comes before `%25` in URL order
+      const encodedURL = fakeOpenCollectiveS3URL({ key: `${folder}/100%25.pdf` });
+      const malformedItem = await fakeExpenseItem();
+      await setText('ExpenseItems', 'url', malformedItem.id, malformedURL);
+      const encodedItem = await fakeExpenseItem({ url: encodedURL });
+      const logs = sandbox.spy(logger, 'warn');
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.recorded).to.deep.eq([
+        {
+          url: encodedURL,
+          kind: 'EXPENSE_ITEM',
+          deletedAt: null,
+          references: [{ source: 'ExpenseItems.url', sourceId: encodedItem.id }],
+        },
+      ]);
+      expect(summary.skipped).to.deep.eq([
+        {
+          url: malformedURL,
+          reason: 'unreadableURL',
+          references: [{ source: 'ExpenseItems.url', sourceId: malformedItem.id }],
+        },
+      ]);
+      expect(summary.errors).to.be.empty;
+      expect(getFileInfoFromS3.args).to.deep.eq([[encodedURL]]);
+      expect(await findFile(malformedURL)).to.be.null;
+      const notRecordedLogs = logs.args.map(args => String(args[0])).filter(log => log.startsWith('Not recording'));
+      expect(notRecordedLogs).to.have.length(1);
+      expect(notRecordedLogs[0]).to.include(`${malformedURL}: S3 cannot read its path`);
+      expect(notRecordedLogs[0]).to.include(`ExpenseItems.url #${malformedItem.id}`);
+    });
   });
 
   describe('on AWS', () => {
@@ -454,15 +556,6 @@ describe('scripts/uploaded-files/record-existing-files', () => {
     beforeEach(() => {
       sandbox.stub(config, 'aws').value({ s3: { bucket } });
     });
-
-    // Raw queries: the models would not take every spelling
-    const setText = (
-      table: 'Collectives' | 'Comments',
-      column: 'backgroundImage' | 'html',
-      id: number,
-      value: string,
-    ) =>
-      sequelize.query(`UPDATE "${table}" SET "${column}" = :value WHERE "id" = :id`, { replacements: { id, value } });
 
     it('records a file referenced with other spellings of its URL under its canonical URL, saying where', async () => {
       const key = `${uuid()}/an%20image.png`;
@@ -545,6 +638,72 @@ describe('scripts/uploaded-files/record-existing-files', () => {
       expect(summary.restored).to.be.empty;
       expect(getFileInfoFromS3.called).to.be.false;
       await expectUnchanged(file);
+    });
+
+    it('records the URL that a live reference outside rich text spells as stored, whatever the URL order', async () => {
+      // Two objects with two URLs each: a live item uses one as stored, a live draft the other with another host
+      const folder = uuid();
+      const ofEncodedItem = { encoded: `${folder}/a%281%29.pdf`, plain: `${folder}/a(1).pdf` };
+      const ofPlainItem = { encoded: `${folder}/b%281%29.pdf`, plain: `${folder}/b(1).pdf` };
+      const otherHost = (key: string) => `http://${bucket}.s3.us-west-1.amazonaws.com/${key}`;
+      const draft = await fakeExpense({
+        status: 'DRAFT',
+        items: [],
+        data: { items: [{ url: otherHost(ofEncodedItem.plain) }, { url: otherHost(ofPlainItem.encoded) }] },
+      });
+      const encodedItem = await fakeExpenseItem({ url: canonicalURL(ofEncodedItem.encoded) });
+      const plainItem = await fakeExpenseItem({ url: canonicalURL(ofPlainItem.plain) }); // Comes last in URL order
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.recorded.map(file => file.url)).to.have.members([
+        canonicalURL(ofEncodedItem.encoded),
+        canonicalURL(ofPlainItem.plain),
+      ]);
+      const draftReferences = [{ source: 'Expenses.data.items[].url', sourceId: draft.id }];
+      expect(summary.skipped).to.have.deep.members([
+        {
+          url: canonicalURL(ofEncodedItem.plain),
+          reason: 'sameKeyAsAnotherURL',
+          recordedURL: canonicalURL(ofEncodedItem.encoded),
+          references: draftReferences,
+        },
+        {
+          url: canonicalURL(ofPlainItem.encoded),
+          reason: 'sameKeyAsAnotherURL',
+          recordedURL: canonicalURL(ofPlainItem.plain),
+          references: draftReferences,
+        },
+      ]);
+      expect((await findFile(canonicalURL(ofEncodedItem.encoded))).CreatedByUserId).to.eq(encodedItem.CreatedByUserId);
+      expect((await findFile(canonicalURL(ofPlainItem.plain))).CreatedByUserId).to.eq(plainItem.CreatedByUserId);
+      expect(await findFile(canonicalURL(ofPlainItem.encoded))).to.be.null;
+    });
+
+    it('takes the owner of a recorded file only from a reference that spells its URL as stored', async () => {
+      // Only an attached file uses it, with another host spelling
+      const attachedFileKey = `${uuid()}.pdf`;
+      const attachedFile = await fakeExpenseAttachedFile();
+      const attachedFileURL = `https://${bucket}.s3-us-west-1.amazonaws.com/${attachedFileKey}`;
+      await setText('ExpenseAttachedFiles', 'url', attachedFile.id, attachedFileURL);
+      // Two items use it: the first one with another host spelling, the second one as stored
+      const itemKey = `${uuid()}.pdf`;
+      const otherSpellingItem = await fakeExpenseItem();
+      const otherSpellingURL = `http://${bucket}.s3.us-west-1.amazonaws.com/${itemKey}`;
+      await setText('ExpenseItems', 'url', otherSpellingItem.id, otherSpellingURL);
+      const storedSpellingItem = await fakeExpenseItem({ url: canonicalURL(itemKey) });
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.recorded.map(file => [file.url, file.kind])).to.have.deep.members([
+        [canonicalURL(attachedFileKey), 'EXPENSE_ATTACHED_FILE'],
+        [canonicalURL(itemKey), 'EXPENSE_ITEM'],
+      ]);
+      expect(attachedFile.CreatedByUserId).to.be.a('number');
+      expect((await findFile(canonicalURL(attachedFileKey))).CreatedByUserId).to.be.null;
+      expect(otherSpellingItem.id).to.be.below(storedSpellingItem.id); // The first in the references
+      expect(otherSpellingItem.CreatedByUserId).to.not.eq(storedSpellingItem.CreatedByUserId);
+      expect((await findFile(canonicalURL(itemKey))).CreatedByUserId).to.eq(storedSpellingItem.CreatedByUserId);
     });
 
     it('ignores the URLs of other buckets and hosts', async () => {

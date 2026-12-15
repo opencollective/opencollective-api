@@ -4,13 +4,18 @@
  * stores them, whatever the spelling of the references), then:
  * - records the referenced files that have no row at all (as soft-deleted if no reference is live), one row per S3
  *   object: S3 decodes the key from the path of the URL, so several URLs can point at the same object
- *   (`getKeyFromOpenCollectiveS3BucketURL`). A URL is not recorded when a row, soft-deleted or not, already points at
- *   its object with another URL, nor when another URL of its object is recorded: the first in URL order with a live
- *   reference outside rich text, else the first in URL order. The owner of a recorded row (`CreatedByUserId`) only
- *   comes from references outside rich text, whose writes are checked.
+ *   (`getKeyFromOpenCollectiveS3BucketURL`). A URL is not recorded:
+ *   - when S3 reads its path differently: `parseS3Url`, which reads the files (`getFileInfoFromS3`, `/api/files`),
+ *     cannot read its key or reads another key (e.g. it resolves `..`). Its references are to fix.
+ *   - when a row, soft-deleted or not, already points at its object with another URL
+ *   - when another URL of its object is the one to record: the first in URL order among those with a live exact
+ *     reference (outside rich text, with the URL spelled as stored), else with a live reference outside rich text,
+ *     else with a live reference, else among all
+ *   The owner of a recorded row (`CreatedByUserId`) only comes from exact references, as the others are not checked
+ *   when they are written. Without one, it is left empty.
  * - restores the soft-deleted rows that a live reference uses, when its kind allows it (`getKindToRestore`) and the
- *   file is still on S3. For protected kinds (`isProtectedFileKind`), only the references that the API reads count:
- *   outside rich text, with the URL written exactly as the row stores it.
+ *   file is still on S3. For protected kinds (`isProtectedFileKind`), only the exact references count, as the API
+ *   reads no other.
  * The files that are not recorded or restored are reported.
  *
  * Dry run by default, run with `DRY_RUN=false` to write.
@@ -24,7 +29,7 @@ import PQueue from 'p-queue';
 import { QueryTypes } from 'sequelize';
 
 import { FileKind } from '../../server/constants/file-kind';
-import { getFileInfoFromS3, getKeyFromOpenCollectiveS3BucketURL } from '../../server/lib/awsS3';
+import { getFileInfoFromS3, getKeyFromOpenCollectiveS3BucketURL, parseS3Url } from '../../server/lib/awsS3';
 import logger from '../../server/lib/logger';
 import {
   FILE_REFERENCE_SOURCES,
@@ -57,7 +62,7 @@ type ReferencedURL = {
 
 type FileRow = { id: number; url: string; deletedAt: Date | null };
 
-/** Why a URL is not recorded: the S3 object it points at has a row with another URL, or gets one */
+/** Why a URL is not recorded: the S3 object it points at has a row with another URL, or another URL is to record */
 type SameObjectDecision =
   { reason: 'sameKeyAsUploadedFile'; files: FileRow[] } | { reason: 'sameKeyAsAnotherURL'; recordedURL: string };
 
@@ -83,13 +88,16 @@ type Summary = {
     SummaryEntry & { id: number; reason: 'kindMismatch' | 'noExactReference' | 'missingOnS3' | 'restoreDisabled' }
   >;
   /**
+   * `unreadableURL`: S3 reads the path of the URL differently (`parseS3Url`), or cannot read it: its references are to
+   * fix.
    * `sameKeyAsUploadedFile`: rows (`uploadedFileIds`) point at the same S3 object with another URL.
-   * `sameKeyAsAnotherURL`: another URL of the same S3 object (`recordedURL`) is recorded in its place.
+   * `sameKeyAsAnotherURL`: another URL of the same S3 object (`recordedURL`) is the one to record, whether this run
+   * records it or not (options, missing on S3, errors).
    */
   skipped: Array<
     SummaryEntry &
       (
-        | { reason: 'missingOnS3' | 'onlyStaleDraftCopies' }
+        | { reason: 'missingOnS3' | 'onlyStaleDraftCopies' | 'unreadableURL' }
         | { reason: 'sameKeyAsUploadedFile'; uploadedFileIds: number[] }
         | { reason: 'sameKeyAsAnotherURL'; recordedURL: string }
       )
@@ -109,11 +117,39 @@ const isFromRichText = (reference: ReferenceSummary): boolean => SOURCE_TYPES.ge
 
 const isLive = (reference: ReferenceSummary): boolean => reference.deletedAt === null && !reference.isStaleDraftCopy;
 
+/**
+ * Outside rich text, with the URL spelled as `UploadedFiles` stores it: the API finds the file of such a reference by
+ * its exact URL, and checks it when it is written. Rich text and the other spellings are not checked.
+ */
+const isExactReference = (reference: ReferenceSummary): boolean =>
+  reference.isStoredSpelling && !isFromRichText(reference);
+
 /** Stale copies of submitted drafts don't make a file needed, unless their expense is deleted */
 const getRelevantReferences = (references: ReferenceSummary[]): ReferenceSummary[] =>
   references.filter(ref => !ref.isStaleDraftCopy || ref.deletedAt !== null);
 
-const isToRecord = ({ id, references }: ReferencedURL): boolean => !id && getRelevantReferences(references).length > 0;
+/** The key that S3 reads from `url`, as the files are read (`parseS3Url`), or `null` when it cannot read one */
+const getKeyReadByS3 = (url: string): string | null => {
+  try {
+    return parseS3Url(url).key;
+  } catch {
+    return null; // E.g. `decodeURIComponent` throws on a `%` that does not start an escape sequence
+  }
+};
+
+/**
+ * Whether S3 reads the path of `url` as it is written. The URLs are matched with rows and grouped by object with
+ * `getKeyFromOpenCollectiveS3BucketURL`, which reads the path as a string, while `parseS3Url` goes through `new URL()`:
+ * it resolves the `.` and `..` segments (`%2e` too), reads `\` as `/` and drops tabs, newlines and trailing spaces.
+ * A URL that S3 reads differently would be recorded for another object than the one its path names.
+ */
+const isReadAsWritten = (url: string): boolean => {
+  const key = getKeyFromOpenCollectiveS3BucketURL(url);
+  return key !== null && getKeyReadByS3(url) === key;
+};
+
+const isToRecord = ({ id, url, references }: ReferencedURL): boolean =>
+  !id && getRelevantReferences(references).length > 0 && isReadAsWritten(url);
 
 const getSummaryEntry = ({ url, references }: ReferencedURL): SummaryEntry => ({
   url,
@@ -190,11 +226,29 @@ const getUploadedFilesByKey = async (keys: ReadonlySet<string>): Promise<Map<str
 };
 
 /**
+ * Of several URLs of one S3 object, the one to record is the first in URL order of the best rank, from 0: a live exact
+ * reference (the API looks the file up by this URL), a live reference outside rich text, a live reference, none.
+ */
+const getRankToRecord = ({ references }: ReferencedURL): number => {
+  const liveReferences = references.filter(isLive);
+  if (liveReferences.some(isExactReference)) {
+    return 0;
+  } else if (liveReferences.some(ref => !isFromRichText(ref))) {
+    return 1;
+  } else if (liveReferences.length) {
+    return 2;
+  } else {
+    return 3;
+  }
+};
+
+/**
  * Keeps one row per S3 object: S3 decodes the key from the path of the URL, so URLs that spell it differently (e.g.
  * `%28` and `(`) point at the same object. Returns, with why, the URLs of `urlsToRecord` not to record:
  * - those whose object already has a row, soft-deleted or not, with another URL
- * - when several of them point at an object without a row, all but one: the first in URL order with a live reference
- *   outside rich text (the API looks files up by the URLs of these fields), else the first in URL order
+ * - when several of them point at an object without a row, all but the one to record (`getRankToRecord`)
+ * `urlsToRecord` must only have URLs that S3 reads as written (`isReadAsWritten`): the key of another one would not be
+ * the key of the object it points at.
  */
 const getSameObjectDecisions = async (urlsToRecord: ReferencedURL[]): Promise<Map<string, SameObjectDecision>> => {
   const urlsByKey = new Map<string, ReferencedURL[]>();
@@ -215,14 +269,10 @@ const getSameObjectDecisions = async (urlsToRecord: ReferencedURL[]): Promise<Ma
         decisions.set(url, { reason: 'sameKeyAsUploadedFile', files });
       }
     } else if (referencedURLs.length > 1) {
-      const sortedURLs = sortBy(referencedURLs, 'url'); // Whatever the collation of the database
-      const recorded =
-        sortedURLs.find(({ references }) => references.some(ref => isLive(ref) && !isFromRichText(ref))) ??
-        sortedURLs[0];
-      for (const { url } of sortedURLs) {
-        if (url !== recorded.url) {
-          decisions.set(url, { reason: 'sameKeyAsAnotherURL', recordedURL: recorded.url });
-        }
+      // The URLs are compared here, whatever the collation of the database
+      const [toRecord, ...others] = sortBy(referencedURLs, [getRankToRecord, 'url']);
+      for (const { url } of others) {
+        decisions.set(url, { reason: 'sameKeyAsAnotherURL', recordedURL: toRecord.url });
       }
     }
   }
@@ -265,6 +315,14 @@ export const main = async (options: Options): Promise<Summary> => {
       logger.info(`Not recording ${url}: only referenced by submitted drafts (${formatReferences(references)})`);
       summary.skipped.push({ ...getSummaryEntry(referencedURL), reason: 'onlyStaleDraftCopies' });
       return;
+    } else if (!isReadAsWritten(url)) {
+      const keyReadByS3 = getKeyReadByS3(url);
+      const readAs =
+        keyReadByS3 === null ? 'cannot read its path' : `reads its path as another key, ${JSON.stringify(keyReadByS3)}`;
+      const from = formatReferences(references, references.length); // All of them: they are to fix
+      logger.warn(`Not recording ${url}: S3 ${readAs}. The URL is to fix in ${from}`);
+      summary.skipped.push({ ...getSummaryEntry(referencedURL), reason: 'unreadableURL' });
+      return;
     } else if (sameObject?.reason === 'sameKeyAsUploadedFile') {
       const files = sameObject.files
         .map(file => `#${file.id} ${file.url}${file.deletedAt ? ' (deleted)' : ''}`)
@@ -277,9 +335,8 @@ export const main = async (options: Options): Promise<Summary> => {
       return;
     } else if (sameObject?.reason === 'sameKeyAsAnotherURL') {
       const { recordedURL } = sameObject;
-      logger.info(
-        `Not recording ${url} from ${formatReferences(references)}: its S3 object is recorded with ${recordedURL}`,
-      );
+      const from = formatReferences(references);
+      logger.info(`Not recording ${url} from ${from}: ${recordedURL} is the URL to record for its S3 object`);
       summary.skipped.push({ ...getSummaryEntry(referencedURL), reason: 'sameKeyAsAnotherURL', recordedURL });
       return;
     }
@@ -291,9 +348,9 @@ export const main = async (options: Options): Promise<Summary> => {
     const deletedAt = liveReferences.length
       ? null
       : new Date(max(relevantReferences.map(ref => new Date(ref.deletedAt).getTime())));
-    // Only from the references whose writes are checked: not rich text (drafts have no user)
+    // Only from the references whose writes are checked: exact ones (drafts have no user)
     const CreatedByUserId =
-      [...kindReferences, ...relevantReferences].find(ref => ref.kind === kind && ref.UserId && !isFromRichText(ref))
+      [...kindReferences, ...relevantReferences].find(ref => ref.kind === kind && ref.UserId && isExactReference(ref))
         ?.UserId ?? null;
 
     let fileInfo: Awaited<ReturnType<typeof getFileInfoFromS3>>;
@@ -341,9 +398,7 @@ export const main = async (options: Options): Promise<Summary> => {
     const liveReferences = references.filter(isLive);
     // The API finds the files of protected kinds by their exact URL, in the fields that are not rich text: the other
     // references would not make it serve the file again
-    const usedBy = isProtectedFileKind(currentKind)
-      ? liveReferences.filter(ref => ref.isStoredSpelling && !isFromRichText(ref))
-      : liveReferences;
+    const usedBy = isProtectedFileKind(currentKind) ? liveReferences.filter(isExactReference) : liveReferences;
     if (!usedBy.length) {
       logger.warn(
         `Not restoring ${description}: no live reference outside rich text spells its URL as stored, ` +
@@ -445,7 +500,7 @@ export const main = async (options: Options): Promise<Summary> => {
 export const getProgram = () =>
   new Command()
     .description(
-      'Records the referenced files of our bucket that have no row, one row per S3 object, and restores the soft-deleted ones still used (protected kinds: by their exact URL, outside rich text). Dry run unless DRY_RUN=false.',
+      'Records the referenced files of our bucket that have no row, one row per S3 object, and restores the soft-deleted ones still used. Exact references (outside rich text, with the URL spelled as stored) are the first to pick the URL to record for an object, and the only ones to give the owner of a recorded file or to restore protected kinds. URLs that S3 reads differently are reported, not recorded. Dry run unless DRY_RUN=false.',
     )
     .option('--onlySimple', 'Only the files referenced by a field that is not rich text')
     .option('--onlyLongText', 'Only the files referenced by a rich text field')
