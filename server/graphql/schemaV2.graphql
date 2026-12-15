@@ -799,7 +799,7 @@ interface Account {
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
 
@@ -3763,7 +3763,7 @@ type Host implements Account & AccountWithContributions & AccountWithPlatformSub
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -11512,7 +11512,7 @@ type Bot implements Account {
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -12626,7 +12626,7 @@ type Collective implements Account & AccountWithHost & AccountWithContributions 
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -14330,7 +14330,7 @@ type Event implements Account & AccountWithHost & AccountWithContributions & Acc
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -15743,7 +15743,7 @@ type Individual implements Account {
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -17196,7 +17196,7 @@ type Organization implements Account & AccountWithContributions & AccountWithPla
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -18712,7 +18712,7 @@ type Platform implements Account & AccountWithHost & AccountWithParent {
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -19935,7 +19935,7 @@ type Vendor implements Account & AccountWithContributions {
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -24353,7 +24353,7 @@ type Fund implements Account & AccountWithHost & AccountWithContributions {
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(
@@ -25624,7 +25624,7 @@ type Project implements Account & AccountWithHost & AccountWithContributions & A
   ): OrderCollection!
 
   """
-  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.
+  Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).
   """
   paymentReceipts: [PaymentReceipt!]!
   webhooks(

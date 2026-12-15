@@ -575,7 +575,7 @@ const accountFieldsDefinition = () => ({
   paymentReceipts: {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLPaymentReceipt))),
     description:
-      'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.',
+      'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).',
     extensions: { cost: { weight: CostTier.Aggregate, listSize: 50 } },
   },
   webhooks: {
@@ -1569,19 +1569,23 @@ const accountPaymentReceipts = {
     return new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLPaymentReceipt)));
   },
   description:
-    'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account.',
+    'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).',
   extensions: { cost: { weight: CostTier.Aggregate, listSize: 50 } },
   async resolve(collective: Collective, _: unknown, req: express.Request) {
     await assertCanSeeAccount(req, collective);
     if (
-      !checkScope(req, 'orders') ||
+      !checkScope(req, 'transactions') ||
       !req.remoteUser ||
       (!req.remoteUser.isAdminOfCollective(collective) &&
         !req.remoteUser.hasRole(MemberRoles.ACCOUNTANT, collective.id))
     ) {
       throw new Unauthorized("You don't have permission to access payment receipts for this account");
     }
-    return getConsolidatedInvoicesData(collective);
+    const includeIncognito = checkScope(req, 'incognito');
+    if (collective.isIncognito && !includeIncognito) {
+      return [];
+    }
+    return getConsolidatedInvoicesData(collective, { includeIncognito });
   },
 };
 
