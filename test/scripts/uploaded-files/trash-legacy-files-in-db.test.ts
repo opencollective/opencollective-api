@@ -1,5 +1,7 @@
 import { expect } from 'chai';
+import config from 'config';
 import moment from 'moment';
+import { createSandbox } from 'sinon';
 import { v4 as uuid } from 'uuid';
 
 import { getProgram, main } from '../../../scripts/uploaded-files/trash-legacy-files-in-db';
@@ -7,6 +9,8 @@ import { FileKind } from '../../../server/constants/file-kind';
 import models, { sequelize } from '../../../server/models';
 import {
   fakeAgreement,
+  fakeCollective,
+  fakeComment,
   fakeExpense,
   fakeExpenseAttachedFile,
   fakeExpenseItem,
@@ -198,6 +202,66 @@ describe('scripts/uploaded-files/trash-legacy-files-in-db', () => {
       await unused.reload({ paranoid: false });
       expect(unused.deletedAt).to.be.null;
       expect(unused.data?.['deletedByTrashLegacyFilesInDbAt']).to.be.undefined;
+    });
+
+    describe('on AWS', () => {
+      const sandbox = createSandbox();
+      const bucket = 'oc-test-files';
+      const canonicalURL = (key: string) => `https://${bucket}.s3.us-west-1.amazonaws.com/${key}`;
+
+      beforeEach(() => {
+        sandbox.stub(config, 'aws').value({ s3: { bucket } });
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      // Raw queries: the models would not take every spelling
+      const setText = (
+        table: 'Collectives' | 'Comments',
+        column: 'backgroundImage' | 'html',
+        id: number,
+        value: string,
+      ) =>
+        sequelize.query(`UPDATE "${table}" SET "${column}" = :value WHERE "id" = :id`, { replacements: { id, value } });
+
+      it('keeps the files referenced with another spelling of their URL, not with the URL of another bucket', async () => {
+        const bannerKey = `${uuid()}.png`;
+        const banner = await fakeOldFile('ACCOUNT_BANNER', { url: canonicalURL(bannerKey) });
+        const collective = await fakeCollective();
+        const legacyBannerURL = `http://${bucket}.s3-us-west-1.amazonaws.com/${bannerKey}`;
+        await setText('Collectives', 'backgroundImage', collective.id, legacyBannerURL);
+        const commentImageKey = `${uuid()}.png`;
+        const commentImage = await fakeOldFile('COMMENT', { url: canonicalURL(commentImageKey) });
+        const comment = await fakeComment();
+        const legacyCommentImageURL = `https://s3.amazonaws.com/${bucket}/${commentImageKey}`;
+        await setText('Comments', 'html', comment.id, `<p><img src="${legacyCommentImageURL}" /></p>`);
+        const draftFileKey = `${uuid()}.pdf`;
+        const draftFile = await fakeOldFile('EXPENSE_ATTACHED_FILE', { url: canonicalURL(draftFileKey) });
+        await fakeExpense({
+          status: 'DRAFT',
+          items: [],
+          data: { attachedFiles: [{ url: `//${bucket}.s3.amazonaws.com/${draftFileKey}` }] },
+        });
+
+        const otherBucketKey = `${uuid()}.png`;
+        const usedByOtherBuckets = await fakeOldFile('ACCOUNT_BANNER', { url: canonicalURL(otherBucketKey) });
+        const otherCollective = await fakeCollective();
+        const archiveURL = `https://${bucket}-archive.s3-us-west-1.amazonaws.com/${otherBucketKey}`;
+        await setText('Collectives', 'backgroundImage', otherCollective.id, archiveURL);
+        const otherComment = await fakeComment();
+        const otherCommentHTML = `<img src="https://s3.amazonaws.com/x${bucket}/${otherBucketKey}" />`;
+        await setText('Comments', 'html', otherComment.id, otherCommentHTML);
+
+        const result = await main({ olderThan: 60, dryRun: false });
+
+        expect(result.map(file => file.id)).to.deep.eq([usedByOtherBuckets.id]);
+        await expectKept(banner, commentImage, draftFile);
+        await expectTrashed(usedByOtherBuckets);
+        await collective.reload();
+        expect(collective.backgroundImage).to.eq(legacyBannerURL); // The references are left as written
+      });
     });
   });
 });

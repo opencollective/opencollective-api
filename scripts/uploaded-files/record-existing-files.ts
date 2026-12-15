@@ -1,6 +1,7 @@
 /**
  * Makes sure that every file of our bucket still in use has a live `UploadedFiles` row. Reads all the references of
- * `FILE_REFERENCE_SOURCES` (`server/lib/uploaded-files.ts`) in one pass, grouped by URL, then:
+ * `FILE_REFERENCE_SOURCES` (`server/lib/uploaded-files.ts`) in one pass, grouped by URL (spelled as `UploadedFiles`
+ * stores them, whatever the spelling of the references), then:
  * - records the referenced files that have no row at all (as soft-deleted if no reference is live)
  * - restores the soft-deleted rows that a live reference uses, when its kind allows it (`getKindToRestore`) and the
  *   file is still on S3. The others are reported.
@@ -55,15 +56,23 @@ type Options = {
   restore?: boolean;
 };
 
+/** A URL, with where it is referenced: that is where to look, as it may be spelled differently there */
+type SummaryEntry = { url: string; references: Array<Pick<ReferenceSummary, 'source' | 'sourceId'>> };
+
 type Summary = {
-  recorded: Array<{ url: string; kind: FileKind; deletedAt: Date | null }>;
-  restored: Array<{ id: number; url: string; previousKind: FileKind; kind: FileKind }>;
-  notRestored: Array<{ id: number; url: string; reason: 'kindMismatch' | 'missingOnS3' | 'restoreDisabled' }>;
-  skipped: Array<{ url: string; reason: 'missingOnS3' | 'onlyStaleDraftCopies' }>;
-  errors: Array<{ url: string; error: Error }>;
+  recorded: Array<SummaryEntry & { kind: FileKind; deletedAt: Date | null }>;
+  restored: Array<SummaryEntry & { id: number; previousKind: FileKind; kind: FileKind }>;
+  notRestored: Array<SummaryEntry & { id: number; reason: 'kindMismatch' | 'missingOnS3' | 'restoreDisabled' }>;
+  skipped: Array<SummaryEntry & { reason: 'missingOnS3' | 'onlyStaleDraftCopies' }>;
+  errors: Array<SummaryEntry & { error: Error }>;
 };
 
 const isLive = (reference: ReferenceSummary): boolean => reference.deletedAt === null && !reference.isStaleDraftCopy;
+
+const getSummaryEntry = ({ url, references }: ReferencedURL): SummaryEntry => ({
+  url,
+  references: references.map(({ source, sourceId }) => ({ source, sourceId })),
+});
 
 const formatReferences = (references: ReferenceSummary[], limit = 5): string => {
   const formatted = references
@@ -134,12 +143,13 @@ export const main = async (options: Options): Promise<Summary> => {
     }
   };
 
-  const recordFile = async ({ url, references }: ReferencedURL): Promise<void> => {
+  const recordFile = async (referencedURL: ReferencedURL): Promise<void> => {
+    const { url, references } = referencedURL;
     // Stale copies of submitted drafts don't make a file needed, unless their expense is deleted
     const relevantReferences = references.filter(ref => !ref.isStaleDraftCopy || ref.deletedAt !== null);
     if (!relevantReferences.length) {
       logger.info(`Not recording ${url}: only referenced by submitted drafts (${formatReferences(references)})`);
-      summary.skipped.push({ url, reason: 'onlyStaleDraftCopies' });
+      summary.skipped.push({ ...getSummaryEntry(referencedURL), reason: 'onlyStaleDraftCopies' });
       return;
     }
 
@@ -158,8 +168,8 @@ export const main = async (options: Options): Promise<Summary> => {
       fileInfo = await getFileInfoFromS3(url);
     } catch (e) {
       if (isS3NotFoundError(e)) {
-        logger.warn(`File ${url} (${kind}) not found on S3, not recording it`);
-        summary.skipped.push({ url, reason: 'missingOnS3' });
+        logger.warn(`Not recording ${url} (${kind}) from ${formatReferences(references)}: not found on S3`);
+        summary.skipped.push({ ...getSummaryEntry(referencedURL), reason: 'missingOnS3' });
         return;
       }
 
@@ -189,22 +199,23 @@ export const main = async (options: Options): Promise<Summary> => {
       logger.info(`${logPrefix}Would record ${message}`);
     }
 
-    summary.recorded.push({ url, kind, deletedAt });
+    summary.recorded.push({ ...getSummaryEntry(referencedURL), kind, deletedAt });
   };
 
-  const restoreFile = async ({ url, id, kind: currentKind, deletedAt, references }: ReferencedURL): Promise<void> => {
+  const restoreFile = async (referencedURL: ReferencedURL): Promise<void> => {
+    const { url, id, kind: currentKind, deletedAt, references } = referencedURL;
     const liveReferences = references.filter(isLive);
     const kind = getKindToRestore(currentKind, uniq(liveReferences.map(ref => ref.kind)));
     const description = `#${id} ${url} (${currentKind}, deleted ${deletedAt.toISOString()})`;
     if (!kind) {
       logger.warn(`Not restoring ${description}: its kind does not match ${formatReferences(liveReferences)}`);
-      summary.notRestored.push({ id, url, reason: 'kindMismatch' });
+      summary.notRestored.push({ ...getSummaryEntry(referencedURL), id, reason: 'kindMismatch' });
       return;
     } else if (!restore) {
       logger.warn(
         `Not restoring ${description} as ${kind} (--no-restore), used by ${formatReferences(liveReferences)}`,
       );
-      summary.notRestored.push({ id, url, reason: 'restoreDisabled' });
+      summary.notRestored.push({ ...getSummaryEntry(referencedURL), id, reason: 'restoreDisabled' });
       return;
     }
 
@@ -213,7 +224,7 @@ export const main = async (options: Options): Promise<Summary> => {
     } catch (e) {
       if (isS3NotFoundError(e)) {
         logger.warn(`Not restoring ${description}: not found on S3, used by ${formatReferences(liveReferences)}`);
-        summary.notRestored.push({ id, url, reason: 'missingOnS3' });
+        summary.notRestored.push({ ...getSummaryEntry(referencedURL), id, reason: 'missingOnS3' });
         return;
       }
 
@@ -249,7 +260,7 @@ export const main = async (options: Options): Promise<Summary> => {
       logger.info(`${logPrefix}Would restore ${message}`);
     }
 
-    summary.restored.push({ id, url, previousKind: currentKind, kind });
+    summary.restored.push({ ...getSummaryEntry(referencedURL), id, previousKind: currentKind, kind });
   };
 
   logger.info('Looking for the referenced files that have no live row...');
@@ -263,8 +274,9 @@ export const main = async (options: Options): Promise<Summary> => {
       try {
         await (referencedURL.id ? restoreFile(referencedURL) : recordFile(referencedURL));
       } catch (e) {
-        logger.error(`Error while processing ${referencedURL.url}: ${(e as Error)?.message}`);
-        summary.errors.push({ url: referencedURL.url, error: e as Error });
+        const from = formatReferences(referencedURL.references);
+        logger.error(`Error while processing ${referencedURL.url} (from ${from}): ${(e as Error)?.message}`);
+        summary.errors.push({ ...getSummaryEntry(referencedURL), error: e as Error });
       }
     });
   }

@@ -1,13 +1,17 @@
 import { expect } from 'chai';
+import config from 'config';
 import moment from 'moment';
 import { createSandbox, SinonStub } from 'sinon';
 import { v4 as uuid } from 'uuid';
 
 import { getProgram, main } from '../../../scripts/uploaded-files/record-existing-files';
 import * as awsS3 from '../../../server/lib/awsS3';
+import logger from '../../../server/lib/logger';
 import models, { sequelize } from '../../../server/models';
 import UploadedFile from '../../../server/models/UploadedFile';
 import {
+  fakeCollective,
+  fakeComment,
   fakeExpense,
   fakeExpenseAttachedFile,
   fakeExpenseItem,
@@ -46,22 +50,26 @@ describe('scripts/uploaded-files/record-existing-files', () => {
       replacements: { id, deletedAt },
     });
 
-  /** A URL used by a deleted expense item and by a live attached file (group A) */
+  /** A URL used by a deleted expense item and by a live attached file (group A), with where it is referenced */
   const fakeURLUsedByDeletedItemAndAttachedFile = async () => {
     const url = fakeRootURL();
     const item = await fakeExpenseItem({ url });
     await softDelete('ExpenseItems', item.id, daysAgo(10));
     const attachedFile = await fakeExpenseAttachedFile({ url });
-    return { url, item, attachedFile };
+    const references = [
+      { source: 'ExpenseAttachedFiles.url', sourceId: attachedFile.id },
+      { source: 'ExpenseItems.url', sourceId: item.id },
+    ];
+    return { url, attachedFile, references };
   };
 
   /** Same, with the soft-deleted `EXPENSE_ITEM` row that the previous version of the script recorded */
   const fakeSoftDeletedItemFileUsedByAttachedFile = async () => {
-    const { url } = await fakeURLUsedByDeletedItemAndAttachedFile();
+    const { url, references } = await fakeURLUsedByDeletedItemAndAttachedFile();
     const data = { recordedFrom: 'scripts/uploaded-files/record-existing-files.ts' };
     const file = await fakeUploadedFile({ url, kind: 'EXPENSE_ITEM', data });
     await file.destroy();
-    return file;
+    return { file, references };
   };
 
   const expectUnchanged = async (file: UploadedFile) => {
@@ -82,11 +90,11 @@ describe('scripts/uploaded-files/record-existing-files', () => {
   });
 
   it('records a file used by a deleted item and a live attached file as a live attached file', async () => {
-    const { url, attachedFile } = await fakeURLUsedByDeletedItemAndAttachedFile();
+    const { url, attachedFile, references } = await fakeURLUsedByDeletedItemAndAttachedFile();
 
     const summary = await main({ dryRun: false });
 
-    expect(summary.recorded).to.deep.eq([{ url, kind: 'EXPENSE_ATTACHED_FILE', deletedAt: null }]);
+    expect(summary.recorded).to.deep.eq([{ url, kind: 'EXPENSE_ATTACHED_FILE', deletedAt: null, references }]);
     expect(summary.errors).to.be.empty;
     const file = await findFile(url);
     expect(file.kind).to.eq('EXPENSE_ATTACHED_FILE');
@@ -116,27 +124,50 @@ describe('scripts/uploaded-files/record-existing-files', () => {
 
   it('records a file of a draft, not a stale copy left by a submitted draft', async () => {
     const draftFile = fakeRootURL();
-    await fakeExpense({ status: 'DRAFT', items: [], data: { attachedFiles: [{ url: draftFile }] } });
+    const draft = await fakeExpense({ status: 'DRAFT', items: [], data: { attachedFiles: [{ url: draftFile }] } });
     const staleFile = fakeRootURL();
-    await fakeExpense({ status: 'APPROVED', items: [], data: { invoiceFile: { url: staleFile } } });
+    const submitted = await fakeExpense({ status: 'APPROVED', items: [], data: { invoiceFile: { url: staleFile } } });
 
     const summary = await main({ dryRun: false });
 
-    expect(summary.recorded).to.deep.eq([{ url: draftFile, kind: 'EXPENSE_ATTACHED_FILE', deletedAt: null }]);
-    expect(summary.skipped).to.deep.eq([{ url: staleFile, reason: 'onlyStaleDraftCopies' }]);
+    expect(summary.recorded).to.deep.eq([
+      {
+        url: draftFile,
+        kind: 'EXPENSE_ATTACHED_FILE',
+        deletedAt: null,
+        references: [{ source: 'Expenses.data.attachedFiles[].url', sourceId: draft.id }],
+      },
+    ]);
+    expect(summary.skipped).to.deep.eq([
+      {
+        url: staleFile,
+        reason: 'onlyStaleDraftCopies',
+        references: [{ source: 'Expenses.data.invoiceFile.url', sourceId: submitted.id }],
+      },
+    ]);
     expect(await findFile(staleFile)).to.be.null;
   });
 
   it('only fixes the URLs of rich text fields with --onlyLongText, looking at all their references', async () => {
     const image = fakeRootURL();
-    await fakeUpdate({ html: `<p><img src="${image}" /></p>` });
+    const update = await fakeUpdate({ html: `<p><img src="${image}" /></p>` });
     const item = await fakeExpenseItem({ url: image });
     await softDelete('ExpenseItems', item.id, daysAgo(10));
     const attachedFile = fakeRootURL();
     await fakeExpenseAttachedFile({ url: attachedFile });
 
     const longTextSummary = await main({ dryRun: true, onlyLongText: true });
-    expect(longTextSummary.recorded).to.deep.eq([{ url: image, kind: 'UPDATE', deletedAt: null }]);
+    expect(longTextSummary.recorded).to.deep.eq([
+      {
+        url: image,
+        kind: 'UPDATE',
+        deletedAt: null,
+        references: [
+          { source: 'ExpenseItems.url', sourceId: item.id },
+          { source: 'Updates.html', sourceId: update.id },
+        ],
+      },
+    ]);
 
     const simpleSummary = await main({ dryRun: true, onlySimple: true });
     expect(simpleSummary.recorded.map(file => file.url)).to.have.members([image, attachedFile]);
@@ -159,7 +190,7 @@ describe('scripts/uploaded-files/record-existing-files', () => {
 
   it('skips the files missing on S3 and reports other S3 errors without stopping', async () => {
     const missingURL = fakeRootURL();
-    await fakeExpenseAttachedFile({ url: missingURL });
+    const missingAttachedFile = await fakeExpenseAttachedFile({ url: missingURL });
     getFileInfoFromS3.withArgs(missingURL).rejects(notFoundError());
     const failingURL = fakeRootURL();
     await fakeExpenseAttachedFile({ url: failingURL });
@@ -169,7 +200,13 @@ describe('scripts/uploaded-files/record-existing-files', () => {
 
     const summary = await main({ dryRun: false });
 
-    expect(summary.skipped).to.deep.eq([{ url: missingURL, reason: 'missingOnS3' }]);
+    expect(summary.skipped).to.deep.eq([
+      {
+        url: missingURL,
+        reason: 'missingOnS3',
+        references: [{ source: 'ExpenseAttachedFiles.url', sourceId: missingAttachedFile.id }],
+      },
+    ]);
     expect(summary.errors.map(error => [error.url, error.error.message])).to.deep.eq([[failingURL, 'S3 is down']]);
     expect(summary.recorded.map(file => file.url)).to.deep.eq([url]);
     expect(await findFile(missingURL)).to.be.null;
@@ -177,12 +214,18 @@ describe('scripts/uploaded-files/record-existing-files', () => {
   });
 
   it('restores a soft-deleted item file used by a live attached file, as an attached file', async () => {
-    const file = await fakeSoftDeletedItemFileUsedByAttachedFile();
+    const { file, references } = await fakeSoftDeletedItemFileUsedByAttachedFile();
 
     const summary = await main({ dryRun: false });
 
     expect(summary.restored).to.deep.eq([
-      { id: file.id, url: file.getDataValue('url'), previousKind: 'EXPENSE_ITEM', kind: 'EXPENSE_ATTACHED_FILE' },
+      {
+        id: file.id,
+        url: file.getDataValue('url'),
+        previousKind: 'EXPENSE_ITEM',
+        kind: 'EXPENSE_ATTACHED_FILE',
+        references,
+      },
     ]);
     const reloaded = await models.UploadedFile.findByPk(file.id, { paranoid: false });
     expect(reloaded.deletedAt).to.be.null;
@@ -195,7 +238,7 @@ describe('scripts/uploaded-files/record-existing-files', () => {
   });
 
   it('writes nothing in dry run', async () => {
-    const file = await fakeSoftDeletedItemFileUsedByAttachedFile();
+    const { file } = await fakeSoftDeletedItemFileUsedByAttachedFile();
     const { url: newURL } = await fakeURLUsedByDeletedItemAndAttachedFile();
     const filesCount = await models.UploadedFile.count({ paranoid: false });
 
@@ -208,33 +251,44 @@ describe('scripts/uploaded-files/record-existing-files', () => {
   });
 
   it('only reports the files to restore with --no-restore', async () => {
-    const file = await fakeSoftDeletedItemFileUsedByAttachedFile();
+    const { file, references } = await fakeSoftDeletedItemFileUsedByAttachedFile();
 
     const summary = await main({ dryRun: false, restore: false });
 
-    expect(summary.notRestored).to.deep.eq([{ id: file.id, url: file.getDataValue('url'), reason: 'restoreDisabled' }]);
+    expect(summary.notRestored).to.deep.eq([
+      { id: file.id, url: file.getDataValue('url'), reason: 'restoreDisabled', references },
+    ]);
     expect(summary.restored).to.be.empty;
     await expectUnchanged(file);
   });
 
   it('does not restore a file missing on S3', async () => {
-    const file = await fakeSoftDeletedItemFileUsedByAttachedFile();
+    const { file, references } = await fakeSoftDeletedItemFileUsedByAttachedFile();
     getFileInfoFromS3.withArgs(file.getDataValue('url')).rejects(notFoundError());
 
     const summary = await main({ dryRun: false });
 
-    expect(summary.notRestored).to.deep.eq([{ id: file.id, url: file.getDataValue('url'), reason: 'missingOnS3' }]);
+    expect(summary.notRestored).to.deep.eq([
+      { id: file.id, url: file.getDataValue('url'), reason: 'missingOnS3', references },
+    ]);
     await expectUnchanged(file);
   });
 
   it('reports a deleted export used by a live expense file, without restoring it nor changing its kind', async () => {
     const file = await fakeUploadedFile({ kind: 'TRANSACTIONS_CSV_EXPORT' });
     await file.destroy();
-    await fakeExpenseAttachedFile({ url: file.getDataValue('url') });
+    const attachedFile = await fakeExpenseAttachedFile({ url: file.getDataValue('url') });
 
     const summary = await main({ dryRun: false });
 
-    expect(summary.notRestored).to.deep.eq([{ id: file.id, url: file.getDataValue('url'), reason: 'kindMismatch' }]);
+    expect(summary.notRestored).to.deep.eq([
+      {
+        id: file.id,
+        url: file.getDataValue('url'),
+        reason: 'kindMismatch',
+        references: [{ source: 'ExpenseAttachedFiles.url', sourceId: attachedFile.id }],
+      },
+    ]);
     expect(summary.restored).to.be.empty;
     expect(getFileInfoFromS3.called).to.be.false;
     await expectUnchanged(file);
@@ -252,5 +306,90 @@ describe('scripts/uploaded-files/record-existing-files', () => {
     ]);
     await invoice.reload({ paranoid: false });
     expect(invoice.deletedAt).to.be.null;
+  });
+
+  describe('on AWS', () => {
+    const bucket = 'oc-test-files';
+    const canonicalURL = (key: string) => `https://${bucket}.s3.us-west-1.amazonaws.com/${key}`;
+
+    beforeEach(() => {
+      sandbox.stub(config, 'aws').value({ s3: { bucket } });
+    });
+
+    // Raw queries: the models would not take every spelling
+    const setText = (
+      table: 'Collectives' | 'Comments',
+      column: 'backgroundImage' | 'html',
+      id: number,
+      value: string,
+    ) =>
+      sequelize.query(`UPDATE "${table}" SET "${column}" = :value WHERE "id" = :id`, { replacements: { id, value } });
+
+    it('records a file referenced with other spellings of its URL under its canonical URL, saying where', async () => {
+      const key = `${uuid()}/an%20image.png`;
+      const collective = await fakeCollective();
+      const legacyURL = `http://${bucket}.s3-us-west-1.amazonaws.com/${key}`;
+      await setText('Collectives', 'backgroundImage', collective.id, legacyURL);
+      const comment = await fakeComment();
+      await setText('Comments', 'html', comment.id, `<img src="https://s3.amazonaws.com/${bucket}/${key}" />`);
+      const logs = sandbox.spy(logger, 'info');
+
+      const summary = await main({ dryRun: false });
+
+      const url = canonicalURL(key);
+      const references = [
+        { source: 'Collectives.backgroundImage', sourceId: collective.id },
+        { source: 'Comments.html', sourceId: comment.id },
+      ];
+      expect(summary.recorded).to.deep.eq([{ url, kind: 'ACCOUNT_BANNER', deletedAt: null, references }]);
+      expect(getFileInfoFromS3.args).to.deep.eq([[url]]); // HEAD on the canonical URL
+      const file = await findFile(url);
+      expect(file.kind).to.eq('ACCOUNT_BANNER');
+      expect(file.CreatedByUserId).to.be.null;
+      const recordedLogs = logs.args.map(args => String(args[0])).filter(log => log.startsWith('Recorded'));
+      expect(recordedLogs).to.have.length(1);
+      expect(recordedLogs[0]).to.include(url);
+      expect(recordedLogs[0]).to.include(`Collectives.backgroundImage #${collective.id}, Comments.html #${comment.id}`);
+      await collective.reload();
+      expect(collective.backgroundImage).to.eq(legacyURL); // The references are left as written
+    });
+
+    it('restores a soft-deleted file used with another spelling of its URL', async () => {
+      const key = `${uuid()}.pdf`;
+      const file = await fakeUploadedFile({ kind: 'EXPENSE_ITEM', url: canonicalURL(key) });
+      await file.destroy();
+      const attachedFile = await fakeExpenseAttachedFile();
+      await sequelize.query(`UPDATE "ExpenseAttachedFiles" SET "url" = :url WHERE "id" = :id`, {
+        replacements: { id: attachedFile.id, url: `https://s3-us-west-1.amazonaws.com/${bucket}/${key}` },
+      });
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.restored.map(restored => [restored.id, restored.url, restored.kind])).to.deep.eq([
+        [file.id, canonicalURL(key), 'EXPENSE_ATTACHED_FILE'],
+      ]);
+      expect(getFileInfoFromS3.args).to.deep.eq([[canonicalURL(key)]]);
+      await file.reload({ paranoid: false });
+      expect(file.deletedAt).to.be.null;
+    });
+
+    it('ignores the URLs of other buckets and hosts', async () => {
+      const key = `${uuid()}.png`;
+      const otherURLs = [
+        `https://${bucket}-archive.s3.us-west-1.amazonaws.com/${key}`,
+        `https://x${bucket}.s3-us-west-1.amazonaws.com/${key}`,
+        `https://s3.amazonaws.com/${bucket}-archive/${key}`,
+        `https://example.com/${bucket}/${key}`,
+      ];
+      for (const url of otherURLs) {
+        await setText('Collectives', 'backgroundImage', (await fakeCollective()).id, url);
+      }
+
+      const summary = await main({ dryRun: false });
+
+      expect(summary.recorded).to.be.empty;
+      expect(getFileInfoFromS3.called).to.be.false;
+      expect(await models.UploadedFile.count({ paranoid: false })).to.eq(0);
+    });
   });
 });

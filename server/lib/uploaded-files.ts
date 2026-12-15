@@ -1,5 +1,6 @@
 import assert from 'assert';
 
+import config from 'config';
 import { escapeRegExp, minBy } from 'lodash';
 import type { Transaction } from 'sequelize';
 
@@ -10,7 +11,8 @@ import { getOpenCollectiveS3BucketURLPrefix } from './images';
 
 /**
  * A place where a file of our bucket can be referenced. `sql` is a SELECT returning, for each reference:
- * - `url` (text): the referenced URL. URLs outside our bucket are filtered out by `getFileReferencesQuery`
+ * - `url` (text): the referenced URL, as written. `getFileReferencesQuery` keeps those of our bucket and spells them
+ *   as `UploadedFiles` stores them
  * - `deletedAt` (timestamptz): `NULL` while the reference is live, else when it stopped being live, the deletion of a
  *   parent included (e.g. an item of a deleted expense)
  * - `UserId` (integer): who created the file, when known
@@ -28,7 +30,10 @@ export type FileReferenceSource = {
 
 /** A row of `getFileReferencesQuery` (and of the `FILE_REFERENCES_TABLE` table) */
 export type FileReference = {
-  /** A URL of our bucket */
+  /**
+   * A URL of our bucket, spelled as `UploadedFiles` stores them (`getOpenCollectiveS3BucketURLPrefix`) whatever the
+   * spelling of the reference, so that it can be compared with `UploadedFiles.url`. The key is left as written.
+   */
   url: string;
   /** The kind of file this use implies */
   kind: FileKind;
@@ -66,14 +71,14 @@ const urlFieldSQL = (table: string, urlSQL: string, userIdSQL = 'NULL::integer')
 
 /**
  * References in the `<img src="...">` of an HTML field, live while their row (`t`, paranoid) is not deleted. The
- * `LIKE` spares the regular expression to the rows that have no file of our bucket.
+ * `ILIKE` on the bucket name spares the regular expression to the rows that have no file of our bucket.
  */
 const richTextFieldSQL = (table: string, htmlSQL: string, userIdSQL = 'NULL::integer') => `
   SELECT (img."captures")[1] AS "url", t."deletedAt", ${userIdSQL} AS "UserId", FALSE AS "isStaleDraftCopy",
     NULL::integer AS "UploadedFileId", t."id" AS "sourceId"
   FROM "${table}" t
   CROSS JOIN LATERAL regexp_matches(${htmlSQL}, :fileRefImgSrcRegex, 'g') AS img("captures")
-  WHERE ${htmlSQL} LIKE :fileRefHtmlLike
+  WHERE ${htmlSQL} ILIKE :fileRefBucketLike
 `;
 
 /** References by foreign key, soft-deleted files included, live while their row (`t`, paranoid) is not deleted */
@@ -183,7 +188,7 @@ export const FILE_REFERENCE_SOURCES: Record<FileKind, readonly FileReferenceSour
         FROM "ExpenseItems" item
         INNER JOIN "Expenses" e ON e."id" = item."ExpenseId"
         CROSS JOIN LATERAL regexp_matches(item."description", :fileRefImgSrcRegex, 'g') AS img("captures")
-        WHERE item."description" LIKE :fileRefHtmlLike
+        WHERE item."description" ILIKE :fileRefBucketLike
       `,
     },
     { name: 'Expenses.data.items[].url', type: 'url', sql: expenseDraftArraySQL('items') },
@@ -253,21 +258,57 @@ const getRequiredBucketURLPrefix = (): string => {
   return prefix;
 };
 
-/** A `LIKE` pattern matching the URLs of our bucket. Throws when no bucket is configured. */
+/**
+ * A `LIKE` pattern matching the URLs of our bucket, as `UploadedFiles` stores them. Throws when no bucket is
+ * configured.
+ */
 export const getBucketURLLikePattern = (): string => `${escapeLikePattern(getRequiredBucketURLPrefix())}%`;
+
+/** `text` in a regular expression, matched whatever the case of its letters */
+const anyCase = (text: string): string =>
+  escapeRegExp(text).replace(/[a-z]/gi, letter => `[${letter.toLowerCase()}${letter.toUpperCase()}]`);
+
+/**
+ * A regular expression (Postgres) matching the start of the URLs of our bucket, up to the `/` before the key.
+ *
+ * On AWS, it also matches the other spellings of these URLs that older data holds, as they reach the same objects:
+ * their scheme can be `https:`, `http:` or omitted (`//`), and their host, matched whatever its case, can be
+ * - `<bucket>.s3.us-west-1.amazonaws.com` (the one `UploadedFiles` stores), `<bucket>.s3-us-west-1.amazonaws.com` or
+ *   `<bucket>.s3.amazonaws.com`
+ * - `s3.us-west-1.amazonaws.com`, `s3-us-west-1.amazonaws.com` or `s3.amazonaws.com`, followed by `/<bucket>`: S3
+ *   reads a bucket name in a path as written, so this one is case-sensitive
+ */
+const getBucketURLStartRegExp = (prefix: string): string => {
+  const bucket: string = config.aws.s3.bucket;
+  if (prefix !== `https://${bucket}.s3.us-west-1.amazonaws.com/`) {
+    return escapeRegExp(prefix); // A local S3 server (path-style), whose URLs have only been spelled this way
+  }
+
+  const s3Host = `${anyCase('s3')}(?:[.-]${anyCase('us-west-1')})?\\.${anyCase('amazonaws.com')}`;
+  const virtualHosted = `${anyCase(bucket)}\\.${s3Host}`;
+  const pathStyle = `${s3Host}/${escapeRegExp(bucket)}`;
+  return `(?:${anyCase('http')}[sS]?:)?//(?:${virtualHosted}|${pathStyle})/`;
+};
 
 /**
  * A query returning every reference (`FileReference`) to a file of our bucket, from all the sources of
  * `FILE_REFERENCE_SOURCES`, with the `replacements` it needs (their names start with `fileRef`). It has no trailing
  * semicolon, to be wrapped by the caller: in a sub-query, or in a temporary table (`createFileReferencesTable`) since
  * it reads large tables. Throws when no bucket is configured.
+ *
+ * The URLs of the references are spelled as `UploadedFiles` stores them: other spellings of our bucket's URLs (see
+ * `getBucketURLStartRegExp`) get the scheme and host of `getOpenCollectiveS3BucketURLPrefix`. The data is not changed.
  */
 export const getFileReferencesQuery = (): { sql: string; replacements: Record<string, string> } => {
   const prefix = getRequiredBucketURLPrefix();
+  const urlStartRegExp = getBucketURLStartRegExp(prefix);
   const replacements: Record<string, string> = {
     fileRefUrlLike: `${escapeLikePattern(prefix)}%`,
-    fileRefHtmlLike: `%${escapeLikePattern(prefix)}%`,
-    fileRefImgSrcRegex: `src="(${escapeRegExp(prefix)}[^"]+)"`,
+    // Every spelling has the bucket name, in the host or in the path
+    fileRefBucketLike: `%${escapeLikePattern(config.aws.s3.bucket)}%`,
+    fileRefUrlStartRegex: `^${urlStartRegExp}`,
+    fileRefUrlPrefix: prefix.replace(/\\/g, '\\\\'), // `\` is special in the replacement of `regexp_replace`
+    fileRefImgSrcRegex: `src="(${urlStartRegExp}[^"]+)"`,
   };
 
   const selects: string[] = [];
@@ -276,11 +317,18 @@ export const getFileReferencesQuery = (): { sql: string; replacements: Record<st
       const index = selects.length;
       replacements[`fileRefKind${index}`] = kind;
       replacements[`fileRefSource${index}`] = source.name;
+      // A foreign key gives the URL of its `UploadedFiles` row: it must stay equal to it
+      const urlSQL =
+        source.type === 'foreignKey' ? '"url"' : 'regexp_replace("url", :fileRefUrlStartRegex, :fileRefUrlPrefix)';
       selects.push(`
         SELECT
           "url", :fileRefKind${index}::text AS "kind", "deletedAt", "UserId", "isStaleDraftCopy", "UploadedFileId",
           :fileRefSource${index}::text AS "source", "sourceId"
-        FROM (${source.sql}) AS "reference"
+        FROM (
+          SELECT ${urlSQL} AS "url", "deletedAt", "UserId", "isStaleDraftCopy", "UploadedFileId", "sourceId"
+          FROM (${source.sql}) AS "reference"
+          WHERE "url" ILIKE :fileRefBucketLike
+        ) AS "canonicalReference"
         WHERE "url" LIKE :fileRefUrlLike
       `);
     }

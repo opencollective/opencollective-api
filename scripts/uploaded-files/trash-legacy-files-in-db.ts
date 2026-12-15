@@ -1,8 +1,8 @@
 /**
  * Soft-deletes the uploaded files that nothing uses anymore: files of our bucket created more than `--olderThan` days
  * ago, with no reference (any place of `FILE_REFERENCE_SOURCES` in `server/lib/uploaded-files.ts`, whatever the kind of
- * the file) that is live or was deleted less than `--olderThan` days ago. They are marked with
- * `data.deletedByTrashLegacyFilesInDbAt`.
+ * the file and the spelling of its URL there) that is live or was deleted less than `--olderThan` days ago. They are
+ * marked with `data.deletedByTrashLegacyFilesInDbAt`.
  *
  * Dry run by default, run with `DRY_RUN=false` to delete.
  */

@@ -15,7 +15,13 @@ import {
   sqlIsLiveFileReference,
 } from '../../../server/lib/uploaded-files';
 import { sequelize } from '../../../server/models';
-import { fakeCollective, fakeExpense, fakeOpenCollectiveS3URL, fakeUpdate } from '../../test-helpers/fake-data';
+import {
+  fakeCollective,
+  fakeExpense,
+  fakeOpenCollectiveS3URL,
+  fakeUpdate,
+  fakeUploadedFile,
+} from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
 describe('server/lib/uploaded-files', () => {
@@ -112,6 +118,9 @@ describe('server/lib/uploaded-files', () => {
         replacements: { id, value: JSON.stringify(value) },
       });
 
+    const setText = (table: 'Collectives' | 'Updates', column: 'backgroundImage' | 'html', id: number, value: string) =>
+      sequelize.query(`UPDATE "${table}" SET "${column}" = :value WHERE "id" = :id`, { replacements: { id, value } });
+
     it('reads JSON and HTML values, and ignores what is malformed or outside our bucket', async () => {
       const image = fakeOpenCollectiveS3URL({ key: `${uuid()}.png` });
       const receiptImage = fakeOpenCollectiveS3URL({ key: `${uuid()}.png` });
@@ -147,6 +156,92 @@ describe('server/lib/uploaded-files', () => {
       ]);
       expect(references.map(ref => ref.isStaleDraftCopy)).to.deep.eq([false, false, false]);
       expect(references.map(ref => ref.deletedAt)).to.deep.eq([null, null, null]);
+    });
+
+    it('does not read the AWS spellings of our URLs with a local S3 server', async () => {
+      const collective = await fakeCollective();
+      const awsURL = `https://${config.aws.s3.bucket}.s3-us-west-1.amazonaws.com/${uuid()}.png`;
+      await setText('Collectives', 'backgroundImage', collective.id, awsURL);
+
+      const references = await getReferences();
+      expect(references.filter(ref => ref.source === 'Collectives.backgroundImage')).to.be.empty;
+    });
+
+    describe('on AWS', () => {
+      const bucket = 'oc-test.files'; // With a dot, to check that it only matches a dot
+      const canonicalPrefix = `https://${bucket}.s3.us-west-1.amazonaws.com/`;
+
+      beforeEach(async () => {
+        await resetTestDB();
+        sandbox.stub(config, 'aws').value({ s3: { bucket } });
+      });
+
+      /** All the spellings of our bucket's URLs, the canonical one first */
+      const ourPrefixes = [
+        canonicalPrefix,
+        `http://${bucket}.s3.us-west-1.amazonaws.com/`,
+        `https://${bucket}.s3-us-west-1.amazonaws.com/`,
+        `http://${bucket}.s3-us-west-1.amazonaws.com/`,
+        `https://${bucket}.s3.amazonaws.com/`,
+        `//${bucket}.s3.amazonaws.com/`,
+        `https://s3.us-west-1.amazonaws.com/${bucket}/`,
+        `https://s3-us-west-1.amazonaws.com/${bucket}/`,
+        `https://s3.amazonaws.com/${bucket}/`,
+        `http://s3.amazonaws.com/${bucket}/`,
+        `HTTPS://${bucket.toUpperCase()}.S3-US-WEST-1.AMAZONAWS.COM/`,
+        `Http://S3.Amazonaws.Com/${bucket}/`,
+      ];
+
+      const otherPrefixes = [
+        `https://${bucket}-archive.s3.us-west-1.amazonaws.com/`,
+        `https://x${bucket}.s3.us-west-1.amazonaws.com/`,
+        `https://s3.us-west-1.amazonaws.com/${bucket}-archive/`,
+        `https://s3.amazonaws.com/x${bucket}/`,
+        `https://s3.amazonaws.com/${bucket.toUpperCase()}/`, // S3 reads a bucket name in a path as written
+        `https://oc-testxfiles.s3.amazonaws.com/${bucket}/`, // Named like ours if a dot matched anything
+        `https://s3.amazonaws.com/oc-testxfiles/${bucket}/`,
+        `https://${bucket}.s3.eu-west-1.amazonaws.com/`,
+        `https://${bucket}.s3.us-west-1.amazonaws.com.example.com/`,
+        `https://${bucket}.s3.us-west-1.amazonaws.com@example.com/`,
+        `https://example.com/${bucket}/`,
+        `ftp://${bucket}.s3.amazonaws.com/`,
+      ];
+
+      // The key is left as written, percent-encoding included
+      const withKeys = (prefixes: string[]) => prefixes.map(prefix => ({ prefix, key: `${uuid()}/an%20image.png` }));
+
+      it('reads the URLs of our bucket in all their spellings as UploadedFiles stores them, not the others', async () => {
+        const ours = withKeys(ourPrefixes);
+        const all = [...ours, ...withKeys(otherPrefixes)];
+        for (const { prefix, key } of all) {
+          await setText('Collectives', 'backgroundImage', (await fakeCollective()).id, `${prefix}${key}`);
+        }
+        const update = await fakeUpdate();
+        const html = all.map(({ prefix, key }) => `<p><img src="${prefix}${key}" /></p>`).join('');
+        await setText('Updates', 'html', update.id, html);
+        const draft = await fakeExpense({ status: 'DRAFT', items: [] });
+        await setJSON('Expenses', 'data', draft.id, {
+          items: all.map(({ prefix, key }) => ({ url: `${prefix}${key}` })),
+        });
+
+        const references = await getReferences();
+        const expectedURLs = ours.map(({ key }) => `${canonicalPrefix}${key}`).sort();
+        for (const source of ['Collectives.backgroundImage', 'Updates.html', 'Expenses.data.items[].url']) {
+          const urls = references.filter(ref => ref.source === source).map(ref => ref.url);
+          expect(urls.sort(), source).to.deep.eq(expectedURLs);
+        }
+        expect(references).to.have.length(3 * ours.length);
+      });
+
+      it('reads the foreign keys with the URL of their UploadedFiles row', async () => {
+        const invoice = await fakeUploadedFile({ kind: 'EXPENSE_INVOICE', url: `${canonicalPrefix}${uuid()}.pdf` });
+        const expense = await fakeExpense({ items: [], InvoiceFileId: invoice.id });
+
+        const references = await getReferences();
+        expect(references.map(ref => [ref.source, ref.url, ref.UploadedFileId, ref.sourceId])).to.deep.eq([
+          ['Expenses.InvoiceFileId', invoice.getDataValue('url'), invoice.id, expense.id],
+        ]);
+      });
     });
   });
 });
