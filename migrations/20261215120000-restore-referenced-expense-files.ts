@@ -12,9 +12,9 @@ import { parseToBoolean } from '../server/lib/utils';
  * serves these files through `/api/files` again.
  *
  * Expense files are referenced by URL (`ExpenseItems.url`, `ExpenseAttachedFiles.url`, the `data` of drafts) or by
- * `Expenses.InvoiceFileId`. While their row is soft-deleted, GraphQL returns the raw S3 URL (the `byUrl` loader skips
- * deleted rows, so the URL is not swapped for an `/api/files` one), the invoice of an expense resolves to null, and
- * `/api/files` answers 403 to everyone. Rows ended up there through:
+ * `Expenses.InvoiceFileId`. While their row is soft-deleted, the API cannot serve these files through `/api/files`: the
+ * `byUrl` loader skips deleted rows, the invoice of an expense resolves to null, and `/api/files` answers 403. Rows
+ * ended up there through:
  * - `scripts/uploaded-files/record-existing-files.ts`: a URL used by a deleted and a live record was recorded as
  *   deleted (`MIN("deletedAt")` ignores NULL), with the kind of the first field processed (e.g. a file attached to a
  *   live expense, recorded as a deleted `EXPENSE_ITEM` because a deleted item used the same URL)
@@ -81,6 +81,12 @@ module.exports = {
   async up(queryInterface: QueryInterface) {
     const prefix = getOurBucketPrefix();
     if (!prefix) {
+      // Sequelize records the migration as done even when it returns early: in production, fail so that it runs again
+      // once the bucket is configured
+      if (config.env === 'production') {
+        throw new Error(`${MIGRATION_NAME}: AWS_S3_BUCKET must be set to restore the expense files`);
+      }
+
       logger.warn(`${MIGRATION_NAME}: S3 is not configured (no bucket), no file to restore`);
       return;
     }

@@ -73,8 +73,8 @@ describe('migrations/20261215120000-restore-referenced-expense-files', () => {
     );
 
   /**
-   * Group A: a file attached to a live expense, at the root of the bucket (legacy upload), that
-   * `record-existing-files.ts` recorded as a deleted `EXPENSE_ITEM` because a deleted item used the same URL
+   * Group A: a file attached to a live expense, that `record-existing-files.ts` recorded as a deleted `EXPENSE_ITEM`
+   * because a deleted item used the same URL
    */
   const fakeGroupA = async ({ CollectiveId = undefined }: { CollectiveId?: number } = {}) => {
     const url = fakeOpenCollectiveS3URL({ key: `${uuid()}.jpg` });
@@ -364,7 +364,7 @@ describe('migrations/20261215120000-restore-referenced-expense-files', () => {
       expect((await reload(pathStyle.file)).deletedAt).to.deep.eq(DELETED_AT); // Not our bucket with this config
     });
 
-    it('does nothing when S3 is not configured', async () => {
+    it('does nothing when S3 is not configured, outside production', async () => {
       await fakeGroupA();
       await fakeGroupE();
       sandbox.stub(config.aws.s3, 'bucket').value(null);
@@ -376,6 +376,21 @@ describe('migrations/20261215120000-restore-referenced-expense-files', () => {
 
       expect(await getRows()).to.deep.eq(before);
       expect(warn).to.have.been.calledWith(`${MIGRATION_NAME}: S3 is not configured (no bucket), no file to restore`);
+    });
+
+    it('fails in production when S3 is not configured, so that it runs again once it is', async () => {
+      await fakeGroupA();
+      await fakeGroupE();
+      sandbox.stub(config, 'env').value('production');
+      sandbox.stub(config.aws.s3, 'bucket').value(null);
+      sandbox.stub(config.aws.s3, 'endpoint').value(undefined);
+      const before = await getRows();
+
+      await expect(up()).to.be.rejectedWith(
+        `${MIGRATION_NAME}: AWS_S3_BUCKET must be set to restore the expense files`,
+      );
+
+      expect(await getRows()).to.deep.eq(before);
     });
   });
 
@@ -469,7 +484,7 @@ describe('migrations/20261215120000-restore-referenced-expense-files', () => {
         return result.data.expense;
       };
 
-      // Before: GraphQL gives the raw S3 URLs and no invoice, `/api/files` refuses everyone
+      // Before: the files are not served through `/api/files`, and the invoice resolves to null
       expect((await queryExpenseFiles(groupA.expense)).attachedFiles).to.deep.eq([{ url: urlOf(groupA.file) }]);
       expect((await queryExpenseFiles(groupD.expense)).items).to.deep.eq([{ url: urlOf(groupD.file) }]);
       expect((await queryExpenseFiles(groupE.expense)).invoiceFile).to.be.null;
