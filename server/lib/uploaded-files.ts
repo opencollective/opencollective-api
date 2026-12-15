@@ -20,7 +20,7 @@ import { getOpenCollectiveS3BucketURLPrefix } from './images';
  * - `UploadedFileId` (integer): for foreign keys, the linked `UploadedFiles` row
  * - `sourceId` (integer): the id of the referencing row in its table
  */
-export type FileReferenceSource = {
+type FileReferenceSource = {
   /** Where the reference is, for logs and reports */
   name: string;
   /** `url`: a column or JSON value holding a URL; `richText`: images of an HTML field; `foreignKey`: an `UploadedFileId` */
@@ -408,7 +408,7 @@ export const FILE_KINDS_BY_PRIORITY = (Object.keys(FILE_KIND_PRIORITY) as FileKi
 
 const EXPENSE_FILE_KINDS: readonly FileKind[] = ['EXPENSE_INVOICE', 'EXPENSE_ATTACHED_FILE', 'EXPENSE_ITEM'];
 
-export const isExpenseFileKind = (kind: FileKind): boolean => EXPENSE_FILE_KINDS.includes(kind);
+const isExpenseFileKind = (kind: FileKind): boolean => EXPENSE_FILE_KINDS.includes(kind);
 
 /**
  * The kind of a file given the kinds of its live references: its current kind if one of them has it, else the most
