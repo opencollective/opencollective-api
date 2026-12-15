@@ -10,7 +10,7 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
-import { isNil, omit } from 'lodash';
+import { isNil } from 'lodash';
 import { OrderItem, QueryTypes, WhereOptions } from 'sequelize';
 
 import type { CollectiveType } from '../../../constants/collectives';
@@ -20,10 +20,12 @@ import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { Collective, sequelize } from '../../../models';
 import Tier, { AllTierTypes, TierType } from '../../../models/Tier';
 import { checkReceiveFinancialContributions } from '../../common/features';
+import { BadRequest } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLContributorCollection } from '../collection/ContributorCollection';
 import { GraphQLTierCollection } from '../collection/TierCollection';
 import { GraphQLAccountType, GraphQLMemberRole, GraphQLTierType } from '../enum';
+import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
 
 import { CollectionArgs, collectionLimitArg } from './Collection';
 
@@ -111,10 +113,19 @@ export const AccountWithContributionsFields = {
     args: {
       ...CollectionArgs,
       roles: { type: new GraphQLList(GraphQLMemberRole) },
+      tier: {
+        type: GraphQLTierReferenceInput,
+        description: 'Filter contributors by tier. Pass null to filter for contributors without any tier.',
+      },
     },
     async resolve(
       collective: Collective,
-      args: { limit: number; offset: number; roles?: MemberRoles[] },
+      args: {
+        limit: number;
+        offset: number;
+        roles?: MemberRoles[];
+        tier?: { id?: string; legacyId?: number } | null;
+      },
       req: express.Request,
     ): Promise<Record<string, unknown>> {
       if (collective.isIncognito || collective.type === 'USER' || !(await canSeePrivateAccount(req, collective))) {
@@ -122,8 +133,18 @@ export const AccountWithContributionsFields = {
       }
 
       const contributorsCache = await req.loaders.Contributors.forCollectiveId.load(collective.id);
-      const contributors = contributorsCache.all || [];
-      const filteredContributors = await filterContributors(req, contributors, omit(args, ['offset', 'limit']));
+      let contributors = contributorsCache.all || [];
+      if (args.tier) {
+        const tier = (await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true }))!;
+        if (tier.CollectiveId !== collective.id) {
+          throw new BadRequest('Tier does not belong to this collective');
+        }
+        contributors = contributorsCache.tiers?.[tier.id.toString()] || [];
+      } else if (args.tier === null) {
+        contributors = contributors.filter(contributor => !contributor.tiersIds.some(Boolean));
+      }
+
+      const filteredContributors = await filterContributors(req, contributors, { roles: args.roles });
       const offset = args.offset || 0;
       const limit = args.limit || 50;
       return {
