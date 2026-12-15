@@ -27440,7 +27440,7 @@ type Mutation {
     expense: ExpenseUpdateInput!
 
     """
-    Edit draft without submiting it
+    When true, a draft is never submitted: its author saves changes to the draft, other users go through the regular edit permissions. The invitee or holder of the draft key cannot change the payee, payout method or payee location this way.
     """
     isDraftEdit: Boolean! = false
 
