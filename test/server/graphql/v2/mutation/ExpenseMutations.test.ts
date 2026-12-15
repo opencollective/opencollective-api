@@ -10990,7 +10990,13 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
     const setupStripeExpense = async ({
       stripePaymentIntent,
-    }: { stripePaymentIntent?: Record<string, unknown> } = {}) => {
+      type = ExpenseTypes.PLATFORM_BILLING,
+      payoutMethodType = PayoutMethodTypes.STRIPE,
+    }: {
+      stripePaymentIntent?: Record<string, unknown>;
+      type?: ExpenseTypes;
+      payoutMethodType?: PayoutMethodTypes;
+    } = {}) => {
       const hostAdmin = await fakeUser();
       const host = await fakeActiveHost({ admin: hostAdmin });
       await fakeConnectedAccount({
@@ -11002,18 +11008,79 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
       const collective = await fakeCollective({ HostCollectiveId: host.id });
       const payee = await fakeCollective({ HostCollectiveId: host.id });
+      const payoutMethod = await fakePayoutMethod({ type: payoutMethodType, CollectiveId: payee.id });
       const expense = await fakeExpense({
+        type,
         status: 'APPROVED',
         amount: 1000,
         currency: 'USD',
         CollectiveId: collective.id,
         FromCollectiveId: payee.id,
+        PayoutMethodId: payoutMethod.id,
         data: stripePaymentIntent ? { stripePaymentIntent } : {},
       });
       return { hostAdmin, expense };
     };
 
     const expenseRef = (expense: Expense) => ({ id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE) });
+
+    describe('only platform invoices can be paid by card', () => {
+      const stubStripe = () => ({
+        retrieve: sandbox.stub(stripe.paymentIntents, 'retrieve'),
+        customersCreate: sandbox
+          .stub(stripe.customers, 'create')
+          .resolves({ id: 'cus_test' } as unknown as Stripe.Response<Stripe.Customer>),
+        create: sandbox.stub(stripe.paymentIntents, 'create').resolves({
+          id: 'pi_new',
+          // eslint-disable-next-line camelcase
+          client_secret: 'cs_new',
+          status: 'requires_payment_method',
+        } as unknown as Stripe.Response<Stripe.PaymentIntent>),
+      });
+
+      for (const type of [ExpenseTypes.PLATFORM_BILLING, ExpenseTypes.SETTLEMENT]) {
+        it(`creates a PaymentIntent for a ${type} expense with a Stripe payout method`, async () => {
+          const { hostAdmin, expense } = await setupStripeExpense({ type });
+          const stubs = stubStripe();
+
+          const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
+
+          expect(result.errors).to.not.exist;
+          expect(result.data.createExpenseStripePaymentIntent.id).to.equal('pi_new');
+          expect(stubs.create.calledOnce).to.be.true;
+        });
+      }
+
+      for (const [label, setup] of [
+        ['an invoice', { type: ExpenseTypes.INVOICE, payoutMethodType: PayoutMethodTypes.BANK_ACCOUNT }],
+        ['a receipt', { type: ExpenseTypes.RECEIPT, payoutMethodType: PayoutMethodTypes.OTHER }],
+        ['a platform bill without a Stripe payout method', { payoutMethodType: PayoutMethodTypes.BANK_ACCOUNT }],
+        [
+          'a settlement without a Stripe payout method',
+          { type: ExpenseTypes.SETTLEMENT, payoutMethodType: PayoutMethodTypes.OTHER },
+        ],
+      ] as const) {
+        it(`does not create a PaymentIntent for ${label}`, async () => {
+          const { hostAdmin, expense } = await setupStripeExpense({
+            ...setup,
+            stripePaymentIntent: { id: 'pi_stored', amount: 1000, currency: 'usd' },
+          });
+          const stubs = stubStripe();
+
+          const result = await graphqlQueryV2(createPaymentIntentMutation, { expense: expenseRef(expense) }, hostAdmin);
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal(
+            'Only platform billing and settlement expenses can be paid by card',
+          );
+          expect(stubs.retrieve.called).to.be.false;
+          expect(stubs.customersCreate.called).to.be.false;
+          expect(stubs.create.called).to.be.false;
+          await expense.reload();
+          expect(expense.data.stripePaymentIntent!.id).to.equal('pi_stored');
+        });
+      }
+    });
 
     it('returns the stored PaymentIntent when it is still processing', async () => {
       const { hostAdmin, expense } = await setupStripeExpense({
