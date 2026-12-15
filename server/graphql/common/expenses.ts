@@ -4174,6 +4174,17 @@ export async function editExpense(
   }
 
   let payoutMethod: PayoutMethod | null | undefined = await expense.getPayoutMethod();
+  // A draft can be edited (e.g. by a host admin) without being submitted, so it may hold a payout method of its
+  // author. Never submit it for another payee with it.
+  if (
+    options?.isSubmittingDraft &&
+    isChangingPayee &&
+    expenseData.payoutMethod === undefined &&
+    payoutMethod &&
+    payoutMethod.CollectiveId !== fromCollective!.id
+  ) {
+    payoutMethod = null;
+  }
   let feesPayer = expense.feesPayer;
   const previousStatus = expense.status;
 

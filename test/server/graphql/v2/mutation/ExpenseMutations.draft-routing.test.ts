@@ -525,6 +525,35 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
     });
 
+    it('does not submit a draft for the invitee with a payout method an admin of the collective and its host set', async () => {
+      const { hostAdmin, author, invitee, draft } = await createDraft({ onHost: true });
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        {
+          expense: {
+            id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE),
+            payoutMethod: { type: 'OTHER', data: { content: 'Set by the host', currency: 'USD' } },
+          },
+          isDraftEdit: true,
+        },
+        hostAdmin,
+      );
+      expect(result.errors).to.not.exist;
+      await expectStillDraft(draft);
+      const authorPayoutMethod = await draft.getPayoutMethod();
+      expect(authorPayoutMethod?.CollectiveId).to.equal(author.CollectiveId);
+
+      const submitResult = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), payee: { legacyId: invitee.CollectiveId } } },
+        invitee,
+      );
+      expect(submitResult.errors).to.not.exist;
+      await expectSubmitted(draft);
+      expect(draft.FromCollectiveId).to.equal(invitee.CollectiveId);
+      expect(draft.PayoutMethodId).to.be.null;
+    });
+
     it('keeps a receipt draft whose items have no file when an admin of the collective and its host edits its title', async () => {
       const { hostAdmin, invitee, draft } = await createDraft({ onHost: true });
       await draft.update({ type: ExpenseType.RECEIPT });

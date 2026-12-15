@@ -118,10 +118,11 @@ export async function expenseKycStatus(
 
 export async function handleExpensePayoutMethodChange(
   expense: Expense,
-  oldPayoutMethod: PayoutMethod,
-  newPayoutMethod: PayoutMethod,
+  oldPayoutMethod: PayoutMethod | null,
+  newPayoutMethod: PayoutMethod | null,
 ) {
-  if (oldPayoutMethod?.id === newPayoutMethod.id) {
+  // Removing the payout method (e.g. submitting a draft for another payee) is not a change to record
+  if (!newPayoutMethod || oldPayoutMethod?.id === newPayoutMethod.id) {
     return;
   }
 
