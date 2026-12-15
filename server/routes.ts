@@ -54,6 +54,7 @@ import sanitizer from './middleware/sanitizer';
 const upload = multer();
 
 const ROBOTS_TXT = `# Public data is available through GraphQL v2, see https://opencollective.com/llms.txt
+# Documentation: https://developers.opencollective.com/welcome
 User-agent: *
 Allow: /graphql/v2
 Disallow: /
