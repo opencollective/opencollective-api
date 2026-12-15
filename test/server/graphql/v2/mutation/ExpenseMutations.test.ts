@@ -3883,7 +3883,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           );
 
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.match(/provided with this invitation is already used by another expense/);
+          // Sent with the submission, not taken from the draft: the message does not mention the invitation
+          expect(result.errors[0].message).to.match(/^This invoice file is already used by another expense/);
           await second.expense.reload();
           expect(second.expense.status).to.equal(expenseStatus.DRAFT);
           expect(second.expense.InvoiceFileId).to.be.null;

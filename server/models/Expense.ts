@@ -1167,7 +1167,8 @@ Expense.init(
         // Not considering ExpensesAttachedFiles because they don't support soft delete (they should).
         // The invoice file is kept, and so is `InvoiceFileId` (restoring the expense brings its invoice back): legacy
         // invoice files can still be linked to another expense. `scripts/uploaded-files/trash-legacy-files-in-db.ts`
-        // soft-deletes the invoice files that no expense links any more, after its grace period.
+        // soft-deletes it once the expense has been deleted for longer than the script's grace period (`--olderThan`),
+        // if nothing else references it.
         const promises = [
           ExpenseItem.destroy({ where: { ExpenseId: expense.id }, transaction: options.transaction }),
           models.Comment.destroy({ where: { ExpenseId: expense.id }, transaction: options.transaction }),

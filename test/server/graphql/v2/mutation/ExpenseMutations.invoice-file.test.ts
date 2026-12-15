@@ -11,7 +11,7 @@ import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/ide
 import * as awsS3 from '../../../../../server/lib/awsS3';
 import models, { Collective, Expense, UploadedFile, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
-import { fakeCollective, fakeExpense, fakeUploadedFile, fakeUser } from '../../../../test-helpers/fake-data';
+import { fakeCollective, fakeExpense, fakeUploadedFile, fakeUser, randStr } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const SHARED_INVOICE_FILE_ERROR =
@@ -80,6 +80,28 @@ const createInvoice = (submitter: User, account: Collective, invoiceFile: Upload
 
 const editInvoice = (submitter: User, expense: Expense, changes: Record<string, unknown>) =>
   graphqlQueryV2(editExpenseMutation, { expense: { ...expenseReference(expense), ...changes } }, submitter);
+
+/** A draft that another user sent to `invitee`, with an invoice file provided with the invitation */
+const fakeInvoiceDraft = async (invitee: User) => {
+  const inviter = await fakeUser();
+  const invitationInvoiceFile = await fakeInvoiceFile(inviter);
+  return fakeInvoice({
+    status: expenseStatus.DRAFT,
+    UserId: inviter.id,
+    data: {
+      draftKey: randStr('draft-key-'),
+      payee: invitee.collective!.minimal,
+      invoiceFile: { url: invitationInvoiceFile.getDataValue('url') },
+    },
+  });
+};
+
+const submitDraft = (invitee: User, draft: Expense, changes: Record<string, unknown>) =>
+  editInvoice(invitee, draft, {
+    payee: { legacyId: invitee.CollectiveId },
+    payoutMethod: { type: 'OTHER', data: { content: 'Send cash', currency: 'USD' } },
+    ...changes,
+  });
 
 /** The HTTP status of `GET /api/files/:id` for this user */
 const fetchFile = async (file: UploadedFile, user: User): Promise<number> => {
@@ -251,7 +273,39 @@ describe('server/graphql/v2/mutation/ExpenseMutations - invoice files', () => {
         expect(expense.description).to.eq('Consulting');
         expect(expense.InvoiceFileId).to.eq(ownInvoiceFile.id);
       });
+
+      it(`when an invitee submits a draft with their own invoice file, if ${otherExpenseLabel} uses it`, async () => {
+        const { submitter: invitee, invoiceFile } = await fakeInvoiceFileOfAnotherExpense();
+        const draft = await fakeInvoiceDraft(invitee);
+
+        const result = await submitDraft(invitee, draft, { invoiceFile: { url: invoiceFile.url } });
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].extensions.code).to.eq('ValidationFailed');
+        // Not the message about the invoice file provided with the invitation
+        expect(result.errors[0].message).to.eq(SHARED_INVOICE_FILE_ERROR);
+        await draft.reload();
+        expect(draft.status).to.eq(expenseStatus.DRAFT);
+        expect(draft.InvoiceFileId).to.be.null;
+      });
     }
+
+    it('when expenses are created at the same time with it', async () => {
+      const submitter = await fakeUser();
+      const invoiceFile = await fakeInvoiceFile(submitter);
+      const collective = await fakeCollective();
+
+      const results = await Promise.all([1, 2, 3].map(() => createInvoice(submitter, collective, invoiceFile)));
+
+      expect(results.filter(result => !result.errors)).to.have.length(1);
+      const failures = results.filter(result => result.errors);
+      expect(failures).to.have.length(2);
+      for (const failure of failures) {
+        expect(failure.errors[0].message).to.eq(SHARED_INVOICE_FILE_ERROR);
+      }
+      expect(await models.Expense.count({ where: { InvoiceFileId: invoiceFile.id }, paranoid: false })).to.eq(1);
+      expect(await models.Expense.count({ where: { CollectiveId: collective.id }, paranoid: false })).to.eq(1);
+    });
 
     describe('but first checks that the user can read the file', () => {
       const fakeInvoiceFileOfSomeoneElse = async () => {

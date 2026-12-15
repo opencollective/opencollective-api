@@ -2756,11 +2756,10 @@ const SHARED_DRAFT_INVOICE_FILE_ERROR =
   'The invoice file provided with this invitation is already used by another expense. Please upload the invoice again.';
 
 /**
- * An invoice file belongs to one expense, since access to the file follows the expense that links it. Throws if
- * another expense, deleted or not, links `uploadedFile`, unless it is already the invoice of `expense` (re-saving an
- * expense with its own invoice works, even for the legacy files that several expenses share). Call it after
- * `prepareInvoiceFile`, so that users learn nothing about the files they cannot read. With a transaction, the file's
- * row is locked first: a concurrent request linking the same file waits for this transaction, then sees its link.
+ * An invoice file is linked to one expense at most. Throws if another expense, deleted or not, links `uploadedFile`,
+ * unless it is already the invoice of `expense` (re-saving an expense with its own invoice works, even for the legacy
+ * files that several expenses share). Call it after `prepareInvoiceFile`. Inside a transaction, it locks the file's
+ * row first: a concurrent request linking the same file waits for this transaction, then sees its link.
  */
 async function assertInvoiceFileIsNotUsedByAnotherExpense(
   uploadedFile: UploadedFile,
@@ -3360,8 +3359,12 @@ export const isAccountHolderNameAndLegalNameMatch = (accountHolderName: string, 
  * and attached files the inviter provided. Fall back to the draft's files so that submitting doesn't drop
  * them: only an explicit `invoiceFile: null` or `attachedFiles: []` removes them. Files are passed as protected
  * URLs scoped to the draft, so they go through the same permission checks as the ones sent by the form.
+ * `recoveredInvoiceFile` tells whether the invoice file was taken from the draft.
  */
-async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData): Promise<ExpenseData> {
+async function withDraftFilesFallback(
+  draft: Expense,
+  expenseData: ExpenseData,
+): Promise<{ expenseData: ExpenseData; recoveredInvoiceFile: boolean }> {
   const getDraftFileUrl = (uploadedFile: UploadedFile) =>
     UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(uploadedFile, {
       expenseId: draft.id,
@@ -3380,6 +3383,7 @@ async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData):
   const draftInvoiceFile = draft.data?.invoiceFile as { url: string } | null | undefined;
   const draftAttachedFiles = draft.data?.attachedFiles as ExpenseData['attachedFiles'] | null | undefined;
   const result = { ...expenseData };
+  let recoveredInvoiceFile = false;
   if (
     isUndefined(expenseData.invoiceFile) &&
     draftInvoiceFile?.url &&
@@ -3395,13 +3399,14 @@ async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData):
       });
 
       result.invoiceFile = { url: getDraftFileUrl(uploadedFile) };
+      recoveredInvoiceFile = true;
     }
   }
   if (isNil(expenseData.attachedFiles) && size(draftAttachedFiles) > 0) {
     result.attachedFiles = compact(await Promise.all(draftAttachedFiles!.map(toDraftFileInput)));
   }
 
-  return result;
+  return { expenseData: result, recoveredInvoiceFile };
 }
 
 export async function submitExpenseDraft(
@@ -3548,9 +3553,13 @@ export async function submitExpenseDraft(
     queueSideEffect: QueueSideEffect,
   ) => {
     const status = getSubmittedStatus(draft);
-    const updatedExpense = await editExpense(req, await withDraftFilesFallback(draft, expenseData), {
+    const fallback = await withDraftFilesFallback(draft, expenseData);
+    const updatedExpense = await editExpense(req, fallback.expenseData, {
       ...options,
-      sharedInvoiceFileError: SHARED_DRAFT_INVOICE_FILE_ERROR,
+      // Only the invoice file taken from the draft is the one "provided with this invitation"
+      sharedInvoiceFileError: fallback.recoveredInvoiceFile
+        ? SHARED_DRAFT_INVOICE_FILE_ERROR
+        : SHARED_INVOICE_FILE_ERROR,
       transaction,
       queueSideEffect,
     });
@@ -4756,7 +4765,9 @@ export async function editExpense(
         });
       }
 
-      // The previous invoice file is kept, like when deleting the expense (see `afterDestroy` in `models/Expense.ts`)
+      // The previous invoice file is kept: legacy invoice files can still be linked to another expense. If nothing else
+      // references it, `scripts/uploaded-files/trash-legacy-files-in-db.ts` soft-deletes it on its next run, provided
+      // the file is older than the script's grace period (`--olderThan`).
       cleanExpenseData['InvoiceFileId'] = newInvoiceUploadedFile?.id ?? null;
     }
 
