@@ -9,7 +9,6 @@ import {
   cloneDeep,
   compact,
   defaults,
-  differenceBy,
   differenceWith,
   get,
   includes,
@@ -75,7 +74,6 @@ import {
   getTotalMoneyManagedAmount,
   getYearlyBudgetAmount,
 } from '../lib/budget';
-import { purgeCacheForCollective } from '../lib/cache';
 import {
   collectiveSlugReservedList,
   filterCollectiveSettings,
@@ -85,7 +83,6 @@ import {
   parseImageServiceUrl,
   validateSettings,
 } from '../lib/collectivelib';
-import { invalidateContributorsCache } from '../lib/contributors';
 import { getFxRate, roundCentsAmount } from '../lib/currency';
 import emailLib from '../lib/email';
 import { formatAddress } from '../lib/format-address';
@@ -119,7 +116,6 @@ import HostApplication, { HostApplicationStatus } from './HostApplication';
 import LegalDocument from './LegalDocument';
 import Location from './Location';
 import Member from './Member';
-import MemberInvitation, { PRIVATE_ACCOUNTS_SUPPORTED_ROLES } from './MemberInvitation';
 import { ModelWithPublicId } from './ModelWithPublicId';
 import Order from './Order';
 import PaymentMethod from './PaymentMethod';
@@ -159,15 +155,6 @@ type RawCurrencyTotal = { currency: SupportedCurrency; total: number };
 
 /** Result of the `COUNT(DISTINCT FromCollectiveId)` query in `getBackersCount` */
 type BackersCountRow = { dataValues?: { count?: number | string }; count?: number | string };
-
-/** A member entry passed to `editMembers` */
-type EditMemberInput = {
-  id?: number;
-  role: roles;
-  description?: string;
-  since?: Date;
-  member?: { id?: number; email?: string; name?: string; company?: string; website?: string };
-};
 
 type Goal = {
   type: string;
@@ -3128,184 +3115,6 @@ class Collective extends ModelWithPublicId<
     }
 
     return this;
-  };
-
-  // edit the list of members and admins of this collective (create/update/remove)
-  // creates a User and a UserCollective if needed
-  editMembers = async function (
-    this: Collective,
-    members: EditMemberInput[] | null | undefined,
-    defaultAttributes: { remoteUserCollectiveId?: number; CreatedByUserId?: number } = {},
-  ) {
-    if (!members || members.length === 0) {
-      return null;
-    }
-
-    if (members.filter(m => m.role === roles.ADMIN).length === 0) {
-      throw new Error('There must be at least one admin for the account');
-    }
-
-    const allowedRoles: readonly roles[] = this.isPrivate
-      ? PRIVATE_ACCOUNTS_SUPPORTED_ROLES
-      : [roles.ADMIN, roles.MEMBER, roles.ACCOUNTANT];
-
-    // Ensure only ADMIN and MEMBER roles are used here
-    members.forEach(member => {
-      if (!allowedRoles.includes(member.role)) {
-        throw new Error(`Cant edit or create membership with role ${member.role}`);
-      }
-    });
-
-    // Load existing data
-    const [oldMembers, oldInvitations] = <[Array<Member>, Array<MemberInvitation>]>await Promise.all([
-      this.getMembers({ where: { role: { [Op.in]: allowedRoles } } }),
-      MemberInvitation.findAll({
-        where: { CollectiveId: this.id, role: { [Op.in]: allowedRoles } },
-      }),
-    ]);
-
-    // remove the members that are not present anymore
-    const { remoteUserCollectiveId } = defaultAttributes;
-
-    // At least one admin must remain once the edit is applied. Pending invitations don't count,
-    // only existing members and the remote user adding themselves (which creates a membership directly).
-    const nbAdminsBefore = oldMembers.filter(m => m.role === roles.ADMIN).length;
-    const nbAdmins = members.filter(
-      m => m.role === roles.ADMIN && (m.id || (remoteUserCollectiveId && m.member?.id === remoteUserCollectiveId)),
-    ).length;
-    if (nbAdminsBefore && !nbAdmins) {
-      throw new Error('There must be at least one admin for the account');
-    }
-
-    const diff: Member[] = differenceBy(oldMembers, members, (m: { id?: number }) => m.id);
-
-    // Remove the invitations that are not present anymore
-    const invitationsDiff = oldInvitations.filter(invitation => {
-      return !members.some(
-        m => !m.id && m.member && m.member.id === invitation.MemberCollectiveId && m.role === invitation.role,
-      );
-    });
-
-    // Run all the writes in one transaction, so that an error (e.g. a failed invitation) does not leave
-    // members or invitations removed. "New member" emails are only sent once the transaction is committed.
-    const newMemberEmails: Array<{ user: User; role: string; member: Member }> = [];
-    await sequelize.transaction(async transaction => {
-      if (diff.length > 0) {
-        debug('editMembers', 'delete', diff);
-        const diffMemberIds = diff.map(m => m.id);
-        await Member.update({ deletedAt: new Date() }, { where: { id: { [Op.in]: diffMemberIds } }, transaction });
-      }
-
-      if (invitationsDiff.length > 0) {
-        await MemberInvitation.update(
-          { deletedAt: new Date() },
-          {
-            where: {
-              id: { [Op.in]: invitationsDiff.map(i => i.id) },
-              CollectiveId: this.id,
-            },
-            transaction,
-          },
-        );
-      }
-
-      // Add new members
-      for (const member of members) {
-        const memberAttributes = {
-          ...defaultAttributes,
-          description: member.description,
-          since: member.since,
-          role: member.role,
-        };
-
-        if (member.id) {
-          // Edit an existing membership (edit the role/description)
-          const editableAttributes = pick(member, ['role', 'description', 'since']);
-          debug('editMembers', 'update member', member.id, editableAttributes);
-          await Member.update(editableAttributes, {
-            where: {
-              id: member.id,
-              CollectiveId: this.id,
-              role: { [Op.in]: allowedRoles },
-            },
-            transaction,
-          });
-        } else if (remoteUserCollectiveId && member.member?.id === remoteUserCollectiveId) {
-          // When users try to add themselves (ie. when creating a collective) we don't need to send an invitation
-          await Member.create(
-            { ...memberAttributes, MemberCollectiveId: member.member.id, CollectiveId: this.id },
-            { transaction },
-          );
-        } else if (member.member?.id) {
-          // Create new membership invitation
-          await MemberInvitation.invite(
-            this,
-            { ...memberAttributes, MemberCollectiveId: member.member.id },
-            { transaction },
-          );
-        } else if (member.member?.email) {
-          // Add user by email
-          const user = await User.findOne({
-            include: {
-              model: Collective,
-              as: 'collective',
-              where: { type: CollectiveType.USER, isIncognito: false },
-            },
-            where: { email: member.member.email },
-            transaction,
-          });
-
-          if (user) {
-            // If user exists for this email, send an invitation
-            await MemberInvitation.invite(
-              this,
-              { ...memberAttributes, MemberCollectiveId: user.collective!.id },
-              { transaction },
-            );
-          } else {
-            // Otherwise create and add the user directly
-            const userFields = ['email', 'name', 'company', 'website'];
-            const user = await User.createUserWithCollective(pick(member.member, userFields), transaction);
-            const newMember = await this.addUserWithRole(
-              user,
-              member.role,
-              { ...memberAttributes, MemberCollectiveId: user.collective!.id },
-              { skipNewMemberEmail: true },
-              transaction,
-            );
-            newMemberEmails.push({ user, role: member.role, member: newMember as Member });
-          }
-        } else {
-          throw new Error('Invited member collective has not been set');
-        }
-      }
-    });
-
-    /**
-     * Because we don't update the model directly (we use Model.update(..., {where}))
-     * when removing members, Member's `afterUpdate` hook is not triggered. Therefore it
-     * is necessary to update the cache used in the collective page so that removed team
-     * members don't persist in the Team section on the frontend.
-     */
-    invalidateContributorsCache(this.id);
-    purgeCacheForCollective(this.slug);
-
-    // Send all the emails, then report the first failure (if any). Memberships are already committed.
-    let emailError;
-    for (const { user, role, member } of newMemberEmails) {
-      try {
-        await this.sendNewMemberEmail(user, role as roles, member);
-      } catch (e) {
-        emailError = emailError || e;
-      }
-    }
-    if (emailError) {
-      throw emailError;
-    }
-
-    return this.getMembers({
-      where: { role: { [Op.in]: allowedRoles } },
-    });
   };
 
   // Where `this` collective is a type == ORGANIZATION collective.

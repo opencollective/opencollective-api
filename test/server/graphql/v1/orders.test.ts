@@ -21,11 +21,6 @@ const collectiveOrdersQuery = gqlV1 /* GraphQL */ `
           slug
           isPrivate
         }
-        collective {
-          id
-          slug
-          isPrivate
-        }
       }
     }
   }

@@ -26,7 +26,7 @@ import { getCollectiveAvatarUrl } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
 import { canSeePrivateAccount } from '../../lib/private-accounts';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
-import models, { Op, sequelize } from '../../models';
+import models, { Op } from '../../models';
 import { getFeatureStatusResolver } from '../common/features';
 import { isRemoteUserRoot } from '../common/scope-check';
 import { hasSeenLatestChangelogEntry } from '../common/user';
@@ -107,37 +107,12 @@ export const UserType = new GraphQLObjectType({
           }
         },
       },
-      emailWaitingForValidation: {
-        type: GraphQLString,
-        async resolve(user, args, req) {
-          if (
-            req.remoteUser &&
-            user.CollectiveId && // We sometimes pass an empty object as `user`
-            req.remoteUser.isAdmin(user.CollectiveId)
-          ) {
-            return user.emailWaitingForValidation;
-          }
-        },
-      },
       memberOf: {
         type: new GraphQLList(MemberType),
-        args: {
-          roles: { type: new GraphQLList(GraphQLString) },
-          includeIncognito: {
-            type: GraphQLBoolean,
-            defaultValue: true,
-            description:
-              'Whether incognito profiles should be included in the result. Only works if requesting user is an admin of the account.',
-          },
-        },
-        async resolve(user, args, req) {
+        async resolve(user, _, req) {
           const where = { MemberCollectiveId: user.CollectiveId };
-          if (args.roles && args.roles.length > 0) {
-            where.role = { [Op.in]: args.roles };
-          }
-
           const collectiveConditions = { isPrivate: false };
-          if (!args.includeIncognito || !req.remoteUser?.isAdmin(user.CollectiveId)) {
+          if (!req.remoteUser?.isAdmin(user.CollectiveId)) {
             collectiveConditions.isIncognito = false;
           }
 
@@ -321,13 +296,6 @@ export const MemberType = new GraphQLObjectType({
           return member.description;
         },
       },
-      publicMessage: {
-        description: 'Custom user message from member to the collective',
-        type: GraphQLString,
-        resolve(member) {
-          return member.publicMessage;
-        },
-      },
       tier: {
         type: TierType,
         resolve(member, args, req) {
@@ -344,13 +312,6 @@ export const MemberType = new GraphQLObjectType({
         type: DateString,
         resolve(member) {
           return member.since;
-        },
-      },
-      isActive: {
-        type: new GraphQLNonNull(GraphQLBoolean),
-        description: 'Whether the membership is active. Warning: this definition is subject to change.',
-        async resolve(member, _, req) {
-          return req.loaders.Member.isActive.load(member.id);
         },
       },
     };
@@ -517,41 +478,6 @@ export const LocationType = new GraphQLObjectType({
   }),
 });
 
-export const NotificationType = new GraphQLObjectType({
-  name: 'NotificationType',
-  description: 'This represents a Notification',
-  fields: () => {
-    return {
-      id: {
-        type: GraphQLInt,
-        resolve(notification) {
-          return notification.id;
-        },
-      },
-      type: {
-        description: 'the notification type',
-        type: GraphQLString,
-        resolve(notification) {
-          return notification.type;
-        },
-      },
-      active: {
-        description: 'whether or not the notification is active',
-        type: GraphQLBoolean,
-        resolve(notification) {
-          return notification.active;
-        },
-      },
-      webhookUrl: {
-        type: GraphQLString,
-        resolve(notification) {
-          return notification.webhookUrl;
-        },
-      },
-    };
-  },
-});
-
 const ContributorsStatsType = new GraphQLObjectType({
   name: 'ContributorsStats',
   description: 'Breakdown of contributors per type (ANY/USER/ORGANIZATION/COLLECTIVE)',
@@ -630,13 +556,6 @@ const TierStatsType = new GraphQLObjectType({
           } else {
             return 0;
           }
-        },
-      },
-      totalDistinctOrders: {
-        description: 'total number of people/organizations in this tier',
-        type: GraphQLInt,
-        resolve(tier, args, req) {
-          return req.loaders.Tier.totalDistinctOrders.load(tier.id);
         },
       },
       availableQuantity: {
@@ -773,50 +692,6 @@ export const TierType = new GraphQLObjectType({
           return req.loaders.Collective.byId.load(tier.CollectiveId);
         },
       },
-      orders: {
-        type: new GraphQLList(OrderType),
-        args: {
-          isActive: { type: GraphQLBoolean },
-          isProcessed: {
-            type: GraphQLBoolean,
-            description: 'only return orders that have been processed (fulfilled)',
-          },
-          limit: { type: GraphQLInt },
-        },
-        resolve(tier, args) {
-          const query = {
-            limit: args.limit,
-          };
-          if (args.isProcessed) {
-            query.where = { processedAt: { [Op.ne]: null } };
-          }
-          if (args.isActive && tier.interval) {
-            query.group = sequelize.col('Order.id');
-            query.include = [
-              {
-                model: models.Transaction,
-                attributes: [],
-                required: true,
-                where: {
-                  isRefund: false,
-                  createdAt: {
-                    [Op.gte]: moment()
-                      .subtract(1, tier.interval === INTERVALS.MONTH ? 'month' : 'year')
-                      .subtract(5, 'day'), // Give it a few more days to keep order active while payment is being renewed
-                  },
-                },
-              },
-            ];
-          }
-          // We never return private accounts related stuff on GraphQL V1
-          query.include = [
-            ...(query.include || []),
-            { association: 'fromCollective', where: { isPrivate: false }, required: true, attributes: [] },
-            { association: 'collective', where: { isPrivate: false }, required: true, attributes: [] },
-          ];
-          return tier.getOrders(query);
-        },
-      },
       contributors: {
         type: new GraphQLList(ContributorType),
         description: 'Returns a list of all the contributors for this tier',
@@ -873,26 +748,6 @@ export const OrderType = new GraphQLObjectType({
           return order.quantity;
         },
       },
-      totalAmount: {
-        description: "total amount for this order (doesn't include recurring transactions)",
-        type: GraphQLFloat,
-        resolve(order) {
-          return order.totalAmount;
-        },
-      },
-      interval: {
-        description: "frequency of the subscription if any (could be either null, 'month' or 'year')",
-        type: GraphQLString,
-        resolve(order) {
-          return order.getSubscription().then(s => (s ? s.interval : null));
-        },
-      },
-      subscription: {
-        type: SubscriptionType,
-        resolve(order) {
-          return order.getSubscription();
-        },
-      },
       description: {
         description: 'Description of the order that will show up in the invoice',
         type: GraphQLString,
@@ -920,24 +775,10 @@ export const OrderType = new GraphQLObjectType({
           return (await canSeePrivateAccount(req, fromCollective)) ? fromCollective : null;
         },
       },
-      collective: {
-        description: 'Collective that receives the order',
-        type: CollectiveInterfaceType,
-        async resolve(order, args, req) {
-          const collective = await req.loaders.Collective.byId.load(order.CollectiveId);
-          return (await canSeePrivateAccount(req, collective)) ? collective : null;
-        },
-      },
       tier: {
         type: TierType,
         resolve(order) {
           return order.getTier();
-        },
-      },
-      currency: {
-        type: GraphQLString,
-        resolve(order) {
-          return order.currency;
         },
       },
       createdAt: {
@@ -991,13 +832,6 @@ export const ConnectedAccountType = new GraphQLObjectType({
       },
       hash: {
         type: GraphQLString,
-      },
-      settings: {
-        type: GraphQLJSON,
-        deprecationReason: '2026-06-03: This field can only be accessed in GraphQL V2',
-        resolve() {
-          return null;
-        },
       },
       createdAt: {
         type: DateString,
@@ -1082,19 +916,6 @@ export const PaymentMethodType = new GraphQLObjectType({
           return paymentMethod.uuid;
         },
       },
-      createdAt: {
-        type: DateString,
-        resolve(paymentMethod) {
-          return paymentMethod.createdAt;
-        },
-      },
-      isConfirmed: {
-        type: GraphQLBoolean,
-        description: 'Will be true for gift card if claimed. Always true for other payment methods.',
-        resolve(paymentMethod) {
-          return paymentMethod.isConfirmed();
-        },
-      },
       expiryDate: {
         type: DateString,
         resolve(paymentMethod, _, req) {
@@ -1112,10 +933,6 @@ export const PaymentMethodType = new GraphQLObjectType({
         resolve(paymentMethod) {
           return paymentMethod.service.toUpperCase();
         },
-      },
-      batch: {
-        type: GraphQLString,
-        description: 'To group multiple payment methods. Used for Gift Cards',
       },
       type: {
         type: GraphQLString,
@@ -1152,12 +969,6 @@ export const PaymentMethodType = new GraphQLObjectType({
           }
         },
       },
-      description: {
-        type: GraphQLString,
-        resolve(paymentMethod) {
-          return paymentMethod.description;
-        },
-      },
       monthlyLimitPerMember: {
         type: GraphQLFloat,
         async resolve(paymentMethod, _, req) {
@@ -1165,15 +976,6 @@ export const PaymentMethodType = new GraphQLObjectType({
             return null;
           }
           return paymentMethod.monthlyLimitPerMember;
-        },
-      },
-      initialBalance: {
-        type: GraphQLFloat,
-        async resolve(paymentMethod, _, req) {
-          if (!(await hasPermissionOnPaymentMethod(req, paymentMethod))) {
-            return null;
-          }
-          return paymentMethod.initialBalance;
         },
       },
       balance: {
@@ -1185,36 +987,6 @@ export const PaymentMethodType = new GraphQLObjectType({
           }
           const balance = await paymentMethod.getBalanceForUser(req.remoteUser);
           return balance.amount;
-        },
-      },
-      collective: {
-        type: CollectiveInterfaceType,
-        async resolve(paymentMethod, args, req) {
-          // The owner is only visible to its admins and its host admins
-          const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
-          if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
-            return collective;
-          }
-          return null;
-        },
-      },
-      emitter: {
-        type: CollectiveInterfaceType,
-        async resolve(paymentMethod, args, req) {
-          // TODO: could we have a getter for SourcePaymentMethod?
-          if (paymentMethod.SourcePaymentMethodId) {
-            const sourcePaymentMethod = await models.PaymentMethod.findByPk(paymentMethod.SourcePaymentMethodId);
-            if (sourcePaymentMethod) {
-              const emitter = await req.loaders.Collective.byId.load(sourcePaymentMethod.CollectiveId);
-              return (await canSeePrivateAccount(req, emitter)) ? emitter : null;
-            }
-          }
-        },
-      },
-      limitedToHostCollectiveIds: {
-        type: new GraphQLList(GraphQLInt),
-        resolve(paymentMethod) {
-          return paymentMethod.limitedToHostCollectiveIds;
         },
       },
       orders: {
@@ -1247,29 +1019,6 @@ export const PaymentMethodType = new GraphQLObjectType({
         type: GraphQLString,
         resolve(paymentMethod) {
           return paymentMethod.currency;
-        },
-      },
-    };
-  },
-});
-
-// TODO: Do we even need this type? It's 1:1 mapping with Order.
-// Already linked interval and isActive directly in Order table
-const SubscriptionType = new GraphQLObjectType({
-  name: 'Subscription',
-  description: 'Subscription model',
-  fields: () => {
-    return {
-      id: {
-        type: GraphQLInt,
-        resolve(s) {
-          return s.id;
-        },
-      },
-      interval: {
-        type: GraphQLString,
-        resolve(s) {
-          return s.interval;
         },
       },
     };

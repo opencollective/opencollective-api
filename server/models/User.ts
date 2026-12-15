@@ -27,7 +27,6 @@ import logger from '../lib/logger';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
 import Temporal from '../lib/sequelize-temporal';
-import twoFactorAuthLib from '../lib/two-factor-authentication';
 import { isValidEmail, parseToBoolean } from '../lib/utils';
 
 import Activity from './Activity';
@@ -726,10 +725,6 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   };
 
   // Getters
-
-  hasTwoFactorAuthentication(): NonAttribute<Promise<boolean>> {
-    return twoFactorAuthLib.userHasTwoFactorAuthEnabled(this);
-  }
 
   // @deprecated
   get name(): NonAttribute<Promise<string>> {

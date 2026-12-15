@@ -362,7 +362,7 @@ describe('private profile information entrypoints', () => {
       const query = `
         query($slug: String!) {
           Collective(slug: $slug) {
-            ... on User { email newsletterOptIn }
+            ... on User { email }
             location { address }
           }
         }
@@ -374,7 +374,7 @@ describe('private profile information entrypoints', () => {
       for (const viewer of deniedViewers()) {
         const result = await graphqlQuery(query, { slug: target.collective!.slug }, viewer);
         expect(result.errors).to.not.exist;
-        expect(result.data.Collective).to.include({ email: null, newsletterOptIn: null, location: null });
+        expect(result.data.Collective).to.include({ email: null, location: null });
       }
     });
   });

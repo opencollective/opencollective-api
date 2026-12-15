@@ -964,27 +964,6 @@ export const generateLoaders = req => {
       byPublicId: generateEntityByPublicIdLoader(Tier),
       idByPublicId: generateEntityIdByPublicIdLoader(Tier),
       availableQuantity: generateTierAvailableQuantityLoader(),
-      // Tier - totalDistinctOrders
-      totalDistinctOrders: new DataLoader<number, number>(ids =>
-        Order.findAll({
-          attributes: [
-            'TierId',
-            [
-              sequelize.fn(
-                'COALESCE',
-                sequelize.fn('COUNT', sequelize.fn('DISTINCT', sequelize.col('FromCollectiveId'))),
-                0,
-              ),
-              'count',
-            ],
-          ],
-          where: { TierId: { [Op.in]: ids } },
-          group: ['TierId'],
-        }).then(results =>
-          sortResults(ids, results, 'TierId').map(result => (get(result, 'dataValues.count') as number) || 0),
-        ),
-      ),
-
       // Tier - contributorsCount: distinct accounts with a non-refunded contribution to the tier
       // (same transaction kinds as AccountStats.contributorsCount)
       contributorsCount: new DataLoader<number, number>(async (ids: readonly number[]) => {
