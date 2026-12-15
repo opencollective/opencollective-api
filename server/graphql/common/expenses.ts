@@ -23,6 +23,7 @@ import {
   pick,
   set,
   size,
+  sortBy,
   uniq,
 } from 'lodash';
 import moment from 'moment';
@@ -2580,6 +2581,10 @@ const checkCanUseAccountingCategory = (
   }
 };
 
+/** The FX rates of the items stored in a draft are relative to its currency */
+export const DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE =
+  'The items must be provided when changing the currency of a draft';
+
 const MIXED_PRIVACY_EXPENSE_MESSAGE = 'Expenses between a private account and a public account are not allowed.';
 
 /**
@@ -3340,7 +3345,7 @@ export async function submitExpenseDraft(
   // Items are handled in `editExpense`, which falls back to the ones stored in the draft. Their FX rates are relative
   // to the current currency of the draft.
   if (!expenseData.items && expenseData.currency && expenseData.currency !== existingExpense.currency) {
-    throw new ValidationFailed('The items must be provided when changing the currency of a draft');
+    throw new ValidationFailed(DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE);
   }
 
   // Use the location entered when the draft was created if the submitter doesn't send one and the payee doesn't have
@@ -4060,7 +4065,9 @@ export async function editExpense(
 
     const changes = getExpenseEditChanges(expense, expenseData, {
       updatedItems: updatedItemsData,
-      // Items of a draft that move from `data.items` to item rows are not changed by this edit
+      // When the edit doesn't send items, the items of a draft come from its `data.items` and replace its item rows
+      // (on every edit that keeps it a draft, see below). They are not changed by this edit: they are the values the
+      // author saved (or a previous edit synced), so they don't need the item and amount permissions.
       itemsDiff: draftItems ? [[], [], []] : itemsDiff,
       taxes,
     });
@@ -4069,7 +4076,7 @@ export async function editExpense(
 
   if (draftItems && isChangingCurrency) {
     // The FX rates of the stored items are relative to the current currency of the draft
-    throw new ValidationFailed('The items must be provided when changing the currency of a draft');
+    throw new ValidationFailed(DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE);
   }
 
   // The premise is "adding missing information": only charges that came in as a stub (`missingDetails`)
@@ -4355,11 +4362,12 @@ export async function editExpense(
     }
     if (isKeepingDraft) {
       // `data.items` stays the source of truth of a draft (the website builds the draft form from it): keep it in sync
-      // with the item rows. Ids are kept so that submitting the draft later updates these rows.
+      // with the item rows. Without ids: `Expense.draft` exposes them and clients send them back as item ids, so the
+      // next edit or submit replaces the rows instead.
       set(
         updatedExpenseProps,
         'data.items',
-        expense.items!.map(item => pick(item.dataValues, ['id', ...ExpenseItem.editableFields])),
+        sortBy(expense.items!, 'order').map(item => pick(item.dataValues, ExpenseItem.editableFields)),
       );
     }
     if (!isEqual(expense.data?.taxes, taxes)) {

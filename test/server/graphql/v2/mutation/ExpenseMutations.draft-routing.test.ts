@@ -4,6 +4,7 @@ import { activities } from '../../../../../server/constants';
 import ExpenseStatus from '../../../../../server/constants/expense-status';
 import ExpenseType from '../../../../../server/constants/expense-type';
 import FEATURE from '../../../../../server/constants/feature';
+import { DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE } from '../../../../../server/graphql/common/expenses';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { Expense, User } from '../../../../../server/models';
 import {
@@ -26,10 +27,18 @@ const editExpenseMutation = `
   }
 `;
 
+const draftQuery = `
+  query DraftExpense($expense: ExpenseReferenceInput!) {
+    expense(expense: $expense) {
+      id
+      draft
+    }
+  }
+`;
+
 const DRAFT_KEY = 'draft-routing-key';
 const DRAFT_EDIT_NOT_AUTHOR_ERROR =
   'Only the author of a draft expense can change its payee, payout method or payee location without submitting it. Use `isDraftEdit: false` to submit it.';
-const CURRENCY_WITHOUT_ITEMS_ERROR = 'The items must be provided when changing the currency of a draft';
 const PAYEE_LOCATION = { address: '123 Draft Street', country: 'FR', structured: { address1: '123 Draft Street' } };
 
 /**
@@ -133,6 +142,44 @@ const INITIAL_DRAFT_ITEMS = [
     expenseCurrencyFxRateSource: 'USER',
   },
 ];
+
+/**
+ * Reads the items of the draft through GraphQL (`Expense.draft`) and turns them into an items input the way the website
+ * does (`reconcile.ts` then `getItemsInput` in opencollective-frontend), ids included.
+ */
+const getDraftItemsInputLikeTheWebsite = async (draft: Expense, user: User) => {
+  const result = await graphqlQueryV2(
+    draftQuery,
+    { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE) } },
+    user,
+  );
+  expect(result.errors).to.not.exist;
+  const draftItems = result.data.expense.draft.items as Array<Record<string, any>>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  expect(draftItems).to.have.length(2);
+  return draftItems.map(item => {
+    const currency = item.amountV2?.currency ?? item.currency;
+    return {
+      id: item.id,
+      description: item.description,
+      incurredAt: item.incurredAt,
+      url: null,
+      amountV2: {
+        valueInCents: item.amountV2?.valueInCents ?? item.amount,
+        currency,
+        exchangeRate:
+          currency === 'USD'
+            ? null
+            : {
+                source: 'USER',
+                value: item.expenseCurrencyFxRate,
+                fromCurrency: currency,
+                toCurrency: 'USD',
+                date: item.incurredAt,
+              },
+      },
+    };
+  });
+};
 
 const expectStillDraft = async (draft: Expense) => {
   await draft.reload();
@@ -382,7 +429,8 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       const items = await draft.getItems();
       expect(items).to.have.length(1);
       expect(items[0].amount).to.equal(4200);
-      expectDraftItems(draft, [{ id: items[0].id, description: 'Fixed by the host', amount: 4200, currency: 'USD' }]);
+      expectDraftItems(draft, [{ description: 'Fixed by the host', amount: 4200, currency: 'USD' }]);
+      expect(draft.data.items[0]).to.not.have.property('id'); // `Expense.draft` exposes it, clients send it back
     });
 
     it('keeps the items of a draft in data.items when an admin of the collective and its host edits its title', async () => {
@@ -407,6 +455,98 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       const items = await draft.getItems({ order: [['order', 'ASC']] });
       expect(items).to.have.length(2);
       expect(items[1]).to.deep.include({ amount: 1000, currency: 'EUR', expenseCurrencyFxRate: 1.1 });
+    });
+
+    it('lets the invitee submit the items read from a draft edited by an admin of the collective and its host', async () => {
+      const { hostAdmin, invitee, draft } = await createDraft({ onHost: true });
+      expect((await editDescription(draft, hostAdmin, { isDraftEdit: true })).errors).to.not.exist;
+
+      const items = await getDraftItemsInputLikeTheWebsite(draft, invitee);
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { ...submitInput(draft, invitee.CollectiveId), items } },
+        invitee,
+      );
+
+      expect(result.errors).to.not.exist;
+      await expectSubmitted(draft);
+      expect(draft.amount).to.equal(3600);
+      const rows = await draft.getItems({ order: [['order', 'ASC']] });
+      expect(rows.map(item => item.description)).to.deep.equal(['Service in USD', 'Service in EUR']);
+      expect(rows[1]).to.deep.include({ amount: 1000, currency: 'EUR', expenseCurrencyFxRate: 1.1 });
+    });
+
+    it('lets the author save the items read from a draft edited by an admin of the collective and its host', async () => {
+      const { hostAdmin, author, invitee, draft } = await createDraft({ onHost: true });
+      expect((await editDescription(draft, hostAdmin, { isDraftEdit: true })).errors).to.not.exist;
+
+      const items = await getDraftItemsInputLikeTheWebsite(draft, author);
+      items[0].amountV2.valueInCents = 3000;
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), items }, isDraftEdit: true },
+        author,
+      );
+
+      expect(result.errors).to.not.exist;
+      await expectStillDraft(draft);
+      expect(draft.amount).to.equal(4100);
+      expectDraftItems(draft, [{ ...INITIAL_DRAFT_ITEMS[0], amount: 3000 }, INITIAL_DRAFT_ITEMS[1]]);
+
+      // Then the invitee submits it as the website does, with the items read from the draft
+      const submitResult = await graphqlQueryV2(
+        editExpenseMutation,
+        {
+          expense: {
+            ...submitInput(draft, invitee.CollectiveId),
+            items: await getDraftItemsInputLikeTheWebsite(draft, invitee),
+          },
+        },
+        invitee,
+      );
+      expect(submitResult.errors).to.not.exist;
+      await expectSubmitted(draft);
+      expect(draft.amount).to.equal(4100);
+      expect(await draft.getItems()).to.have.length(2);
+    });
+
+    it('refuses a currency change without items from an admin of the collective and its host', async () => {
+      const { hostAdmin, draft } = await createDraft({ onHost: true });
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), currency: 'EUR' }, isDraftEdit: true },
+        hostAdmin,
+      );
+
+      expect(result.errors?.[0].message).to.equal(DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE);
+      await expectStillDraft(draft);
+      expect(draft.currency).to.equal('USD');
+      expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
+    });
+
+    it('keeps a draft as a draft when the invitee edits fields the regular permissions allow with isDraftEdit', async () => {
+      const { invitee, draft } = await createDraft();
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        {
+          expense: {
+            id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE),
+            privateMessage: 'A note from the invitee',
+            invoiceInfo: 'VAT number 123',
+          },
+          isDraftEdit: true,
+        },
+        invitee,
+      );
+
+      expect(result.errors).to.not.exist;
+      expect(result.data.editExpense.status).to.equal('DRAFT');
+      await expectStillDraft(draft);
+      expect(draft.privateMessage).to.equal('A note from the invitee');
+      expect(draft.invoiceInfo).to.equal('VAT number 123');
+      expect(draft.FromCollectiveId).to.not.equal(invitee.CollectiveId);
+      expect(draft.amount).to.equal(3600);
+      expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
     });
 
     it('does not let a collective admin (not author, not host admin) edit a draft', async () => {
@@ -490,7 +630,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
         invitee,
       );
 
-      expect(result.errors?.[0].message).to.equal(CURRENCY_WITHOUT_ITEMS_ERROR);
+      expect(result.errors?.[0].message).to.equal(DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE);
       await expectStillDraft(draft);
       expect(draft.currency).to.equal('USD');
     });
