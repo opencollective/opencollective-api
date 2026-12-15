@@ -4202,13 +4202,19 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         });
         const email = randEmail();
         const originalSend = emailLib.send;
-        const sendStub = sandbox
-          .stub(emailLib, 'send')
-          .callsFake((template, ...args) =>
-            template === activities.USER_NEW_TOKEN
-              ? Promise.reject(new Error('Email provider is down'))
-              : originalSend.call(emailLib, template, ...args),
-          );
+        // What other connections see when the email is sent, to check that it's sent once the transaction committed
+        let stateWhenSendingEmail: { expenseStatus?: string; userExists?: boolean } = {};
+        const sendStub = sandbox.stub(emailLib, 'send').callsFake(async (template, ...args) => {
+          if (template !== activities.USER_NEW_TOKEN) {
+            return originalSend.call(emailLib, template, ...args);
+          }
+          const [committedExpense, committedUser] = await Promise.all([
+            models.Expense.findByPk(expense.id),
+            models.User.findOne({ where: { email: email.toLowerCase() } }),
+          ]);
+          stateWhenSendingEmail = { expenseStatus: committedExpense?.status, userExists: Boolean(committedUser) };
+          throw new Error('Email provider is down');
+        });
 
         const result = await graphqlQueryV2(editExpenseMutation, {
           expense: {
@@ -4227,6 +4233,77 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const signInEmails = sendStub.getCalls().filter(call => call.args[0] === activities.USER_NEW_TOKEN);
         expect(signInEmails).to.have.length(1);
         expect(signInEmails[0].args[1]).to.eq(user!.email);
+        expect(stateWhenSendingEmail).to.deep.eq({ expenseStatus: expenseStatus.UNVERIFIED, userExists: true });
+      });
+
+      it('rejects the submission if the draft changed after it was authorized', async () => {
+        const expense = await fakeExpense({
+          type: ExpenseTypes.INVOICE,
+          data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+          status: expenseStatus.DRAFT,
+        });
+
+        // The author changes the draft (e.g. a new draft key) between the permission checks and the lock
+        const originalFindByPk = models.Expense.findByPk.bind(models.Expense);
+        sandbox.stub(models.Expense, 'findByPk').callsFake(async (id, options) => {
+          if (id === expense.id && options?.lock) {
+            await models.Expense.update(
+              { data: { ...expense.data, draftKey: 'new-key' } },
+              { where: { id: expense.id } },
+            );
+          }
+          return originalFindByPk(id, options);
+        });
+
+        const email = randEmail();
+        const result = await graphqlQueryV2(editExpenseMutation, {
+          expense: {
+            id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+            payee: { name: 'New Folk', email },
+            payoutMethod: { type: 'OTHER', data: { content: 'Pay me', currency: 'USD' } },
+          },
+          draftKey: 'fake-key',
+        });
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          'This draft was modified while you were submitting it. Please reload the page and try again.',
+        );
+        await expense.reload();
+        expect(expense.status).to.eq(expenseStatus.DRAFT);
+        expect(await models.User.count({ where: { email: email.toLowerCase() } })).to.eq(0);
+      });
+
+      it('moves the draft to PENDING when submitted for an existing account without changing the amounts', async () => {
+        const payeeAdmin = await fakeUser();
+        const payeeOrganization = await fakeOrganization({ admin: payeeAdmin });
+        const expense = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type: ExpenseTypes.INVOICE,
+          PayoutMethodId: null,
+          data: {
+            draftKey: 'fake-key',
+            payee: { id: payeeOrganization.id, slug: payeeOrganization.slug, name: payeeOrganization.name },
+          },
+        });
+
+        const result = await graphqlQueryV2(
+          editExpenseMutation,
+          {
+            expense: {
+              id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+              description: 'Submitted as is',
+              payee: { legacyId: payeeOrganization.id },
+            },
+            draftKey: 'fake-key',
+          },
+          payeeAdmin,
+        );
+
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        await expense.reload();
+        expect(expense.status).to.eq(expenseStatus.PENDING);
       });
 
       it('does not leave the new account behind if the expense cannot be submitted', async () => {

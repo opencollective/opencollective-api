@@ -3442,17 +3442,27 @@ export async function submitExpenseDraft(
       return ExpenseStatus.PENDING;
     } else if (options.overrideRemoteUser?.id) {
       return ExpenseStatus.UNVERIFIED;
+    } else {
+      // Submitted by a signed-in admin of the requested payee: `editExpense` only moves the expense to PENDING when
+      // the submission changes the items, amount, currency or payout method, so set it explicitly.
+      return ExpenseStatus.PENDING;
     }
   };
 
   /**
-   * The status was checked above without a lock: lock the expense and check that it's still a draft, so that
-   * concurrent submissions of the same draft fail here instead of overwriting the first one.
+   * The checks above ran on a read made without a lock: lock the expense and check that it's still the same
+   * draft, so that concurrent submissions of the same draft fail here instead of overwriting the first one, and
+   * so that we never submit a revision of the draft (e.g. a new draft key or files) that was not authorized above.
    */
+  const authorizedDraftUpdatedAt = existingExpense.updatedAt?.getTime();
   const lockDraft = async (transaction: SequelizeTransaction): Promise<Expense> => {
     const draft = await models.Expense.findByPk(existingExpense!.id, { lock: true, transaction });
     if (!draft || draft.status !== ExpenseStatus.DRAFT) {
       throw new Forbidden('Expense can not be edited.');
+    } else if (draft.updatedAt?.getTime() !== authorizedDraftUpdatedAt) {
+      throw new Forbidden(
+        'This draft was modified while you were submitting it. Please reload the page and try again.',
+      );
     }
     return draft;
   };
