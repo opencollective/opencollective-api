@@ -184,6 +184,11 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
         await assertSettingsChangeAllowed(req, account, previousSettings, settings);
 
+        // Forms can send settings that did not change: don't log an activity for them
+        if (isEqual(previousSettings, settings)) {
+          return account;
+        }
+
         const updatedAccount = await account.update({ settings }, { transaction });
         purgeCacheForCollective(account.slug); // Some settings affect the collective page
 
