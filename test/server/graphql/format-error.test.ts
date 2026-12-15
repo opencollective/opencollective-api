@@ -79,7 +79,7 @@ describe('server/graphql/format-error', () => {
       expect(result.message).to.eq('An account with this URL already exists. Please choose another one.');
       expect(result.path).to.deep.eq(['orders']);
       expect(result.extensions).to.deep.eq({ code: 'SLUG_USED' });
-      // Expected, so not reported to Sentry
+      // Expected, so reported to Sentry as a warning
       expect(getUniqueConstraintPublicError(originalError)?.isExpected).to.be.true;
     });
 
@@ -108,7 +108,7 @@ describe('server/graphql/format-error', () => {
       expect(result.extensions).to.deep.eq({ code: 'ValidationFailed' });
       expect(JSON.stringify(result)).to.not.include('UNIQUE-CODE-123');
       expect(JSON.stringify(result)).to.not.include('CollectiveId');
-      // Not expected: may come from a race or a bug, so still reported to Sentry
+      // Not expected: may come from a race or a bug, so reported to Sentry as an error
       expect(getUniqueConstraintPublicError(originalError)?.isExpected).to.be.false;
     });
 

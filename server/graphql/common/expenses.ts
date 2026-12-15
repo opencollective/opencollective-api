@@ -3363,11 +3363,11 @@ export async function submitExpenseDraft(
     skipActivity: true,
   };
 
-  const getSubmittedStatus = () => {
+  const getSubmittedStatus = (draft: Expense) => {
     if (
       options.overrideRemoteUser &&
-      existingExpense!.data?.draftKey === args!.draftKey &&
-      existingExpense!.data?.payee?.email === options.overrideRemoteUser.email
+      draft.data?.draftKey === args!.draftKey &&
+      draft.data?.payee?.email === options.overrideRemoteUser.email
     ) {
       return ExpenseStatus.PENDING;
     } else if (options.overrideRemoteUser?.id) {
@@ -3375,9 +3375,25 @@ export async function submitExpenseDraft(
     }
   };
 
-  const updateSubmittedExpense = async (transaction?: SequelizeTransaction) => {
-    const status = getSubmittedStatus();
-    const updatedExpense = await editExpense(req, expenseData, { ...options, transaction });
+  /**
+   * The status was checked above without a lock: lock the expense and check that it's still a draft, so that
+   * concurrent submissions of the same draft fail here instead of overwriting the first one.
+   */
+  const lockDraft = async (transaction: SequelizeTransaction): Promise<Expense> => {
+    const draft = await models.Expense.findByPk(existingExpense!.id, { lock: true, transaction });
+    if (!draft || draft.status !== ExpenseStatus.DRAFT) {
+      throw new Forbidden('Expense can not be edited.');
+    }
+    return draft;
+  };
+
+  const updateSubmittedExpense = async (
+    draft: Expense,
+    transaction: SequelizeTransaction,
+    queueSideEffect: (sideEffect: () => Promise<void>) => void,
+  ) => {
+    const status = getSubmittedStatus(draft);
+    const updatedExpense = await editExpense(req, expenseData, { ...options, transaction, queueSideEffect });
     return updatedExpense.update(
       {
         status,
@@ -3402,7 +3418,10 @@ export async function submitExpenseDraft(
       );
     }
 
-    existingExpense = await updateSubmittedExpense();
+    existingExpense = await transactionWithSideEffects(async (transaction, queueSideEffect) => {
+      const draft = await lockDraft(transaction);
+      return updateSubmittedExpense(draft, transaction, queueSideEffect);
+    });
   } else {
     const { organization: organizationData, ...payee } = args!.expense.payee!;
     if (organizationData && collective!.isPrivate) {
@@ -3413,7 +3432,8 @@ export async function submitExpenseDraft(
     // The payee account is created in the same transaction as the expense update: if the expense can't be
     // submitted, no account is left behind (which would make every retry fail with "email already exists").
     let invitee: User;
-    existingExpense = await sequelize.transaction(async transaction => {
+    existingExpense = await transactionWithSideEffects(async (transaction, queueSideEffect) => {
+      const draft = await lockDraft(transaction);
       const { user, organization } = await createUser(
         {
           ...pick(payee, ['email', 'name', 'legalName', 'newsletterOptIn']),
@@ -3435,7 +3455,7 @@ export async function submitExpenseDraft(
       expenseData.fromCollective = organization || user.collective;
       options.overrideRemoteUser = user;
       options.skipPermissionCheck = true;
-      return updateSubmittedExpense(transaction);
+      return updateSubmittedExpense(draft, transaction, queueSideEffect);
     });
 
     // The expense is submitted at this point, so a failure to send the email must not fail the request.
@@ -3710,6 +3730,7 @@ const editOnlyTagsAndAccountingCategory = async (
   expense: Expense,
   expenseData: Pick<ExpenseData, 'tags' | 'accountingCategory'>,
   req: express.Request,
+  { transaction, queueSideEffect }: Pick<EditExpenseOptions, 'transaction' | 'queueSideEffect'> = {},
 ): Promise<Expense> => {
   const updateClauses = [];
 
@@ -3746,6 +3767,7 @@ const editOnlyTagsAndAccountingCategory = async (
       model: models.Expense,
       plain: true,
       mapToModel: true,
+      transaction,
       replacements: {
         id: expense.id,
         tags: expenseData.tags || [],
@@ -3755,7 +3777,15 @@ const editOnlyTagsAndAccountingCategory = async (
     },
   );
 
-  updatedExpense!.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
+  const createActivity = () => updatedExpense!.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
+  if (queueSideEffect) {
+    queueSideEffect(async () => {
+      await createActivity();
+    });
+  } else {
+    createActivity();
+  }
+
   return updatedExpense!;
 };
 
@@ -3912,27 +3942,56 @@ const assertExpenseFieldEditPermissions = async (
   }
 };
 
+type EditExpenseOptions = {
+  skipActivity?: boolean;
+  overrideRemoteUser?: User;
+  skipPermissionCheck?: boolean;
+  draftKey?: string;
+  /**
+   * Runs the edit in this transaction instead of a new one, for callers that must commit the edit together
+   * with their own changes (e.g. `submitExpenseDraft` creating the payee account). Requires `queueSideEffect`:
+   * the side effects that happen after the update (activities, tax forms, payout method change hooks...) are
+   * passed to it, and the caller must run them once the transaction is committed (see `transactionWithSideEffects`).
+   *
+   * /!\ Only the writes and the lookups that must see the caller's rows use it. The checks that run before
+   * the update (loading the expense, `checkExpenseType`, `checkFromCollective`, 2FA, items preparation...) still
+   * run on other connections, so they can't see rows created in this transaction (e.g. a new payee): pass the
+   * transaction to any of them that starts reading such rows. The transaction also stays open while they run.
+   */
+  transaction?: SequelizeTransaction;
+  queueSideEffect?: (sideEffect: () => Promise<void>) => void;
+};
+
+/**
+ * Runs `callback` in a transaction, then the side effects it queued, in order, once the transaction is committed.
+ * Unlike Sequelize's `afterCommit` hooks, which also run when the COMMIT fails, side effects never run on data
+ * that was rolled back.
+ */
+const transactionWithSideEffects = async <T>(
+  callback: (
+    transaction: SequelizeTransaction,
+    queueSideEffect: (sideEffect: () => Promise<void>) => void,
+  ) => Promise<T>,
+): Promise<T> => {
+  const sideEffects: Array<() => Promise<void>> = [];
+  const result = await sequelize.transaction(transaction =>
+    callback(transaction, sideEffect => sideEffects.push(sideEffect)),
+  );
+  for (const sideEffect of sideEffects) {
+    await sideEffect();
+  }
+  return result;
+};
+
 export async function editExpense(
   req: express.Request,
   expenseData: ExpenseData,
-  options: {
-    skipActivity?: boolean;
-    overrideRemoteUser?: User;
-    skipPermissionCheck?: boolean;
-    draftKey?: string;
-    /**
-     * Runs the edit in this transaction instead of a new one, for callers that must commit the edit together
-     * with their own changes (e.g. `submitExpenseDraft` creating the payee account). Side effects that happen
-     * after the update (activities, tax forms, payout method change hooks...) then run once it's committed.
-     *
-     * /!\ Only the writes and the lookups that must see the caller's rows use it. The checks that run before
-     * the update (loading the expense, `checkExpenseType`, `checkFromCollective`, 2FA, items preparation...) still
-     * run on other connections, so they can't see rows created in this transaction (e.g. a new payee): pass the
-     * transaction to any of them that starts reading such rows. The transaction also stays open while they run.
-     */
-    transaction?: SequelizeTransaction;
-  } = {},
+  options: EditExpenseOptions = {},
 ): Promise<Expense> {
+  assert(
+    Boolean(options.transaction) === Boolean(options.queueSideEffect),
+    '`transaction` and `queueSideEffect` must be used together',
+  );
   const remoteUser = options?.overrideRemoteUser || req.remoteUser;
   if (!remoteUser) {
     throw new Unauthorized('You need to be logged in to edit an expense');
@@ -3997,7 +4056,7 @@ export async function editExpense(
     (_, key) => key === 'id' || !isValueChanging(expense, expenseData, key as keyof ExpenseData & keyof Expense),
   );
   if (Object.keys(modifiedFields).every(field => ['tags', 'accountingCategory'].includes(field))) {
-    return editOnlyTagsAndAccountingCategory(expense, modifiedFields, req);
+    return editOnlyTagsAndAccountingCategory(expense, modifiedFields, req, options);
   }
 
   // Check if 2FA is enforced on any of the account remote user is admin of. It is skipped only for charges that
@@ -4382,9 +4441,9 @@ export async function editExpense(
     }
   };
 
-  if (options.transaction) {
+  if (options.queueSideEffect) {
     // Failures here must not be reported to the caller as the changes are already committed
-    options.transaction.afterCommit(() =>
+    options.queueSideEffect(() =>
       runSideEffects().catch(e =>
         reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } }),
       ),

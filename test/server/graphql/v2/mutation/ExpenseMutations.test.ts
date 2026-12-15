@@ -3841,6 +3841,64 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(user).to.exist;
       });
 
+      it('accepts only one of several concurrent submissions of the same draft', async () => {
+        const expense = await fakeExpense({
+          type: ExpenseTypes.INVOICE,
+          data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+          status: expenseStatus.DRAFT,
+        });
+        const emails = [randEmail(), randEmail(), randEmail()];
+        const results = await Promise.all(
+          emails.map(email =>
+            graphqlQueryV2(editExpenseMutation, {
+              expense: {
+                id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+                payee: { name: 'New Folk', email },
+                payoutMethod: { type: 'OTHER', data: { content: 'Pay me', currency: 'USD' } },
+              },
+              draftKey: 'fake-key',
+            }),
+          ),
+        );
+
+        const succeeded = results.filter(result => !result.errors);
+        expect(succeeded).to.have.length(1);
+        for (const result of results.filter(result => result.errors)) {
+          expect(result.errors[0].message).to.eq('Expense can not be edited.');
+        }
+
+        // Only the payee of the accepted submission has an account, and the expense is theirs
+        const users = await models.User.findAll({ where: { email: emails.map(email => email.toLowerCase()) } });
+        expect(users).to.have.length(1);
+        await expense.reload();
+        expect(expense.UserId).to.eq(users[0].id);
+        expect(expense.FromCollectiveId).to.eq(users[0].CollectiveId);
+      });
+
+      it('does not create an account for the email of a deleted user', async () => {
+        const deletedUser = await fakeUser();
+        await deletedUser.destroy();
+        const expense = await fakeExpense({
+          type: ExpenseTypes.INVOICE,
+          data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+          status: expenseStatus.DRAFT,
+        });
+
+        const result = await graphqlQueryV2(editExpenseMutation, {
+          expense: {
+            id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+            payee: { name: 'New Folk', email: deletedUser.email },
+          },
+          draftKey: 'fake-key',
+        });
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq('An account with this email already exists.');
+        expect(result.errors[0].extensions.code).to.eq('EMAIL_ALREADY_EXISTS');
+        await expense.reload();
+        expect(expense.status).to.eq(expenseStatus.DRAFT);
+      });
+
       describe('with a new organization whose slug is taken', () => {
         const submitDraftWithOrganizationSlug = async (slug: string) => {
           const expense = await fakeExpense({

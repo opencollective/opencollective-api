@@ -70,8 +70,8 @@ type UniqueConstraintPublicError = {
   message: string;
   code: string;
   /**
-   * True for the constraints users are expected to hit (see `UNIQUE_CONSTRAINT_ERRORS`). Other unique violations
-   * usually come from a race or a bug on our side, and should still be reported.
+   * True for the constraints users are expected to hit (see `UNIQUE_CONSTRAINT_ERRORS`), reported to Sentry as
+   * warnings. Other unique violations usually come from a race or a bug on our side, and are reported as errors.
    */
   isExpected: boolean;
 };

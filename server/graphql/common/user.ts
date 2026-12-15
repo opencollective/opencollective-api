@@ -92,7 +92,12 @@ export const createUser = (
   const email = userData.email?.toLowerCase()?.trim();
   assert(email, 'Email is required');
   const runInTransaction = async (transaction: Sequelize.Transaction) => {
-    let user = await models.User.findOne({ where: { email }, transaction });
+    // The email stays unique for deleted users, which can't be signed in to nor reused
+    let user = await models.User.findOne({ where: { email }, paranoid: false, transaction });
+    if (user?.deletedAt) {
+      throw new ValidationFailed(EMAIL_ALREADY_EXISTS_MESSAGE, 'EMAIL_ALREADY_EXISTS');
+    }
+
     const isExistingUser = Boolean(user);
     const organizationSlug = organizationData?.slug ? normalizeSlug(organizationData.slug) : undefined;
 
