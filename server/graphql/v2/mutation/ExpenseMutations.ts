@@ -49,6 +49,7 @@ import {
   DRAFT_EXPENSE_FIELDS,
   editExpense,
   editExpenseDraft,
+  getDraftExpenseValues,
   holdExpense,
   isDraftPayee,
   markAsPaidWithStripe,
@@ -116,6 +117,9 @@ const populatePayoutMethodId = async (
     payoutMethod.id = payoutMethod.legacyId;
   }
 };
+
+/** Fields of `ExpenseUpdateInput` that apply to the payee's profile */
+const DRAFT_PAYEE_FIELDS = ['payee', 'payoutMethod', 'payeeLocation'] as const;
 
 const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createExpense: {
@@ -222,7 +226,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       isDraftEdit: {
         type: new GraphQLNonNull(GraphQLBoolean),
         defaultValue: false,
-        description: 'Edit draft without submiting it',
+        description:
+          'When true, a draft is never submitted: its author saves changes to the draft, other users go through the regular edit permissions. The invitee or holder of the draft key cannot change the payee, payout method or payee location this way.',
       },
       draftKey: {
         type: GraphQLString,
@@ -337,20 +342,32 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         ? req.remoteUser?.isAdminOfCollective(originalPayee)
         : !userIsAuthor && (await isDraftPayee(req, existingExpense));
       const isRecurring = Boolean(existingExpense.RecurringExpenseId);
-      // Draft can be edited by the author of the expense if the expense is not recurring
-      if (
-        (existingExpense.status === expenseStatus.DRAFT && !userIsOriginalPayee && userIsAuthor && !isRecurring) ||
-        (existingExpense.status === expenseStatus.DRAFT && userIsAuthor && isRecurring && args.isDraftEdit)
-      ) {
+      const isDraft = existingExpense.status === expenseStatus.DRAFT;
+      // The author saves changes to the draft when asking for it (`isDraftEdit`), and by default unless they're
+      // also the invited payee or it's a recurring draft (they submit it then)
+      if (isDraft && userIsAuthor && (args.isDraftEdit || (!userIsOriginalPayee && !isRecurring))) {
         return editExpenseDraft(req, expenseData, args);
       }
       // Draft can be submitted with a draft key, by the invited account/email, or by the author of a recurring draft.
+      // `isDraftEdit` never submits a draft.
       else if (
-        existingExpense.status === expenseStatus.DRAFT &&
+        isDraft &&
+        !args.isDraftEdit &&
         (args.draftKey || userIsOriginalPayee || (userIsAuthor && isRecurring))
       ) {
         return submitExpenseDraft(req, expenseData, { args, requestedPayee, originalPayee });
+      } else if (
+        isDraft &&
+        (args.draftKey || userIsOriginalPayee) &&
+        DRAFT_PAYEE_FIELDS.some(field => expense[field] !== undefined)
+      ) {
+        // The regular edit path keeps the author as the payee of the draft: the invitee's payout method or address
+        // would end up on the author's profile
+        throw new ValidationFailed(
+          'Only the author of a draft expense can change its payee, payout method or payee location without submitting it. Use `isDraftEdit: false` to submit it.',
+        );
       } else {
+        // Regular edit permissions. If the expense is a draft, it stays one.
         return editExpense(req, expenseData);
       }
     },
@@ -774,9 +791,9 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const assertCanUseAsPayee = (payeeAccount: Collective): Promise<void> =>
         assertCanUseAsDraftPayee(req, payeeAccount, collective, expenseData.type);
 
-      let payee;
+      let payee, payeeAccount: Collective | null;
       if (expenseData.payee?.legacyId || expenseData.payee?.id) {
-        const payeeAccount = await fetchAccountWithReference(
+        payeeAccount = await fetchAccountWithReference(
           { legacyId: expenseData.payee?.legacyId || expenseData.payee?.id, id: expenseData.payee?.id },
           { throwIfMissing: true },
         );
@@ -784,8 +801,10 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         payee = payeeAccount.minimal;
       } else {
         // An existing account can also be referenced by its slug
-        const payeeAccount =
-          expenseData.payee?.slug && (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()));
+        payeeAccount =
+          (expenseData.payee?.slug &&
+            (await req.loaders.Collective.bySlug.load(expenseData.payee.slug.toLowerCase()))) ||
+          null;
         if (payeeAccount) {
           await assertCanUseAsPayee(payeeAccount);
         }
@@ -812,6 +831,21 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         assert(amount > 0, new ValidationFailed('The total amount must be greater than 0'));
       }
 
+      await populatePayoutMethodId(expenseData.payoutMethod, { loaders: req.loaders });
+      const draftValues = await getDraftExpenseValues(
+        req,
+        {
+          ...pick(expenseData, ['currency', 'payoutMethod', 'payeeLocation', 'customData']),
+          accountingCategory:
+            expenseData.accountingCategory &&
+            (await fetchAccountingCategoryWithReference(expenseData.accountingCategory, {
+              throwIfMissing: true,
+              loaders: req.loaders,
+            })),
+        },
+        { collective, expenseType: expenseData.type, payeeAccount },
+      );
+
       const expense = await models.Expense.create({
         ...pick(expenseData, DRAFT_EXPENSE_FIELDS),
         status: expenseStatus.DRAFT,
@@ -819,7 +853,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         FromCollectiveId: fromCollective.id,
         lastEditedById: remoteUser.id,
         UserId: remoteUser.id,
-        currency: expenseData.currency || collective.currency,
+        currency: collective.currency,
+        ...draftValues.values,
         incurredAt: new Date(),
         amount,
         data: {
@@ -834,9 +869,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
           invitedByCollectiveId: fromCollective.id,
           draftKey,
           recipientNote: expenseData.recipientNote,
-          payoutMethod: expenseData.payoutMethod,
-          payeeLocation: expenseData.payeeLocation,
-          customData: expenseData.customData,
+          ...draftValues.data,
           taxes: expenseData.tax,
           reference: expenseData.reference,
           notify: !args.skipInvite,

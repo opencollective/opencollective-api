@@ -24,6 +24,7 @@ import {
   pick,
   set,
   size,
+  sortBy,
   uniq,
 } from 'lodash';
 import moment from 'moment';
@@ -2265,11 +2266,18 @@ export const unscheduleExpensePayment = async (req: express.Request, expense: Ex
   });
 };
 
+const checkReceiptItemsHaveFiles = (items: ExpenseItem[] | Record<string, unknown>[]) => {
+  if (items.some(item => !item.url)) {
+    throw new ValidationFailed('Some items are missing a file');
+  }
+};
+
 /** Check expense's items values, throw if something's wrong */
 const checkExpenseItems = (
   expenseType: ExpenseType,
   items: ExpenseItem[] | Record<string, unknown>[],
   taxes: ExpenseTaxDefinition[],
+  { isDraft = false }: { isDraft?: boolean } = {},
 ) => {
   // Check the number of items
   if (!items || items.length === 0) {
@@ -2294,10 +2302,11 @@ const checkExpenseItems = (
     throw new ValidationFailed(`The sum of all items must be above 0`);
   }
 
-  // If expense is a receipt (not an invoice) then files must be attached
+  // If expense is a receipt (not an invoice) then files must be attached. A draft can miss them until it's submitted:
+  // the invitee attaches them.
   if (expenseType === ExpenseType.RECEIPT) {
-    if (items.some(a => !a.url)) {
-      throw new ValidationFailed('Some items are missing a file');
+    if (!isDraft) {
+      checkReceiptItemsHaveFiles(items);
     }
   } else if (expenseType === ExpenseType.INVOICE) {
     if (items.some(a => a.url)) {
@@ -2366,6 +2375,15 @@ export const checkExpenseType = async (
   }
 };
 
+/**
+ * Payout method of the payee's host, for "Expense Across Hosts". Only once the host has approved the payee: a pending
+ * host application sets `HostCollectiveId` but must not grant access to the host's payout methods.
+ */
+const isApprovedHostPayoutMethod = (fromCollective: Collective, payoutMethod: PayoutMethod): boolean =>
+  fromCollective.hasActiveHost() &&
+  payoutMethod.CollectiveId === fromCollective.HostCollectiveId &&
+  [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL].includes(payoutMethod.type as PayoutMethodTypes);
+
 export const getPayoutMethodFromExpenseData = async (
   expenseData: Pick<ExpenseData, 'payoutMethod'>,
   remoteUser: User,
@@ -2379,14 +2397,7 @@ export const getPayoutMethodFromExpenseData = async (
       if (!pm) {
         throw new Error('This payout method does not exist.');
       }
-      // Special case: Payout Method from the Host for "Expense Accross Hosts"
-      // Only applies once the host has approved the payee: a pending host application sets `HostCollectiveId`
-      // but must not grant access to the host's payout methods.
-      if (
-        fromCollective.hasActiveHost() &&
-        pm.CollectiveId === fromCollective.HostCollectiveId &&
-        [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL].includes(pm.type)
-      ) {
+      if (isApprovedHostPayoutMethod(fromCollective, pm)) {
         return pm;
       }
       if (!remoteUser.isAdmin(pm.CollectiveId)) {
@@ -2589,6 +2600,10 @@ const checkCanUseAccountingCategory = (
     throw new ValidationFailed(`This accounting category is not applicable to this account`);
   }
 };
+
+/** The FX rates of the items stored in a draft are relative to its currency */
+export const DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE =
+  'The items must be provided when changing the currency of a draft';
 
 const MIXED_PRIVACY_EXPENSE_MESSAGE = 'Expenses between a private account and a public account are not allowed.';
 
@@ -3434,6 +3449,29 @@ export async function submitExpenseDraft(
     allowContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, existingExpense.id);
   }
 
+  // Without a payee there is no one to submit the expense for: the payee of the draft is only a suggestion
+  if (!requestedPayee && !args?.expense?.payee) {
+    throw new ValidationFailed('A payee is required to submit this draft expense');
+  }
+
+  // Items are handled in `editExpense`, which falls back to the ones stored in the draft. Their FX rates are relative
+  // to the current currency of the draft.
+  if (!expenseData.items && expenseData.currency && expenseData.currency !== existingExpense.currency) {
+    throw new ValidationFailed(DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE);
+  }
+
+  // Use the location entered when the draft was created if the submitter doesn't send one and the payee doesn't have
+  // its own (`editExpense` prefers a submitted location over the one saved on the payee)
+  if (expenseData.payeeLocation === undefined && existingExpense.data?.payeeLocation) {
+    const payeeLocation = requestedPayee ? await requestedPayee.getLocation() : null;
+    if (!payeeLocation?.address && !payeeLocation?.structured && !payeeLocation?.country) {
+      expenseData = {
+        ...expenseData,
+        payeeLocation: existingExpense.data.payeeLocation as ExpenseData['payeeLocation'],
+      };
+    }
+  }
+
   await checkLockedFields(existingExpense, { ...expenseData, payee: requestedPayee || args!.expense.payee });
 
   const collective = await models.Collective.findByPk(existingExpense.CollectiveId, {
@@ -3459,10 +3497,16 @@ export async function submitExpenseDraft(
     req,
   );
 
-  const options: { overrideRemoteUser: User | undefined; skipPermissionCheck: boolean; skipActivity: boolean } = {
+  const options: {
+    overrideRemoteUser: User | undefined;
+    skipPermissionCheck: boolean;
+    skipActivity: boolean;
+    isSubmittingDraft: true;
+  } = {
     overrideRemoteUser: undefined,
     skipPermissionCheck: true,
     skipActivity: true,
+    isSubmittingDraft: true,
   };
 
   const getSubmittedStatus = (draft: Expense) => {
@@ -3475,8 +3519,7 @@ export async function submitExpenseDraft(
     } else if (options.overrideRemoteUser?.id) {
       return ExpenseStatus.UNVERIFIED;
     } else {
-      // Submitted by a signed-in admin of the requested payee: `editExpense` only moves the expense to PENDING when
-      // the submission changes the items, amount, currency or payout method, so set it explicitly.
+      // Submitted by a signed-in admin of the requested payee
       return ExpenseStatus.PENDING;
     }
   };
@@ -3632,9 +3675,21 @@ const isValueChanging = (
   }
 };
 
-const isDifferentInvitedPayee = (expense: Expense, payee: ExpenseDraftArgs['expense']['payee']): boolean => {
-  const isInvitedPayee = !expense.data?.payee?.id && expense.data.payee!.email;
-  if (isInvitedPayee) {
+/** Returns the payee of a draft when it's an existing account */
+const getDraftPayeeAccount = async (expense: Expense): Promise<Collective | null> => {
+  const payeeReference = pick(expense.data?.payee, ['id', 'legacyId', 'slug']);
+  return isEmpty(payeeReference) ? null : (await fetchAccountWithReference(payeeReference)) || null;
+};
+
+const isDifferentInvitedPayee = (
+  expense: Expense,
+  currentPayeeAccount: Collective | null,
+  payee: ExpenseDraftArgs['expense']['payee'],
+  requestedPayeeAccount: Collective | null,
+): boolean => {
+  if (currentPayeeAccount) {
+    return requestedPayeeAccount?.id !== currentPayeeAccount.id;
+  } else if (expense.data?.payee?.email) {
     return !matches(expense.data.payee)(payee);
   }
   return false;
@@ -3711,6 +3766,137 @@ export async function sendDraftExpenseInvite(
   }
 }
 
+type DraftExpenseInput = Pick<ExpenseData, 'currency' | 'accountingCategory' | 'payoutMethod' | 'payeeLocation'> & {
+  customData?: ExpenseData['customData'];
+};
+
+type DraftExpenseValues = {
+  values: { currency?: SupportedCurrency; AccountingCategoryId?: number | null; PayoutMethodId?: number | null };
+  data: {
+    payoutMethod?: Record<string, unknown> | null;
+    payeeLocation?: Location;
+    customData?: Record<string, unknown>;
+    valuesByRole?: ExpenseDataValuesByRole;
+  };
+};
+
+/**
+ * Maps the expense input to the values a draft stores: `values` for the columns, `data` for the entries of
+ * `Expense.data`. Shared by `draftExpenseAndInviteUser` and `editExpenseDraft` so that creating and editing a
+ * draft store the same fields, where `submitExpenseDraft` and the frontend read them. Fields that are
+ * `undefined` in the input are left out, to keep their current value.
+ */
+export const getDraftExpenseValues = async (
+  req: express.Request,
+  expenseData: DraftExpenseInput,
+  {
+    collective,
+    expenseType,
+    payeeAccount,
+    existingExpense,
+  }: {
+    /** The account that pays the expense, with its `host` loaded */
+    collective: Collective;
+    expenseType: ExpenseType | `${ExpenseType}`;
+    /** The payee of the draft, when it's an existing account */
+    payeeAccount: Collective | null;
+    /** The draft being edited, if any */
+    existingExpense?: Expense;
+  },
+): Promise<DraftExpenseValues> => {
+  const remoteUser = req.remoteUser!;
+  const values: DraftExpenseValues['values'] = {};
+  const data: DraftExpenseValues['data'] = {};
+
+  const currentCurrency = existingExpense?.currency || collective.currency;
+  if (expenseData.currency && expenseData.currency !== currentCurrency) {
+    if (expenseData.currency !== collective.currency && !hasMultiCurrency(collective, collective.host)) {
+      throw new FeatureNotSupportedForCollective('Multi-currency expenses are not enabled for this account');
+    }
+    values.currency = expenseData.currency;
+  }
+
+  const { accountingCategory } = expenseData;
+  if (accountingCategory || (accountingCategory === null && existingExpense?.AccountingCategoryId)) {
+    if (accountingCategory) {
+      checkCanUseAccountingCategory(
+        remoteUser,
+        expenseType as ExpenseType,
+        accountingCategory,
+        collective.host,
+        collective,
+      );
+    }
+    values.AccountingCategoryId = accountingCategory?.id ?? null;
+    data.valuesByRole = set(
+      cloneDeep(existingExpense?.data?.valuesByRole) || {},
+      [getUserRole(remoteUser, collective), 'accountingCategory'],
+      accountingCategory?.publicInfo ?? null,
+    );
+  }
+
+  if (!isUndefined(expenseData.payeeLocation)) {
+    data.payeeLocation = expenseData.payeeLocation;
+  }
+
+  if (!isUndefined(expenseData.customData)) {
+    validateExpenseCustomData(expenseData.customData);
+    data.customData = expenseData.customData;
+  }
+
+  // Last, as it can create a payout method: everything that can be rejected must be checked before
+  const assertCanUsePayoutMethodType = (type: unknown) => {
+    if (
+      type === PayoutMethodTypes.STRIPE &&
+      ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expenseType as ExpenseType)
+    ) {
+      throw new ValidationFailed('Stripe payout method can only be used with settlement expenses.');
+    }
+  };
+
+  if (expenseData.payoutMethod === null) {
+    values.PayoutMethodId = null;
+    data.payoutMethod = null;
+  } else if (expenseData.payoutMethod && payeeAccount?.type === CollectiveType.VENDOR) {
+    // Like `createExpense`, vendors are paid with their saved payout method
+    const canUseVendor =
+      payeeAccount.ParentCollectiveId === collective.HostCollectiveId &&
+      Boolean(collective.host) &&
+      (await canUserUseVendor({
+        remoteUser,
+        vendor: payeeAccount,
+        collective,
+        host: collective.host!,
+        loaders: req.loaders,
+      }));
+    if (!canUseVendor) {
+      throw new Forbidden("You don't have the permission to use this payout method.");
+    }
+    const payoutMethod = first(await payeeAccount.getPayoutMethods({ where: { isSaved: true } }));
+    assert(payoutMethod, new ValidationFailed('The vendor payee must have a saved payout method'));
+    assertCanUsePayoutMethodType(payoutMethod.type);
+    values.PayoutMethodId = payoutMethod.id;
+    data.payoutMethod = null;
+  } else if (expenseData.payoutMethod && payeeAccount && remoteUser.isAdminOfCollective(payeeAccount)) {
+    // Same rules as when submitting an expense for this payee. A new payout method is checked before it's created.
+    if (!expenseData.payoutMethod.id) {
+      assertCanUsePayoutMethodType(expenseData.payoutMethod.type);
+    }
+    const payoutMethod = await getPayoutMethodFromExpenseData(expenseData, remoteUser, payeeAccount, collective);
+    assertCanUsePayoutMethodType(payoutMethod!.type);
+    values.PayoutMethodId = payoutMethod!.id;
+    data.payoutMethod = null;
+  } else if (expenseData.payoutMethod?.id) {
+    throw new Forbidden("You don't have the permission to use this payout method.");
+  } else if (expenseData.payoutMethod) {
+    // The details of a payout method for a payee the user can't act for, for the invited payee to confirm
+    values.PayoutMethodId = null;
+    data.payoutMethod = expenseData.payoutMethod;
+  }
+
+  return { values, data };
+};
+
 export async function editExpenseDraft(req: express.Request, expenseData: ExpenseData, args: ExpenseDraftArgs) {
   const existingExpense = await models.Expense.findByPk(expenseData.id, {
     include: [
@@ -3751,6 +3937,11 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
   }
 
   const currency = expenseData.currency || existingExpense.currency;
+  if (currency !== existingExpense.currency && !expenseData.items) {
+    // The stored items and their exchange rates are in the previous currency
+    throw new ValidationFailed('The items must be provided when changing the currency of a draft');
+  }
+
   // Items stored in `data.items` are already prepared. Running them through `prepareExpenseItemInputs` again
   // would treat them as legacy `amount` inputs and reset their currency and FX rate.
   const items = expenseData.items
@@ -3794,41 +3985,87 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
       taxes: typeof taxes;
       attachedFiles: typeof attachedFiles;
       invoiceFile: { url: string } | null;
-      payee?: { email: string; name?: string };
+      payee?: Expense['data']['payee'];
       draftKey?: string;
     },
   };
 
-  await checkLockedFields(existingExpense, expenseData);
+  // The total is computed from the items and taxes, which the AMOUNT lock covers like the submission does
+  const isChangingAmount = Boolean(expenseData.items) || expenseData.tax !== undefined;
+  await checkLockedFields(existingExpense, {
+    ...expenseData,
+    ...(isChangingAmount ? { amount: newExpenseValues.amount } : {}),
+  });
 
-  if (
-    args.expense.payee &&
-    isDifferentInvitedPayee(existingExpense, args.expense.payee) &&
-    !existingExpense.RecurringExpenseId
-  ) {
-    const payee = args.expense.payee as { email: string; name?: string; slug?: string };
-    if (payee.email) {
-      payee.email = payee.email.toLowerCase();
+  const requestedPayee = args.expense.payee;
+  const hasRequestedPayee = Boolean(requestedPayee) && Object.values(requestedPayee).some(value => !isNil(value));
+  const hasPayeeAccountReference = Boolean(requestedPayee?.id || requestedPayee?.legacyId || requestedPayee?.slug);
+  // The payee can be an existing account, given by reference or by slug
+  const requestedPayeeAccount =
+    (hasRequestedPayee &&
+      (expenseData.fromCollective ||
+        (requestedPayee.slug ? await req.loaders.Collective.bySlug.load(requestedPayee.slug.toLowerCase()) : null))) ||
+    null;
+  const currentPayeeAccount = await getDraftPayeeAccount(existingExpense);
+
+  let isChangingPayee = false;
+  if (hasRequestedPayee && existingExpense.RecurringExpenseId) {
+    // Recurring drafts always go to the payee of the recurring expense
+    const currentPayeeId = currentPayeeAccount?.id ?? existingExpense.FromCollectiveId;
+    if (requestedPayeeAccount?.id !== currentPayeeId) {
+      throw new ValidationFailed('The payee of a recurring expense cannot be changed');
     }
+  } else if (hasRequestedPayee) {
+    isChangingPayee = isDifferentInvitedPayee(
+      existingExpense,
+      currentPayeeAccount,
+      requestedPayee,
+      requestedPayeeAccount,
+    );
+  }
 
-    // The payee can be an existing account, given by reference or by slug
-    const payeeAccount =
-      expenseData.fromCollective ||
-      (payee.slug ? await req.loaders.Collective.bySlug.load(payee.slug.toLowerCase()) : null);
-    if (payeeAccount) {
+  let payeeAccount = currentPayeeAccount;
+  if (isChangingPayee) {
+    if (hasPayeeAccountReference && !requestedPayeeAccount) {
+      throw new NotFound('Payee not found');
+    } else if (requestedPayeeAccount) {
       await assertCanUseAsDraftPayee(
         req,
-        payeeAccount,
+        requestedPayeeAccount,
         existingExpense.collective!,
         expenseData.type || existingExpense.type,
       );
+      newExpenseValues.data['payee'] = requestedPayeeAccount.minimal;
+    } else if (!requestedPayee.email) {
+      throw new ValidationFailed('An email is required to invite a payee');
+    } else {
+      // Not an existing account (no reference): an email invite
+      requestedPayee.email = requestedPayee.email.toLowerCase();
+      newExpenseValues.data['payee'] = requestedPayee as { email: string; name?: string };
     }
 
-    newExpenseValues.data['payee'] = payee;
     newExpenseValues.data['draftKey'] = uuid();
+    payeeAccount = requestedPayeeAccount;
   }
 
-  await existingExpense.update({ ...newExpenseValues, data: { ...existingExpense.data, ...newExpenseValues.data } });
+  const draftValues = await getDraftExpenseValues(req, expenseData, {
+    collective: existingExpense.collective!,
+    expenseType: expenseData.type || existingExpense.type,
+    payeeAccount,
+    existingExpense,
+  });
+
+  // A payout method picked or entered for the previous payee can't be used for the new one
+  if (isChangingPayee && isUndefined(expenseData.payoutMethod)) {
+    draftValues.values.PayoutMethodId = null;
+    draftValues.data.payoutMethod = null;
+  }
+
+  await existingExpense.update({
+    ...newExpenseValues,
+    ...draftValues.values,
+    data: { ...existingExpense.data, ...newExpenseValues.data, ...draftValues.data },
+  });
   existingExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
 
   if (newExpenseValues.data['draftKey']) {
@@ -4059,6 +4296,28 @@ const assertExpenseFieldEditPermissions = async (
   }
 };
 
+/**
+ * Drafts keep their items in `data.items` until they are submitted (invitations, recurring drafts, author edits),
+ * often without any item row. Returns them, or null if the expense is not a draft or has none.
+ *
+ * They are already prepared: running them through `prepareExpenseItemInputs` again would treat them as legacy
+ * `amount` inputs and reset their currency and FX rate. Ids that don't match one of the expense's item rows are dropped,
+ * so the items get created instead of failing the diff.
+ */
+const getPreparedDraftItems = (expense: Expense): Array<Partial<ExpenseItem>> | null => {
+  const draftItems = expense.data?.items as Array<Partial<ExpenseItem>> | undefined;
+  if (expense.status !== ExpenseStatus.DRAFT || !draftItems?.length) {
+    return null;
+  }
+
+  const existingItemIds = new Set((expense.items || []).map(item => item.id));
+  return draftItems.map((item, index) => ({
+    ...pick(item, ExpenseItem.editableFields),
+    ...(item.id && existingItemIds.has(item.id) ? { id: item.id } : {}),
+    order: index,
+  }));
+};
+
 type EditExpenseOptions = {
   skipActivity?: boolean;
   overrideRemoteUser?: User;
@@ -4079,6 +4338,8 @@ type EditExpenseOptions = {
    */
   transaction?: SequelizeTransaction;
   queueSideEffect?: QueueSideEffect;
+  /** Set by `submitExpenseDraft`. Without it, editing a draft keeps it as a draft. */
+  isSubmittingDraft?: boolean;
 };
 
 export async function editExpense(
@@ -4191,8 +4452,11 @@ export async function editExpense(
   }
 
   const expenseCurrency = expenseData.currency || expense.currency;
-  const updatedItemsData: Partial<ExpenseItem>[] =
-    (await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, { isEditing: true })) || expense.items!;
+  const preparedItemInputs = await prepareExpenseItemInputs(req, expenseCurrency, expenseData.items, {
+    isEditing: true,
+  });
+  const draftItems = !preparedItemInputs ? getPreparedDraftItems(expense) : null;
+  const updatedItemsData: Partial<ExpenseItem>[] = preparedItemInputs || draftItems || expense.items!;
   const [hasItemChanges, itemsDiff] = await getItemsChanges(expense.items!, updatedItemsData);
   const taxes = expenseData.tax || (expense.data?.taxes as ExpenseTaxDefinition[]) || [];
   checkTaxes(expense.collective!, expense.collective!.host, expenseType, taxes);
@@ -4205,10 +4469,18 @@ export async function editExpense(
 
     const changes = getExpenseEditChanges(expense, expenseData, {
       updatedItems: updatedItemsData,
-      itemsDiff,
+      // When the edit doesn't send items, the items of a draft come from its `data.items` and replace its item rows
+      // (on every edit that keeps it a draft, see below). They are not changed by this edit: they are the values the
+      // author saved (or a previous edit synced), so they don't need the item and amount permissions.
+      itemsDiff: draftItems ? [[], [], []] : itemsDiff,
       taxes,
     });
     await assertExpenseFieldEditPermissions(req, expense, changes);
+  }
+
+  if (draftItems && isChangingCurrency) {
+    // The FX rates of the stored items are relative to the current currency of the draft
+    throw new ValidationFailed(DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE);
   }
 
   // The premise is "adding missing information": only charges that came in as a stub (`missingDetails`)
@@ -4253,6 +4525,9 @@ export async function editExpense(
     await fromCollective!.setLocation(expenseData.payeeLocation, options.transaction);
   }
 
+  // Only `submitExpenseDraft` can take an expense out of DRAFT. Other edits (e.g. by host admins, or by invitees passing
+  // `isDraftEdit` who can edit the expense) keep it as a draft.
+  const isKeepingDraft = expense.status === ExpenseStatus.DRAFT && !options?.isSubmittingDraft;
   const cleanExpenseData: Pick<ExpenseData, ExpenseEditableFieldsUnion> & {
     data: Expense['data'] | null;
     AccountingCategoryId?: number | null;
@@ -4261,7 +4536,10 @@ export async function editExpense(
     ...(<Pick<ExpenseData, ExpenseEditableFieldsUnion>>(
       pick(expenseData, isPaidChargeExpense ? EXPENSE_PAID_CHARGE_EDITABLE_FIELDS : EXPENSE_EDITABLE_FIELDS)
     )),
-    data: !expense.data ? null : cloneDeep(omit(expense.data, ['items', 'draftKey', 'recipient', 'quote'])), // Make sure we omit draft key and items
+    // Make sure we omit draft key and items. A draft that stays a draft keeps its key, so the invitation link still works.
+    data: !expense.data
+      ? null
+      : cloneDeep(omit(expense.data, ['items', 'recipient', 'quote', ...(isKeepingDraft ? [] : ['draftKey'])])),
   };
 
   // Keep the address saved on the expense in sync with its payee
@@ -4297,6 +4575,18 @@ export async function editExpense(
   }
 
   let payoutMethod: PayoutMethod | null | undefined = await expense.getPayoutMethod();
+  // A draft can be edited (e.g. by a host admin) without being submitted, so it may hold a payout method of its
+  // author. Never submit it for another payee with a payout method that payee could not pick.
+  if (
+    options?.isSubmittingDraft &&
+    isChangingPayee &&
+    expenseData.payoutMethod === undefined &&
+    payoutMethod &&
+    payoutMethod.CollectiveId !== fromCollective!.id &&
+    !isApprovedHostPayoutMethod(fromCollective!, payoutMethod)
+  ) {
+    payoutMethod = null;
+  }
   let feesPayer = expense.feesPayer;
   const previousStatus = expense.status;
 
@@ -4376,7 +4666,7 @@ export async function editExpense(
     // Update items
     if (hasItemChanges) {
       const simulatedItemsUpdate = simulateDBEntriesDiff(expense.items!, itemsDiff);
-      checkExpenseItems(expenseType, simulatedItemsUpdate, taxes);
+      checkExpenseItems(expenseType, simulatedItemsUpdate, taxes, { isDraft: isKeepingDraft });
       const [newItemsData, itemsToRemove, itemsToUpdate] = itemsDiff;
       await Promise.all(<Promise<void>[]>[
         // Delete
@@ -4403,6 +4693,10 @@ export async function editExpense(
 
       // Reload items
       expense.items = await expense.getItems({ transaction, order: [['id', 'ASC']] });
+    } else if (options?.isSubmittingDraft && expenseType === ExpenseType.RECEIPT) {
+      // Edits that keep a draft can save receipt items without files (see `checkExpenseItems`): submitting the same
+      // items unchanged must still require them
+      checkReceiptItemsHaveFiles(expense.items!);
     }
 
     // Update expense
@@ -4475,6 +4769,10 @@ export async function editExpense(
       // across hosts). Either way the money goes to the payee or to the host that holds the payee's funds, so the expense can go
       // back to APPROVED without a new review.
       status = changesRequireStatusUpdate(expense, expenseDataForStatusUpdate, hasItemChanges) ? 'PENDING' : 'APPROVED';
+    } else if (status === ExpenseStatus.DRAFT) {
+      // Submitting a draft always makes it PENDING (`submitExpenseDraft` may then mark it UNVERIFIED), even without
+      // item or payout method changes. Any other edit keeps it as a draft.
+      status = options?.isSubmittingDraft ? ExpenseStatus.PENDING : ExpenseStatus.DRAFT;
     } else if (shouldUpdateStatus) {
       status = 'PENDING';
     }
@@ -4493,6 +4791,16 @@ export async function editExpense(
 
     if (isPaidChargeExpense && expense.data?.missingDetails) {
       set(updatedExpenseProps, 'data.missingDetails', false);
+    }
+    if (isKeepingDraft) {
+      // `data.items` stays the source of truth of a draft (the website builds the draft form from it): keep it in sync
+      // with the item rows. Without ids: `Expense.draft` exposes them and clients send them back as item ids, so the
+      // next edit or submit replaces the rows instead.
+      set(
+        updatedExpenseProps,
+        'data.items',
+        sortBy(expense.items!, 'order').map(item => pick(item.dataValues, ExpenseItem.editableFields)),
+      );
     }
     if (!isEqual(expense.data?.taxes, taxes)) {
       set(updatedExpenseProps, 'data.taxes', taxes);
