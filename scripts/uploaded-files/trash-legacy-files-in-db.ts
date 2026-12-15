@@ -22,7 +22,6 @@ import {
   getBucketURLLikePattern,
   sqlIsFileReferenceInUse,
 } from '../../server/lib/uploaded-files';
-import { parseToBoolean } from '../../server/lib/utils';
 import { sequelize } from '../../server/models';
 
 /** Files that go with their agreement or transactions import, never deleted by this script */
@@ -119,7 +118,7 @@ export const getProgram = () =>
 
 if (require.main === module) {
   const { olderThan } = getProgram().parse(process.argv).opts();
-  const dryRun = process.env.DRY_RUN ? parseToBoolean(process.env.DRY_RUN) : true;
+  const dryRun = process.env.DRY_RUN !== 'false'; // Any other value, a typo included, keeps the dry run
   main({ olderThan, dryRun })
     .then(() => {
       process.exit(0);

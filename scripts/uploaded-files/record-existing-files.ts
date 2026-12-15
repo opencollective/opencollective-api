@@ -27,7 +27,6 @@ import {
   getKindToRestore,
   sqlIsLiveFileReference,
 } from '../../server/lib/uploaded-files';
-import { parseToBoolean } from '../../server/lib/utils';
 import models, { sequelize } from '../../server/models';
 import { SUPPORTED_FILE_TYPES } from '../../server/models/UploadedFile';
 
@@ -303,7 +302,7 @@ export const getProgram = () =>
 if (require.main === module) {
   const options = getProgram().parse(process.argv).opts();
   main({
-    dryRun: process.env.DRY_RUN ? parseToBoolean(process.env.DRY_RUN) : true,
+    dryRun: process.env.DRY_RUN !== 'false', // Any other value, a typo included, keeps the dry run
     concurrency: parseInt(options.concurrency) || 3,
     onlySimple: options.onlySimple,
     onlyLongText: options.onlyLongText,
