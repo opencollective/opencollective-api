@@ -258,6 +258,63 @@ describe('server/graphql/v2/object/Order', () => {
     });
   });
 
+  describe('paymentReference', () => {
+    const paymentReferenceQuery = gql`
+      query Order($legacyId: Int!) {
+        order(order: { legacyId: $legacyId }) {
+          id
+          paymentReference
+        }
+      }
+    `;
+
+    let hostAdminUser: User, hostAccountantUser: User, contributorUser: User, collectiveAdminUser: User;
+    let order: FakeOrder;
+
+    before(async () => {
+      hostAdminUser = await fakeUser();
+      hostAccountantUser = await fakeUser();
+      contributorUser = await fakeUser();
+      collectiveAdminUser = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdminUser.collective });
+      await fakeMember({
+        CollectiveId: host.id,
+        MemberCollectiveId: hostAccountantUser.collective!.id,
+        role: roles.ACCOUNTANT,
+      });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdminUser.collective });
+      order = await fakeOrder({
+        CollectiveId: collective.id,
+        FromCollectiveId: contributorUser.CollectiveId,
+        status: OrderStatuses.PENDING,
+        data: { paymentReference: 'my-collective donation 42' },
+      });
+    });
+
+    it('is returned to the host admins and accountants', async () => {
+      for (const remoteUser of [hostAdminUser, hostAccountantUser]) {
+        const result = await graphqlQueryV2(paymentReferenceQuery, { legacyId: order.id }, remoteUser);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.order.paymentReference).to.eq('my-collective donation 42');
+      }
+    });
+
+    it('is returned to the contributor', async () => {
+      const result = await graphqlQueryV2(paymentReferenceQuery, { legacyId: order.id }, contributorUser);
+      expect(result.errors).to.not.exist;
+      expect(result.data.order.paymentReference).to.eq('my-collective donation 42');
+    });
+
+    it('is not returned to other users', async () => {
+      for (const remoteUser of [null, user, collectiveAdminUser]) {
+        const result = await graphqlQueryV2(paymentReferenceQuery, { legacyId: order.id }, remoteUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.order.paymentReference).to.be.null;
+      }
+    });
+  });
+
   describe('fromAccount', () => {
     const fromAccountQuery = gql`
       query Order($legacyId: Int!) {

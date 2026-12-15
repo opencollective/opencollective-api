@@ -412,6 +412,9 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
   const paymentMethod = await createOrUpdateOrderStripePaymentMethod(order, stripeAccount, stripePaymentIntent);
 
   const wasCancelled = order.status === OrderStatuses.CANCELLED;
+  // A contribution paused while its payment was in flight (e.g. account frozen) must stay paused once the payment
+  // settles. The charge is still recorded, and `cron/10mn/00-handle-batch-subscriptions-update` deactivates the subscription.
+  const wasPaused = order.status === OrderStatuses.PAUSED;
   const transaction = await createChargeTransactions(charge, { order });
 
   // Terminal success of the payment attempt. Emitted after the existing-charge dedupe above and once
@@ -430,9 +433,11 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
       order.update({
         status: wasCancelled
           ? OrderStatuses.CANCELLED
-          : !order.SubscriptionId
-            ? OrderStatuses.PAID
-            : OrderStatuses.ACTIVE,
+          : wasPaused
+            ? OrderStatuses.PAUSED
+            : !order.SubscriptionId
+              ? OrderStatuses.PAID
+              : OrderStatuses.ACTIVE,
         processedAt: new Date(),
         data: {
           ...omit(order.data, ['stripePaymentIntent']),
@@ -876,9 +881,10 @@ const handleOrderPaymentIntentFailed = async (event: Stripe.Event) => {
   );
 
   const wasCancelled = order.status === OrderStatuses.CANCELLED;
+  const wasPaused = order.status === OrderStatuses.PAUSED;
   const wasAlreadyFailed = order.status === OrderStatuses.ERROR;
   await order.update({
-    status: wasCancelled ? OrderStatuses.CANCELLED : OrderStatuses.ERROR,
+    status: wasCancelled ? OrderStatuses.CANCELLED : wasPaused ? OrderStatuses.PAUSED : OrderStatuses.ERROR,
     data: { ...order.data, stripePaymentIntent: stripePaymentIntent },
   });
 
@@ -899,7 +905,8 @@ const handleOrderPaymentIntentFailed = async (event: Stripe.Event) => {
     userFriendlyErrorMessage({ message: reason, code: stripePaymentIntent.last_payment_error?.code }) ||
     UNKNOWN_ERROR_MSG;
 
-  if (order.SubscriptionId) {
+  // A paused contribution is not retried (nor cancelled after too many failures): it stays paused until resumed
+  if (order.SubscriptionId && !wasPaused) {
     const subscription = await models.Subscription.findByPk(order.SubscriptionId);
     order.Subscription = subscription;
     const chargeRetryCount = getChargeRetryCount('failure', order);
@@ -1437,10 +1444,20 @@ export const reviewClosed = async (event: Stripe.Event) => {
 
     // closedReasons: approved, refunded, refunded_as_fraud, disputed, redacted
     if (closedReason === 'refunded_as_fraud' || closedReason === 'refunded') {
-      // Also close live orders that never went IN_REVIEW, e.g. when review.opened arrived before the charge was recorded
-      if (order.status === OrderStatuses.IN_REVIEW || REVIEWABLE_ORDER_STATUSES.includes(order.status)) {
+      // Also close live orders that never went IN_REVIEW, e.g. when review.opened arrived before the charge was recorded.
+      // A PAUSED order (e.g. frozen account) is closed too, otherwise it could be resumed later. It is deliberately not
+      // part of REVIEWABLE_ORDER_STATUSES: opening or approving a review must not touch it.
+      if (
+        order.status === OrderStatuses.IN_REVIEW ||
+        order.status === OrderStatuses.PAUSED ||
+        REVIEWABLE_ORDER_STATUSES.includes(order.status)
+      ) {
         if (order.SubscriptionId) {
-          await order.update({ status: OrderStatuses.CANCELLED, data: { ...order.data, closedReason } });
+          // Drop pending async pause/reactivation so the batch cron does not revive the cancelled subscription
+          await order.update({
+            status: OrderStatuses.CANCELLED,
+            data: { ...omit(order.data, ['needsAsyncReactivation', 'needsAsyncPause']), closedReason },
+          });
           if (order.Subscription?.isActive) {
             await order.Subscription.deactivate();
           }

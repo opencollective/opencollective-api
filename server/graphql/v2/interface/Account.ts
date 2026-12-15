@@ -20,11 +20,18 @@ import { Service } from '../../../constants/connected-account';
 import FEATURE from '../../../constants/feature';
 import FEATURE_STATUS from '../../../constants/feature-status';
 import PlatformConstants from '../../../constants/platform';
+import MemberRoles from '../../../constants/roles';
 import { getBudgetVersion } from '../../../lib/budget';
 import { getSupportedExpenseTypes } from '../../../lib/expenses';
 import { canSeeIncognitoProfile } from '../../../lib/incognito';
+import { getConsolidatedInvoicesData } from '../../../lib/pdf';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
-import { canSeePrivateAccount, getVisibleLinkedAccount, hasRoleOnPrivateAccount } from '../../../lib/private-accounts';
+import {
+  assertCanSeeAccount,
+  canSeePrivateAccount,
+  getVisibleLinkedAccount,
+  hasRoleOnPrivateAccount,
+} from '../../../lib/private-accounts';
 import { buildSearchConditions } from '../../../lib/sql-search';
 import { getCollectiveFeed } from '../../../lib/timeline';
 import { getAccountReportNodesFromQueryResult } from '../../../lib/transaction-reports';
@@ -111,6 +118,7 @@ import { GraphQLLegalDocument } from '../object/LegalDocument';
 import { GraphQLLocation } from '../object/Location';
 import { GraphQLMemberInvitation } from '../object/MemberInvitation';
 import { GraphQLPaymentMethod } from '../object/PaymentMethod';
+import { GraphQLPaymentReceipt } from '../object/PaymentReceipt';
 import GraphQLPayoutMethod from '../object/PayoutMethod';
 import { GraphQLPolicies } from '../object/Policies';
 import { GraphQLSocialLink } from '../object/SocialLink';
@@ -563,6 +571,12 @@ const accountFieldsDefinition = () => ({
     args: {
       ...OrdersCollectionArgs,
     },
+  },
+  paymentReceipts: {
+    type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLPaymentReceipt))),
+    description:
+      'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).',
+    extensions: { cost: { weight: CostTier.Aggregate, listSize: 50 } },
   },
   webhooks: {
     type: new GraphQLNonNull(GraphQLWebhookCollection),
@@ -1550,6 +1564,32 @@ const accountWebhooks = {
   },
 };
 
+const accountPaymentReceipts = {
+  get type() {
+    return new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLPaymentReceipt)));
+  },
+  description:
+    'Monthly payment receipts (consolidated contributions per host). Only for admins and accountants of the account. Scope: "transactions" (+ "incognito" to include incognito contributions).',
+  extensions: { cost: { weight: CostTier.Aggregate, listSize: 50 } },
+  async resolve(collective: Collective, _: unknown, req: express.Request) {
+    await assertCanSeeAccount(req, collective);
+    if (
+      !checkScope(req, 'transactions') ||
+      !req.remoteUser ||
+      (!req.remoteUser.isAdminOfCollective(collective) &&
+        !req.remoteUser.hasRole(MemberRoles.ACCOUNTANT, collective.id))
+    ) {
+      throw new Unauthorized("You don't have permission to access payment receipts for this account");
+    }
+    // Like in the orders query, accountants do not see the incognito contributions
+    const includeIncognito = req.remoteUser.isAdminOfCollective(collective) && checkScope(req, 'incognito');
+    if (collective.isIncognito && !includeIncognito) {
+      return [];
+    }
+    return getConsolidatedInvoicesData(collective, { includeIncognito });
+  },
+};
+
 export const AccountFields = {
   ...accountFieldsDefinition(),
   id: {
@@ -1928,6 +1968,7 @@ export const AccountFields = {
     },
   },
   webhooks: accountWebhooks,
+  paymentReceipts: accountPaymentReceipts,
   permissions: {
     type: new GraphQLNonNull(GraphQLAccountPermissions),
     description: 'Logged-in user permissions on an account',

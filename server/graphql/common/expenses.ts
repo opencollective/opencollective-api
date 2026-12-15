@@ -71,6 +71,7 @@ import { isBlockedForUnpaidPlatformBilling } from '../../lib/platform-subscripti
 import { getPolicy } from '../../lib/policies';
 import { assertCanSeeAccount, canSeeAllPrivateAccounts } from '../../lib/private-accounts';
 import { reportErrorToSentry } from '../../lib/sentry';
+import { type QueueSideEffect, transactionWithSideEffects } from '../../lib/sequelize-transactions';
 import { notifyTeamAboutSpamExpense } from '../../lib/spam';
 import { deepJSONBSet } from '../../lib/sql';
 import { createTransactionsForManuallyPaidExpense, createTransactionsFromPaidExpense } from '../../lib/transactions';
@@ -96,7 +97,7 @@ import paymentProviders from '../../paymentProviders';
 import { estimatePaypalPayoutFeeInExpenseCurrency } from '../../paymentProviders/paypal/payouts';
 import { Location } from '../../types/Location';
 import { RecipientAccount as BankAccountPayoutMethodData } from '../../types/transferwise';
-import { createUser } from '../common/user';
+import { createUser, sendLoginEmail } from '../common/user';
 import {
   BadRequest,
   FeatureNotAllowedForUser,
@@ -3463,6 +3464,63 @@ export async function submitExpenseDraft(
     skipPermissionCheck: true,
     skipActivity: true,
   };
+
+  const getSubmittedStatus = (draft: Expense) => {
+    if (
+      options.overrideRemoteUser &&
+      draft.data?.draftKey === args!.draftKey &&
+      draft.data?.payee?.email === options.overrideRemoteUser.email
+    ) {
+      return ExpenseStatus.PENDING;
+    } else if (options.overrideRemoteUser?.id) {
+      return ExpenseStatus.UNVERIFIED;
+    } else {
+      // Submitted by a signed-in admin of the requested payee: `editExpense` only moves the expense to PENDING when
+      // the submission changes the items, amount, currency or payout method, so set it explicitly.
+      return ExpenseStatus.PENDING;
+    }
+  };
+
+  /**
+   * The checks above ran on a read made without a lock: lock the expense and check that it's still the same
+   * draft, so that concurrent submissions of the same draft fail here instead of overwriting the first one, and
+   * so that we never submit a revision of the draft (e.g. a new draft key or files) that was not authorized above.
+   */
+  const authorizedDraftUpdatedAt = existingExpense.updatedAt?.getTime();
+  const lockDraft = async (transaction: SequelizeTransaction): Promise<Expense> => {
+    const draft = await models.Expense.findByPk(existingExpense!.id, { lock: true, transaction });
+    if (!draft || draft.status !== ExpenseStatus.DRAFT) {
+      throw new Forbidden('Expense can not be edited.');
+    } else if (draft.updatedAt?.getTime() !== authorizedDraftUpdatedAt) {
+      throw new Forbidden(
+        'This draft was modified while you were submitting it. Please reload the page and try again.',
+      );
+    }
+    return draft;
+  };
+
+  const updateSubmittedExpense = async (
+    draft: Expense,
+    transaction: SequelizeTransaction,
+    queueSideEffect: QueueSideEffect,
+  ) => {
+    const status = getSubmittedStatus(draft);
+    const updatedExpense = await editExpense(req, await withDraftFilesFallback(draft, expenseData), {
+      ...options,
+      sharedInvoiceFileError: SHARED_DRAFT_INVOICE_FILE_ERROR,
+      transaction,
+      queueSideEffect,
+    });
+    return updatedExpense.update(
+      {
+        status,
+        lastEditedById: options.overrideRemoteUser?.id || req.remoteUser?.id,
+        UserId: options.overrideRemoteUser?.id || req.remoteUser?.id,
+      },
+      { transaction },
+    );
+  };
+
   if (requestedPayee) {
     if (!req.remoteUser) {
       // Logged-out visitors can't see private accounts, so don't leak their name
@@ -3476,6 +3534,11 @@ export async function submitExpenseDraft(
         'User needs to be an admin of the payee (or its fiscal host) to submit an expense on their behalf',
       );
     }
+
+    existingExpense = await transactionWithSideEffects(async (transaction, queueSideEffect) => {
+      const draft = await lockDraft(transaction);
+      return updateSubmittedExpense(draft, transaction, queueSideEffect);
+    });
   } else {
     const { organization: organizationData, ...payee } = args!.expense.payee!;
     if (organizationData && collective!.isPrivate) {
@@ -3483,48 +3546,50 @@ export async function submitExpenseDraft(
       throw new ValidationFailed(MIXED_PRIVACY_EXPENSE_MESSAGE);
     }
 
-    const { user, organization } = await createUser(
-      {
-        ...pick(payee, ['email', 'name', 'legalName', 'newsletterOptIn']),
-        location: expenseData.payeeLocation,
-      },
-      {
-        organizationData,
-        throwIfExists: true,
-        sendSignInLink: true,
-        redirect: `/${existingExpense.collective!.slug}/expenses/${expenseData.id}`,
-        creationRequest: {
-          ip: req.ip,
-          userAgent: req.get('user-agent'),
+    // The payee account is created in the same transaction as the expense update: if the expense can't be
+    // submitted, no account is left behind (which would make every retry fail with "email already exists").
+    let invitee: User;
+    existingExpense = await transactionWithSideEffects(async (transaction, queueSideEffect) => {
+      const draft = await lockDraft(transaction);
+      const { user, organization } = await createUser(
+        {
+          ...pick(payee, ['email', 'name', 'legalName', 'newsletterOptIn']),
+          location: expenseData.payeeLocation,
         },
-      },
-    );
-    expenseData.fromCollective = organization || user.collective;
-    options.overrideRemoteUser = user;
-    options.skipPermissionCheck = true;
+        {
+          organizationData,
+          throwIfExists: true,
+          sendSignInLink: false, // Sent below, once the transaction is committed
+          creationRequest: {
+            ip: req.ip,
+            userAgent: req.get('user-agent'),
+          },
+          transaction,
+        },
+      );
+
+      invitee = user;
+      expenseData.fromCollective = organization || user.collective;
+      options.overrideRemoteUser = user;
+      options.skipPermissionCheck = true;
+      return updateSubmittedExpense(draft, transaction, queueSideEffect);
+    });
+
+    // The expense is submitted at this point, so a failure to send the email must not fail the request.
+    // The payee can still request a new sign-in link from the sign-in page.
+    try {
+      await sendLoginEmail(invitee!, {
+        redirect: `/${collective!.slug}/expenses/${expenseData.id}`,
+      });
+    } catch (e) {
+      reportErrorToSentry(e as Error, {
+        req,
+        user: invitee!,
+        feature: FEATURE.USE_EXPENSES,
+        extra: { expenseId: expenseData.id },
+      });
+    }
   }
-
-  let status = undefined;
-  if (
-    options.overrideRemoteUser &&
-    existingExpense.data?.draftKey === args!.draftKey &&
-    existingExpense.data?.payee?.email === options.overrideRemoteUser.email
-  ) {
-    status = ExpenseStatus.PENDING;
-  } else if (options.overrideRemoteUser?.id) {
-    status = ExpenseStatus.UNVERIFIED;
-  }
-
-  existingExpense = await editExpense(req, await withDraftFilesFallback(existingExpense, expenseData), {
-    ...options,
-    sharedInvoiceFileError: SHARED_DRAFT_INVOICE_FILE_ERROR,
-  });
-
-  await existingExpense.update({
-    status,
-    lastEditedById: options.overrideRemoteUser?.id || req.remoteUser?.id,
-    UserId: options.overrideRemoteUser?.id || req.remoteUser?.id,
-  });
 
   await existingExpense.createActivity(
     activities.COLLECTIVE_EXPENSE_CREATED,
@@ -3580,6 +3645,7 @@ const checkLockedFields = async (
   updated: ExpenseData & {
     payee?: Collective | { legacyId?: number; id?: string } | { email: string; name: string };
   },
+  { transaction }: { transaction?: SequelizeTransaction } = {},
 ): Promise<void> => {
   const lockedFields = existing?.data?.lockedFields;
   if (!lockedFields) {
@@ -3612,7 +3678,7 @@ const checkLockedFields = async (
         assert(expectedPayee.email === updated.payee.email, new Forbidden('Payee cannot be edited'));
       } else {
         const updatedId = updatedPayeeId;
-        const user = await models.User.findOne({ where: { CollectiveId: updatedId } });
+        const user = await models.User.findOne({ where: { CollectiveId: updatedId }, transaction });
         assert(user && expectedPayee.email === user.email, new Forbidden('Payee cannot be edited'));
       }
     }
@@ -3781,6 +3847,7 @@ const editOnlyTagsAndAccountingCategory = async (
   expense: Expense,
   expenseData: Pick<ExpenseData, 'tags' | 'accountingCategory'>,
   req: express.Request,
+  { transaction, queueSideEffect }: Pick<EditExpenseOptions, 'transaction' | 'queueSideEffect'> = {},
 ): Promise<Expense> => {
   const updateClauses = [];
 
@@ -3817,6 +3884,7 @@ const editOnlyTagsAndAccountingCategory = async (
       model: models.Expense,
       plain: true,
       mapToModel: true,
+      transaction,
       replacements: {
         id: expense.id,
         tags: expenseData.tags || [],
@@ -3826,7 +3894,15 @@ const editOnlyTagsAndAccountingCategory = async (
     },
   );
 
-  updatedExpense!.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
+  const createActivity = () => updatedExpense!.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
+  if (queueSideEffect) {
+    queueSideEffect(async () => {
+      await createActivity();
+    });
+  } else {
+    createActivity();
+  }
+
   return updatedExpense!;
 };
 
@@ -3983,18 +4059,37 @@ const assertExpenseFieldEditPermissions = async (
   }
 };
 
+type EditExpenseOptions = {
+  skipActivity?: boolean;
+  overrideRemoteUser?: User;
+  skipPermissionCheck?: boolean;
+  draftKey?: string;
+  /** Error message when the invoice file is already used by another expense */
+  sharedInvoiceFileError?: string;
+  /**
+   * Runs the edit in this transaction instead of a new one, for callers that must commit the edit together
+   * with their own changes (e.g. `submitExpenseDraft` creating the payee account). Requires `queueSideEffect`:
+   * the side effects that happen after the update (activities, tax forms, payout method change hooks...) are
+   * passed to it, and the caller must run them once the transaction is committed (see `transactionWithSideEffects`).
+   *
+   * /!\ Only the writes and the lookups that must see the caller's rows use it. The checks that run before
+   * the update (loading the expense, `checkExpenseType`, `checkFromCollective`, 2FA, items preparation...) still
+   * run on other connections, so they can't see rows created in this transaction (e.g. a new payee): pass the
+   * transaction to any of them that starts reading such rows. The transaction also stays open while they run.
+   */
+  transaction?: SequelizeTransaction;
+  queueSideEffect?: QueueSideEffect;
+};
+
 export async function editExpense(
   req: express.Request,
   expenseData: ExpenseData,
-  options: {
-    skipActivity?: boolean;
-    overrideRemoteUser?: User;
-    skipPermissionCheck?: boolean;
-    draftKey?: string;
-    /** Error message when the invoice file is already used by another expense */
-    sharedInvoiceFileError?: string;
-  } = {},
+  options: EditExpenseOptions = {},
 ): Promise<Expense> {
+  assert(
+    Boolean(options.transaction) === Boolean(options.queueSideEffect),
+    '`transaction` and `queueSideEffect` must be used together',
+  );
   const remoteUser = options?.overrideRemoteUser || req.remoteUser;
   if (!remoteUser) {
     throw new Unauthorized('You need to be logged in to edit an expense');
@@ -4059,7 +4154,7 @@ export async function editExpense(
     (_, key) => key === 'id' || !isValueChanging(expense, expenseData, key as keyof ExpenseData & keyof Expense),
   );
   if (Object.keys(modifiedFields).every(field => ['tags', 'accountingCategory'].includes(field))) {
-    return editOnlyTagsAndAccountingCategory(expense, modifiedFields, req);
+    return editOnlyTagsAndAccountingCategory(expense, modifiedFields, req, options);
   }
 
   // Check if 2FA is enforced on any of the account remote user is admin of. It is skipped only for charges that
@@ -4138,20 +4233,24 @@ export async function editExpense(
     assertPayeeHasSamePrivacyAsAccount(expenseData.fromCollective, collective!, expenseType);
   }
 
-  await checkLockedFields(expense, {
-    ...expenseData,
-    items: updatedItemsData,
-    amount: models.Expense.computeTotalAmountForExpense(updatedItemsData, taxes),
-    payee: options?.overrideRemoteUser?.collective || expenseData.fromCollective,
-  });
+  await checkLockedFields(
+    expense,
+    {
+      ...expenseData,
+      items: updatedItemsData,
+      amount: models.Expense.computeTotalAmountForExpense(updatedItemsData, taxes),
+      payee: options?.overrideRemoteUser?.collective || expenseData.fromCollective,
+    },
+    { transaction: options.transaction },
+  );
 
   // Let's take the opportunity to update collective's location
-  const existingLocation = await fromCollective!.getLocation();
+  const existingLocation = await fromCollective!.getLocation({ transaction: options.transaction });
   if (
     (expenseData.payeeLocation?.address || expenseData.payeeLocation?.structured) &&
     (!existingLocation?.address || !existingLocation?.structured)
   ) {
-    await fromCollective!.setLocation(expenseData.payeeLocation);
+    await fromCollective!.setLocation(expenseData.payeeLocation, options.transaction);
   }
 
   const cleanExpenseData: Pick<ExpenseData, ExpenseEditableFieldsUnion> & {
@@ -4218,7 +4317,10 @@ export async function editExpense(
   let newPayoutMethodId = null;
   let oldPayoutMethodId = null;
 
-  const updatedExpense: Expense = await sequelize.transaction(async transaction => {
+  const runInTransaction = <T>(callback: (transaction: SequelizeTransaction) => Promise<T>): Promise<T> =>
+    options.transaction ? callback(options.transaction) : sequelize.transaction(callback);
+
+  const updatedExpense: Expense = await runInTransaction(async transaction => {
     // The lock/status checks above run before this transaction opens, so a payout that starts in
     // between would be overwritten by this edit. Take the row lock and re-read to serialize with
     // `lockExpense`, which holds the same lock while flagging the expense as being processed.
@@ -4247,7 +4349,7 @@ export async function editExpense(
           remoteUser,
           fromCollective!,
           collective!,
-          null,
+          transaction,
         );
       }
 
@@ -4403,55 +4505,68 @@ export async function editExpense(
     return expense.update(updatedExpenseProps, { transaction });
   });
 
-  if (isPaidChargeExpense) {
-    if (cleanExpenseData.description) {
-      await models.Transaction.update(
-        { description: cleanExpenseData.description },
-        { where: { ExpenseId: updatedExpense.id } },
-      );
-    }
+  const runSideEffects = async () => {
+    if (isPaidChargeExpense) {
+      if (cleanExpenseData.description) {
+        await models.Transaction.update(
+          { description: cleanExpenseData.description },
+          { where: { ExpenseId: updatedExpense.id } },
+        );
+      }
 
-    // Auto Resume Virtual Card (only when pause was automatic, e.g. missing receipts - not host manual pause)
-    if (host?.settings?.virtualcards?.autopause) {
-      const virtualCard = await expense.getVirtualCard();
-      if (virtualCard) {
-        const expensesMissingReceipts = await virtualCard.getExpensesMissingDetails();
-        if (
-          virtualCard.isPaused() &&
-          virtualCard.data?.pauseReason !== 'MANUAL' &&
-          expensesMissingReceipts.length === 0
-        ) {
-          await virtualCard.resume();
+      // Auto Resume Virtual Card (only when pause was automatic, e.g. missing receipts - not host manual pause)
+      if (host?.settings?.virtualcards?.autopause) {
+        const virtualCard = await expense.getVirtualCard();
+        if (virtualCard) {
+          const expensesMissingReceipts = await virtualCard.getExpensesMissingDetails();
+          if (
+            virtualCard.isPaused() &&
+            virtualCard.data?.pauseReason !== 'MANUAL' &&
+            expensesMissingReceipts.length === 0
+          ) {
+            await virtualCard.resume();
+          }
         }
       }
     }
-  }
 
-  if (!options?.skipActivity) {
-    const notifyCollective = previousStatus === 'INCOMPLETE' && updatedExpense.status === 'PENDING';
-    await updatedExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, remoteUser, {
-      notifyCollective,
-      previousData: { status: previousStatus },
-    });
-  }
-
-  try {
-    if (hasPayoutMethodChanges) {
-      await handleExpensePayoutMethodChange(
-        updatedExpense,
-        await models.PayoutMethod.findByPk(oldPayoutMethodId),
-        await models.PayoutMethod.findByPk(newPayoutMethodId),
-      );
+    if (!options?.skipActivity) {
+      const notifyCollective = previousStatus === 'INCOMPLETE' && updatedExpense.status === 'PENDING';
+      await updatedExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, remoteUser, {
+        notifyCollective,
+        previousData: { status: previousStatus },
+      });
     }
-  } catch (e) {
-    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
-  }
 
-  try {
-    await expense.updateTaxFormStatus(host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
-  } catch (e) {
-    // We don't want to block the expense creation if the tax form fails
-    reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    try {
+      if (hasPayoutMethodChanges) {
+        await handleExpensePayoutMethodChange(
+          updatedExpense,
+          await models.PayoutMethod.findByPk(oldPayoutMethodId),
+          await models.PayoutMethod.findByPk(newPayoutMethodId),
+        );
+      }
+    } catch (e) {
+      reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    }
+
+    try {
+      await expense.updateTaxFormStatus(host, fromCollective, remoteUser, { UserTokenId: req.userToken?.id });
+    } catch (e) {
+      // We don't want to block the expense creation if the tax form fails
+      reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } });
+    }
+  };
+
+  if (options.queueSideEffect) {
+    // Failures here must not be reported to the caller as the changes are already committed
+    options.queueSideEffect(() =>
+      runSideEffects().catch(e =>
+        reportErrorToSentry(e as Error, { req, user: remoteUser, feature: FEATURE.USE_EXPENSES, extra: { expense } }),
+      ),
+    );
+  } else {
+    await runSideEffects();
   }
 
   return updatedExpense;

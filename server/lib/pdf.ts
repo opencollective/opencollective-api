@@ -39,10 +39,13 @@ export const getTransactionPdf = async (transaction: Transaction, user) => {
     });
 };
 
-export const getConsolidatedInvoicesData = async (fromCollective: Collective) => {
+export const getConsolidatedInvoicesData = async (
+  fromCollective: Collective,
+  { includeIncognito = true }: { includeIncognito?: boolean } = {},
+) => {
   const fromAccountCondition = [fromCollective.id];
 
-  const incognitoProfile = await fromCollective.getIncognitoProfile();
+  const incognitoProfile = includeIncognito ? await fromCollective.getIncognitoProfile() : null;
   if (incognitoProfile) {
     fromAccountCondition.push(incognitoProfile.id);
   }
