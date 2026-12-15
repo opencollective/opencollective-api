@@ -75,6 +75,7 @@ import {
   generateAdminUsersEmailsForCollectiveLoader,
   generateCountAdminMembersOfCollective,
   generateMemberIsActiveLoader,
+  generateRemoteUserIsAdminOfAccountApprovedByHostLoader,
   generateRemoteUserIsAdminOfHostedAccountLoader,
   generateRemoteUserIsIndirectFinancialContributor,
 } from './members';
@@ -1267,6 +1268,7 @@ export const generateLoaders = req => {
       adminMemberCollectiveIdsOfCollective: generateAdminMemberCollectiveIdsOfCollectiveLoader(),
       isActive: generateMemberIsActiveLoader(req),
       remoteUserIdAdminOfHostedAccount: generateRemoteUserIsAdminOfHostedAccountLoader(req),
+      remoteUserIsAdminOfAccountApprovedByHost: generateRemoteUserIsAdminOfAccountApprovedByHostLoader(req),
       countAdminMembersOfCollective: generateCountAdminMembersOfCollective(),
       remoteUserIsIndirectFinancialContributor: generateRemoteUserIsIndirectFinancialContributor(req),
     },
