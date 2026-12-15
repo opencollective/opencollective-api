@@ -14,12 +14,12 @@ import Order from './Order';
 import Update from './Update';
 import User from './User';
 
-// Options for sanitizing comment's body
+// Options for sanitizing comment's body. Only images uploaded to Open Collective are kept.
 const sanitizeOptions = buildSanitizerOptions({
   basicTextFormatting: true,
   multilineTextFormatting: true,
   links: true,
-  images: true,
+  imagesInternal: true,
 });
 
 export enum CommentType {
@@ -203,6 +203,9 @@ Comment.init(
 
     html: {
       type: DataTypes.TEXT,
+      validate: {
+        notEmpty: { msg: 'Comment is empty' }, // e.g. when it only contained content removed by the sanitizer
+      },
       set(value: string) {
         if (value) {
           const cleanHtml = sanitizeHTML(value, sanitizeOptions).trim();

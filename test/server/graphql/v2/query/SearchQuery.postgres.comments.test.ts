@@ -6,12 +6,14 @@
  */
 
 import { expect } from 'chai';
+import config from 'config';
 import gql from 'fake-tag';
 import sinon from 'sinon';
 
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import PlatformConstants from '../../../../../server/constants/platform';
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
+import { getS3URL } from '../../../../../server/lib/awsS3';
 import { Collective, Expense, sequelize, Update, User } from '../../../../../server/models';
 import Comment, { CommentType } from '../../../../../server/models/Comment';
 import {
@@ -132,7 +134,7 @@ describe('server/graphql/v2/query/SearchQuery (PostgreSQL, Comments)', () => {
       const comment = await fakeComment({
         CollectiveId: collective.id,
         ExpenseId: expense.id,
-        html: '<p>Crème <strong>brûlée</strong>&nbsp;fundraisers</p><img src="https://example.com/wallabyimage.png"/>',
+        html: `<p>Crème <strong>brûlée</strong>&nbsp;fundraisers</p><img src="${getS3URL(config.aws.s3.bucket, 'comment/wallabyimage.png')}"/>`,
       });
 
       for (const term of ['creme brulee', 'CRÈME BRÛLÉE', 'brulee fundraiser']) {
