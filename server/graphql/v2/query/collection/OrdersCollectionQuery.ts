@@ -590,7 +590,13 @@ export const OrdersCollectionResolver = async (args: OrdersCollectionArgsType, r
   const searchIdFields = ['Orders.id'];
   const searchTextFields = [
     'Orders.description',
-    ...(isCollectiveAdmin ? [sql`"Orders".data->>'ponumber'`, sql`"Orders".data#>>'{fromAccountInfo,name}'`] : []),
+    ...(isCollectiveAdmin
+      ? [
+          sql`"Orders".data->>'ponumber'`,
+          sql`"Orders".data#>>'{fromAccountInfo,name}'`,
+          sql`"Orders".data->>'paymentReference'`,
+        ]
+      : []),
   ];
   const searchEmailFields = isCollectiveAdmin ? [sql<string>`lower("Orders".data#>>'{fromAccountInfo,email}')`] : [];
   const searchStringArrayFields = ['Orders.tags'];
