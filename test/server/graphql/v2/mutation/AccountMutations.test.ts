@@ -455,6 +455,25 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(activity).to.not.exist;
     });
 
+    it('does not create activity when the value is unchanged', async () => {
+      const setExpenseTypes = async (value: Record<string, boolean>) => {
+        const account = { legacyId: collective.id };
+        const result = await graphqlQueryV2(editSettingsMutation, { account, key: 'expenseTypes', value }, adminUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editAccountSetting.settings).to.deep.eq({ expenseTypes: value });
+      };
+      const countActivities = () =>
+        models.Activity.count({ where: { CollectiveId: collective.id, type: ACTIVITY.COLLECTIVE_EDITED } });
+
+      const initialCount = await countActivities();
+      await setExpenseTypes({ INVOICE: true, RECEIPT: false });
+      expect(await countActivities()).to.equal(initialCount + 1);
+      await setExpenseTypes({ RECEIPT: false, INVOICE: true });
+      expect(await countActivities()).to.equal(initialCount + 1);
+      await setExpenseTypes({ INVOICE: true, RECEIPT: true });
+      expect(await countActivities()).to.equal(initialCount + 2);
+    });
+
     it('can set the host application rules setting', async () => {
       const result = await graphqlQueryV2(
         editSettingsMutation,
