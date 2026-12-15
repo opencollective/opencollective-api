@@ -358,6 +358,19 @@ export async function getBalances(
     transaction = undefined,
   }: GetBalancesOptions = {},
 ): Promise<TotalsByCollective> {
+  // Summing every transaction of an account and its children takes seconds for large accounts
+  // (https://open-collective.sentry.io/issues/OC-API-8A9), so add up the members' current balances instead
+  if (
+    includeChildren &&
+    useMaterializedView === true &&
+    !endDate &&
+    !withBlockedFunds &&
+    version === DEFAULT_BUDGET_VERSION &&
+    collectiveIds.length > 0
+  ) {
+    return getCurrentBalancesIncludingChildren(collectiveIds, { version, loaders, transaction });
+  }
+
   // Note: Historical balances (endDate path) don't support withBlockedFunds - the slow path will throw
   // an error for that combination. We must not use the fast path in that case to preserve the error.
   const fastResults =
@@ -392,6 +405,72 @@ export async function getBalances(
   });
 
   return { ...fastResults, ...results };
+}
+
+/**
+ * Current balance of each account plus its children (events, projects), summed from the balance of each member,
+ * which reads the materialized view instead of every transaction.
+ *
+ * Members are the same as for `sumCollectivesTransactions` with `includeChildren`: non-deleted, non-vendor accounts
+ * whose id or parent id was requested. A member counts towards its parent when the parent was requested, otherwise
+ * towards itself. The parent comes first, so its currency is the one the total is kept in.
+ */
+async function getCurrentBalancesIncludingChildren(
+  collectiveIds: number[] | readonly number[],
+  { version, loaders, transaction }: Pick<GetBalancesOptions, 'version' | 'loaders' | 'transaction'>,
+): Promise<TotalsByCollective> {
+  const requestedIds = collectiveIds.map(Number);
+  const requested = new Set(requestedIds);
+  const members = await models.Collective.findAll({
+    attributes: ['id', 'ParentCollectiveId'],
+    where: {
+      [Op.or]: { id: requestedIds, ParentCollectiveId: requestedIds },
+      type: { [Op.ne]: CollectiveType.VENDOR },
+    },
+    order: [['id', 'ASC']],
+    raw: true,
+    transaction,
+  });
+
+  const getTotalId = (member: Pick<Collective, 'id' | 'ParentCollectiveId'>) =>
+    requested.has(member.ParentCollectiveId) ? member.ParentCollectiveId : member.id;
+  const sortedMembers = [
+    ...members.filter(member => getTotalId(member) === member.id),
+    ...members.filter(member => getTotalId(member) !== member.id),
+  ];
+
+  const memberBalances: TotalsByCollective = sortedMembers.length
+    ? await getBalances(
+        sortedMembers.map(member => member.id),
+        { version, loaders, transaction, includeChildren: false },
+      )
+    : {};
+
+  // Sum per currency first, then convert each subtotal once, like the per-currency groups of `sumCollectivesTransactions`
+  const amountsByCurrency: Record<number, Map<SupportedCurrency, number>> = {};
+  for (const member of sortedMembers) {
+    const balance = memberBalances[member.id];
+    if (balance) {
+      const amounts = (amountsByCurrency[getTotalId(member)] ??= new Map());
+      amounts.set(balance.currency, (amounts.get(balance.currency) || 0) + balance.value);
+    }
+  }
+
+  const totals: TotalsByCollective = {};
+  for (const CollectiveId of requestedIds) {
+    const total: CollectiveTotal = { CollectiveId, currency: 'USD', value: 0 };
+    for (const [currency, value] of amountsByCurrency[CollectiveId] || []) {
+      if (total.value === 0) {
+        total.currency = currency;
+      }
+
+      const fxRate = await getFxRate(currency, total.currency);
+      total.value += roundCentsAmount(value * fxRate, total.currency);
+    }
+    totals[CollectiveId] = total;
+  }
+
+  return totals;
 }
 
 /**
