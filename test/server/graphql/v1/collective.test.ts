@@ -130,7 +130,6 @@ describe('server/graphql/v1/collective', () => {
           name
           website
           twitterHandle
-          githubHandle
           repositoryUrl
           image
           description
@@ -148,21 +147,6 @@ describe('server/graphql/v1/collective', () => {
             interval
             currency
             maxQuantity
-            orders {
-              id
-              publicMessage
-              createdAt
-              fromCollective {
-                id
-                name
-                image
-                slug
-                twitterHandle
-                description
-                __typename
-              }
-              __typename
-            }
             __typename
           }
           members {
@@ -250,7 +234,7 @@ describe('server/graphql/v1/collective', () => {
     expect(result.data.Collective.host.path).to.equal('/brusselstogether');
   });
 
-  it('gets the members by type with stats', async () => {
+  it('gets the members with stats', async () => {
     // Given some users
     const { theadmin } = await store.newUser('theadmin');
     const { theuser0 } = await store.newUser('theuser0');
@@ -323,9 +307,9 @@ describe('server/graphql/v1/collective', () => {
 
     // When the query is performed
     const collectiveQuery = gqlV1 /* GraphQL */ `
-      query Collective($slug: String, $type: String) {
+      query Collective($slug: String) {
         Collective(slug: $slug) {
-          members(type: $type, limit: 10, offset: 0) {
+          members {
             id
             role
             stats {
@@ -340,16 +324,14 @@ describe('server/graphql/v1/collective', () => {
         }
       }
     `;
-    const fetchMembersByType = async type => {
-      const result = await utils.graphqlQuery(collectiveQuery, { slug: 'apex', type });
-      result.errors && console.error(result.errors);
-      expect(result.errors).to.not.exist;
-      return result.data.Collective.members;
-    };
+    const result = await utils.graphqlQuery(collectiveQuery, { slug: 'apex' });
+    result.errors && console.error(result.errors);
+    expect(result.errors).to.not.exist;
+    const getMembersByType = type => result.data.Collective.members.filter(({ member }) => member.type === type);
 
     // Then we see we have two users that are members of that
     // collective
-    const members = await fetchMembersByType('USER');
+    const members = getMembersByType('USER');
     expect(members).to.have.length(3);
     // And then the amounts donated should match the values of the
     // donations created above
@@ -358,7 +340,7 @@ describe('server/graphql/v1/collective', () => {
     expect(members[2].stats.totalDonations).to.equal(10000);
     // And then we also check the organizations that are affiliated to
     // this collective
-    const memberOrgs = await fetchMembersByType('ORGANIZATION');
+    const memberOrgs = getMembersByType('ORGANIZATION');
     expect(memberOrgs).to.have.length(2);
     expect(memberOrgs[0].stats.totalDonations).to.equal(300000);
     expect(memberOrgs[1].stats.totalDonations).to.equal(100000);
@@ -425,7 +407,6 @@ describe('server/graphql/v1/collective', () => {
             }
             website
             repositoryUrl
-            githubHandle
             twitterHandle
           }
         }
@@ -467,7 +448,6 @@ describe('server/graphql/v1/collective', () => {
 
       expect(result.data.editCollective.website).to.eq('https://opencollective.com/');
       expect(result.data.editCollective.twitterHandle).to.eq('opencollect');
-      expect(result.data.editCollective.githubHandle).to.eq('opencollective/opencollective-api');
       expect(result.data.editCollective.repositoryUrl).to.eq('https://github.com/opencollective/opencollective-api');
     });
 

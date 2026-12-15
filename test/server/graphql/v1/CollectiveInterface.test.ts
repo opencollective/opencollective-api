@@ -32,7 +32,6 @@ const collectiveQuery = gqlV1 /* GraphQL */ `
       orders {
         id
         description
-        totalAmount
         fromCollective {
           slug
           name
@@ -221,10 +220,10 @@ describe('server/graphql/v1/CollectiveInterface', () => {
 
 describe('server/graphql/v1/CollectiveInterface - members private accounts visibility', () => {
   const membersQuery = gqlV1 /* GraphQL */ `
-    query CollectiveMembers($slug: String, $type: String, $role: String) {
+    query CollectiveMembers($slug: String, $role: String) {
       Collective(slug: $slug) {
         id
-        members(type: $type, role: $role) {
+        members(role: $role) {
           id
           role
           member {
@@ -302,15 +301,14 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
       expect(getMemberSlugs(result)).to.not.include(privateOrg.slug);
     });
 
-    it('hides private organizations when filtering on the account type', async () => {
+    it('hides private organizations when filtering on the role', async () => {
       const result = await utils.graphqlQuery(membersQuery, {
         slug: publicCollective.slug,
-        type: 'ORGANIZATION',
         role: roles.BACKER,
       });
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.deep.equal([publicOrg.slug]);
+      expect(getMemberSlugs(result)).to.deep.equal([publicOrg.slug, publicBacker.collective.slug]);
     });
   });
 
@@ -333,14 +331,14 @@ describe('server/graphql/v1/CollectiveInterface - members private accounts visib
       expect(slugs).to.include(publicBacker.collective.slug);
     });
 
-    it('returns the private organization to its own admin when filtering on the account type', async () => {
+    it('returns the private organization to its own admin when filtering on the role', async () => {
       const result = await utils.graphqlQuery(
         membersQuery,
-        { slug: publicCollective.slug, type: 'ORGANIZATION', role: roles.BACKER },
+        { slug: publicCollective.slug, role: roles.BACKER },
         privateOrgAdmin,
       );
       expect(result.errors).to.not.exist;
-      expect(getMemberSlugs(result)).to.have.members([privateOrg.slug, publicOrg.slug]);
+      expect(getMemberSlugs(result)).to.have.members([privateOrg.slug, publicOrg.slug, publicBacker.collective.slug]);
     });
 
     it('returns the private organization to root users', async () => {

@@ -14,7 +14,6 @@ const queries = {
     deprecationReason: '2025-07-10: Please use GraphQL V2',
     args: {
       slug: { type: GraphQLString },
-      id: { type: GraphQLInt },
       throwIfMissing: {
         type: GraphQLBoolean,
         defaultValue: true,
@@ -22,14 +21,10 @@ const queries = {
       },
     },
     async resolve(_, args, req) {
-      let collective;
-      if (args.slug) {
-        collective = await models.Collective.findBySlug(args.slug.toLowerCase(), null, args.throwIfMissing);
-      } else if (args.id) {
-        collective = await req.loaders.Collective.byId.load(args.id);
-      } else {
-        return new Error('Please provide a slug or an id');
+      if (!args.slug) {
+        return new Error('Please provide a slug');
       }
+      const collective = await models.Collective.findBySlug(args.slug.toLowerCase(), null, args.throwIfMissing);
       if (!collective && args.throwIfMissing) {
         throw new NotFound('Collective not found');
       }
