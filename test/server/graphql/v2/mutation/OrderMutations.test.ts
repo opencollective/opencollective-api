@@ -5554,6 +5554,116 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(result.data).to.have.nested.property('processPendingOrder.status').equal('PAID');
       });
 
+      describe('when several requests mark the same contribution as paid at the same time', () => {
+        const countContributionCredits = () =>
+          models.Transaction.count({
+            where: { OrderId: order.id, type: TransactionTypes.CREDIT, kind: TransactionKind.CONTRIBUTION },
+          });
+
+        it('records the payment only once', async () => {
+          const variables = { order: { id: idEncode(order.id, 'order') }, action: 'MARK_AS_PAID' };
+          const results = await Promise.all(
+            [1, 2, 3].map(() => graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser)),
+          );
+
+          expect(results.filter(result => !result.errors)).to.have.length(1);
+          results
+            .filter(result => result.errors)
+            .forEach(result =>
+              expect(result.errors![0].message).to.match(/already been processed|Only pending\/expired contributions/),
+            );
+          expect(await countContributionCredits()).to.eq(1);
+
+          await order.reload();
+          expect(order.status).to.eq(OrderStatuses.PAID);
+          expect(order.data?.lockedAt).to.not.exist;
+        });
+
+        it('keeps the order amount in line with the recorded payment when the requests edit it', async () => {
+          await order.update({ platformTipAmount: 0 });
+          const markAsPaidWithAmount = (valueInCents: number) =>
+            graphqlQueryV2(
+              processPendingOrderMutation,
+              {
+                action: 'MARK_AS_PAID',
+                order: { id: idEncode(order.id, 'order'), amount: { valueInCents, currency: 'USD' } },
+              },
+              hostAdminUser,
+            );
+
+          const results = await Promise.all([markAsPaidWithAmount(20000), markAsPaidWithAmount(30000)]);
+          expect(results.filter(result => !result.errors)).to.have.length(1);
+          expect(await countContributionCredits()).to.eq(1);
+
+          await order.reload();
+          const credit = await models.Transaction.findOne({
+            where: { OrderId: order.id, type: TransactionTypes.CREDIT, kind: TransactionKind.CONTRIBUTION },
+          });
+          expect(credit.amount).to.eq(order.totalAmount);
+          expect(order.data?.lockedAt).to.not.exist;
+        });
+
+        it('does not mark as expired a contribution paid in the meantime', async () => {
+          const expireSandbox = createSandbox();
+          try {
+            // Make marking as expired slow enough to overlap with marking as paid
+            const markAsExpired = models.Order.prototype.markAsExpired;
+            expireSandbox.stub(models.Order.prototype, 'markAsExpired').callsFake(async function (this: Order, user) {
+              await new Promise(resolve => setTimeout(resolve, 300));
+              return markAsExpired.call(this, user);
+            });
+
+            const orderReference = { id: idEncode(order.id, 'order') };
+            await Promise.all([
+              graphqlQueryV2(
+                processPendingOrderMutation,
+                { order: orderReference, action: 'MARK_AS_PAID' },
+                hostAdminUser,
+              ),
+              graphqlQueryV2(
+                processPendingOrderMutation,
+                { order: orderReference, action: 'MARK_AS_EXPIRED' },
+                hostAdminUser,
+              ),
+            ]);
+
+            await order.reload();
+            expect(order.status).to.eq(OrderStatuses.PAID);
+            expect(order.data?.lockedAt).to.not.exist;
+
+            const again = await graphqlQueryV2(
+              processPendingOrderMutation,
+              { order: orderReference, action: 'MARK_AS_PAID' },
+              hostAdminUser,
+            );
+            expect(again.errors![0].message).to.match(/Only pending\/expired contributions/);
+            expect(await countContributionCredits()).to.eq(1);
+          } finally {
+            expireSandbox.restore();
+          }
+        });
+
+        it('can mark the contribution as paid after a request that failed', async () => {
+          const failureSandbox = createSandbox();
+          try {
+            failureSandbox.stub(models.Order.prototype, 'markAsPaid').rejects(new Error('markAsPaid failed'));
+            const variables = { order: { id: idEncode(order.id, 'order') }, action: 'MARK_AS_PAID' };
+            const failed = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
+            expect(failed.errors![0].message).to.match(/markAsPaid failed/);
+            await order.reload();
+            expect(order.data?.lockedAt).to.not.exist;
+
+            failureSandbox.restore();
+            const retry = await graphqlQueryV2(processPendingOrderMutation, variables, hostAdminUser);
+            expect(retry.errors).to.not.exist;
+            expect(retry.data.processPendingOrder.status).to.eq('PAID');
+            expect(await countContributionCredits()).to.eq(1);
+          } finally {
+            failureSandbox.restore();
+          }
+        });
+      });
+
       describe('pending contributions from hosted accounts', () => {
         const markAsPaid = (pendingOrder: Order, user: User) =>
           graphqlQueryV2(

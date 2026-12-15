@@ -409,6 +409,62 @@ describe('webhook', () => {
       expect(disputeFeeTransaction!.amount).to.eql(-1500);
     });
 
+    describe('when the event is delivered several times at the same time', () => {
+      const getDisputeTransactions = async () => {
+        const transactions = await order.getTransactions();
+        return {
+          fees: transactions.filter(
+            tx => tx.kind === TransactionKind.PAYMENT_PROCESSOR_DISPUTE_FEE && tx.type === 'DEBIT',
+          ),
+          refunds: transactions.filter(tx => tx.isRefund && tx.kind === TransactionKind.CONTRIBUTION),
+        };
+      };
+
+      it('records the dispute fee only once when the dispute was won', async () => {
+        await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+        const results = await Promise.allSettled(
+          [1, 2, 3].map(() => webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_won)),
+        );
+
+        expect(results.map(result => result.status)).to.deep.eq(['fulfilled', 'fulfilled', 'fulfilled']);
+        const { fees, refunds } = await getDisputeTransactions();
+        expect(fees).to.have.length(1);
+        expect(refunds).to.have.length(0);
+        await order.reload();
+        expect(order.data.lockedAt).to.not.exist;
+      });
+
+      it('records the refund and the dispute fee only once when the dispute was lost', async () => {
+        await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+        const results = await Promise.allSettled(
+          [1, 2, 3].map(() => webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost)),
+        );
+
+        expect(results.map(result => result.status)).to.deep.eq(['fulfilled', 'fulfilled', 'fulfilled']);
+        const { fees, refunds } = await getDisputeTransactions();
+        expect(fees).to.have.length(1);
+        expect(refunds).to.have.length(2); // One CREDIT/DEBIT pair
+        await order.reload();
+        expect(order.status).to.eq(OrderStatuses.CANCELLED);
+        expect(order.data.lockedAt).to.not.exist;
+      });
+
+      it('closes an inquiry without a dispute fee only once', async () => {
+        await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+        const event = cloneDeep(stripeMocks.webhook_dispute_created) as Stripe.Event;
+        event.type = 'charge.dispute.closed';
+        (event.data.object as Stripe.Dispute).status = 'warning_closed';
+
+        const results = await Promise.allSettled([1, 2, 3].map(() => webhook.chargeDisputeClosed(event)));
+
+        expect(results.map(result => result.status)).to.deep.eq(['fulfilled', 'fulfilled', 'fulfilled']);
+        const activities = await models.Activity.count({
+          where: { type: ActivityTypes.ORDER_DISPUTE_CLOSED, OrderId: order.id },
+        });
+        expect(activities).to.eq(1);
+      });
+    });
+
     it('converts the dispute fee from Stripe units for zero-decimal currencies', async () => {
       const chargeId = randStr('ch_');
       const host = await fakeActiveHost({ currency: 'JPY' });

@@ -824,6 +824,26 @@ export async function confirmOrder(order, remoteUser, guestToken) {
     throw new Unauthorized("You don't have permission to confirm this order");
   }
 
+  // Confirm the contribution only once, even when several confirmation requests run at the same time. PayPal payments
+  // are left out: their provider takes this same lock to record the payment, and PayPal does not capture an order twice.
+  if (order.paymentMethod.service === PAYMENT_METHOD_SERVICE.PAYPAL) {
+    return processOrderConfirmation(order, remoteUser);
+  }
+
+  let confirmedOrder;
+  await order.lock(async () => {
+    // Reload to see changes made by a request that held the lock before this one, and to keep the lock flag in
+    // `order.data`, which is written while processing the order
+    await order.reload();
+    confirmedOrder = await processOrderConfirmation(order, remoteUser);
+  });
+
+  // Drop the lock flag from this instance
+  await order.reload();
+  return confirmedOrder;
+}
+
+async function processOrderConfirmation(order, remoteUser) {
   if (order.status === status.PAID || order.status === status.ACTIVE) {
     throw new Error('This contribution has already been confirmed.');
   } else if (![status.ERROR, status.PENDING, status.REQUIRE_CLIENT_CONFIRMATION].includes(order.status)) {
