@@ -10546,7 +10546,7 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
             } else {
               result.errors && console.error(result.errors);
               expect(result.errors).to.not.exist;
-              expect(draft.data.payee).to.containSubset(payee);
+              expect(draft.data.payee.id).to.eq(payee.legacyId);
             }
           }
         });
