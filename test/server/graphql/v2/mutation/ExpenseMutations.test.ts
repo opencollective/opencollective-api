@@ -3843,6 +3843,52 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           expect(linked).to.equal(1);
         });
 
+        it('nor an invoice file that a deleted expense still links', async () => {
+          const first = await createDraftWithFiles();
+          const second = await createDraftWithFiles({ inviter: first.inviter, invoiceFile: first.invoiceFile });
+          expect((await submitWithoutFiles(first.expense, first.invitee)).errors).to.not.exist;
+          expect((await first.expense.reload()).InvoiceFileId).to.equal(first.invoiceFile.id);
+          await first.expense.destroy();
+
+          const result = await submitWithoutFiles(second.expense, second.invitee);
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.match(/provided with this invitation is already used by another expense/);
+          await second.expense.reload();
+          expect(second.expense.status).to.equal(expenseStatus.DRAFT);
+          expect(second.expense.InvoiceFileId).to.be.null;
+        });
+
+        it('even when the submission sends the invoice file (e.g. the full form)', async () => {
+          const first = await createDraftWithFiles();
+          const second = await createDraftWithFiles({ inviter: first.inviter, invoiceFile: first.invoiceFile });
+          expect((await submitWithoutFiles(first.expense, first.invitee)).errors).to.not.exist;
+
+          const result = await graphqlQueryV2(
+            editExpenseMutation,
+            {
+              expense: {
+                id: idEncode(second.expense.id, IDENTIFIER_TYPES.EXPENSE),
+                payee: { legacyId: second.invitee.collective.id },
+                payoutMethod: { type: 'OTHER', data: { content: 'Send cash', currency: 'USD' } },
+                invoiceFile: {
+                  url: UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(second.invoiceFile, {
+                    expenseId: second.expense.id,
+                    draftKey: second.expense.data.draftKey as string,
+                  }),
+                },
+              },
+            },
+            second.invitee,
+          );
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.match(/provided with this invitation is already used by another expense/);
+          await second.expense.reload();
+          expect(second.expense.status).to.equal(expenseStatus.DRAFT);
+          expect(second.expense.InvoiceFileId).to.be.null;
+        });
+
         it('unless the payee explicitly removes them', async () => {
           const { invitee, expense } = await createDraftWithFiles();
           const result = await graphqlQueryV2(
@@ -6395,11 +6441,14 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(result.data.deleteExpense.legacyId).to.eq(expense.id);
       expect((await expense.reload({ paranoid: false })).deletedAt).to.exist;
       expect((await recurringExpense.reload({ paranoid: false })).deletedAt).to.exist;
-      expect((await invoiceFile.reload({ paranoid: false })).deletedAt).to.exist;
       expect((await item.reload({ paranoid: false })).deletedAt).to.exist;
       expect((await comment.reload({ paranoid: false })).deletedAt).to.exist;
       expect((await attachedFile.reload({ paranoid: false })).get('deletedAt')).to.not.exist; // This model doesn't support soft-delete, so we don't touch it
       expect((await transactionsImportRow.reload({ paranoid: false })).ExpenseId).to.be.null;
+
+      // The invoice file is kept, and stays linked so that restoring the expense brings it back
+      expect(expense.InvoiceFileId).to.eq(invoiceFile.id);
+      expect((await invoiceFile.reload({ paranoid: false })).deletedAt).to.not.exist;
     });
   });
 

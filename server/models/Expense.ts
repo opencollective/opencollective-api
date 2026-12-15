@@ -1164,7 +1164,10 @@ Expense.init(
     tableName: 'Expenses',
     hooks: {
       async afterDestroy(expense: Expense, options) {
-        // Not considering ExpensesAttachedFiles because they don't support soft delete (they should)
+        // Not considering ExpensesAttachedFiles because they don't support soft delete (they should).
+        // The invoice file is kept, and so is `InvoiceFileId` (restoring the expense brings its invoice back): legacy
+        // invoice files can still be linked to another expense. `scripts/uploaded-files/trash-legacy-files-in-db.ts`
+        // soft-deletes the invoice files that no expense links any more, after its grace period.
         const promises = [
           ExpenseItem.destroy({ where: { ExpenseId: expense.id }, transaction: options.transaction }),
           models.Comment.destroy({ where: { ExpenseId: expense.id }, transaction: options.transaction }),
@@ -1177,11 +1180,6 @@ Expense.init(
         if (expense.RecurringExpenseId) {
           promises.push(
             RecurringExpense.destroy({ where: { id: expense.RecurringExpenseId }, transaction: options.transaction }),
-          );
-        }
-        if (expense.InvoiceFileId) {
-          promises.push(
-            UploadedFile.destroy({ where: { id: expense.InvoiceFileId }, transaction: options.transaction }),
           );
         }
 

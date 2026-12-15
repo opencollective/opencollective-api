@@ -79,7 +79,7 @@ import twoFactorAuthLib from '../../lib/two-factor-authentication';
 import { canUseFeature } from '../../lib/user-permissions';
 import { formatCurrency } from '../../lib/utils';
 import { canUserUseVendor } from '../../lib/vendor-visibility';
-import models, { Collective, sequelize, TransactionsImportRow, UploadedFile } from '../../models';
+import models, { Collective, Op, sequelize, TransactionsImportRow, UploadedFile } from '../../models';
 import AccountingCategory, { AccountingCategoryAppliesTo } from '../../models/AccountingCategory';
 import Expense, {
   ExpenseDataValuesByRole,
@@ -2734,6 +2734,44 @@ export async function prepareInvoiceFile(
   return await UploadedFile.getFromURL(invoiceFile.url);
 }
 
+const SHARED_INVOICE_FILE_ERROR =
+  'This invoice file is already used by another expense. Please upload the invoice again.';
+const SHARED_DRAFT_INVOICE_FILE_ERROR =
+  'The invoice file provided with this invitation is already used by another expense. Please upload the invoice again.';
+
+/**
+ * An invoice file belongs to one expense, since access to the file follows the expense that links it. Throws if
+ * another expense, deleted or not, links `uploadedFile`, unless it is already the invoice of `expense` (re-saving an
+ * expense with its own invoice works, even for the legacy files that several expenses share). Call it after
+ * `prepareInvoiceFile`, so that users learn nothing about the files they cannot read. With a transaction, the file's
+ * row is locked first: a concurrent request linking the same file waits for this transaction, then sees its link.
+ */
+async function assertInvoiceFileIsNotUsedByAnotherExpense(
+  uploadedFile: UploadedFile,
+  {
+    expense,
+    transaction,
+    errorMessage = SHARED_INVOICE_FILE_ERROR,
+  }: { expense?: Expense; transaction?: SequelizeTransaction; errorMessage?: string } = {},
+): Promise<void> {
+  if (expense?.InvoiceFileId === uploadedFile.id) {
+    return;
+  }
+
+  if (transaction) {
+    await UploadedFile.findByPk(uploadedFile.id, { lock: transaction.LOCK.UPDATE, transaction });
+  }
+
+  const nbOtherExpenses = await models.Expense.count({
+    where: { InvoiceFileId: uploadedFile.id, ...(expense && { id: { [Op.ne]: expense.id } }) },
+    paranoid: false,
+    transaction,
+  });
+  if (nbOtherExpenses > 0) {
+    throw new ValidationFailed(errorMessage);
+  }
+}
+
 type ExpenseItemInput = (ExpenseItem | (Record<string, unknown> & { url?: string })) & {
   amountV2?: AmountInputType & { exchangeRate?: GraphQLCurrencyExchangeRateInputType };
 };
@@ -3183,6 +3221,7 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     let invoiceFileId: number | undefined;
     if (expenseData.type === ExpenseType.INVOICE && expenseData.invoiceFile) {
       const invoiceFile = await prepareInvoiceFile(req, expenseData.invoiceFile);
+      await assertInvoiceFileIsNotUsedByAnotherExpense(invoiceFile!, { transaction: t });
       invoiceFileId = invoiceFile!.id;
     }
 
@@ -3306,13 +3345,7 @@ export const isAccountHolderNameAndLegalNameMatch = (accountHolderName: string, 
  * them: only an explicit `invoiceFile: null` or `attachedFiles: []` removes them. Files are passed as protected
  * URLs scoped to the draft, so they go through the same permission checks as the ones sent by the form.
  */
-const SHARED_DRAFT_INVOICE_FILE_ERROR =
-  'The invoice file provided with this invitation is already used by another expense. Please upload the invoice again.';
-
-async function withDraftFilesFallback(
-  draft: Expense,
-  expenseData: ExpenseData,
-): Promise<{ expenseData: ExpenseData; recoveredInvoiceFile: boolean }> {
+async function withDraftFilesFallback(draft: Expense, expenseData: ExpenseData): Promise<ExpenseData> {
   const getDraftFileUrl = (uploadedFile: UploadedFile) =>
     UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(uploadedFile, {
       expenseId: draft.id,
@@ -3331,7 +3364,6 @@ async function withDraftFilesFallback(
   const draftInvoiceFile = draft.data?.invoiceFile as { url: string } | null | undefined;
   const draftAttachedFiles = draft.data?.attachedFiles as ExpenseData['attachedFiles'] | null | undefined;
   const result = { ...expenseData };
-  let recoveredInvoiceFile = false;
   if (
     isUndefined(expenseData.invoiceFile) &&
     draftInvoiceFile?.url &&
@@ -3339,21 +3371,21 @@ async function withDraftFilesFallback(
   ) {
     const uploadedFile = await UploadedFile.getFromURL(draftInvoiceFile.url);
     if (uploadedFile) {
-      // Replacing or deleting the invoice of an expense destroys its file: never link one file to two expenses
-      // (e.g. when the inviter attached the same uploaded file to several invites)
-      if (await models.Expense.count({ where: { InvoiceFileId: uploadedFile.id } })) {
-        throw new ValidationFailed(SHARED_DRAFT_INVOICE_FILE_ERROR);
-      }
+      // The inviter may have attached the same uploaded file to several invites. Fail early: `editExpense` checks
+      // again, with the file locked.
+      await assertInvoiceFileIsNotUsedByAnotherExpense(uploadedFile, {
+        expense: draft,
+        errorMessage: SHARED_DRAFT_INVOICE_FILE_ERROR,
+      });
 
       result.invoiceFile = { url: getDraftFileUrl(uploadedFile) };
-      recoveredInvoiceFile = true;
     }
   }
   if (isNil(expenseData.attachedFiles) && size(draftAttachedFiles) > 0) {
     result.attachedFiles = compact(await Promise.all(draftAttachedFiles!.map(toDraftFileInput)));
   }
 
-  return { expenseData: result, recoveredInvoiceFile };
+  return result;
 }
 
 export async function submitExpenseDraft(
@@ -3483,10 +3515,9 @@ export async function submitExpenseDraft(
     status = ExpenseStatus.UNVERIFIED;
   }
 
-  const fallback = await withDraftFilesFallback(existingExpense, expenseData);
-  existingExpense = await editExpense(req, fallback.expenseData, {
+  existingExpense = await editExpense(req, await withDraftFilesFallback(existingExpense, expenseData), {
     ...options,
-    requireExclusiveInvoiceFile: fallback.recoveredInvoiceFile,
+    sharedInvoiceFileError: SHARED_DRAFT_INVOICE_FILE_ERROR,
   });
 
   await existingExpense.update({
@@ -3960,8 +3991,8 @@ export async function editExpense(
     overrideRemoteUser?: User;
     skipPermissionCheck?: boolean;
     draftKey?: string;
-    /** Refuse to link an invoice file that another expense already uses (set when recovering a draft's file) */
-    requireExclusiveInvoiceFile?: boolean;
+    /** Error message when the invoice file is already used by another expense */
+    sharedInvoiceFileError?: string;
   } = {},
 ): Promise<Expense> {
   const remoteUser = options?.overrideRemoteUser || req.remoteUser;
@@ -4321,27 +4352,16 @@ export async function editExpense(
         ? await prepareInvoiceFile(req, expenseData.invoiceFile)
         : null;
 
-      if (expense.InvoiceFileId && (!newInvoiceUploadedFile || expense.InvoiceFileId !== newInvoiceUploadedFile.id)) {
-        const oldInvoiceUploadedFile = await UploadedFile.findByPk(expense.InvoiceFileId, { transaction });
-        await oldInvoiceUploadedFile!.destroy({ transaction });
-        cleanExpenseData['InvoiceFileId'] = null;
-      }
-
       if (newInvoiceUploadedFile) {
-        if (options.requireExclusiveInvoiceFile && newInvoiceUploadedFile.id !== expense.InvoiceFileId) {
-          // Lock the file so that a concurrent submission linking it waits for this transaction, then re-check
-          await UploadedFile.findByPk(newInvoiceUploadedFile.id, { lock: transaction.LOCK.UPDATE, transaction });
-          const expensesWithFile = await models.Expense.count({
-            where: { InvoiceFileId: newInvoiceUploadedFile.id },
-            transaction,
-          });
-          if (expensesWithFile > 0) {
-            throw new ValidationFailed(SHARED_DRAFT_INVOICE_FILE_ERROR);
-          }
-        }
-
-        cleanExpenseData['InvoiceFileId'] = newInvoiceUploadedFile.id;
+        await assertInvoiceFileIsNotUsedByAnotherExpense(newInvoiceUploadedFile, {
+          expense: lockedExpense,
+          transaction,
+          errorMessage: options.sharedInvoiceFileError,
+        });
       }
+
+      // The previous invoice file is kept, like when deleting the expense (see `afterDestroy` in `models/Expense.ts`)
+      cleanExpenseData['InvoiceFileId'] = newInvoiceUploadedFile?.id ?? null;
     }
 
     let status = expense.status;
