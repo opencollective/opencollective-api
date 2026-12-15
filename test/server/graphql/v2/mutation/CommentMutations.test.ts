@@ -7,6 +7,7 @@ import { roles } from '../../../../../server/constants';
 import ActivityTypes from '../../../../../server/constants/activities';
 import ExpenseStatuses from '../../../../../server/constants/expense-status';
 import { idDecode, idEncode } from '../../../../../server/graphql/v2/identifiers';
+import { sessionCache } from '../../../../../server/lib/cache';
 import emailLib from '../../../../../server/lib/email';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
 import models, { Collective, Comment, Conversation, Expense, User } from '../../../../../server/models';
@@ -514,6 +515,304 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
     });
   });
 
+  describe('private notes of an account that applied to a new host', () => {
+    const editCommentMutation = gql`
+      mutation EditComment($comment: CommentUpdateInput!) {
+        editComment(comment: $comment) {
+          id
+          html
+        }
+      }
+    `;
+    const deleteCommentMutation = gql`
+      mutation DeleteComment($id: String!) {
+        deleteComment(id: $id) {
+          id
+        }
+      }
+    `;
+    const hostAdminError = 'You need to be a host admin to edit or delete this comment';
+
+    let previousHostAdmin: User, newHostAdmin: User, collectiveAdmin: User;
+    let account: Collective, newHost: Collective, previousHost: Collective;
+    let unpaidExpense: Expense, paidExpense: Expense, order: FakeOrder;
+
+    const fakePrivateNote = (entity: { ExpenseId?: number; OrderId?: number }) =>
+      fakeComment({
+        ...entity,
+        FromCollectiveId: previousHostAdmin.CollectiveId,
+        CollectiveId: account.id,
+        CreatedByUserId: previousHostAdmin.id,
+        type: CommentType.PRIVATE_NOTE,
+        html: '<p>Host private note</p>',
+      });
+
+    const expectCanEditAndDelete = async (comment: Comment, user: User) => {
+      const id = idEncode(comment.id, 'comment');
+      const html = '<p>Edited private note</p>';
+      const editResult = await utils.graphqlQueryV2(editCommentMutation, { comment: { id, html } }, user);
+      utils.expectNoErrorsFromResult(editResult);
+      expect(editResult.data.editComment.html).to.equal(html);
+      const deleteResult = await utils.graphqlQueryV2(deleteCommentMutation, { id }, user);
+      utils.expectNoErrorsFromResult(deleteResult);
+      expect(await models.Comment.findByPk(comment.id)).to.be.null;
+    };
+
+    const expectCannotEditOrDelete = async (comment: Comment, user: User) => {
+      const id = idEncode(comment.id, 'comment');
+      const editResult = await utils.graphqlQueryV2(
+        editCommentMutation,
+        { comment: { id, html: '<p>Edited private note</p>' } },
+        user,
+      );
+      expect(editResult.errors).to.exist;
+      expect(editResult.errors![0].message).to.equal(hostAdminError);
+      const deleteResult = await utils.graphqlQueryV2(deleteCommentMutation, { id }, user);
+      expect(deleteResult.errors).to.exist;
+      expect(deleteResult.errors![0].message).to.equal(hostAdminError);
+      await comment.reload();
+      expect(comment.html).to.equal('<p>Host private note</p>');
+    };
+
+    beforeEach(async () => {
+      previousHostAdmin = await fakeUser();
+      newHostAdmin = await fakeUser();
+      collectiveAdmin = await fakeUser();
+      previousHost = await fakeActiveHost({ admin: previousHostAdmin });
+      newHost = await fakeActiveHost({ admin: newHostAdmin, settings: { apply: true } });
+      account = await fakeCollective({ HostCollectiveId: previousHost.id, admin: collectiveAdmin });
+      unpaidExpense = await fakeExpense({
+        CollectiveId: account.id,
+        HostCollectiveId: previousHost.id,
+        status: ExpenseStatuses.APPROVED,
+      });
+      paidExpense = await fakeExpense({
+        CollectiveId: account.id,
+        HostCollectiveId: previousHost.id,
+        status: ExpenseStatuses.PAID,
+      });
+      order = await fakeOrder({ CollectiveId: account.id });
+
+      // The account leaves its host and applies to a new one, which has not approved it yet
+      await account.changeHost(newHost.id, collectiveAdmin);
+      await account.reload();
+      expect(account.HostCollectiveId).to.equal(newHost.id);
+      expect(account.approvedAt).to.be.null;
+      expect(account.isActive).to.be.false;
+      await unpaidExpense.reload();
+      expect(unpaidExpense.HostCollectiveId).to.be.null;
+    });
+
+    it('only admins of an approved host can edit or delete private notes on expenses', async () => {
+      const note = await fakePrivateNote({ ExpenseId: unpaidExpense.id });
+      await expectCannotEditOrDelete(note, newHostAdmin);
+      await expectCannotEditOrDelete(note, previousHostAdmin);
+
+      await account.update({ approvedAt: new Date(), isActive: true });
+      await expectCanEditAndDelete(note, newHostAdmin);
+    });
+
+    it('only admins of an approved host can edit or delete private notes on orders', async () => {
+      const note = await fakePrivateNote({ OrderId: order.id });
+      await expectCannotEditOrDelete(note, newHostAdmin);
+      await expectCannotEditOrDelete(note, previousHostAdmin);
+
+      await account.update({ approvedAt: new Date(), isActive: true });
+      await expectCanEditAndDelete(note, newHostAdmin);
+    });
+
+    it('private notes on expenses paid by the previous host stay editable by its admins', async () => {
+      const note = await fakePrivateNote({ ExpenseId: paidExpense.id });
+      await expectCannotEditOrDelete(note, newHostAdmin);
+      await expectCanEditAndDelete(note, previousHostAdmin);
+    });
+  });
+
+  describe('comment types per entity', () => {
+    const createCommentMutation = gql`
+      mutation CreateComment($comment: CommentCreateInput!) {
+        createComment(comment: $comment) {
+          id
+          type
+        }
+      }
+    `;
+
+    let typesHost: Collective, typesHostAdmin: User, typesCollective: Collective, typesCollectiveAdmin: User;
+
+    before(async () => {
+      typesHostAdmin = await fakeUser();
+      typesHost = await fakeActiveHost({ admin: typesHostAdmin });
+      typesCollectiveAdmin = await fakeUser();
+      typesCollective = await fakeCollective({ HostCollectiveId: typesHost.id, admin: typesCollectiveAdmin });
+    });
+
+    describe('private notes are only allowed on expenses, orders and host applications', () => {
+      it('cannot create a private note on an update', async () => {
+        const update = await fakeUpdate({
+          CollectiveId: typesCollective.id,
+          FromCollectiveId: typesCollectiveAdmin.CollectiveId,
+          CreatedByUserId: typesCollectiveAdmin.id,
+          publishedAt: new Date(),
+          isPrivate: false,
+        });
+
+        for (const user of [await fakeUser(), typesCollectiveAdmin, typesHostAdmin]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            {
+              comment: {
+                html: '<p>note</p>',
+                type: CommentType.PRIVATE_NOTE,
+                update: { id: idEncode(update.id, 'update') },
+              },
+            },
+            user,
+          );
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('Private notes are not allowed on updates');
+        }
+
+        expect(await models.Comment.count({ where: { UpdateId: update.id } })).to.equal(0);
+      });
+
+      it('cannot create a private note on a conversation', async () => {
+        const conversation = await fakeConversation({ CollectiveId: typesCollective.id });
+        const commentsBefore = await models.Comment.count({ where: { ConversationId: conversation.id } });
+
+        for (const user of [await fakeUser(), typesCollectiveAdmin, typesHostAdmin]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            {
+              comment: {
+                html: '<p>note</p>',
+                type: CommentType.PRIVATE_NOTE,
+                conversation: { legacyId: conversation.id },
+              },
+            },
+            user,
+          );
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('Private notes are not allowed on conversations');
+        }
+
+        expect(await models.Comment.count({ where: { ConversationId: conversation.id } })).to.equal(commentsBefore);
+      });
+
+      it('can still create a private note on an expense, an order and a host application', async () => {
+        const expense = await fakeExpense({ CollectiveId: typesCollective.id });
+        const order = await fakeOrder({ CollectiveId: typesCollective.id });
+        const applyingCollective = await fakeCollective({
+          HostCollectiveId: typesHost.id,
+          isActive: false,
+          approvedAt: null,
+        });
+        const hostApplication = await fakeHostApplication({
+          CollectiveId: applyingCollective.id,
+          HostCollectiveId: typesHost.id,
+        });
+
+        for (const target of [
+          { expense: { legacyId: expense.id } },
+          { order: { legacyId: order.id } },
+          { hostApplication: { id: idEncode(hostApplication.id, 'host-application') } },
+        ]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            { comment: { html: '<p>note</p>', type: CommentType.PRIVATE_NOTE, ...target } },
+            typesHostAdmin,
+          );
+          utils.expectNoErrorsFromResult(result);
+          expect(result.data.createComment.type).to.equal(CommentType.PRIVATE_NOTE);
+        }
+      });
+    });
+
+    it('can still create regular comments on updates and conversations', async () => {
+      const update = await fakeUpdate({
+        CollectiveId: typesCollective.id,
+        FromCollectiveId: typesCollectiveAdmin.CollectiveId,
+        CreatedByUserId: typesCollectiveAdmin.id,
+        publishedAt: new Date(),
+        isPrivate: false,
+      });
+      const conversation = await fakeConversation({ CollectiveId: typesCollective.id });
+
+      for (const target of [
+        { update: { id: idEncode(update.id, 'update') } },
+        { conversation: { legacyId: conversation.id } },
+      ]) {
+        for (const type of [undefined, CommentType.COMMENT]) {
+          const result = await utils.graphqlQueryV2(
+            createCommentMutation,
+            { comment: { html: '<p>comment</p>', type, ...target } },
+            await fakeUser(),
+          );
+          utils.expectNoErrorsFromResult(result);
+          expect(result.data.createComment.type).to.equal(CommentType.COMMENT);
+        }
+      }
+    });
+  });
+
+  describe('comments on private updates of an account with a pending host application', () => {
+    const createCommentMutation = gql`
+      mutation CreateComment($comment: CommentCreateInput!) {
+        createComment(comment: $comment) {
+          id
+        }
+      }
+    `;
+
+    it('only admins of an approved host can comment on private updates', async () => {
+      const host = await fakeActiveHost();
+      const hostAdmin = await fakeUser();
+      await fakeMember({ CollectiveId: host.id, MemberCollectiveId: hostAdmin.CollectiveId, role: roles.ADMIN });
+      const collectiveAdmin = await fakeUser();
+      const pendingCollective = await fakeCollective({
+        HostCollectiveId: host.id,
+        admin: collectiveAdmin,
+        isActive: false,
+        approvedAt: null,
+      });
+      const approvedCollective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+
+      for (const audience of [
+        UPDATE_NOTIFICATION_AUDIENCE.FINANCIAL_CONTRIBUTORS,
+        UPDATE_NOTIFICATION_AUDIENCE.COLLECTIVE_ADMINS,
+        UPDATE_NOTIFICATION_AUDIENCE.ALL,
+      ]) {
+        for (const [account, canComment] of [
+          [pendingCollective, false],
+          [approvedCollective, true],
+        ] as const) {
+          const update = await fakeUpdate({
+            CollectiveId: account.id,
+            FromCollectiveId: collectiveAdmin.CollectiveId,
+            CreatedByUserId: collectiveAdmin.id,
+            publishedAt: new Date(),
+            isPrivate: true,
+            notificationAudience: audience,
+          });
+          const comment = { html: '<p>comment</p>', update: { id: idEncode(update.id, 'update') } };
+          const hostAdminResult = await utils.graphqlQueryV2(createCommentMutation, { comment }, hostAdmin);
+          if (canComment) {
+            utils.expectNoErrorsFromResult(hostAdminResult);
+          } else {
+            expect(hostAdminResult.errors, audience).to.exist;
+            expect(hostAdminResult.errors[0].message).to.equal(
+              'You do not have the permission to post comments on this update',
+            );
+          }
+
+          // Collective admins can always comment
+          const adminResult = await utils.graphqlQueryV2(createCommentMutation, { comment }, collectiveAdmin);
+          utils.expectNoErrorsFromResult(adminResult);
+        }
+      }
+    });
+  });
+
   describe('mainCommenterRole on createComment (snapshot at creation)', () => {
     const createCommentMutation = gql`
       mutation CreateCommentForRoleTest($comment: CommentCreateInput!) {
@@ -999,6 +1298,182 @@ describe('test/server/graphql/v2/mutation/CommentMutations', () => {
         expect(result.data.createComment.fromAccount.name).to.eq('Private Profile');
         expect(result.data.createComment.account.slug).to.eq(convCollective.slug);
       });
+    });
+  });
+
+  describe('limits on comment creation', () => {
+    const createCommentMutation = gql`
+      mutation CreateComment($comment: CommentCreateInput!) {
+        createComment(comment: $comment) {
+          id
+        }
+      }
+    `;
+
+    const limitMessage = 'Too many comments posted in a limited time frame. Please try again later.';
+    const html = '<p>Hello</p>';
+
+    let limitsHost: Collective, limitsHostAdmin: User, limitsCollective: Collective, limitsCollectiveAdmin: User;
+
+    before(async () => {
+      limitsHostAdmin = await fakeUser();
+      limitsHost = await fakeActiveHost({ admin: limitsHostAdmin });
+      limitsCollectiveAdmin = await fakeUser();
+      limitsCollective = await fakeCollective({ HostCollectiveId: limitsHost.id, admin: limitsCollectiveAdmin });
+    });
+
+    beforeEach(async () => {
+      await sessionCache.clear();
+    });
+
+    const postComment = (user: User, comment: Record<string, unknown>) =>
+      utils.graphqlQueryV2(createCommentMutation, { comment: { html, ...comment } }, user);
+
+    const postComments = async (nb: number, user: User, comment: Record<string, unknown>) => {
+      for (let i = 0; i < nb; i++) {
+        utils.expectNoErrorsFromResult(await postComment(user, comment));
+      }
+    };
+
+    const expectRefused = (result: Awaited<ReturnType<typeof utils.graphqlQueryV2>>) => {
+      expect(result.errors).to.have.length(1);
+      expect(result.errors![0].message).to.equal(limitMessage);
+      expect(result.errors![0].extensions.code).to.equal('RateLimitExceeded');
+    };
+
+    /** Starts a new minute for the per-minute limit only, keeping the hourly counters */
+    const startNewMinute = (user: User) => sessionCache.delete(`comment_create_per_minute_${user.id}`);
+
+    const makePublicUpdate = () =>
+      fakeUpdate({
+        CollectiveId: limitsCollective.id,
+        FromCollectiveId: limitsCollectiveAdmin.CollectiveId,
+        CreatedByUserId: limitsCollectiveAdmin.id,
+        publishedAt: new Date(),
+        isPrivate: false,
+      });
+
+    it('refuses the 21st comment in a minute and creates nothing', async () => {
+      const submitter = await fakeUser();
+      const expense = await fakeExpense({
+        FromCollectiveId: submitter.CollectiveId,
+        UserId: submitter.id,
+        CollectiveId: limitsCollective.id,
+      });
+
+      await postComments(20, submitter, { expense: { legacyId: expense.id } });
+      expectRefused(await postComment(submitter, { expense: { legacyId: expense.id } }));
+
+      expect(await models.Comment.count({ where: { ExpenseId: expense.id } })).to.equal(20);
+      const activities = await models.Activity.count({
+        where: { type: ActivityTypes.EXPENSE_COMMENT_CREATED, ExpenseId: expense.id },
+      });
+      expect(activities).to.equal(20);
+    });
+
+    it('refuses the 151st comment in an hour', async () => {
+      const submitter = await fakeUser();
+      const expense = await fakeExpense({
+        FromCollectiveId: submitter.CollectiveId,
+        UserId: submitter.id,
+        CollectiveId: limitsCollective.id,
+      });
+
+      // 149 comments already posted in the last hour
+      await sessionCache.increment(`comment_create_per_hour_${submitter.id}`, 149, 60 * 60);
+
+      await postComments(1, submitter, { expense: { legacyId: expense.id } });
+      expectRefused(await postComment(submitter, { expense: { legacyId: expense.id } }));
+      expect(await models.Comment.count({ where: { ExpenseId: expense.id } })).to.equal(1);
+    });
+
+    it('refuses the 26th public comment in an hour on updates by a user who is not an admin', async () => {
+      const user = await fakeUser();
+      const update = await makePublicUpdate();
+      const otherUpdate = await makePublicUpdate();
+
+      await postComments(20, user, { update: { id: idEncode(update.id, 'update') } });
+      await startNewMinute(user);
+      await postComments(5, user, { update: { id: idEncode(otherUpdate.id, 'update') } });
+      expectRefused(await postComment(user, { update: { id: idEncode(otherUpdate.id, 'update') } }));
+
+      expect(await models.Comment.count({ where: { UpdateId: [update.id, otherUpdate.id] } })).to.equal(25);
+    });
+
+    it('refuses the 26th public comment in an hour on conversations by a user who is not an admin', async () => {
+      const user = await fakeUser();
+      const conversation = await fakeConversation({
+        CollectiveId: limitsCollective.id,
+        CreatedByUserId: user.id,
+        FromCollectiveId: user.CollectiveId,
+      });
+
+      await postComments(20, user, { conversation: { legacyId: conversation.id } });
+      await startNewMinute(user);
+      await postComments(5, user, { conversation: { legacyId: conversation.id } });
+      expectRefused(await postComment(user, { conversation: { legacyId: conversation.id } }));
+
+      expect(await models.Comment.count({ where: { ConversationId: conversation.id } })).to.equal(25);
+    });
+
+    it('only applies the per-minute and per-hour limits to admins of the account on updates and conversations', async () => {
+      const update = await makePublicUpdate();
+      const conversation = await fakeConversation({
+        CollectiveId: limitsCollective.id,
+        CreatedByUserId: limitsCollectiveAdmin.id,
+        FromCollectiveId: limitsCollectiveAdmin.CollectiveId,
+      });
+
+      // Admin of the account
+      await postComments(20, limitsCollectiveAdmin, { update: { id: idEncode(update.id, 'update') } });
+      await startNewMinute(limitsCollectiveAdmin);
+      await postComments(20, limitsCollectiveAdmin, { update: { id: idEncode(update.id, 'update') } });
+      expectRefused(await postComment(limitsCollectiveAdmin, { update: { id: idEncode(update.id, 'update') } }));
+      expect(await models.Comment.count({ where: { UpdateId: update.id } })).to.equal(40);
+
+      // Admin of its host
+      await postComments(20, limitsHostAdmin, { conversation: { legacyId: conversation.id } });
+      await startNewMinute(limitsHostAdmin);
+      await postComments(10, limitsHostAdmin, { conversation: { legacyId: conversation.id } });
+      expect(await models.Comment.count({ where: { ConversationId: conversation.id } })).to.equal(30);
+
+      // Still held to the hourly limit
+      await sessionCache.increment(`comment_create_per_hour_${limitsHostAdmin.id}`, 120, 60 * 60);
+      expectRefused(await postComment(limitsHostAdmin, { conversation: { legacyId: conversation.id } }));
+    });
+
+    it('only applies the per-minute and per-hour limits to private notes of host admins on expenses', async () => {
+      const expenses = await Promise.all(
+        [1, 2, 3].map(() => fakeExpense({ CollectiveId: limitsCollective.id, status: ExpenseStatuses.PENDING })),
+      );
+      const privateNote = (expense: Expense) => ({ expense: { legacyId: expense.id }, type: CommentType.PRIVATE_NOTE });
+
+      await postComments(20, limitsHostAdmin, privateNote(expenses[0]));
+      expectRefused(await postComment(limitsHostAdmin, privateNote(expenses[1])));
+      await startNewMinute(limitsHostAdmin);
+      await postComments(20, limitsHostAdmin, privateNote(expenses[1]));
+      await startNewMinute(limitsHostAdmin);
+      await postComments(10, limitsHostAdmin, privateNote(expenses[2]));
+
+      const notes = await models.Comment.count({
+        where: { ExpenseId: expenses.map(e => e.id), type: CommentType.PRIVATE_NOTE },
+      });
+      expect(notes).to.equal(50);
+    });
+
+    it('counts each createComment of a request', async () => {
+      const user = await fakeUser();
+      const update = await makePublicUpdate();
+      const updateId = idEncode(update.id, 'update');
+      const aliases = Array.from({ length: 21 }, (_, i) => `c${i}: createComment(comment: $comment) { id }`);
+      const query = `mutation CreateComments($comment: CommentCreateInput!) { ${aliases.join('\n')} }`;
+
+      const result = await utils.graphqlQueryV2(query, { comment: { html, update: { id: updateId } } }, user);
+
+      expectRefused(result);
+      expect(result.errors![0].path).to.deep.equal(['c20']);
+      expect(Object.values(result.data).filter(Boolean)).to.have.length(20);
+      expect(await models.Comment.count({ where: { UpdateId: update.id } })).to.equal(20);
     });
   });
 

@@ -6,6 +6,7 @@ import config from 'config';
 import type express from 'express';
 import {
   cloneDeep,
+  compact,
   find,
   first,
   flatten,
@@ -2129,17 +2130,25 @@ export const validateExpenseCustomData = (value: Record<string, unknown> | null)
 };
 
 /**
- * Expenses to a payee hosted by another fiscal host are paid to a payout method of the payee's host.
- * Payees without a host (or with only a pending host application) and payees on the same host are not affected.
+ * Paying an expense credits a hosted payee's balance on its host (see `Transaction.createDoubleEntry`), so the money
+ * must stay with that host: on the payee's balance when it is on the same host, or sent to a payout method of the
+ * payee's host otherwise. Payees without a host (or with only a pending host application) and hosts paying
+ * themselves are not affected.
  */
-const checkPayoutMethodForPayeeOnAnotherHost = async (
+const checkPayoutMethodForHostedPayee = async (
   req: express.Request,
-  host: Collective,
+  host: Collective | null | undefined,
   payee: Collective | null | undefined,
   payoutMethod: PayoutMethod | null | undefined,
 ): Promise<void> => {
   const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
-  if (payeeHost && payeeHost.id !== host.id && payoutMethod?.CollectiveId !== payeeHost.id) {
+  if (!payeeHost || payeeHost.id === payee!.id) {
+    return;
+  } else if (payeeHost.id === host?.id) {
+    if (payoutMethod?.type !== PayoutMethodTypes.ACCOUNT_BALANCE) {
+      throw new ValidationFailed('This payee is on the same fiscal host: the expense must be paid on its balance.');
+    }
+  } else if (payoutMethod?.CollectiveId !== payeeHost.id) {
     throw new ValidationFailed(
       'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
     );
@@ -2173,7 +2182,7 @@ export const scheduleExpenseForPayment = async (
     expense.PayoutMethod = await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId);
     await checkHasBalanceToPayExpense(host, expense, expense.PayoutMethod);
     const payee = expense.fromCollective || (await req.loaders.Collective.byId.load(expense.FromCollectiveId));
-    await checkPayoutMethodForPayeeOnAnotherHost(req, host, payee, expense.PayoutMethod);
+    await checkPayoutMethodForHostedPayee(req, host, payee, expense.PayoutMethod);
     // Scheduling a PayPal payout is what authorizes it: the hourly cron pays it without anyone else involved. A Wise
     // payout only moves money when the batch is paid, which counts it towards the rolling limit at that point.
     const countedTowards2FARollingLimit = await enforcePayout2FA(req, host, expense, {
@@ -3083,6 +3092,10 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
       ? await fromCollective.getPayoutMethods({ where: { isSaved: true } }).then(payoutMethods => first(payoutMethods))
       : await getPayoutMethodFromExpenseData(expenseData, remoteUser, fromCollective, collective, null);
 
+  if (payoutMethod) {
+    await checkPayoutMethodForHostedPayee(req, collective.host, fromCollective, payoutMethod);
+  }
+
   if (
     payoutMethod?.type === PayoutMethodTypes.STRIPE &&
     ![ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expenseData.type!)
@@ -3139,7 +3152,7 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     }
 
     // The expense is marked as paid right away
-    await checkPayoutMethodForPayeeOnAnotherHost(req, collective.host, fromCollective, payoutMethod);
+    await checkPayoutMethodForHostedPayee(req, collective.host, fromCollective, payoutMethod);
 
     if (!balanceAccountingCategoryId) {
       balanceAccountingCategoryId = getBalanceAccountingCategoryIdForImportRow(
@@ -3288,6 +3301,62 @@ export const isAccountHolderNameAndLegalNameMatch = (accountHolderName: string, 
   return areNamesMatching(accountHolderName, legalName);
 };
 
+/**
+ * Clients that only change part of a draft (e.g. the inline payout method dialog) don't resend the invoice
+ * and attached files the inviter provided. Fall back to the draft's files so that submitting doesn't drop
+ * them: only an explicit `invoiceFile: null` or `attachedFiles: []` removes them. Files are passed as protected
+ * URLs scoped to the draft, so they go through the same permission checks as the ones sent by the form.
+ */
+const SHARED_DRAFT_INVOICE_FILE_ERROR =
+  'The invoice file provided with this invitation is already used by another expense. Please upload the invoice again.';
+
+async function withDraftFilesFallback(
+  draft: Expense,
+  expenseData: ExpenseData,
+): Promise<{ expenseData: ExpenseData; recoveredInvoiceFile: boolean }> {
+  const getDraftFileUrl = (uploadedFile: UploadedFile) =>
+    UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(uploadedFile, {
+      expenseId: draft.id,
+      draftKey: draft.data?.draftKey as string,
+    });
+
+  const toDraftFileInput = async <T extends { url: string }>(file: T): Promise<T | null> => {
+    if (!file?.url || !UploadedFile.isUploadedFileURL(file.url)) {
+      return file?.url ? file : null;
+    }
+
+    const uploadedFile = await UploadedFile.getFromURL(file.url);
+    return uploadedFile ? { ...file, url: getDraftFileUrl(uploadedFile) } : null;
+  };
+
+  const draftInvoiceFile = draft.data?.invoiceFile as { url: string } | null | undefined;
+  const draftAttachedFiles = draft.data?.attachedFiles as ExpenseData['attachedFiles'] | null | undefined;
+  const result = { ...expenseData };
+  let recoveredInvoiceFile = false;
+  if (
+    isUndefined(expenseData.invoiceFile) &&
+    draftInvoiceFile?.url &&
+    UploadedFile.isUploadedFileURL(draftInvoiceFile.url)
+  ) {
+    const uploadedFile = await UploadedFile.getFromURL(draftInvoiceFile.url);
+    if (uploadedFile) {
+      // Replacing or deleting the invoice of an expense destroys its file: never link one file to two expenses
+      // (e.g. when the inviter attached the same uploaded file to several invites)
+      if (await models.Expense.count({ where: { InvoiceFileId: uploadedFile.id } })) {
+        throw new ValidationFailed(SHARED_DRAFT_INVOICE_FILE_ERROR);
+      }
+
+      result.invoiceFile = { url: getDraftFileUrl(uploadedFile) };
+      recoveredInvoiceFile = true;
+    }
+  }
+  if (isNil(expenseData.attachedFiles) && size(draftAttachedFiles) > 0) {
+    result.attachedFiles = compact(await Promise.all(draftAttachedFiles!.map(toDraftFileInput)));
+  }
+
+  return { expenseData: result, recoveredInvoiceFile };
+}
+
 export async function submitExpenseDraft(
   req: express.Request,
   expenseData: ExpenseData,
@@ -3394,7 +3463,13 @@ export async function submitExpenseDraft(
     queueSideEffect: QueueSideEffect,
   ) => {
     const status = getSubmittedStatus(draft);
-    const updatedExpense = await editExpense(req, expenseData, { ...options, transaction, queueSideEffect });
+    const fallback = await withDraftFilesFallback(draft, expenseData);
+    const updatedExpense = await editExpense(req, fallback.expenseData, {
+      ...options,
+      requireExclusiveInvoiceFile: fallback.recoveredInvoiceFile,
+      transaction,
+      queueSideEffect,
+    });
     return updatedExpense.update(
       {
         status,
@@ -3948,6 +4023,8 @@ type EditExpenseOptions = {
   overrideRemoteUser?: User;
   skipPermissionCheck?: boolean;
   draftKey?: string;
+  /** Refuse to link an invoice file that another expense already uses (set when recovering a draft's file) */
+  requireExclusiveInvoiceFile?: boolean;
   /**
    * Runs the edit in this transaction instead of a new one, for callers that must commit the edit together
    * with their own changes (e.g. `submitExpenseDraft` creating the payee account). Requires `queueSideEffect`:
@@ -4146,6 +4223,20 @@ export async function editExpense(
     data: !expense.data ? null : cloneDeep(omit(expense.data, ['items', 'draftKey', 'recipient', 'quote'])), // Make sure we omit draft key and items
   };
 
+  // Keep the address saved on the expense in sync with its payee
+  const isChangingPayee = fromCollective!.id !== expense.FromCollectiveId;
+  if (isChangingPayee) {
+    const { address, structured, country } = expenseData.payeeLocation || {};
+    if (address || structured || country) {
+      // Set explicitly: `payeeLocation` is not in the editable fields of paid card charges
+      cleanExpenseData.payeeLocation = expenseData.payeeLocation;
+    } else {
+      cleanExpenseData.payeeLocation = existingLocation
+        ? pick(existingLocation, ['address', 'country', 'structured'])
+        : null;
+    }
+  }
+
   // Update the accounting category
   if (!isUndefined(modifiedFields['accountingCategory'])) {
     if (!(await canEditExpenseAccountingCategory(req, expense))) {
@@ -4219,6 +4310,10 @@ export async function editExpense(
           collective!,
           transaction,
         );
+      }
+
+      if (payoutMethod) {
+        await checkPayoutMethodForHostedPayee(req, host, fromCollective, payoutMethod);
       }
 
       if (
@@ -4325,6 +4420,18 @@ export async function editExpense(
       }
 
       if (newInvoiceUploadedFile) {
+        if (options.requireExclusiveInvoiceFile && newInvoiceUploadedFile.id !== expense.InvoiceFileId) {
+          // Lock the file so that a concurrent submission linking it waits for this transaction, then re-check
+          await UploadedFile.findByPk(newInvoiceUploadedFile.id, { lock: transaction.LOCK.UPDATE, transaction });
+          const expensesWithFile = await models.Expense.count({
+            where: { InvoiceFileId: newInvoiceUploadedFile.id },
+            transaction,
+          });
+          if (expensesWithFile > 0) {
+            throw new ValidationFailed(SHARED_DRAFT_INVOICE_FILE_ERROR);
+          }
+        }
+
         cleanExpenseData['InvoiceFileId'] = newInvoiceUploadedFile.id;
       }
     }
@@ -4917,7 +5024,7 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
 
     // Paying a payee on the Open Collective balance has its own same-host check below
     if (forceManual || payoutMethodType !== PayoutMethodTypes.ACCOUNT_BALANCE) {
-      await checkPayoutMethodForPayeeOnAnotherHost(req, host, expense.fromCollective, payoutMethod);
+      await checkPayoutMethodForHostedPayee(req, host, expense.fromCollective, payoutMethod);
     }
 
     // 2FA for payouts

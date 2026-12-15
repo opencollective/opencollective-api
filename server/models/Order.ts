@@ -90,6 +90,8 @@ type SubscriptionStatusChangeOptions = {
   paymentProviderAction?: 'CANCEL' | 'PAUSE';
   transaction?: SequelizeTransaction;
   createActivity?: boolean;
+  /** Set when pausing for a host freeze: only these orders are resumed by `resumePausedSubscriptions` */
+  pausedByFreezeOfHostId?: number;
 };
 
 type SubscriptionStatusChangeTarget =
@@ -147,6 +149,7 @@ async function updateOrdersSubscriptionStatus(
     transaction = undefined,
     createActivity = true,
     includePausedOrders = false,
+    pausedByFreezeOfHostId = null,
   }: SubscriptionStatusChangeOptions & {
     /**
      * Also move `PAUSED` orders (whose subscription is already inactive) to the new status. Used when the
@@ -170,6 +173,7 @@ async function updateOrdersSubscriptionStatus(
           'messageForContributors', :messageForContributors,
           'messageSource', :messageSource,
           'pausedBy', :pausedBy,
+          'pausedByFreezeOfHostId', :pausedByFreezeOfHostId,
           'needsAsyncDeactivation', (:isDeactivation AND "target"."subscriptionIsActive"),
           'needsAsyncPause', (:isPause AND "target"."subscriptionIsActive"),
           'needsAsyncReactivation', FALSE,
@@ -200,6 +204,7 @@ async function updateOrdersSubscriptionStatus(
         newStatus,
         messageSource: messageSource || '',
         pausedBy: newStatus === OrderStatus.PAUSED ? messageSource : null,
+        pausedByFreezeOfHostId: newStatus === OrderStatus.PAUSED ? pausedByFreezeOfHostId : null,
         isDeactivation,
         isPause: paymentProviderAction === 'PAUSE',
         createActivity,
@@ -252,6 +257,7 @@ class Order extends ModelWithPublicId<
     memo?: string;
     resumeReason?: string;
     pausedBy?: 'HOST' | 'PLATFORM' | 'USER' | 'COLLECTIVE';
+    pausedByFreezeOfHostId?: number;
     tax?: OrderTax;
     // Partial payment-intent snapshots (`{ id, status }`, see `payment-intent.ts`) are deliberately stored here,
     // so this cannot be typed as a full `Stripe.PaymentIntent` without touching the writers. Narrowing it would
@@ -506,8 +512,12 @@ class Order extends ModelWithPublicId<
     HostCollectiveId: number;
   }) {
     return models.Order.count({
-      where: { status: { [Op.or]: [OrderStatus.ACTIVE, OrderStatus.ERROR] } },
+      where: {
+        status: { [Op.or]: [OrderStatus.ACTIVE, OrderStatus.ERROR] },
+        SubscriptionId: { [Op.not]: null },
+      },
       include: [
+        { model: models.Subscription, where: { isActive: true }, required: true },
         { where: { service }, association: 'paymentMethod', required: true },
         {
           where: { HostCollectiveId, isActive: true, approvedAt: { [Op.not]: null } },
@@ -558,6 +568,7 @@ class Order extends ModelWithPublicId<
       transaction = undefined,
       createActivity = true,
       includeChildren = true,
+      pausedByFreezeOfHostId = undefined,
     }: SubscriptionStatusChangeOptions & { includeChildren?: boolean } = {},
   ): Promise<void> {
     await updateOrdersSubscriptionStatus({ axis: 'toAccount', collectiveId, includeChildren }, newStatus, {
@@ -566,6 +577,7 @@ class Order extends ModelWithPublicId<
       paymentProviderAction,
       transaction,
       createActivity,
+      pausedByFreezeOfHostId,
     });
   }
 
@@ -630,8 +642,14 @@ class Order extends ModelWithPublicId<
     });
   }
 
+  /**
+   * Schedule the reactivation of the orders paused by a freeze of `collectiveId` (and its children) by
+   * `hostCollectiveId`. Orders paused for any other reason (by the contributor, by unhosting, by another host...)
+   * are left untouched: only the contributor can resume them.
+   */
   static async resumePausedSubscriptions(
     collectiveId: number,
+    hostCollectiveId: number,
     {
       messageForContributors = '',
       messageSource = 'PLATFORM',
@@ -651,7 +669,7 @@ class Order extends ModelWithPublicId<
       UPDATE "Orders"
       SET
         "updatedAt" = NOW(),
-        "data" = COALESCE("data", '{}'::JSONB) - 'needsAsyncDeactivation' || JSONB_BUILD_OBJECT(
+        "data" = COALESCE("data", '{}'::JSONB) - 'needsAsyncDeactivation' - 'pausedByFreezeOfHostId' || JSONB_BUILD_OBJECT(
           'messageForContributors', :messageForContributors,
           'messageSource', :messageSource,
           'createStatusChangeActivity', :createActivity,
@@ -664,6 +682,8 @@ class Order extends ModelWithPublicId<
         WHERE (c.id = :collectiveId OR (:includeChildren AND c."ParentCollectiveId" = :collectiveId))
         AND c."approvedAt" IS NOT NULL
         AND "Orders"."status" = 'PAUSED'
+        AND "Orders"."data" ->> 'pausedBy' = 'HOST'
+        AND ("Orders"."data" ->> 'pausedByFreezeOfHostId')::integer = :hostCollectiveId
         AND "Orders"."deletedAt" IS NULL
         AND ("Orders"."data" ->> 'needsAsyncReactivation')::boolean IS NOT TRUE
         AND "Subscriptions"."deletedAt" IS NULL
@@ -675,6 +695,7 @@ class Order extends ModelWithPublicId<
         transaction,
         replacements: {
           collectiveId,
+          hostCollectiveId,
           createActivity,
           messageSource: messageSource || '',
           includeChildren,

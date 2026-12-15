@@ -5,23 +5,11 @@ import { checkCanEditTeam } from '../common/members';
 import { checkRemoteUserCanUseAccount } from '../common/scope-check';
 import { NotFound, Unauthorized } from '../errors';
 
-import { createCollective, editCollective } from './mutations/collectives';
+import { editCollective } from './mutations/collectives';
 import { CollectiveInterfaceType } from './CollectiveInterface';
 import { CollectiveInputType, MemberInputType } from './inputTypes';
 
 const mutations = {
-  createCollective: {
-    type: CollectiveInterfaceType,
-    args: {
-      collective: { type: new GraphQLNonNull(CollectiveInputType) },
-    },
-    resolve(_, args, req) {
-      checkRemoteUserCanUseAccount(req, {
-        signedOutMessage: 'You need to be logged in to create a collective',
-      });
-      return createCollective(_, args, req);
-    },
-  },
   editCollective: {
     type: CollectiveInterfaceType,
     args: {

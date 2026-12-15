@@ -9,6 +9,10 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import roles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
+import {
+  disableActivityDispatchTracking,
+  enableActivityDispatchTracking,
+} from '../../../../../server/lib/notifications/activity-dispatch-tracker';
 import models, { Collective, Update, User } from '../../../../../server/models';
 import {
   fakeCollective,
@@ -302,6 +306,73 @@ describe('server/graphql/v2/mutation/UpdateMutations', () => {
         expect(sendEmailSpy.callCount).to.equal(0);
         expect(noOneAudienceResult.data.publishUpdate.slug).to.equal('second-update');
         expect(noOneAudienceResult.data.publishUpdate.publishedAt).to.not.be.null;
+      });
+    });
+
+    describe('emails the audience passed to publishUpdate, not the one stored on the draft', () => {
+      let admin: User, backer: User, collective: Collective;
+
+      before(async () => {
+        enableActivityDispatchTracking();
+        admin = await fakeUser();
+        backer = await fakeUser();
+        collective = await fakeCollective({ admin });
+        await collective.addUserWithRole(backer, roles.BACKER, {}, { skipActivity: true });
+        await models.Activity.waitAllDispatch();
+      });
+
+      after(async () => {
+        await models.Activity.waitAllDispatch();
+        disableActivityDispatchTracking();
+      });
+
+      const publishDraft = async (
+        storedAudience: Update['notificationAudience'],
+        publishedAudience: Update['notificationAudience'],
+      ) => {
+        const draft = await models.Update.create({
+          CollectiveId: collective.id,
+          FromCollectiveId: admin.CollectiveId,
+          CreatedByUserId: admin.id,
+          isPrivate: true,
+          notificationAudience: storedAudience,
+          title: `Stored ${storedAudience}, published ${publishedAudience}`,
+          html: '<p>Private content</p>',
+        });
+
+        await models.Activity.waitAllDispatch();
+        sendEmailSpy.resetHistory();
+        const result = await utils.graphqlQueryV2(
+          publishUpdateMutation,
+          { id: idEncode(draft.id, IDENTIFIER_TYPES.UPDATE), notificationAudience: publishedAudience },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+        await models.Activity.waitAllDispatch();
+
+        await draft.reload();
+        expect(draft.notificationAudience).to.equal(publishedAudience);
+        return sendEmailSpy.getCalls().map(call => call.args[0]);
+      };
+
+      it('a draft stored as NO_ONE and published as NO_ONE emails nobody', async () => {
+        const recipients = await publishDraft('NO_ONE', 'NO_ONE');
+        expect(recipients).to.be.empty;
+      });
+
+      it('a draft stored as ALL and published as ALL emails the backer', async () => {
+        const recipients = await publishDraft('ALL', 'ALL');
+        expect(recipients).to.include(backer.email);
+      });
+
+      it('a draft stored as ALL and published as NO_ONE emails nobody', async () => {
+        const recipients = await publishDraft('ALL', 'NO_ONE');
+        expect(recipients).to.be.empty;
+      });
+
+      it('a draft stored as NO_ONE and published as ALL emails the backer', async () => {
+        const recipients = await publishDraft('NO_ONE', 'ALL');
+        expect(recipients).to.include(backer.email);
       });
     });
 

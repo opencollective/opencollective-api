@@ -120,6 +120,7 @@ export const templateNames = [
   'virtualcard.purchase',
   'connected_account.removed',
   'platform.subscription.updated',
+  'platform.subscription.missing.address.reminder',
 ] as const;
 
 export type EmailTemplates = (typeof templateNames)[number];

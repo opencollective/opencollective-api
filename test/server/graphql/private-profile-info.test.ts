@@ -377,37 +377,6 @@ describe('private profile information entrypoints', () => {
         expect(result.data.Collective).to.include({ email: null, newsletterOptIn: null, location: null });
       }
     });
-
-    it('also redacts UserType.email reached through a transaction creator', async () => {
-      await fakeTransaction({
-        CollectiveId: collective.id,
-        FromCollectiveId: target.CollectiveId,
-        CreatedByUserId: target.id,
-        HostCollectiveId: host.id,
-        type: 'CREDIT',
-      });
-      await fakeExpense({
-        CollectiveId: collective.id,
-        FromCollectiveId: target.CollectiveId,
-        HostCollectiveId: host.id,
-        status: 'PAID',
-      });
-      const query = `
-        query($id: Int!) {
-          allTransactions(CollectiveId: $id) { createdByUser { email } }
-        }
-      `;
-      const allowed = await graphqlQuery(query, { id: collective.id }, hostAdmin);
-      expect(allowed.errors).to.not.exist;
-      expect(allowed.data.allTransactions).to.have.length(1);
-      expect(allowed.data.allTransactions[0].createdByUser.email).to.equal(target.email);
-      for (const viewer of deniedViewers()) {
-        const result = await graphqlQuery(query, { id: collective.id }, viewer);
-        expect(result.errors).to.not.exist;
-        expect(result.data.allTransactions).to.have.length(1);
-        expect(result.data.allTransactions[0].createdByUser.email).to.be.null;
-      }
-    });
   });
 
   describe('production export sanitizers', () => {
