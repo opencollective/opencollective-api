@@ -3359,12 +3359,13 @@ export const isAccountHolderNameAndLegalNameMatch = (accountHolderName: string, 
  * and attached files the inviter provided. Fall back to the draft's files so that submitting doesn't drop
  * them: only an explicit `invoiceFile: null` or `attachedFiles: []` removes them. Files are passed as protected
  * URLs scoped to the draft, so they go through the same permission checks as the ones sent by the form.
- * `recoveredInvoiceFile` tells whether the invoice file was taken from the draft.
+ * `usesDraftInvoiceFile` tells whether the invoice file to link is the draft's own, taken from the draft or sent back
+ * by the client (e.g. the full form).
  */
 async function withDraftFilesFallback(
   draft: Expense,
   expenseData: ExpenseData,
-): Promise<{ expenseData: ExpenseData; recoveredInvoiceFile: boolean }> {
+): Promise<{ expenseData: ExpenseData; usesDraftInvoiceFile: boolean }> {
   const getDraftFileUrl = (uploadedFile: UploadedFile) =>
     UploadedFile.getProtectedURLFromOpenCollectiveS3Bucket(uploadedFile, {
       expenseId: draft.id,
@@ -3380,10 +3381,19 @@ async function withDraftFilesFallback(
     return uploadedFile ? { ...file, url: getDraftFileUrl(uploadedFile) } : null;
   };
 
+  /** The file `url` points to, or null if it points to none */
+  const findUploadedFile = async (url: string): Promise<UploadedFile | null> => {
+    try {
+      return await UploadedFile.getFromURL(url);
+    } catch {
+      return null; // e.g. a malformed id: `prepareInvoiceFile` reports it
+    }
+  };
+
   const draftInvoiceFile = draft.data?.invoiceFile as { url: string } | null | undefined;
   const draftAttachedFiles = draft.data?.attachedFiles as ExpenseData['attachedFiles'] | null | undefined;
   const result = { ...expenseData };
-  let recoveredInvoiceFile = false;
+  let usesDraftInvoiceFile = false;
   if (
     isUndefined(expenseData.invoiceFile) &&
     draftInvoiceFile?.url &&
@@ -3399,14 +3409,21 @@ async function withDraftFilesFallback(
       });
 
       result.invoiceFile = { url: getDraftFileUrl(uploadedFile) };
-      recoveredInvoiceFile = true;
+      usesDraftInvoiceFile = true;
     }
+  } else if (expenseData.invoiceFile?.url && draftInvoiceFile?.url) {
+    // Sent back by the client: compare the files, as the URLs differ (e.g. a protected URL scoped to the draft)
+    const [sentFile, draftFile] = await Promise.all([
+      findUploadedFile(expenseData.invoiceFile.url),
+      findUploadedFile(draftInvoiceFile.url),
+    ]);
+    usesDraftInvoiceFile = Boolean(sentFile && draftFile && sentFile.id === draftFile.id);
   }
   if (isNil(expenseData.attachedFiles) && size(draftAttachedFiles) > 0) {
     result.attachedFiles = compact(await Promise.all(draftAttachedFiles!.map(toDraftFileInput)));
   }
 
-  return { expenseData: result, recoveredInvoiceFile };
+  return { expenseData: result, usesDraftInvoiceFile };
 }
 
 export async function submitExpenseDraft(
@@ -3556,8 +3573,8 @@ export async function submitExpenseDraft(
     const fallback = await withDraftFilesFallback(draft, expenseData);
     const updatedExpense = await editExpense(req, fallback.expenseData, {
       ...options,
-      // Only the invoice file taken from the draft is the one "provided with this invitation"
-      sharedInvoiceFileError: fallback.recoveredInvoiceFile
+      // Only the draft's own invoice file is the one "provided with this invitation"
+      sharedInvoiceFileError: fallback.usesDraftInvoiceFile
         ? SHARED_DRAFT_INVOICE_FILE_ERROR
         : SHARED_INVOICE_FILE_ERROR,
       transaction,
