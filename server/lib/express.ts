@@ -16,6 +16,7 @@ import { ENGINEERING_DOMAINS } from '../constants/engineering-domains';
 import { loadersMiddleware } from '../graphql/loaders';
 
 import cloudflareIps from './cloudflare-ips.json';
+import { startHighHeapLogger } from './high-heap-log';
 import hyperwatch from './hyperwatch';
 import logger from './logger';
 import { HandlerType, reportMessageToSentry } from './sentry';
@@ -27,6 +28,12 @@ export default function setupExpress(app: express.Application, redisClient?: Red
   app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal'].concat(cloudflareIps));
   // Keep Express 4 query parsing behavior (extended) for compatibility in v5.
   app.set('query parser', 'extended');
+
+  // First, to also track the requests waiting in the other middlewares
+  const trackRunningRequests = startHighHeapLogger();
+  if (trackRunningRequests) {
+    app.use(trackRunningRequests);
+  }
 
   // Logs requests received on a non-canonical host (e.g. direct, IP, *.herokuapp.com, etc) to Sentry.
   // Intended as an observability step before blocking such requests.
