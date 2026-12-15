@@ -1,13 +1,11 @@
-import { GraphQLBoolean, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLInt, GraphQLNonNull, GraphQLString } from 'graphql';
 
-import { roles } from '../../constants';
-import { getConsolidatedInvoicesData } from '../../lib/pdf';
 import { assertCanSeeAccount } from '../../lib/private-accounts';
 import models from '../../models';
-import { NotFound, Unauthorized } from '../errors';
+import { NotFound } from '../errors';
 
 import { CollectiveInterfaceType } from './CollectiveInterface';
-import { InvoiceType, TierType, UserType } from './types';
+import { TierType, UserType } from './types';
 
 const queries = {
   // Still used by the collective page
@@ -69,35 +67,6 @@ const queries = {
     deprecationReason: '2025-07-10: Please use GraphQL V2',
     resolve(_, args, req) {
       return req.remoteUser;
-    },
-  },
-
-  // Still used by Dashboard > "Payment Receipts"
-  allInvoices: {
-    type: new GraphQLList(InvoiceType),
-    deprecationReason: '2025-07-10: Please use GraphQL V2',
-    args: {
-      fromCollectiveSlug: { type: new GraphQLNonNull(GraphQLString) },
-    },
-    async resolve(_, args, req) {
-      const fromCollective = await models.Collective.findOne({
-        where: { slug: args.fromCollectiveSlug },
-      });
-      if (!fromCollective) {
-        throw new NotFound('User or organization not found');
-      }
-      await assertCanSeeAccount(req, fromCollective);
-      if (
-        !req.remoteUser ||
-        (!req.remoteUser.isAdminOfCollective(fromCollective) &&
-          !req.remoteUser.hasRole(roles.ACCOUNTANT, fromCollective.id))
-      ) {
-        throw new Unauthorized("You don't have permission to access invoices for this user");
-      }
-
-      const invoices = await getConsolidatedInvoicesData(fromCollective);
-
-      return invoices;
     },
   },
 };

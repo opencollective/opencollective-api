@@ -13,7 +13,7 @@ import { GraphQLSocialLinkInput } from '../v2/input/SocialLinkInput';
 
 import { DateString } from './types';
 
-export const MemberInputType = new GraphQLInputObjectType({
+const MemberInputType = new GraphQLInputObjectType({
   name: 'MemberInputType',
   description: 'Input type for MemberType',
   fields: () => ({
