@@ -26,18 +26,18 @@ class Activity extends ModelWithPublicId<
   public static readonly tableName = 'Activities' as const;
 
   declare public readonly id: CreationOptional<number>;
-  declare public type: ActivityTypes;
+  declare public type: ActivityTypes | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Activity.data is a free-form JSONB payload deep-read across activity dispatch, email templates and GraphQL resolvers; narrowing it would cascade errors without a full payload schema
-  declare public data: CreationOptional<Record<string, any> & { notify?: boolean }>;
-  declare public CollectiveId: CreationOptional<number>;
+  declare public data: CreationOptional<(Record<string, any> & { notify?: boolean }) | null>;
+  declare public CollectiveId: CreationOptional<number | null>;
   declare public Collective?: NonAttribute<Collective>;
-  declare public FromCollectiveId: CreationOptional<number>;
-  declare public HostCollectiveId: CreationOptional<number>;
-  declare public UserId: CreationOptional<number>;
-  declare public UserTokenId: CreationOptional<number>;
-  declare public TransactionId: CreationOptional<number>;
-  declare public ExpenseId: ForeignKey<Expense['id']>;
-  declare public OrderId: CreationOptional<number>;
+  declare public FromCollectiveId: CreationOptional<number | null>;
+  declare public HostCollectiveId: CreationOptional<number | null>;
+  declare public UserId: CreationOptional<number | null>;
+  declare public UserTokenId: CreationOptional<number | null>;
+  declare public TransactionId: CreationOptional<number | null>;
+  declare public ExpenseId: ForeignKey<Expense['id']> | null;
+  declare public OrderId: CreationOptional<number | null>;
   declare public createdAt: CreationOptional<Date>;
 
   public static waitAllDispatch = waitAllActivityDispatches;
