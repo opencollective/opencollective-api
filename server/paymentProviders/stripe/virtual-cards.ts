@@ -12,7 +12,7 @@ import VirtualCardProviders from '../../constants/virtual-card-providers';
 import { VirtualCardLimitIntervals } from '../../constants/virtual-cards';
 import { isSupportedCurrency } from '../../lib/currency';
 import logger from '../../lib/logger';
-import { reportMessageToSentry } from '../../lib/sentry';
+import { CaptureErrorParams, reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, StripeCustomToken } from '../../lib/stripe';
 import models from '../../models';
 import type Collective from '../../models/Collective';
@@ -294,6 +294,32 @@ export const processDeclinedAuthorization = async (event: Stripe.Event) => {
   });
 };
 
+/**
+ * Cards are only canceled when their collective changes host: once the collective is hosted elsewhere (or not hosted
+ * anymore), the card's events must not be recorded on it. Reports and returns true when that is the case.
+ */
+export const isCollectiveNoLongerHostedByCardHost = (
+  virtualCard: VirtualCard,
+  { tags, extra }: Pick<CaptureErrorParams, 'tags' | 'extra'> = {},
+): boolean => {
+  if (virtualCard.collective.HostCollectiveId === virtualCard.HostCollectiveId) {
+    return false;
+  }
+
+  reportMessageToSentry(
+    "Stripe Issuing: ignored event for a card whose collective is no longer hosted by the card's host",
+    {
+      tags,
+      extra: {
+        ...extra,
+        virtualCard: virtualCard.info,
+        collectiveHostCollectiveId: virtualCard.collective.HostCollectiveId,
+      },
+    },
+  );
+  return true;
+};
+
 export const processTransaction = async (stripeTransaction: Stripe.Issuing.Transaction) => {
   const cardId = typeof stripeTransaction.card === 'string' ? stripeTransaction.card : stripeTransaction.card.id;
   const virtualCard = await getVirtualCardForTransaction(cardId);
@@ -304,6 +330,10 @@ export const processTransaction = async (stripeTransaction: Stripe.Issuing.Trans
       }`,
     );
     reportMessageToSentry('Stripe: could not find virtual card', { extra: { stripeTransaction } });
+    return;
+  }
+
+  if (isCollectiveNoLongerHostedByCardHost(virtualCard, { extra: { stripeTransactionId: stripeTransaction.id } })) {
     return;
   }
 
