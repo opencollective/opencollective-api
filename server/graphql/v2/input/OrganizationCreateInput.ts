@@ -4,6 +4,7 @@ import { GraphQLJSON } from 'graphql-scalars';
 import { GraphQLCurrency } from '../enum';
 
 import { AccountImagesInputFields } from './AccountCreateInputImageFields';
+import { GraphQLLocationInput } from './LocationInput';
 
 export const GraphQLOrganizationCreateInput = new GraphQLInputObjectType({
   name: 'OrganizationCreateInput',
@@ -16,6 +17,10 @@ export const GraphQLOrganizationCreateInput = new GraphQLInputObjectType({
     settings: { type: GraphQLJSON },
     countryISO: { type: GraphQLString, description: 'Two-letters country code following ISO31661' },
     currency: { type: GraphQLCurrency },
+    location: {
+      type: GraphQLLocationInput,
+      description: 'The address of the organization. If no country is set, `countryISO` will be used.',
+    },
     ...AccountImagesInputFields,
   }),
 });

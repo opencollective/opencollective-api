@@ -10,6 +10,7 @@ import logger from '../../server/lib/logger';
 import { findPaymentMethodProvider } from '../../server/lib/payments';
 import { getHostPaypalAccount } from '../../server/lib/paypal';
 import { reportErrorToSentry, reportMessageToSentry } from '../../server/lib/sentry';
+import { getNextChargeDateForUpdateContribution } from '../../server/lib/subscriptions';
 import { parseToBoolean, sleep } from '../../server/lib/utils';
 import models, { Collective, Op } from '../../server/models';
 import Order from '../../server/models/Order';
@@ -55,6 +56,28 @@ const getStatusChangeReason = (collective: Collective, order: Order, orderHost: 
   } else {
     return { code: 'CANCELLED_ORDER', message: `Order cancelled` };
   }
+};
+
+/**
+ * Charge dates to use when a paused subscription is reactivated. Dates that went by while it was paused must not
+ * be charged one period at a time: we apply the same rules as when a contributor updates the payment method of a
+ * paused contribution (a recent due date is kept, an older one moves to the next period).
+ * Externally managed subscriptions (PayPal) are billed by the provider, their dates are left untouched.
+ */
+const getNextChargeDatesOnReactivation = (order: Order): { nextChargeDate?: Date; nextPeriodStart?: Date } => {
+  const subscription = order.Subscription!;
+  if (subscription.isManagedExternally || !subscription.nextChargeDate || !subscription.interval) {
+    return {};
+  }
+
+  const [nextChargeDate, nextPeriodStart] = getNextChargeDateForUpdateContribution(
+    subscription.nextChargeDate,
+    subscription.nextPeriodStart || subscription.nextChargeDate,
+    subscription.interval,
+    subscription.interval,
+    false,
+  );
+  return { nextChargeDate: nextChargeDate.toDate(), nextPeriodStart: nextPeriodStart.toDate() };
 };
 
 const createActivity = (
@@ -213,12 +236,17 @@ export async function run() {
                 'needsAsyncReactivation',
                 'createStatusChangeActivity',
                 'pausedBy',
+                'pausedByFreezeOfHostId',
                 'messageForContributors',
                 'messageSource',
               ]),
             });
             logger.debug('Updating subscription');
-            await order.Subscription!.update({ isActive: true, deactivatedAt: null });
+            await order.Subscription!.update({
+              isActive: true,
+              deactivatedAt: null,
+              ...getNextChargeDatesOnReactivation(order),
+            });
 
             if (order.data.createStatusChangeActivity) {
               logger.debug('Creating the activity and sending email');

@@ -1139,6 +1139,58 @@ describe('server/models/Collective', () => {
       expect(collective.isFrozen()).to.be.false;
       expect(child.isFrozen()).to.be.false;
     });
+
+    it('does not resume the contributions paused by the freeze when unhosting', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, isActive: true, approvedAt: new Date() });
+      const order = await fakeOrder(
+        { CollectiveId: collective.id, status: status.ACTIVE, interval: 'month' },
+        { withSubscription: true },
+      );
+      await collective.freeze(undefined, true);
+      await order.reload();
+      expect(order.status).to.eq(status.PAUSED);
+      expect(order.data.pausedByFreezeOfHostId).to.eq(host.id);
+
+      await collective.changeHost(null, hostAdmin, undefined);
+      await collective.reload();
+      await order.reload();
+      expect(collective.isFrozen()).to.be.false;
+      expect(order.status).to.eq(status.PAUSED);
+      expect(order.data.needsAsyncReactivation).to.not.be.true;
+    });
+
+    it('does not let a previous host or a pending reactivation resume paused contributions after unhosting', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, isActive: true, approvedAt: new Date() });
+      const pausedByFreeze = await fakeOrder(
+        {
+          CollectiveId: collective.id,
+          status: status.PAUSED,
+          data: { pausedBy: 'HOST', pausedByFreezeOfHostId: host.id },
+        },
+        { withSubscription: true },
+      );
+      const pendingReactivation = await fakeOrder(
+        {
+          CollectiveId: collective.id,
+          status: status.PAUSED,
+          data: { pausedBy: 'HOST', needsAsyncReactivation: true },
+        },
+        { withSubscription: true },
+      );
+
+      await collective.changeHost(null, hostAdmin, undefined);
+      for (const order of [pausedByFreeze, pendingReactivation]) {
+        await order.reload();
+        expect(order.status).to.eq(status.PAUSED);
+        expect(order.data.pausedBy).to.eq('HOST'); // contributor can still resume it
+        expect(order.data.pausedByFreezeOfHostId).to.not.exist;
+        expect(order.data.needsAsyncReactivation).to.not.exist;
+      }
+    });
   });
 
   it('creates an organization with an admin user', async () => {

@@ -9,6 +9,7 @@ import { pick } from 'lodash';
 import { UniqueConstraintError, ValidationError } from 'sequelize';
 
 import * as auth from '../../../lib/auth';
+import { EMAIL_ALREADY_EXISTS_MESSAGE } from '../../../lib/database-errors';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import TwoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { Op } from '../../../models';
@@ -95,7 +96,7 @@ const individualMutations: GraphQLFieldConfigMap<void, express.Request> = {
         paranoid: false,
       });
       if (existing) {
-        throw new ValidationFailed('An account already exists for this email', 'EMAIL_ALREADY_EXISTS');
+        throw new ValidationFailed(EMAIL_ALREADY_EXISTS_MESSAGE, 'EMAIL_ALREADY_EXISTS');
       }
 
       let user;
@@ -111,7 +112,7 @@ const individualMutations: GraphQLFieldConfigMap<void, express.Request> = {
         ));
       } catch (e) {
         if (e instanceof UniqueConstraintError) {
-          throw new ValidationFailed('An account already exists for this email', 'EMAIL_ALREADY_EXISTS');
+          throw new ValidationFailed(EMAIL_ALREADY_EXISTS_MESSAGE, 'EMAIL_ALREADY_EXISTS');
         } else if (e instanceof ValidationError) {
           // Model validators, e.g. a malformed email
           throw new ValidationFailed(e.errors[0]?.message || e.message);

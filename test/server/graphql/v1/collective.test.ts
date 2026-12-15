@@ -250,7 +250,7 @@ describe('server/graphql/v1/collective', () => {
     expect(result.data.Collective.host.path).to.equal('/brusselstogether');
   });
 
-  it('gets the members by type with stats and transactions', async () => {
+  it('gets the members by type with stats', async () => {
     // Given some users
     const { theadmin } = await store.newUser('theadmin');
     const { theuser0 } = await store.newUser('theuser0');
@@ -331,10 +331,6 @@ describe('server/graphql/v1/collective', () => {
             stats {
               totalDonations
             }
-            transactions {
-              id
-              amount
-            }
             member {
               id
               type
@@ -355,10 +351,6 @@ describe('server/graphql/v1/collective', () => {
     // collective
     const members = await fetchMembersByType('USER');
     expect(members).to.have.length(3);
-    // And then we see the second and third users made some donations
-    expect(members[0].transactions).to.have.length(0);
-    expect(members[1].transactions).to.have.length(3);
-    expect(members[2].transactions).to.have.length(2);
     // And then the amounts donated should match the values of the
     // donations created above
     expect(members[0].stats.totalDonations).to.equal(0);
@@ -641,7 +633,7 @@ describe('server/graphql/v1/collective', () => {
   });
 });
 
-// Private organizations must not leak via the GraphQL V1 API (Collective query, members, memberOf, allTransactions).
+// Private organizations must not leak via the GraphQL V1 API (Collective query, members, memberOf).
 const collectiveV1PrivateAccountQuery = gqlV1`
   query Collective($slug: String!) {
     Collective(slug: $slug) {
@@ -658,15 +650,6 @@ const collectiveV1PrivateAccountQuery = gqlV1`
           slug
         }
       }
-    }
-  }
-`;
-
-const allTransactionsV1PrivateAccountQuery = gqlV1`
-  query AllTransactions($collectiveSlug: String!) {
-    allTransactions(collectiveSlug: $collectiveSlug) {
-      id
-      type
     }
   }
 `;
@@ -784,34 +767,6 @@ describe('server/graphql/v1/Collective - private accounts', () => {
       expect(result.errors).to.be.undefined;
       const memberOfSlugs = (result.data.Collective.memberOf || []).map(m => m.collective.slug);
       expect(memberOfSlugs).to.include(ctx.privateCollective.slug);
-    });
-  });
-
-  describe('allTransactions query', () => {
-    it('returns Forbidden for unauthenticated users', async () => {
-      const result = await utils.graphqlQuery(allTransactionsV1PrivateAccountQuery, {
-        collectiveSlug: ctx.privateCollective.slug,
-      });
-      expectPrivateAccountV1ForbiddenError(result);
-    });
-
-    it('returns Forbidden for random users', async () => {
-      const result = await utils.graphqlQuery(
-        allTransactionsV1PrivateAccountQuery,
-        { collectiveSlug: ctx.privateCollective.slug },
-        ctx.randomUser,
-      );
-      expectPrivateAccountV1ForbiddenError(result);
-    });
-
-    it('allows host admin to query transactions', async () => {
-      const result = await utils.graphqlQuery(
-        allTransactionsV1PrivateAccountQuery,
-        { collectiveSlug: ctx.privateCollective.slug },
-        ctx.privateHostAdmin,
-      );
-      expect(result.errors).to.be.undefined;
-      expect(Array.isArray(result.data.allTransactions)).to.be.true;
     });
   });
 });

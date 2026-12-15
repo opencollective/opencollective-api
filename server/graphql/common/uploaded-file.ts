@@ -2,13 +2,14 @@ import type Express from 'express';
 import { QueryTypes } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../lib/permalink/entity-map';
-import { Expense, sequelize, UploadedFile } from '../../models';
+import { Agreement, Expense, sequelize, TransactionsImport, UploadedFile } from '../../models';
 import { ExpenseStatus } from '../../models/Expense';
 import ExportRequest from '../../models/ExportRequest';
 import { idDecode, IDENTIFIER_TYPES } from '../v2/identifiers';
 
 import { canSeeExpenseAttachments, canSeeExpenseDraftPrivateDetails } from './expenses';
 import { canUseExportRequestsForAccount } from './export-requests';
+import { checkScope } from './scope-check';
 
 export async function hasProtectedUrlPermission(req: Express.Request, url: string) {
   const requestedUrl = new URL(url);
@@ -87,6 +88,30 @@ export async function hasUploadedFilePermission(
 
     const account = await req.loaders.Collective.byId.load(exportRequest.CollectiveId);
     return canUseExportRequestsForAccount(req.remoteUser, account);
+  }
+
+  if (uploadedFile.kind === 'AGREEMENT_ATTACHMENT' && checkScope(req, 'host')) {
+    // Agreement attachments follow the same permission rules as the agreement itself (host admins & accountants,
+    // `host` scope for OAuth/personal tokens)
+    const agreement = await Agreement.findOne({ where: { UploadedFileId: uploadedFile.id } });
+    if (agreement) {
+      await req.remoteUser.populateRoles();
+      if (Agreement.canSeeAgreementsForHostCollectiveId(req.remoteUser, agreement.HostCollectiveId)) {
+        return true;
+      }
+    }
+  }
+
+  if (uploadedFile.kind === 'TRANSACTIONS_IMPORT' && checkScope(req, 'transactions')) {
+    // Same permission as the `transactionsImport` GraphQL query: admins of the account that owns the import,
+    // `transactions` scope for OAuth/personal tokens
+    const transactionsImport = await TransactionsImport.findOne({ where: { UploadedFileId: uploadedFile.id } });
+    if (transactionsImport) {
+      await req.remoteUser.populateRoles();
+      if (req.remoteUser.isAdmin(transactionsImport.CollectiveId)) {
+        return true;
+      }
+    }
   }
 
   const result = await sequelize.query<Array<{ ExpenseId: number }>>(

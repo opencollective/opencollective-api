@@ -5,7 +5,6 @@ import gqlV1 from 'fake-tag';
 import { describe, it } from 'mocha';
 import { createSandbox, SinonSandbox, SinonStub } from 'sinon';
 
-import { CollectiveType } from '../../../../server/constants/collectives';
 import roles from '../../../../server/constants/roles';
 import { createOrder } from '../../../../server/graphql/v1/mutations/orders';
 import models, { Collective, sequelize, User } from '../../../../server/models';
@@ -20,7 +19,7 @@ import {
 } from '../../../test-helpers/fake-data';
 import * as utils from '../../../utils';
 
-let host: User, user1: User, user2: User, user3: User, collective1: Collective;
+let host: User, user1: User, user2: User, user3: User, collective1: Collective, event1: Collective;
 let sandbox: SinonSandbox;
 
 const { expect } = chai;
@@ -74,7 +73,7 @@ describe('server/graphql/v1/mutation', () => {
   });
 
   beforeEach('create an event collective', async () => {
-    await models.Collective.create(
+    event1 = await models.Collective.create(
       Object.assign(utils.data('event1'), {
         CreatedByUserId: user1.id,
         ParentCollectiveId: collective1.id,
@@ -94,209 +93,8 @@ describe('server/graphql/v1/mutation', () => {
     });
   });
 
-  describe('createCollective tests', () => {
-    describe('creates a vendor', () => {
-      const createVendorMutation = gqlV1 /* GraphQL */ `
-        mutation CreateCollective($collective: CollectiveInputType!) {
-          createCollective(collective: $collective) {
-            id
-          }
-        }
-      `;
-
-      const createVendor = (remoteUser: User, ParentCollectiveId?: number) =>
-        utils.graphqlQuery(
-          createVendorMutation,
-          { collective: { name: 'Vendor', type: CollectiveType.VENDOR, ParentCollectiveId } },
-          remoteUser,
-        );
-
-      const countVendors = () => models.Collective.count({ where: { type: CollectiveType.VENDOR } });
-
-      it('fails without a parent account', async () => {
-        const result = await createVendor(user1);
-        expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
-        expect(await countVendors()).to.eq(0);
-      });
-
-      it('fails if the parent account is not a fiscal host', async () => {
-        const result = await createVendor(await user1.populateRoles(), collective1.id);
-        expect(result.errors?.[0].message).to.eq('Vendors must be created under a fiscal host');
-        expect(await countVendors()).to.eq(0);
-      });
-
-      it('fails if the user is not an admin of the fiscal host', async () => {
-        const fiscalHost = await fakeActiveHost();
-        const result = await createVendor(user1, fiscalHost.id);
-        expect(result.errors?.[0].message).to.contain('You must be logged in as an admin');
-        expect(await countVendors()).to.eq(0);
-      });
-
-      it('works for a fiscal host admin', async () => {
-        const fiscalHost = await fakeActiveHost({ admin: user1 });
-        const result = await createVendor(await user1.populateRoles(), fiscalHost.id);
-        expect(result.errors).to.not.exist;
-        const vendor = (await models.Collective.findByPk(result.data.createCollective.id))!;
-        expect(vendor.ParentCollectiveId).to.eq(fiscalHost.id);
-      });
-    });
-
-    const createCollectiveMutation = gqlV1 /* GraphQL */ `
-      mutation CreateCollective($collective: CollectiveInputType!) {
-        createCollective(collective: $collective) {
-          id
-          slug
-          currency
-          hostFeePercent
-          host {
-            id
-            currency
-          }
-          parentCollective {
-            id
-            currency
-          }
-          isActive
-          tiers {
-            id
-            name
-            amount
-            presets
-          }
-        }
-      }
-    `;
-
-    describe('creates an event collective', () => {
-      const getEventData = (collective): { id?: number; [key: string]: unknown } => {
-        return {
-          name: 'BrusselsTogether Meetup 3',
-          type: CollectiveType.EVENT,
-          longDescription:
-            'Hello Brussels!\n\nAccording to the UN, by 2050 66% of the world’s population will be urban dwellers, which will profoundly affect the role of modern city-states on Earth.\n\nToday, citizens are already anticipating this futurist trend by creating numerous initiatives inside their local communities and outside of politics.\n\nIf you want to be part of the change, please come have a look to our monthly events! You will have the opportunity to meet real actors of change and question them about their purpose. \n\nWe also offer the opportunity for anyone interested to come before the audience and share their ideas in 60 seconds at the end of the event.\n\nSee more about #BrusselsTogether radical way of thinking below.\n\nhttps://brusselstogether.org/\n\nGet your ticket below and get a free drink thanks to our sponsor! 🍻🎉\n\n**Schedule**\n\n7 pm - Doors open\n\n7:30 pm - Introduction to #BrusselsTogether\n\n7:40 pm - Co-Labs, Citizen Lab of Social Innovations\n\n7:55 pm - BeCode.org, growing today’s talented youth into tomorrow’s best developers.\n\n8:10 pm - OURB, A city building network\n\n8:30 pm - How do YOU make Brussels better \nPitch your idea in 60 seconds or less\n',
-          location: {
-            name: "Brass'Art Digitaal Cafe",
-            address: 'Place communale de Molenbeek 28',
-          },
-          startsAt: 'Wed Apr 05 2017 10:00:00 GMT-0700 (PDT)',
-          endsAt: 'Wed Apr 05 2017 12:00:00 GMT-0700 (PDT)',
-          timezone: 'Europe/Brussels',
-          ParentCollectiveId: collective.id,
-        };
-      };
-
-      it('fails if not authenticated', async () => {
-        const result = await utils.graphqlQuery(createCollectiveMutation, {
-          collective: getEventData(collective1),
-        });
-        expect(result.errors).to.have.length(1);
-        expect(result.errors![0].message).to.equal('You need to be logged in to create a collective');
-      });
-
-      it('fails if authenticated but cannot edit parent collective', async () => {
-        await host.collective!.update({ settings: { apply: true } });
-        const result = await utils.graphqlQuery(
-          createCollectiveMutation,
-          { collective: getEventData(collective1) },
-          user3,
-        );
-        expect(result.errors).to.have.length(1);
-        expect(result.errors![0].message).to.equal(
-          'You must be logged in as an admin of the scouts collective to create an account under it',
-        );
-      });
-
-      it('fails if authenticated as a core contributor (MEMBER role) of the parent collective', async () => {
-        await host.collective!.update({ settings: { apply: true } });
-        const coreContributor = await fakeUser();
-        await collective1.addUserWithRole(coreContributor, roles.MEMBER);
-
-        const result = await utils.graphqlQuery(
-          createCollectiveMutation,
-          { collective: getEventData(collective1) },
-          coreContributor,
-        );
-        expect(result.errors).to.have.length(1);
-        expect(result.errors![0].message).to.equal(
-          'You must be logged in as an admin of the scouts collective to create an account under it',
-        );
-
-        // Same goes for projects
-        const resultProject = await utils.graphqlQuery(
-          createCollectiveMutation,
-          {
-            collective: {
-              name: 'A project',
-              type: 'PROJECT',
-              slug: 'a-project-slug',
-              ParentCollectiveId: collective1.id,
-            },
-          },
-          coreContributor,
-        );
-        expect(resultProject.errors).to.have.length(1);
-        expect(resultProject.errors![0].message).to.equal(
-          'You must be logged in as an admin of the scouts collective to create an account under it',
-        );
-      });
-
-      it('creates an event, uses the currency of parent collective and inherit fees', async () => {
-        await host.collective!.update({
-          currency: 'CAD',
-          settings: { apply: true },
-          hostFeePercent: 10,
-        });
-        const event = getEventData(collective1);
-
-        const result = await utils.graphqlQuery(createCollectiveMutation, { collective: event }, user1);
-        result.errors && console.error(result.errors[0]);
-        const createdEvent = result.data.createCollective;
-        expect(createdEvent.slug).to.contain('brusselstogether-meetup');
-        expect(createdEvent.hostFeePercent).to.equal(10);
-        expect(createdEvent.isActive).to.be.true;
-        event.id = createdEvent.id;
-
-        // Make sure the creator of the event has been added as an ADMIN
-        const members = await models.Member.findAll({
-          where: { CollectiveId: event.id },
-          order: [['MemberCollectiveId', 'ASC']],
-        });
-        expect(createdEvent.currency).to.equal(createdEvent.parentCollective.currency);
-        expect(members).to.have.length(1);
-        expect(members[0].role).to.equal(roles.HOST);
-        expect(members[0].MemberCollectiveId).to.equal(collective1.HostCollectiveId);
-        const updateQuery = gqlV1 /* GraphQL */ `
-          mutation EditCollective($collective: CollectiveInputType!) {
-            editCollective(collective: $collective) {
-              id
-              slug
-            }
-          }
-        `;
-
-        const r2 = await utils.graphqlQuery(updateQuery, { collective: event });
-        expect(r2.errors).to.have.length(1);
-        expect(r2.errors![0].message).to.equal('You need to be logged in to edit a collective');
-
-        const r3 = await utils.graphqlQuery(updateQuery, { collective: event }, user3);
-        expect(r3.errors).to.have.length(1);
-        expect(r3.errors![0].message).to.equal(
-          'You must be logged in as admin of the scouts collective to edit this Event.',
-        );
-      });
-    });
-  });
-
-  describe('createCollective and editCollective with private accounts', () => {
+  describe('editCollective with private accounts', () => {
     const PRIVATE_ACCOUNT_MESSAGE = 'This account is private. You must be a member to view it.';
-    const createCollectiveMutation = gqlV1 /* GraphQL */ `
-      mutation CreateCollective($collective: CollectiveInputType!) {
-        createCollective(collective: $collective) {
-          id
-          slug
-        }
-      }
-    `;
     const editCollectiveMutation = gqlV1 /* GraphQL */ `
       mutation EditCollective($collective: CollectiveInputType!) {
         editCollective(collective: $collective) {
@@ -318,34 +116,6 @@ describe('server/graphql/v1/mutation', () => {
         admin: privateCollectiveAdmin,
       });
       privateEvent = await fakeEvent({ ParentCollectiveId: privateCollective.id, isPrivate: true });
-    });
-
-    describe('createCollective', () => {
-      const getProjectData = () => ({
-        name: 'A project',
-        type: 'PROJECT',
-        slug: 'a-project-slug',
-        ParentCollectiveId: privateCollective.id,
-      });
-
-      it('does not name a private parent account that the user cannot see', async () => {
-        const result = await utils.graphqlQuery(createCollectiveMutation, { collective: getProjectData() }, user3);
-        expect(result.errors).to.have.length(1);
-        expect(result.errors[0].message).to.equal(PRIVATE_ACCOUNT_MESSAGE);
-      });
-
-      it('lets the admins of a private parent account create an account under it', async () => {
-        const result = await utils.graphqlQuery(
-          createCollectiveMutation,
-          { collective: getProjectData() },
-          privateCollectiveAdmin,
-        );
-        result.errors && console.error(result.errors[0]);
-        expect(result.errors).to.not.exist;
-        const project = await models.Collective.findByPk(result.data.createCollective.id);
-        expect(project.ParentCollectiveId).to.equal(privateCollective.id);
-        expect(project.isPrivate).to.be.true;
-      });
     });
 
     describe('editCollective', () => {
@@ -428,6 +198,31 @@ describe('server/graphql/v1/mutation', () => {
   });
 
   describe('editCollective tests', () => {
+    describe('permissions', () => {
+      const editCollectiveMutation = gqlV1 /* GraphQL */ `
+        mutation EditCollective($collective: CollectiveInputType!) {
+          editCollective(collective: $collective) {
+            id
+            slug
+          }
+        }
+      `;
+
+      it('fails if not authenticated', async () => {
+        const result = await utils.graphqlQuery(editCollectiveMutation, { collective: { id: event1.id } });
+        expect(result.errors).to.have.length(1);
+        expect(result.errors![0].message).to.equal('You need to be logged in to edit a collective');
+      });
+
+      it('fails if not an admin of the parent collective', async () => {
+        const result = await utils.graphqlQuery(editCollectiveMutation, { collective: { id: event1.id } }, user3);
+        expect(result.errors).to.have.length(1);
+        expect(result.errors![0].message).to.equal(
+          'You must be logged in as admin of the scouts collective to edit this Event.',
+        );
+      });
+    });
+
     describe('sensitive settings guards', () => {
       const editCollectiveMutation = gqlV1 /* GraphQL */ `
         mutation EditCollective($collective: CollectiveInputType!) {

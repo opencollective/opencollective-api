@@ -698,6 +698,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
             type: ['HOLD', 'RELEASE'].includes(args.action) ? CommentType.PRIVATE_NOTE : CommentType.COMMENT,
           },
           req,
+          // The expense has already been processed at this point, and each action needs a valid status change
+          { skipRateLimits: true },
         );
       }
 

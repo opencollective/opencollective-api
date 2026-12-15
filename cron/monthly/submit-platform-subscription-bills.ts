@@ -64,7 +64,10 @@ function shouldSkipBillForShortEndedTrial(bill: Billing, asOf: moment.Moment): b
   return true;
 }
 
-/** Whether the organization, or any account it hosts, has at least one transaction in the billing period */
+/**
+ * Whether the organization, or any account it hosts, has at least one transaction in the billing period.
+ * Refunds and refunded transactions are not counted: a contribution refunded right away is not activity.
+ */
 async function hasTransactionsInBillingPeriod(organization: Collective, billingPeriod: BillingPeriod) {
   const billingRange = PlatformSubscription.getBillingPeriodRange(billingPeriod);
   const hostIds = await PlatformSubscription.getBilledHostIds(organization.id, billingPeriod);
@@ -72,6 +75,8 @@ async function hasTransactionsInBillingPeriod(organization: Collective, billingP
     attributes: ['id'],
     where: {
       [Op.or]: [{ CollectiveId: hostIds }, { HostCollectiveId: hostIds }],
+      isRefund: { [Op.not]: true },
+      RefundTransactionId: null,
       createdAt: {
         [Op.gte]: PlatformSubscription.periodStartDate(billingRange),
         [Op.lte]: PlatformSubscription.periodEndDate(billingRange)!, // The billing period range always has a finite end

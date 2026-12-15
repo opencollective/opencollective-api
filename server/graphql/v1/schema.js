@@ -2,7 +2,6 @@ import { GraphQLObjectType, GraphQLSchema } from 'graphql';
 
 import {
   CollectiveInterfaceType,
-  CollectiveSearchResultsType,
   CollectiveStatsType,
   CollectiveType,
   EventCollectiveType,
@@ -15,7 +14,6 @@ import {
 } from './CollectiveInterface';
 import mutation from './mutations';
 import query from './queries';
-import { TransactionExpenseType, TransactionInterfaceType, TransactionOrderType } from './TransactionInterface';
 
 const Query = new GraphQLObjectType({
   name: 'Query',
@@ -36,7 +34,6 @@ const Mutation = new GraphQLObjectType({
 const Schema = new GraphQLSchema({
   types: [
     CollectiveInterfaceType,
-    CollectiveSearchResultsType,
     CollectiveStatsType,
     CollectiveType,
     EventCollectiveType,
@@ -44,9 +41,6 @@ const Schema = new GraphQLSchema({
     OrganizationCollectiveType,
     PlatformCollectiveType,
     ProjectCollectiveType,
-    TransactionExpenseType,
-    TransactionInterfaceType,
-    TransactionOrderType,
     UserCollectiveType,
     VendorCollectiveType,
   ],

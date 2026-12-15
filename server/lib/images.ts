@@ -28,6 +28,11 @@ export const isOpenCollectiveS3BucketURL = (url: string): boolean => {
     return false;
   }
 
+  // Without a configured bucket, no S3 URL can be ours
+  if (!config.aws.s3.endpoint && !config.aws.s3.bucket) {
+    return false;
+  }
+
   const endpoint = config.aws.s3.endpoint || `https://${config.aws.s3.bucket}.s3.us-west-1.amazonaws.com`;
   const searchParams = parsedURL.searchParams;
   searchParams.delete('draftKey');

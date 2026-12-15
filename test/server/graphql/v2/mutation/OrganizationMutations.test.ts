@@ -94,6 +94,62 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       expect(invitation.CreatedByUserId).to.equal(user.id);
     });
 
+    it('creates an organization with a location', async () => {
+      const user = await fakeUser();
+      const variables = {
+        organization: {
+          name: 'Located Organization',
+          slug: randStr('located-org-'),
+          countryISO: 'FR',
+          location: {
+            address: '12 opensource avenue\n75000 Paris',
+            structured: { address1: '12 opensource avenue', city: 'Paris', postalCode: '75000' },
+          },
+        },
+      };
+
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.not.exist;
+
+      const createdOrg = (await models.Collective.findByPk(result.data.createOrganization.legacyId))!;
+      expect(createdOrg.countryISO).to.equal('FR');
+      const location = await createdOrg.getLocation();
+      expect(location).to.exist;
+      expect(location.country).to.equal('FR');
+      expect(location.address).to.equal(variables.organization.location.address);
+      expect(location.structured).to.deep.equal(variables.organization.location.structured);
+    });
+
+    it('uses the country from the location when provided', async () => {
+      const user = await fakeUser();
+      const variables = {
+        organization: {
+          name: 'Located Organization',
+          slug: randStr('located-org-'),
+          location: { country: 'BE', structured: { address1: 'Rue de la Loi 16', city: 'Brussels' } },
+        },
+      };
+
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.not.exist;
+
+      const createdOrg = (await models.Collective.findByPk(result.data.createOrganization.legacyId))!;
+      expect(createdOrg.countryISO).to.equal('BE');
+      const location = await createdOrg.getLocation();
+      expect(location.country).to.equal('BE');
+      expect(location.structured).to.deep.equal(variables.organization.location.structured);
+    });
+
+    it('does not create a location when none is provided', async () => {
+      const user = await fakeUser();
+      const variables = { organization: { name: 'No Location Org', slug: randStr('no-loc-org-'), countryISO: 'US' } };
+      const result = await utils.graphqlQueryV2(createOrgMutation, variables, user);
+      expect(result.errors).to.not.exist;
+      const createdOrg = (await models.Collective.findByPk(result.data.createOrganization.legacyId))!;
+      expect(createdOrg.countryISO).to.equal('US');
+      expect(await createdOrg.getLocation()).to.be.null;
+    });
+
     // Creating a payee organization from the expense flow sends no captcha (OC-API-89Y)
     it('does not report to Sentry when a logged-in user creates an organization without captcha', async () => {
       const sandbox = sinon.createSandbox();

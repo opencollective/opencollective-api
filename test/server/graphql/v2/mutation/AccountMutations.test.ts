@@ -1318,8 +1318,23 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         await fakeEvent({ ParentCollectiveId: collective.id });
         const project = await fakeProject({ ParentCollectiveId: collective.id });
         const existingOrder = await fakeOrder(
-          { status: OrderStatuses.PAUSED, CollectiveId: project.id },
+          {
+            status: OrderStatuses.PAUSED,
+            CollectiveId: project.id,
+            data: { pausedBy: 'HOST', pausedByFreezeOfHostId: host.id },
+          },
           { withSubscription: true },
+        );
+        // Orders not paused by this host's freeze must not be resumed
+        const otherPausedOrders = await Promise.all(
+          [
+            { pausedBy: 'USER' as const },
+            { pausedBy: 'COLLECTIVE' as const },
+            { pausedBy: 'HOST' as const }, // e.g. paused when unhosting from a previous host
+            { pausedBy: 'HOST' as const, pausedByFreezeOfHostId: (await fakeHost()).id }, // frozen by a previous host
+          ].map(data =>
+            fakeOrder({ status: OrderStatuses.PAUSED, CollectiveId: project.id, data }, { withSubscription: true }),
+          ),
         );
 
         const mutationParams = {
@@ -1360,6 +1375,12 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         await existingOrder.reload();
         expect(existingOrder.status).to.equal(OrderStatuses.PAUSED);
         expect(existingOrder.data?.needsAsyncReactivation).to.be.true;
+        expect(existingOrder.data?.pausedByFreezeOfHostId).to.not.exist;
+        for (const order of otherPausedOrders) {
+          await order.reload();
+          expect(order.status).to.equal(OrderStatuses.PAUSED);
+          expect(order.data?.needsAsyncReactivation).to.not.exist;
+        }
 
         // Check activity
         const activity = (await models.Activity.findOne({
@@ -2753,6 +2774,130 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
           expect(result.errors).to.not.exist;
           expect(result.data.editAccount.slug).to.equal(initialSlug);
         }
+      });
+    });
+
+    describe('legacyId reference and backgroundImage', () => {
+      const editMutation = gql`
+        mutation EditAccountLegacy($account: AccountUpdateInput!) {
+          editAccount(account: $account) {
+            id
+            description
+          }
+        }
+      `;
+
+      it('edits an account referenced by legacyId', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+        const result = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, description: 'Edited by legacy id' } },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+        expect((await account.reload()).description).to.equal('Edited by legacy id');
+      });
+
+      it('fails when neither id nor legacyId is given, or when both are', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+
+        const neither = await graphqlQueryV2(editMutation, { account: { description: 'Nope' } }, admin);
+        expect(neither.errors).to.exist;
+        expect(neither.errors![0].message).to.match(/Exactly one of `id` or `legacyId`/);
+
+        const both = await graphqlQueryV2(
+          editMutation,
+          { account: { id: idEncode(account.id, 'account'), legacyId: account.id, description: 'Nope' } },
+          admin,
+        );
+        expect(both.errors).to.exist;
+        expect(both.errors![0].message).to.match(/Exactly one of `id` or `legacyId`/);
+        expect((await account.reload()).description).to.not.equal('Nope');
+
+        // A falsy legacyId still counts as given
+        const zero = await graphqlQueryV2(
+          editMutation,
+          { account: { id: idEncode(account.id, 'account'), legacyId: 0, description: 'Nope' } },
+          admin,
+        );
+        expect(zero.errors).to.exist;
+        expect(zero.errors![0].message).to.match(/Exactly one of `id` or `legacyId`/);
+        expect((await account.reload()).description).to.not.equal('Nope');
+      });
+
+      it('records the saved contribution policy in the activity, not the submitted one', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin, contributionPolicy: null });
+        const result = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, contributionPolicy: '', description: 'With an empty policy' } },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+        expect((await account.reload()).contributionPolicy).to.be.null;
+        const activity = await models.Activity.findOne({
+          where: { CollectiveId: account.id, type: ACTIVITY.COLLECTIVE_EDITED },
+          order: [['id', 'DESC']],
+        });
+        expect(activity.data.newData).to.not.have.property('contributionPolicy');
+        expect(activity.data.newData.description).to.equal('With an empty policy');
+      });
+
+      it('sets and clears the background image', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+        const backgroundImage = 'https://opencollective.com/static/images/default-background.png';
+
+        const setResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, backgroundImage } },
+          admin,
+        );
+        expect(setResult.errors).to.not.exist;
+        expect((await account.reload()).backgroundImage).to.equal(backgroundImage);
+
+        const clearResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, backgroundImage: null } },
+          admin,
+        );
+        expect(clearResult.errors).to.not.exist;
+        expect((await account.reload()).backgroundImage).to.be.null;
+      });
+
+      it('sets and clears the contribution policy', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+
+        const setResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, contributionPolicy: 'Be kind' } },
+          admin,
+        );
+        expect(setResult.errors).to.not.exist;
+        expect((await account.reload()).contributionPolicy).to.equal('Be kind');
+
+        const clearResult = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, contributionPolicy: null } },
+          admin,
+        );
+        expect(clearResult.errors).to.not.exist;
+        expect((await account.reload()).contributionPolicy).to.be.null;
+      });
+
+      it('refuses non-admins', async () => {
+        const account = await fakeCollective({ admin: await fakeUser() });
+        const result = await graphqlQueryV2(
+          editMutation,
+          { account: { legacyId: account.id, description: 'Hacked' } },
+          await fakeUser(),
+        );
+        expect(result.errors).to.exist;
+        expect(result.errors![0].extensions.code).to.equal('Forbidden');
+        expect((await account.reload()).description).to.not.equal('Hacked');
       });
     });
 

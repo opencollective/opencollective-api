@@ -29,7 +29,7 @@ const getIsSubscriptionManagedExternally = (pm: Parameters<typeof findPaymentMet
  * If reactivating the contribution on the same interval (month/year), keep the previous "next charge date". Otherwise,
  * set the next charge date to the beginning of the next interval.
  */
-const getNextChargeDateForUpdateContribution = (
+export const getNextChargeDateForUpdateContribution = (
   baseNextChargeDate: Date,
   baseNextPeriodStart: Date,
   newInterval: Order['interval'],

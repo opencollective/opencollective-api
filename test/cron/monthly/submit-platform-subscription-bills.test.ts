@@ -299,6 +299,22 @@ describe('submit-platform-subscription-bills', () => {
       createdAt: moment.utc('2023-09-15').toDate(),
     });
 
+    // Its only transactions in the billing period are a contribution and its refund
+    const refundedOrg = await createOrgWithSubscription();
+    const refundedTransaction = await fakeTransaction({
+      CollectiveId: refundedOrg.id,
+      HostCollectiveId: refundedOrg.id,
+      createdAt: moment.utc('2023-09-15').toDate(),
+    });
+    const refundTransaction = await fakeTransaction({
+      CollectiveId: refundedOrg.id,
+      HostCollectiveId: refundedOrg.id,
+      isRefund: true,
+      RefundTransactionId: refundedTransaction.id,
+      createdAt: moment.utc('2023-09-15').toDate(),
+    });
+    await refundedTransaction.update({ RefundTransactionId: refundTransaction.id });
+
     // No transactions in the billing period, but already paid a platform bill
     const payingOrg = await createOrgWithSubscription();
     await fakeExpense({
@@ -360,6 +376,11 @@ describe('submit-platform-subscription-bills', () => {
       where: { CollectiveId: activeOrg.id, type: expenseTypes.PLATFORM_BILLING },
     });
     expect(activeOrgExpenses).to.have.length(1);
+
+    const refundedOrgExpenses = await models.Expense.findAll({
+      where: { CollectiveId: refundedOrg.id, type: expenseTypes.PLATFORM_BILLING },
+    });
+    expect(refundedOrgExpenses).to.have.length(0);
 
     const payingOrgExpenses = await models.Expense.findAll({
       where: { CollectiveId: payingOrg.id, type: expenseTypes.PLATFORM_BILLING },
