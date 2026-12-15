@@ -2261,6 +2261,7 @@ const checkExpenseItems = (
   expenseType: ExpenseType,
   items: ExpenseItem[] | Record<string, unknown>[],
   taxes: ExpenseTaxDefinition[],
+  { isDraft = false }: { isDraft?: boolean } = {},
 ) => {
   // Check the number of items
   if (!items || items.length === 0) {
@@ -2285,8 +2286,9 @@ const checkExpenseItems = (
     throw new ValidationFailed(`The sum of all items must be above 0`);
   }
 
-  // If expense is a receipt (not an invoice) then files must be attached
-  if (expenseType === ExpenseType.RECEIPT) {
+  // If expense is a receipt (not an invoice) then files must be attached. A draft can miss them until it's submitted:
+  // the invitee attaches them.
+  if (expenseType === ExpenseType.RECEIPT && !isDraft) {
     if (items.some(a => !a.url)) {
       throw new ValidationFailed('Some items are missing a file');
     }
@@ -3663,7 +3665,12 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
     },
   };
 
-  await checkLockedFields(existingExpense, expenseData);
+  // The total is computed from the items and taxes, which the AMOUNT lock covers like the submission does
+  const isChangingAmount = Boolean(expenseData.items) || expenseData.tax !== undefined;
+  await checkLockedFields(existingExpense, {
+    ...expenseData,
+    ...(isChangingAmount ? { amount: newExpenseValues.amount } : {}),
+  });
 
   if (
     args.expense.payee &&
@@ -4239,7 +4246,7 @@ export async function editExpense(
     // Update items
     if (hasItemChanges) {
       const simulatedItemsUpdate = simulateDBEntriesDiff(expense.items!, itemsDiff);
-      checkExpenseItems(expenseType, simulatedItemsUpdate, taxes);
+      checkExpenseItems(expenseType, simulatedItemsUpdate, taxes, { isDraft: isKeepingDraft });
       const [newItemsData, itemsToRemove, itemsToUpdate] = itemsDiff;
       await Promise.all(<Promise<void>[]>[
         // Delete

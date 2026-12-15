@@ -7,6 +7,7 @@ import FEATURE from '../../../../../server/constants/feature';
 import { DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE } from '../../../../../server/graphql/common/expenses';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { Expense, User } from '../../../../../server/models';
+import { ExpenseLockableFields } from '../../../../../server/models/Expense';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
@@ -524,6 +525,26 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
     });
 
+    it('keeps a receipt draft whose items have no file when an admin of the collective and its host edits its title', async () => {
+      const { hostAdmin, invitee, draft } = await createDraft({ onHost: true });
+      await draft.update({ type: ExpenseType.RECEIPT });
+      const result = await editDescription(draft, hostAdmin, { isDraftEdit: true });
+
+      expect(result.errors).to.not.exist;
+      await expectStillDraft(draft);
+      expect(draft.description).to.equal('Updated draft service');
+      expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
+
+      // The files are still required to submit it
+      const submitResult = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: submitInput(draft, invitee.CollectiveId) },
+        invitee,
+      );
+      expect(submitResult.errors?.[0].message).to.equal('Some items are missing a file');
+      await expectStillDraft(draft);
+    });
+
     it('keeps a draft as a draft when the invitee edits fields the regular permissions allow with isDraftEdit', async () => {
       const { invitee, draft } = await createDraft();
       const result = await graphqlQueryV2(
@@ -633,6 +654,49 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       expect(result.errors?.[0].message).to.equal(DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE);
       await expectStillDraft(draft);
       expect(draft.currency).to.equal('USD');
+    });
+  });
+
+  describe('locked amount', () => {
+    const createDraftWithLockedAmount = async () => {
+      const result = await createDraft();
+      await result.draft.update({
+        data: { ...result.draft.data, lockedFields: [ExpenseLockableFields.AMOUNT] },
+      });
+      return result;
+    };
+
+    it('refuses an author save that changes the total of a draft with a locked amount', async () => {
+      const { author, draft } = await createDraftWithLockedAmount();
+      const items = [{ description: 'More expensive', amountV2: { valueInCents: 9900, currency: 'USD' } }];
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), items }, isDraftEdit: true },
+        author,
+      );
+
+      expect(result.errors?.[0].message).to.equal('Amount cannot be edited');
+      await expectStillDraft(draft);
+      expect(draft.amount).to.equal(3600);
+      expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
+    });
+
+    it('lets the author save other fields and items with the same total on a draft with a locked amount', async () => {
+      const { author, draft } = await createDraftWithLockedAmount();
+      expect((await editDescription(draft, author, { isDraftEdit: true })).errors).to.not.exist;
+
+      const items = [{ description: 'Same total', amountV2: { valueInCents: 3600, currency: 'USD' } }];
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), items }, isDraftEdit: true },
+        author,
+      );
+
+      expect(result.errors).to.not.exist;
+      await expectStillDraft(draft);
+      expect(draft.description).to.equal('Updated draft service');
+      expect(draft.amount).to.equal(3600);
+      expectDraftItems(draft, [{ description: 'Same total', amount: 3600, currency: 'USD' }]);
     });
   });
 });
