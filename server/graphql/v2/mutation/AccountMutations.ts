@@ -673,7 +673,14 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
     async resolve(_: void, args, req: express.Request): Promise<Collective> {
       checkRemoteUserCanUseAccount(req);
 
-      const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      if (isNil(args.account.id) === isNil(args.account.legacyId)) {
+        throw new ValidationFailed('Exactly one of `id` or `legacyId` must be provided');
+      }
+
+      const account = await fetchAccountWithReference(
+        { id: args.account.id, legacyId: args.account.legacyId },
+        { loaders: req.loaders, throwIfMissing: true },
+      );
 
       if (!req.remoteUser.isAdminOfCollective(account)) {
         checkRemoteUserCanRoot(req, { rootOnlyMessage: 'You are authenticated but forbidden to perform this action' });
@@ -720,6 +727,8 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
           case 'address':
           case 'timezone':
           case 'image':
+          case 'backgroundImage':
+          case 'contributionPolicy':
           case 'startsAt':
           case 'endsAt': {
             if (args.account[key] !== account[key as keyof Collective]) {
@@ -820,6 +829,21 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
             );
           }
           throw e;
+        }
+        // The model setters normalize these fields (empty policy stored as null, proxied image URLs ignored): record what was saved
+        for (const key of ['backgroundImage', 'contributionPolicy'] as const) {
+          if (key in newData) {
+            if (account[key] === previousData[key]) {
+              delete previousData[key];
+              delete newData[key];
+            } else {
+              newData[key] = account[key];
+            }
+          }
+        }
+        purgeCacheForCollective(account.slug); // The collective page shows these fields
+        if (previousData.slug && previousData.slug !== account.slug) {
+          purgeCacheForCollective(previousData.slug as string);
         }
         await models.Activity.create({
           type: activities.COLLECTIVE_EDITED,
