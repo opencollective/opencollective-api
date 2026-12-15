@@ -245,7 +245,9 @@ let awsBucketURLRegex: { bucket: string; regex: RegExp } | null = null;
  */
 const getAWSBucketURLRegex = (bucket: string): RegExp => {
   if (awsBucketURLRegex?.bucket !== bucket) {
-    const host = 's3(?:[.-][a-z0-9-]+)*\\.amazonaws\\.com';
+    // Each part of the host after `s3` starts with its only `.` or `-`: a host splits in one way only, so the regex
+    // fails in linear time on the URLs it does not match
+    const host = 's3(?:[.-][a-z0-9]+)*\\.amazonaws\\.com';
     const regex = new RegExp(`^https?://(?:${escapeRegExp(bucket)}\\.${host}|${host}/${escapeRegExp(bucket)})/`, 'i');
     awsBucketURLRegex = { bucket, regex };
   }

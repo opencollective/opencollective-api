@@ -101,7 +101,9 @@ describe('scripts/uploaded-files/empty-trash', () => {
       const key = newKey('Invoice (2).pdf');
       // Recorded again from a URL that encodes the parentheses (`streamToS3`), after a first row was deleted
       await fakeFile(key, { deleted: true });
-      await fakeFile(key, { url: fakeOpenCollectiveS3URL({ key: key.replace('(2)', '%282%29').replace(' ', '%20') }) });
+      await fakeFile(key, {
+        url: fakeOpenCollectiveS3URL({ key: key.replace('(2)', '%282%29').replaceAll(' ', '%20') }),
+      });
       const trashKey = addTrashedObject(key, 'deleted');
 
       const summary = await run();

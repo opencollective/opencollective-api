@@ -144,6 +144,9 @@ describe('/server/lib/awss3', () => {
           'https://my-bucket.s3.us-west-1.amazonaws.com.example.com/a.pdf',
           'https://example.com/my-bucket.s3.us-west-1.amazonaws.com/a.pdf',
           'https://my-bucket.example.com/a.pdf',
+          // Would take exponential time with a regular expression that splits the host in many ways
+          `https://s3${'--'.repeat(30)}.amazonaws.com.example.com/a.pdf`,
+          `https://s3${'-a'.repeat(5000)}!`,
         ]) {
           expect(getKeyFromOpenCollectiveS3BucketURL(url), url).to.be.null;
         }
