@@ -1,6 +1,7 @@
 import { uniq } from 'lodash';
 import type {
   BelongsToGetAssociationMixin,
+  CreationOptional,
   ForeignKey,
   HasManyGetAssociationsMixin,
   InferAttributes,
@@ -68,18 +69,18 @@ class AccountingCategory extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.AccountingCategory;
   public static readonly tableName = 'AccountingCategories' as const;
 
-  declare id: number;
-  declare CollectiveId: ForeignKey<Collective['id']>;
+  declare id: CreationOptional<number>;
+  declare CollectiveId: ForeignKey<Collective['id']> | null;
   declare code: string;
   declare name: string;
   declare friendlyName?: string;
   declare kind?: AccountingCategoryKind;
-  declare hostOnly: boolean;
+  declare hostOnly: CreationOptional<boolean>;
   declare instructions?: string;
   declare expensesTypes?: Array<ExpenseTypes | `${ExpenseTypes}`>;
   declare appliesTo?: AccountingCategoryAppliesTo;
-  declare createdAt: Date;
-  declare updatedAt: Date;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
 
   // Associations
   declare getCollective: BelongsToGetAssociationMixin<Collective>;

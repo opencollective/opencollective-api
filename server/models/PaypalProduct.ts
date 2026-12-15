@@ -1,4 +1,4 @@
-import { InferAttributes } from 'sequelize';
+import { CreationOptional, InferAttributes } from 'sequelize';
 
 import sequelize, { DataTypes, Model } from '../lib/sequelize';
 
@@ -14,11 +14,11 @@ class PaypalProduct extends Model<InferAttributes<PaypalProduct>, PaypalProductC
 
   declare public id: string;
   declare public CollectiveId: number;
-  declare public HostCollectiveId: number;
-  declare public TierId: number;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
+  declare public HostCollectiveId: number | null;
+  declare public TierId: number | null;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
 }
 
 PaypalProduct.init(

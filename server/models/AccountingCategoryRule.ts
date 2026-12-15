@@ -22,13 +22,13 @@ export class AccountingCategoryRule extends ModelWithPublicId<
   declare CollectiveId: ForeignKey<Collective['id']>;
   declare AccountingCategoryId: ForeignKey<AccountingCategory['id']>;
   declare name: string;
-  declare enabled: boolean;
+  declare enabled: CreationOptional<boolean>;
   declare type: 'CONTRIBUTION';
-  declare order: number;
-  declare predicates: ContributionAccountingCategoryRulePredicate[];
+  declare order: CreationOptional<number>;
+  declare predicates: CreationOptional<ContributionAccountingCategoryRulePredicate[]>;
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
-  declare deletedAt: CreationOptional<Date>;
+  declare deletedAt: CreationOptional<Date | null>;
 
   declare collective?: Collective;
   declare accountingCategory?: AccountingCategory;

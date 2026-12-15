@@ -34,16 +34,16 @@ class Notification extends ModelWithPublicId<
   public static readonly tableName = 'Notifications' as const;
 
   declare public readonly id: CreationOptional<number>;
-  declare public channel: channels;
-  declare public type: ActivityTypes | ActivityClasses | string;
-  declare public active: boolean;
+  declare public channel: CreationOptional<channels | null>;
+  declare public type: ActivityTypes | ActivityClasses | string | null;
+  declare public active: CreationOptional<boolean | null>;
   declare public createdAt: CreationOptional<Date>;
-  declare public CollectiveId: CreationOptional<number>;
-  declare public UserId: CreationOptional<number>;
-  declare public webhookUrl: CreationOptional<string>;
+  declare public CollectiveId: CreationOptional<number | null>;
+  declare public UserId: CreationOptional<number | null>;
+  declare public webhookUrl: CreationOptional<string | null>;
   declare public User?: User;
   declare public Collective?: Collective;
-  declare public lastSuccessAt: CreationOptional<Date>;
+  declare public lastSuccessAt: CreationOptional<Date | null>;
 
   getUser() {
     return User.findByPk(this.UserId);

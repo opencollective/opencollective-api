@@ -115,17 +115,17 @@ class UploadedFile extends ModelWithPublicId<
 
   declare id: CreationOptional<number>;
   declare kind: CreationOptional<FileKind>;
-  declare fileName: CreationOptional<string>;
-  declare fileSize: CreationOptional<number>; // In bytes
+  declare fileName: CreationOptional<string | null>;
+  declare fileSize: CreationOptional<number | null>; // In bytes
   declare fileType: CreationOptional<SUPPORTED_FILE_TYPES_UNION>;
   declare url: string;
   declare data: CreationOptional<null | CommonDataShape | ImageDataShape>;
   // Temporal fields
   declare createdAt: CreationOptional<Date>;
   declare updatedAt: CreationOptional<Date>;
-  declare deletedAt: CreationOptional<Date>;
+  declare deletedAt: CreationOptional<Date | null>;
   // Relationships
-  declare CreatedByUserId: ForeignKey<User['id']>;
+  declare CreatedByUserId: ForeignKey<User['id']> | null;
 
   // Association methods
   declare getCreatedByUser: BelongsToGetAssociationMixin<User>;

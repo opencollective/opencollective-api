@@ -1,4 +1,12 @@
-import { DataTypes, ForeignKey, InferAttributes, InferCreationAttributes, NonAttribute, Transaction } from 'sequelize';
+import {
+  CreationOptional,
+  DataTypes,
+  ForeignKey,
+  InferAttributes,
+  InferCreationAttributes,
+  NonAttribute,
+  Transaction,
+} from 'sequelize';
 
 import { diffDBEntries } from '../lib/data';
 import { isValidUploadedImage } from '../lib/images';
@@ -22,11 +30,11 @@ class ExpenseAttachedFile extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.ExpenseAttachedFile;
   public static readonly tableName = 'ExpenseAttachedFiles' as const;
 
-  declare public readonly id: number;
+  declare public readonly id: CreationOptional<number>;
   declare public ExpenseId: ForeignKey<Expense['id']>;
   declare public CreatedByUserId: ForeignKey<User['id']>;
   declare public url: string;
-  declare public createdAt: Date;
+  declare public createdAt: CreationOptional<Date>;
 
   declare public Expense?: NonAttribute<Expense>;
 

@@ -1,4 +1,10 @@
-import type { BelongsToGetAssociationMixin, ForeignKey, InferAttributes, InferCreationAttributes } from 'sequelize';
+import type {
+  BelongsToGetAssociationMixin,
+  CreationOptional,
+  ForeignKey,
+  InferAttributes,
+  InferCreationAttributes,
+} from 'sequelize';
 import { z } from 'zod';
 
 import { formatZodError } from '../lib/errors';
@@ -53,19 +59,19 @@ class ExportRequest extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.ExportRequest;
   public static readonly tableName = 'ExportRequests' as const;
 
-  declare public id: number;
+  declare public id: CreationOptional<number>;
   declare public CollectiveId: ForeignKey<Collective['id']>;
-  declare public CreatedByUserId: ForeignKey<User['id']>;
-  declare public UploadedFileId: ForeignKey<UploadedFile['id']>;
+  declare public CreatedByUserId: ForeignKey<User['id']> | null;
+  declare public UploadedFileId: ForeignKey<UploadedFile['id']> | null;
   declare public name: string;
   declare public type: ExportRequestTypes;
   declare public parameters: Record<string, unknown> | null;
-  declare public status: ExportRequestStatus;
+  declare public status: CreationOptional<ExportRequestStatus>;
   declare public data: ExportRequestData | null;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
-  declare public expiresAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
+  declare public expiresAt: Date | null;
 
   declare public collective?: Collective;
   declare public getCollective: BelongsToGetAssociationMixin<Collective>;

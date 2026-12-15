@@ -16,11 +16,11 @@ class EmojiReaction extends Model<InferAttributes<EmojiReaction>, InferCreationA
   declare public readonly id: CreationOptional<number>;
   declare public UserId: ForeignKey<User['id']>;
   declare public FromCollectiveId: number;
-  declare public CommentId: number;
-  declare public UpdateId: number;
+  declare public CommentId: number | null;
+  declare public UpdateId: number | null;
   declare public emoji: ReactionEmoji;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
 
   static async addReactionOnComment(user: User, commentId: number, emoji: ReactionEmoji) {
     try {

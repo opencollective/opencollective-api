@@ -27,14 +27,14 @@ class Conversation extends ModelWithPublicId<
   declare public title: string;
   declare public slug: string;
   declare public summary: string;
-  declare public tags: string[];
+  declare public tags: string[] | null;
   declare public CollectiveId: number;
   declare public FromCollectiveId: number;
   declare public CreatedByUserId: ForeignKey<User['id']>;
-  declare public RootCommentId: ForeignKey<Comment['id']>;
+  declare public RootCommentId: ForeignKey<Comment['id']> | null;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   declare public collective?: Collective;
   declare public fromCollective?: Collective;

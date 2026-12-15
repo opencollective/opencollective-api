@@ -54,28 +54,28 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
 
   declare public readonly id: CreationOptional<number>;
   declare public email: string;
-  declare public emailWaitingForValidation: CreationOptional<string>;
-  declare public emailConfirmationToken: CreationOptional<string>;
+  declare public emailWaitingForValidation: CreationOptional<string | null>;
+  declare public emailConfirmationToken: CreationOptional<string | null>;
   /**
    * @deprecated use `UserTwoFactorAuthMethod`
    */
-  declare public twoFactorAuthToken: CreationOptional<string>;
+  declare public twoFactorAuthToken: CreationOptional<string | null>;
   /**
    * @deprecated use `UserTwoFactorAuthMethod`
    */
-  declare public yubikeyDeviceId: CreationOptional<string>;
-  declare public twoFactorAuthRecoveryCodes: CreationOptional<string[]>;
-  declare public CollectiveId: number;
-  declare public newsletterOptIn: boolean;
-  declare public data: CreationOptional<Record<string, unknown> & UserData>;
+  declare public yubikeyDeviceId: CreationOptional<string | null>;
+  declare public twoFactorAuthRecoveryCodes: CreationOptional<string[] | null>;
+  declare public CollectiveId: CreationOptional<number | null>;
+  declare public newsletterOptIn: CreationOptional<boolean>;
+  declare public data: CreationOptional<(Record<string, unknown> & UserData) | null>;
   declare public createdAt: CreationOptional<Date>;
-  declare public changelogViewDate: CreationOptional<Date>;
+  declare public changelogViewDate: CreationOptional<Date | null>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public confirmedAt: CreationOptional<Date>;
-  declare public lastLoginAt: CreationOptional<Date>;
-  declare public passwordHash: CreationOptional<string>;
-  declare public passwordUpdatedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public confirmedAt: CreationOptional<Date | null>;
+  declare public lastLoginAt: CreationOptional<Date | null>;
+  declare public passwordHash: CreationOptional<string | null>;
+  declare public passwordUpdatedAt: CreationOptional<Date | null>;
 
   // TODO: We should ideally rely on this.changed(...)
   public _emailChanged?: NonAttribute<boolean>;

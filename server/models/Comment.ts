@@ -47,18 +47,18 @@ class Comment extends ModelWithPublicId<
   declare public readonly id: CreationOptional<number>;
   declare public CollectiveId: number;
   declare public FromCollectiveId: number;
-  declare public CreatedByUserId: ForeignKey<User['id']>;
-  declare public ExpenseId: ForeignKey<Expense['id']>;
-  declare public HostApplicationId: ForeignKey<HostApplication['id']>;
-  declare public OrderId: number;
-  declare public UpdateId: number;
-  declare public ConversationId: number;
-  declare public html: string;
-  declare public type: CommentType;
-  declare public mainCommenterRole: CommentMainRole;
+  declare public CreatedByUserId: ForeignKey<User['id']> | null;
+  declare public ExpenseId: ForeignKey<Expense['id']> | null;
+  declare public HostApplicationId: ForeignKey<HostApplication['id']> | null;
+  declare public OrderId: number | null;
+  declare public UpdateId: number | null;
+  declare public ConversationId: number | null;
+  declare public html: string | null;
+  declare public type: CreationOptional<CommentType>;
+  declare public mainCommenterRole: CreationOptional<CommentMainRole>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   declare public fromCollective?: NonAttribute<Collective>;
   declare public collective?: NonAttribute<Collective>;

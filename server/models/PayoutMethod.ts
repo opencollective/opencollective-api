@@ -106,14 +106,14 @@ class PayoutMethod extends ModelWithPublicId<
   declare public type: PayoutMethodTypes;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public name: string;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public name: string | null;
   declare public data: PayoutMethodDataType;
-  declare public isSaved: boolean;
+  declare public isSaved: CreationOptional<boolean>;
   declare public CollectiveId: number;
   /** Connected account linked by the payment provider, never by user-submitted data. */
   declare public ConnectedAccountId: ForeignKey<ConnectedAccount['id']> | null;
-  declare public CreatedByUserId: ForeignKey<User['id']>;
+  declare public CreatedByUserId: ForeignKey<User['id']> | null;
   declare public currency: SupportedCurrency | null;
 
   declare public Collective?: Collective;

@@ -97,65 +97,67 @@ class Expense extends ModelWithPublicId<
   declare public readonly id: CreationOptional<number>;
   declare public UserId: ForeignKey<User['id']>;
   declare public lastEditedById: ForeignKey<User['id']>;
-  declare public HostCollectiveId: number;
+  declare public HostCollectiveId: number | null;
   declare public FromCollectiveId: number;
   declare public CollectiveId: number;
-  declare public PayoutMethodId: ForeignKey<PayoutMethod['id']>;
-  declare public PaymentMethodId: number;
-  declare public VirtualCardId: ForeignKey<VirtualCard['id']>;
-  declare public RecurringExpenseId: ForeignKey<RecurringExpense['id']>;
-  declare public AccountingCategoryId: ForeignKey<AccountingCategory['id']>;
-  declare public BalanceAccountingCategoryId: ForeignKey<AccountingCategory['id']>;
-  declare public InvoiceFileId: UploadedFile['id'];
+  declare public PayoutMethodId: ForeignKey<PayoutMethod['id']> | null;
+  declare public PaymentMethodId: number | null;
+  declare public VirtualCardId: ForeignKey<VirtualCard['id']> | null;
+  declare public RecurringExpenseId: ForeignKey<RecurringExpense['id']> | null;
+  declare public AccountingCategoryId: ForeignKey<AccountingCategory['id']> | null;
+  declare public BalanceAccountingCategoryId: ForeignKey<AccountingCategory['id']> | null;
+  declare public InvoiceFileId: UploadedFile['id'] | null;
 
-  declare public payeeLocation: Location;
-  declare public data: Record<string, unknown> & {
-    batchGroup?: BatchGroup;
-    quote?: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
-    paymentOption?: QuoteV2PaymentOption | QuoteV3PaymentOption;
-    transfer?: Transfer;
-    valuesByRole?: ExpenseDataValuesByRole;
-    recipient?: RecipientAccount;
-    /** From PayPal Payouts */
-    time_processed?: string;
-    payee?: {
-      id?: number;
-      slug?: string;
-      name?: string;
-      email?: string;
-    };
-    draftKey?: string;
-    taxes?: ExpenseTaxDefinition[];
-    lockedFields?: ExpenseLockableFields[];
-    payout_item?: {
-      note?: string;
-      receiver?: string;
-      purpose?: string;
-    };
-    stripePaymentIntent?: Stripe.PaymentIntent;
-    previousStripePaymentIntents?: Stripe.PaymentIntent[];
-    bill?: Billing;
-  };
+  declare public payeeLocation: Location | null;
+  declare public data:
+    | (Record<string, unknown> & {
+        batchGroup?: BatchGroup;
+        quote?: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
+        paymentOption?: QuoteV2PaymentOption | QuoteV3PaymentOption;
+        transfer?: Transfer;
+        valuesByRole?: ExpenseDataValuesByRole;
+        recipient?: RecipientAccount;
+        /** From PayPal Payouts */
+        time_processed?: string;
+        payee?: {
+          id?: number;
+          slug?: string;
+          name?: string;
+          email?: string;
+        };
+        draftKey?: string;
+        taxes?: ExpenseTaxDefinition[];
+        lockedFields?: ExpenseLockableFields[];
+        payout_item?: {
+          note?: string;
+          receiver?: string;
+          purpose?: string;
+        };
+        stripePaymentIntent?: Stripe.PaymentIntent;
+        previousStripePaymentIntents?: Stripe.PaymentIntent[];
+        bill?: Billing;
+      })
+    | null;
 
   declare public currency: SupportedCurrency;
   declare public amount: number;
   declare public description: string;
-  declare public longDescription: CreationOptional<string>;
-  declare public privateMessage: CreationOptional<string>;
-  declare public invoiceInfo: CreationOptional<string>;
-  declare public legacyPayoutMethod: 'paypal' | 'manual' | 'donation' | 'other';
+  declare public longDescription: CreationOptional<string | null>;
+  declare public privateMessage: CreationOptional<string | null>;
+  declare public invoiceInfo: CreationOptional<string | null>;
+  declare public legacyPayoutMethod: CreationOptional<'paypal' | 'manual' | 'donation' | 'other'>;
 
-  declare public status: keyof typeof ExpenseStatus;
-  declare public onHold: boolean;
-  declare public type: ExpenseType;
-  declare public feesPayer: 'COLLECTIVE' | 'PAYEE';
-  declare public tags: string[];
+  declare public status: CreationOptional<keyof typeof ExpenseStatus>;
+  declare public onHold: CreationOptional<boolean>;
+  declare public type: CreationOptional<ExpenseType | null>;
+  declare public feesPayer: CreationOptional<'COLLECTIVE' | 'PAYEE'>;
+  declare public tags: string[] | null;
 
   declare public incurredAt: CreationOptional<Date>;
-  declare public paidAt: CreationOptional<Date>;
+  declare public paidAt: CreationOptional<Date | null>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   declare public activities?: Activity[];
   declare public Transactions?: Transaction[];
@@ -174,7 +176,7 @@ class Expense extends ModelWithPublicId<
   declare public invoiceFile?: NonAttribute<UploadedFile>;
   declare public accountingCategory?: AccountingCategory;
   declare public balanceAccountingCategory?: AccountingCategory;
-  declare public reference: string;
+  declare public reference: string | null;
 
   // Association getters
   declare getActivities: HasManyGetAssociationsMixin<Activity>;
