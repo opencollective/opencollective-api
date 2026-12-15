@@ -28,7 +28,7 @@ export const MEMBER_INVITATION_SUPPORTED_ROLES = [
   roles.MEMBER,
   roles.COMMUNITY_MANAGER,
 ] as const;
-export const PRIVATE_ACCOUNTS_SUPPORTED_ROLES = [roles.ACCOUNTANT, roles.ADMIN] as const;
+const PRIVATE_ACCOUNTS_SUPPORTED_ROLES = [roles.ACCOUNTANT, roles.ADMIN] as const;
 
 class MemberInvitation extends ModelWithPublicId<
   EntityShortIdPrefix.MemberInvitation,
