@@ -39,26 +39,7 @@ module.exports = {
     `);
   },
 
-  /**
-   * Only removes the values the backfill can have written. Orders created afterwards with the same value
-   * (e.g. the default `{contributionId}` template) lose it too, which is harmless: the reference is then
-   * resolved again from the provider template, giving the same value.
-   */
-  async down(queryInterface: QueryInterface) {
-    await queryInterface.sequelize.query(`
-      UPDATE "Orders" o
-      SET "data" = o."data" - 'paymentReference'
-      FROM "Collectives" c
-      WHERE o."ManualPaymentProviderId" = 1682 AND c.id = o."CollectiveId"
-        AND (o."data"->>'paymentReference') = c.slug || ' donation ' || o.id
-        AND ${EUROPE_PROVIDER_GUARD}
-    `);
-
-    await queryInterface.sequelize.query(`
-      UPDATE "Orders"
-      SET "data" = "data" - 'paymentReference'
-      WHERE "ManualPaymentProviderId" IS NOT NULL
-      AND ("data"->>'paymentReference') = "id"::text
-    `);
+  async down() {
+    // No-op: removing references could also erase those stored by orders created after this migration
   },
 };

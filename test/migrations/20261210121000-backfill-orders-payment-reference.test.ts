@@ -37,10 +37,6 @@ describe('migrations/20261210121000-backfill-orders-payment-reference', () => {
     await Promise.all([order, otherOrder].map(o => o.reload()));
     expect(order.data.paymentReference).to.equal(`veganizerbxl donation ${order.id}`);
     expect(otherOrder.data.paymentReference).to.equal(String(otherOrder.id));
-
-    await migration.down(sequelize.getQueryInterface());
-    await order.reload();
-    expect(order.data).to.not.have.property('paymentReference');
   });
 
   it('uses the plain id for provider 1682 when it does not belong to europe', async () => {
@@ -83,11 +79,10 @@ describe('migrations/20261210121000-backfill-orders-payment-reference', () => {
     expect(withReference.data.paymentReference).to.equal('europe donation 42');
     expect(withoutProvider.data).to.not.have.property('paymentReference');
 
-    // down() only removes the references written by the backfill
+    // down() is a no-op: the backfilled references are kept
     await migration.down(sequelize.getQueryInterface());
     await Promise.all([withoutReference, withReference].map(order => order.reload()));
-    expect(withoutReference.data).to.not.have.property('paymentReference');
-    expect(withoutReference.data).to.deep.include({ platformTip: 0 });
+    expect(withoutReference.data.paymentReference).to.equal(String(withoutReference.id));
     expect(withReference.data.paymentReference).to.equal('europe donation 42');
   });
 });
