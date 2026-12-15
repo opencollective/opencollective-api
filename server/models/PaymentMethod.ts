@@ -97,7 +97,6 @@ class PaymentMethod extends ModelWithPublicId<
   declare getOrders: (options?: unknown) => Promise<Order[]>;
   declare getBalanceForUser: (user: User) => Promise<{ amount: number; currency: SupportedCurrency }>;
   declare canBeUsedForOrder: (order: Order, user: User) => Promise<boolean>;
-  declare isConfirmed: () => boolean;
   declare isPaypalPayment: () => Promise<boolean>;
   declare updateBalance: () => Promise<number>;
 
@@ -606,14 +605,6 @@ PaymentMethod.prototype.getBalanceForUser = async function (user) {
   const result = await sumTransactions('netAmountInCollectiveCurrency', query, this.currency);
   const availableBalance = limit + result.totalInHostCurrency; // result.totalInHostCurrency is negative
   return { amount: Math.min(balanceAmount, availableBalance), currency: this.currency };
-};
-
-/**
- * Check if gift card is claimed.
- * Always return true for other payment methods.
- */
-PaymentMethod.prototype.isConfirmed = function () {
-  return this.type !== 'giftcard' || this.confirmedAt !== null;
 };
 
 export default PaymentMethod;
