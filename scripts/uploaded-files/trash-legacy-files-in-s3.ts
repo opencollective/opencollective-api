@@ -2,7 +2,8 @@
  * Moves to the trash folder of our bucket (`trash/neverRecorded/` or `trash/deleted/`, see `trashObjectFromS3`) the
  * objects that the database does not need anymore:
  * - the objects that have no row in `UploadedFiles`
- * - with `--includeSoftDeleted`, the objects whose rows are all soft-deleted
+ * - with `--includeSoftDeleted`, the objects whose rows are all soft-deleted, the last one more than `--olderThan` days
+ *   ago
  *
  * An object is never trashed while it has a live row, or while a reference uses it: any place of
  * `FILE_REFERENCE_SOURCES` (`server/lib/uploaded-files.ts`), live or deleted less than `--olderThan` days ago. The
@@ -46,17 +47,36 @@ const IGNORED_FILES = [
   'Open Source Collective 501(c)(6)-November-2020.7FGan5.csv',
 ];
 
-type S3Objects = NonNullable<Awaited<ReturnType<typeof listFilesInS3>>>;
+/** The cache of the listing of the bucket, in the output folder */
+const CACHE_FILE_NAME = 's3-files.json';
+
+/**
+ * The fields of an object of the bucket that the script uses. Only they are kept, in memory and in the cache: the
+ * bucket holds millions of objects.
+ */
+type S3Object = { Key: string; LastModified: Date };
+
+/** An object of `listFilesInS3`, or of the cache, where `LastModified` is a string */
+type ListedS3Object = { Key?: string; LastModified?: Date | string };
+
+/**
+ * Keeps the fields of `S3Object` of an object of the listing or of the cache. Previous versions of the script cached
+ * every field of the listing: their caches are read the same way.
+ */
+const toS3Object = ({ Key, LastModified }: ListedS3Object): S3Object => ({
+  Key: Key!,
+  LastModified: new Date(LastModified!),
+});
 
 type Options = {
   dryRun: boolean;
-  /** References deleted less than this number of days ago still use their file */
+  /** Rows and references deleted less than this number of days ago still keep their file (the grace period) */
   olderThan?: number;
   /** Number of concurrent requests to S3 */
   concurrency?: number;
   /** List the objects of the bucket again instead of reading the cache */
   ignoreCache?: boolean;
-  /** Also trash the objects whose rows are all soft-deleted */
+  /** Also trash the objects whose rows are all soft-deleted, the last one before the grace period */
   includeSoftDeleted?: boolean;
   /** Only the objects at the root of the bucket */
   onlyRootFolder?: boolean;
@@ -76,8 +96,13 @@ type Summary = {
    * recorded or restored with `record-existing-files.ts`.
    */
   inUse: Array<{ key: string; deletedFileIds: number[]; hasLiveReference: boolean; references: string[] }>;
-  /** The objects whose rows are all soft-deleted and that nothing uses, kept without `--includeSoftDeleted` */
+  /**
+   * The objects whose rows are all soft-deleted, the last one before the grace period, and that nothing uses: kept
+   * without `--includeSoftDeleted`
+   */
   softDeleted: Array<{ key: string; deletedFileIds: number[] }>;
+  /** The objects whose rows are all soft-deleted, the last one during the grace period, and that nothing uses: kept */
+  recentlyDeleted: Array<{ key: string; deletedFileIds: number[]; lastDeletedAt: Date }>;
   /** The number of objects that have a live row */
   recorded: number;
   /** The objects that were not in the bucket anymore when trashing them (e.g. listed in the cache of a previous run) */
@@ -88,33 +113,35 @@ type Summary = {
 
 const getNonTrashedFilesFromS3 = async ({
   ignoreCache,
-  cacheFile,
+  outputDir,
 }: {
   ignoreCache: boolean;
-  cacheFile: string;
-}): Promise<S3Objects> => {
-  let objects: S3Objects;
+  outputDir: string;
+}): Promise<S3Object[]> => {
+  const cacheFile = path.join(outputDir, CACHE_FILE_NAME);
+  let objects: S3Object[];
   let message: string;
 
   if (!ignoreCache && fs.existsSync(cacheFile)) {
     // Load the list from local file if it exists
-    objects = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    const cachedObjects: ListedS3Object[] = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    objects = cachedObjects.map(toS3Object);
     message = `Found ${objects.length} files in local cache`;
   } else {
     // Otherwise fetch all files from S3 and save the list locally (in case we need to restart the script)
-    objects = (await listFilesInS3(config.aws.s3.bucket))!;
+    objects = (await listFilesInS3(config.aws.s3.bucket))!.map(toS3Object);
     message = `Found ${objects.length} files in S3. Saving list to local cache`;
-    fs.writeFileSync(cacheFile, JSON.stringify(objects, null, 2));
+    writeJSONFile(outputDir, CACHE_FILE_NAME, objects);
   }
 
   const oneWeekAgo = moment().subtract(1, 'week');
   const filteredList = objects
     // Filters out files that are already in the trash
-    .filter(o => !o.Key!.startsWith(S3_TRASH_PREFIX))
+    .filter(o => !o.Key.startsWith(S3_TRASH_PREFIX))
     // Filters out files recently uploaded (less than 1 week old to be safe) as they might not have been recorded yet
     .filter(o => moment(o.LastModified).isBefore(oneWeekAgo))
     // Some static files are not recorded in the database
-    .filter(o => !IGNORED_FILES.includes(o.Key!));
+    .filter(o => !IGNORED_FILES.includes(o.Key));
 
   logger.info(`${message} (${filteredList.length} non-trashed/non-ignored files to analyze)`);
 
@@ -128,14 +155,12 @@ export const main = async (options: Options): Promise<Summary> => {
   const logPrefix = dryRun ? '[DRY RUN] ' : '';
   fs.mkdirSync(outputDir, { recursive: true });
 
-  const allObjects = await getNonTrashedFilesFromS3({
-    ignoreCache: Boolean(options.ignoreCache),
-    cacheFile: path.join(outputDir, 's3-files.json'),
-  });
-  const objects = options.onlyRootFolder ? allObjects.filter(o => !o.Key!.includes('/')) : allObjects;
+  const allObjects = await getNonTrashedFilesFromS3({ ignoreCache: Boolean(options.ignoreCache), outputDir });
+  const objects = options.onlyRootFolder ? allObjects.filter(o => !o.Key.includes('/')) : allObjects;
+  const gracePeriodStart = moment().subtract(olderThan, 'days').toDate();
   const usages = await getS3ObjectsUsage(
-    objects.map(o => o.Key!),
-    { inUseSince: moment().subtract(olderThan, 'days').toDate() },
+    objects.map(o => o.Key),
+    { inUseSince: gracePeriodStart },
   );
 
   const summary: Summary = {
@@ -143,15 +168,19 @@ export const main = async (options: Options): Promise<Summary> => {
     trashed: [],
     inUse: [],
     softDeleted: [],
+    recentlyDeleted: [],
     recorded: 0,
     missing: [],
     errors: [],
   };
-  for (const [key, { status, deletedFileIds, hasLiveReference, references }] of usages) {
+  for (const [key, { status, deletedFileIds, lastDeletedAt, hasLiveReference, references }] of usages) {
     if (status === 'recorded') {
       summary.recorded++;
     } else if (status === 'inUse') {
       summary.inUse.push({ key, deletedFileIds, hasLiveReference, references });
+    } else if (status === 'deleted' && lastDeletedAt && lastDeletedAt >= gracePeriodStart) {
+      // Like a reference, a row deleted during the grace period still keeps its file: it may be restored
+      summary.recentlyDeleted.push({ key, deletedFileIds, lastDeletedAt });
     } else if (status === 'deleted' && !options.includeSoftDeleted) {
       summary.softDeleted.push({ key, deletedFileIds });
     } else {
@@ -167,9 +196,12 @@ export const main = async (options: Options): Promise<Summary> => {
     logger.warn(`Not trashing ${key} (${rows}), used by ${references.join(', ')}${action}`);
   }
 
+  const softDeletedBefore = options.includeSoftDeleted
+    ? ''
+    : `, ${summary.softDeleted.length} soft-deleted before (kept, see --includeSoftDeleted)`;
   logger.info(
     `${summary.recorded} files with a live uploaded file, ${summary.inUse.length} in use without one, ` +
-      `${summary.softDeleted.length} soft-deleted files kept${options.includeSoftDeleted ? '' : ' (see --includeSoftDeleted)'}`,
+      `${summary.recentlyDeleted.length} soft-deleted less than ${olderThan} days ago (kept)${softDeletedBefore}`,
   );
   const reportFile = writeJSONFile(outputDir, 'files-to-delete.json', summary);
   logger.info(`${logPrefix}${summary.toTrash.length} files to trash, saved with the decisions to ${reportFile}`);
@@ -217,11 +249,14 @@ export const getProgram = () =>
     )
     .option('--concurrency <number>', 'Number of concurrent requests to S3', parsePositiveInteger, 3)
     .option('--ignoreCache', 'Ignore local cache and fetch all files from S3')
-    .option('--includeSoftDeleted', 'Also trash the files whose uploaded files are all soft deleted in the database')
+    .option(
+      '--includeSoftDeleted',
+      'Also trash the files whose uploaded files are all soft deleted in the database, after the grace period',
+    )
     .option('--onlyRootFolder', 'Only consider files in the root folder (no subfolders)')
     .option(
       '--olderThan <days>',
-      'Keep the files used by references deleted less than X days ago (the grace period)',
+      'Keep the files whose uploaded files or references were deleted less than X days ago (the grace period)',
       parseDays,
       60,
     )

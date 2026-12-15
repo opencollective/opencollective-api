@@ -91,29 +91,33 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
       return fakeOpenCollectiveS3URL({ key: key.split('/').map(encode).join('/') });
     };
 
-    const fakeFile = async (key: string, { url = uploadURL(key), deleted = false } = {}) => {
+    // Raw queries: the models' hooks must not touch the files
+    const softDelete = (table: 'Expenses' | 'ExpenseItems' | 'UploadedFiles', id: number, deletedAt: Date) =>
+      sequelize.query(`UPDATE "${table}" SET "deletedAt" = :deletedAt WHERE "id" = :id`, {
+        replacements: { id, deletedAt },
+      });
+
+    /** A row for `key`, soft-deleted on `deletedAt` if given */
+    const fakeFile = async (
+      key: string,
+      { url = uploadURL(key), deletedAt }: { url?: string; deletedAt?: Date } = {},
+    ) => {
       const file = await fakeUploadedFile({ url, kind: 'EXPENSE_ITEM', createdAt: daysAgo(100) });
-      if (deleted) {
-        await file.destroy();
+      if (deletedAt) {
+        await softDelete('UploadedFiles', file.id, deletedAt);
       }
 
       return file;
     };
 
-    // Raw queries: the models' hooks must not touch the files
-    const softDelete = (table: 'Expenses' | 'ExpenseItems', id: number, deletedAt: Date) =>
-      sequelize.query(`UPDATE "${table}" SET "deletedAt" = :deletedAt WHERE "id" = :id`, {
-        replacements: { id, deletedAt },
-      });
-
     const day = (date: Date) => moment.utc(date).format('YYYY-MM-DD');
 
     it('never trashes a soft-deleted file that a live expense item or attached file uses, and reports it', async () => {
       const itemKey = addObject(newKey());
-      const itemFile = await fakeFile(itemKey, { deleted: true });
+      const itemFile = await fakeFile(itemKey, { deletedAt: daysAgo(90) });
       const item = await fakeExpenseItem({ url: uploadURL(itemKey) });
       const attachedFileKey = addObject(`${uuid()}.pdf`);
-      const attachedFileFile = await fakeFile(attachedFileKey, { deleted: true });
+      const attachedFileFile = await fakeFile(attachedFileKey, { deletedAt: daysAgo(90) });
       const attachedFile = await fakeExpenseAttachedFile({ url: uploadURL(attachedFileKey) });
 
       const summary = await run({ includeSoftDeleted: true });
@@ -138,12 +142,12 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
 
     it('keeps a soft-deleted file used by an expense deleted during the grace period', async () => {
       const recentKey = addObject(newKey());
-      const recentFile = await fakeFile(recentKey, { deleted: true });
+      const recentFile = await fakeFile(recentKey, { deletedAt: daysAgo(90) });
       const recentItem = await fakeExpenseItem({ url: uploadURL(recentKey) });
       const recentDeletion = daysAgo(5);
       await softDelete('Expenses', recentItem.ExpenseId, recentDeletion);
       const oldKey = addObject(newKey());
-      const oldFile = await fakeFile(oldKey, { deleted: true });
+      const oldFile = await fakeFile(oldKey, { deletedAt: daysAgo(90) });
       const oldItem = await fakeExpenseItem({ url: uploadURL(oldKey) });
       await softDelete('Expenses', oldItem.ExpenseId, daysAgo(100));
 
@@ -171,7 +175,7 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
 
     it('trashes a soft-deleted file that nothing uses as `deleted`, only with --includeSoftDeleted', async () => {
       const key = addObject(newKey());
-      const file = await fakeFile(key, { deleted: true });
+      const file = await fakeFile(key, { deletedAt: daysAgo(90) });
 
       const summary = await run();
 
@@ -184,6 +188,40 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
       expect(trashObjectFromS3.firstCall.args).to.deep.eq([{ bucket: config.aws.s3.bucket, key }, 'deleted']);
       expect(summaryWithSoftDeleted.trashed).to.deep.eq([{ key, trashType: 'deleted', deletedFileIds: [file.id] }]);
       expect(summaryWithSoftDeleted.softDeleted).to.be.empty;
+    });
+
+    it('keeps a file whose last uploaded file was deleted during the grace period, even with --includeSoftDeleted', async () => {
+      // Two rows for one key, the last one deleted 5 days ago
+      const recentKey = addObject(newKey('Receipt (1).pdf'));
+      const firstFile = await fakeFile(recentKey, { url: uploadURL(recentKey), deletedAt: daysAgo(90) });
+      const lastDeletion = daysAgo(5);
+      const lastFile = await fakeFile(recentKey, { url: streamURL(recentKey), deletedAt: lastDeletion });
+      const oldKey = addObject(newKey());
+      const oldFile = await fakeFile(oldKey, { deletedAt: daysAgo(90) });
+
+      const summary = await run({ includeSoftDeleted: true });
+
+      expect(trashed()).to.deep.eq([{ key: oldKey, trashType: 'deleted' }]);
+      expect(summary.recentlyDeleted).to.deep.eq([
+        { key: recentKey, deletedFileIds: [firstFile.id, lastFile.id], lastDeletedAt: lastDeletion },
+      ]);
+      expect(summary.softDeleted).to.be.empty;
+      const report = JSON.parse(fs.readFileSync(path.join(outputDir, 'files-to-delete.json'), 'utf8'));
+      expect(report.recentlyDeleted[0].lastDeletedAt).to.eq(lastDeletion.toISOString());
+
+      // Without --includeSoftDeleted, the files deleted before the grace period are reported apart
+      const summaryWithoutSoftDeleted = await run();
+      expect(summaryWithoutSoftDeleted.softDeleted).to.deep.eq([{ key: oldKey, deletedFileIds: [oldFile.id] }]);
+      expect(summaryWithoutSoftDeleted.recentlyDeleted.map(object => object.key)).to.deep.eq([recentKey]);
+
+      // With a shorter grace period
+      trashObjectFromS3.resetHistory();
+      const summaryWithShorterGracePeriod = await run({ includeSoftDeleted: true, olderThan: 3 });
+      expect(trashed()).to.have.deep.members([
+        { key: recentKey, trashType: 'deleted' },
+        { key: oldKey, trashType: 'deleted' },
+      ]);
+      expect(summaryWithShorterGracePeriod.recentlyDeleted).to.be.empty;
     });
 
     it('never trashes a file that has a live row, used or not', async () => {
@@ -263,11 +301,11 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
       await fakeFile(streamedKey, { url: streamURL(streamedKey) });
       // Two rows for one key: a soft-deleted one with `(`, a live one with `%28`
       const twoRowsKey = addObject(newKey(fileName));
-      await fakeFile(twoRowsKey, { url: uploadURL(twoRowsKey), deleted: true });
+      await fakeFile(twoRowsKey, { url: uploadURL(twoRowsKey), deletedAt: daysAgo(90) });
       await fakeFile(twoRowsKey, { url: streamURL(twoRowsKey) });
       // A soft-deleted row with `(`, used by an item with `%28`
       const referencedKey = addObject(newKey(fileName));
-      const referencedFile = await fakeFile(referencedKey, { url: uploadURL(referencedKey), deleted: true });
+      const referencedFile = await fakeFile(referencedKey, { url: uploadURL(referencedKey), deletedAt: daysAgo(90) });
       const item = await fakeExpenseItem({ url: streamURL(referencedKey) });
 
       expect(uploadURL(uploadedKey)).to.match(/\/Receipt%20\(1\)\.pdf$/);
@@ -331,7 +369,7 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
 
     it('trashes nothing in dry run, and reports what it would trash', async () => {
       const deletedKey = addObject(newKey());
-      const deletedFile = await fakeFile(deletedKey, { deleted: true });
+      const deletedFile = await fakeFile(deletedKey, { deletedAt: daysAgo(90) });
       const unrecordedKey = addObject(newKey());
 
       const summary = await run({ dryRun: true, includeSoftDeleted: true });
@@ -385,6 +423,42 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
       expect(listedAgain.toTrash).to.be.empty;
     });
 
+    /** The objects as `listFilesInS3` gives them, with every field */
+    const withAllFields = (objects: typeof s3Objects) =>
+      objects.map(object => ({
+        ...object,
+        ETag: `"${uuid()}"`,
+        ChecksumAlgorithm: ['CRC64NVME'],
+        Size: 1234,
+        StorageClass: 'STANDARD',
+      }));
+
+    it('caches only the key and the date of the objects, without indentation', async () => {
+      const key = addObject(newKey());
+      listFilesInS3Stub.callsFake(async () => withAllFields(s3Objects));
+
+      await run({ dryRun: true, ignoreCache: false });
+
+      const cache = fs.readFileSync(path.join(outputDir, 's3-files.json'), 'utf8');
+      expect(cache).to.eq(JSON.stringify([{ Key: key, LastModified: s3Objects[0].LastModified }]));
+    });
+
+    it('reads the cache of a previous version, with every field of the objects, indented', async () => {
+      const oldKey = newKey();
+      const recentKey = newKey();
+      const listing = withAllFields([
+        { Key: oldKey, LastModified: daysAgo(100) },
+        { Key: recentKey, LastModified: daysAgo(3) },
+      ]);
+      fs.writeFileSync(path.join(outputDir, 's3-files.json'), JSON.stringify(listing, null, 2));
+
+      const summary = await run({ dryRun: true, ignoreCache: false });
+
+      expect(listFilesInS3Stub.called).to.be.false;
+      // The recent object is left alone: its date is read from the cache
+      expect(summary.toTrash).to.deep.eq([{ key: oldKey, trashType: 'neverRecorded', deletedFileIds: [] }]);
+    });
+
     describe('with the S3 server', () => {
       before(function () {
         if (!awsS3.checkS3Configured()) {
@@ -416,7 +490,7 @@ describe('scripts/uploaded-files/trash-legacy-files-in-s3', () => {
           expect(summary.recorded).to.eq(1);
           expect(trashObjectFromS3.called).to.be.false;
 
-          await file.destroy();
+          await softDelete('UploadedFiles', file.id, daysAgo(90)); // Before the grace period
           const summaryOnceDeleted = await run({ includeSoftDeleted: true });
 
           expect(summaryOnceDeleted.trashed).to.deep.eq([{ key, trashType: 'deleted', deletedFileIds: [file.id] }]);

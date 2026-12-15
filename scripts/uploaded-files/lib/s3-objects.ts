@@ -31,6 +31,8 @@ type S3ObjectUsage = {
   status: 'recorded' | 'inUse' | 'deleted' | 'neverRecorded';
   /** The soft-deleted rows that point at it */
   deletedFileIds: number[];
+  /** When the last of `deletedFileIds` was soft-deleted (`null` without any): a `deleted` object has no live row since */
+  lastDeletedAt: Date | null;
   /** `inUse` only: a reference makes the file needed, so `record-existing-files.ts` would record or restore it */
   hasLiveReference: boolean;
   /** `inUse` only: the first references that use it, for the reports */
@@ -58,7 +60,13 @@ export const getS3ObjectsUsage = async (
 ): Promise<Map<string, S3ObjectUsage>> => {
   const usages = new Map<string, S3ObjectUsage>();
   for (const key of keys) {
-    usages.set(key, { status: 'neverRecorded', deletedFileIds: [], hasLiveReference: false, references: [] });
+    usages.set(key, {
+      status: 'neverRecorded',
+      deletedFileIds: [],
+      lastDeletedAt: null,
+      hasLiveReference: false,
+      references: [],
+    });
   }
 
   if (!usages.size) {
@@ -79,8 +87,12 @@ export const getS3ObjectsUsage = async (
         const usage = usages.get(getKeyFromOpenCollectiveS3BucketURL(file.url));
         if (usage && !file.deletedAt) {
           usage.status = 'recorded';
-        } else if (usage) {
+        } else if (usage && file.deletedAt) {
           usage.deletedFileIds.push(file.id);
+          if (!usage.lastDeletedAt || file.deletedAt > usage.lastDeletedAt) {
+            usage.lastDeletedAt = file.deletedAt;
+          }
+
           usage.status = usage.status === 'neverRecorded' ? 'deleted' : usage.status;
         }
       }
@@ -176,11 +188,16 @@ export const runTasks = async <T>(
   return failures;
 };
 
-/** Writes `content` as JSON to `fileName` in `outputDir`, created if missing. Returns the path of the file. */
+/**
+ * Writes `content` as JSON to `fileName` in `outputDir`, created if missing. Returns the path of the file.
+ *
+ * Without indentation, to keep the files small: they can list every object of the bucket, millions of them, and
+ * `JSON.stringify` cannot return more than about 500 million characters.
+ */
 export const writeJSONFile = (outputDir: string, fileName: string, content: unknown): string => {
   fs.mkdirSync(outputDir, { recursive: true });
   const filePath = path.join(outputDir, fileName);
-  fs.writeFileSync(filePath, JSON.stringify(content, null, 2));
+  fs.writeFileSync(filePath, JSON.stringify(content));
   return filePath;
 };
 
