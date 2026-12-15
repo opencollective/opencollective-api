@@ -1,199 +1,304 @@
 /**
- * This script will record all existing files from fields like "Expense.item.url", "Update.html", etc.
- * to the "UploadedFile" table.
+ * Makes sure that every file of our bucket still in use has a live `UploadedFiles` row. Reads all the references of
+ * `FILE_REFERENCE_SOURCES` (`server/lib/uploaded-files.ts`) in one pass, grouped by URL, then:
+ * - records the referenced files that have no row at all (as soft-deleted if no reference is live)
+ * - restores the soft-deleted rows that a live reference uses, when its kind allows it (`getKindToRestore`) and the
+ *   file is still on S3. The others are reported.
+ *
+ * Dry run by default, run with `DRY_RUN=false` to write.
  */
 
 import '../../server/env';
 
 import { Command } from 'commander';
-import { pickBy, toPath } from 'lodash';
+import { max, uniq } from 'lodash';
 import PQueue from 'p-queue';
 import { QueryTypes } from 'sequelize';
 
 import { FileKind } from '../../server/constants/file-kind';
 import { getFileInfoFromS3 } from '../../server/lib/awsS3';
 import logger from '../../server/lib/logger';
-import { FileFieldsDefinition } from '../../server/lib/uploaded-files';
+import {
+  FILE_REFERENCE_SOURCES,
+  FileReference,
+  getFileKindFromReferences,
+  getFileReferencesQuery,
+  getKindToRestore,
+  sqlIsLiveFileReference,
+} from '../../server/lib/uploaded-files';
 import { parseToBoolean } from '../../server/lib/utils';
 import models, { sequelize } from '../../server/models';
-import UploadedFile, { SUPPORTED_FILE_TYPES } from '../../server/models/UploadedFile';
+import { SUPPORTED_FILE_TYPES } from '../../server/models/UploadedFile';
 
-const DRY_RUN = process.env.DRY_RUN ? parseToBoolean(process.env.DRY_RUN) : true;
+/** A reference, as aggregated by `getReferencedURLsToFix` */
+type ReferenceSummary = Pick<FileReference, 'kind' | 'UserId' | 'isStaleDraftCopy' | 'source' | 'sourceId'> & {
+  deletedAt: string | null;
+};
 
-/** Row of the queries below. `UserId` is not returned by every query */
-type FileRecord = { url: string; UserId?: number | null; deletedAt: Date | null };
+/** A URL of our bucket that is referenced, with its row when that row is soft-deleted */
+type ReferencedURL = {
+  url: string;
+  id: number | null;
+  kind: FileKind | null;
+  deletedAt: Date | null;
+  references: ReferenceSummary[];
+};
 
-const recordFile = async (
-  kind: FileKind,
-  url: string,
-  {
-    fileName = null,
-    CreatedByUserId = null,
-    deletedAt = null,
-  }: { fileName?: string | null; CreatedByUserId?: number | null; deletedAt?: Date | null } = {},
-  progressStr = '',
-): Promise<UploadedFile | void> => {
-  // Get file info from S3
-  let fileInfo;
-  try {
-    fileInfo = await getFileInfoFromS3(url);
-  } catch (e) {
-    if ((e as { code?: string }).code === 'NotFound') {
-      logger.warn(`File ${url} (${kind}) not found on S3, consider deleting it`);
-      return;
-    } else {
-      throw e;
-    }
+type Options = {
+  dryRun: boolean;
+  concurrency?: number;
+  /** Only the URLs referenced by a field that is not rich text */
+  onlySimple?: boolean;
+  /** Only the URLs referenced by a rich text field */
+  onlyLongText?: boolean;
+  /** `false` to only report the files that would be restored */
+  restore?: boolean;
+};
+
+type Summary = {
+  recorded: Array<{ url: string; kind: FileKind; deletedAt: Date | null }>;
+  restored: Array<{ id: number; url: string; previousKind: FileKind; kind: FileKind }>;
+  notRestored: Array<{ id: number; url: string; reason: 'kindMismatch' | 'missingOnS3' | 'restoreDisabled' }>;
+  skipped: Array<{ url: string; reason: 'missingOnS3' | 'onlyStaleDraftCopies' }>;
+  errors: Array<{ url: string; error: Error }>;
+};
+
+const isLive = (reference: ReferenceSummary): boolean => reference.deletedAt === null && !reference.isStaleDraftCopy;
+
+const formatReferences = (references: ReferenceSummary[], limit = 5): string => {
+  const formatted = references
+    .slice(0, limit)
+    .map(ref => `${ref.source} #${ref.sourceId}${ref.deletedAt ? ` (deleted ${ref.deletedAt})` : ''}`);
+  return [...formatted, ...(references.length > limit ? [`${references.length - limit} more`] : [])].join(', ');
+};
+
+/** The referenced URLs that have no row, or a soft-deleted row with a live reference */
+const getReferencedURLsToFix = async (): Promise<ReferencedURL[]> => {
+  const references = getFileReferencesQuery();
+  return sequelize.query<ReferencedURL>(
+    `
+      SELECT
+        ref."url",
+        uf."id",
+        uf."kind",
+        uf."deletedAt",
+        JSONB_AGG(
+          JSONB_BUILD_OBJECT(
+            'kind', ref."kind",
+            'deletedAt', ref."deletedAt",
+            'UserId', ref."UserId",
+            'isStaleDraftCopy', ref."isStaleDraftCopy",
+            'source', ref."source",
+            'sourceId', ref."sourceId"
+          )
+          ORDER BY ref."source", ref."sourceId"
+        ) AS "references"
+      FROM (${references.sql}) ref
+      LEFT JOIN "UploadedFiles" uf ON uf."url" = ref."url"
+      WHERE uf."id" IS NULL OR uf."deletedAt" IS NOT NULL
+      GROUP BY ref."url", uf."id"
+      HAVING uf."id" IS NULL OR BOOL_OR(${sqlIsLiveFileReference('ref')})
+      ORDER BY ref."url"
+    `,
+    { type: QueryTypes.SELECT, replacements: references.replacements },
+  );
+};
+
+const isS3NotFoundError = (error: unknown): boolean => {
+  const s3Error = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+  return s3Error?.name === 'NotFound' || s3Error?.$metadata?.httpStatusCode === 404;
+};
+
+export const main = async (options: Options): Promise<Summary> => {
+  if (options.onlySimple && options.onlyLongText) {
+    throw new Error('--onlySimple and --onlyLongText cannot be used together');
   }
 
-  const attributes = {
-    url,
-    kind,
-    CreatedByUserId,
-    createdAt: fileInfo.LastModified,
-    deletedAt,
-    updatedAt: new Date(), // Record current date
-    fileName: fileName,
-    fileSize: fileInfo.ContentLength,
-    fileType: fileInfo.ContentType as (typeof SUPPORTED_FILE_TYPES)[number], // This will not be necessarily a supported type, but we still want to record everything
-    data: { recordedFrom: 'scripts/uploaded-files/record-existing-files.ts' },
+  const { dryRun, restore = true } = options;
+  const logPrefix = dryRun ? '[DRY RUN] ' : '';
+  const summary: Summary = { recorded: [], restored: [], notRestored: [], skipped: [], errors: [] };
+  const sourceTypes = new Map(
+    Object.values(FILE_REFERENCE_SOURCES)
+      .flat()
+      .map(source => [source.name, source.type]),
+  );
+
+  // Decisions always look at all the references of a URL: the options only pick which URLs to fix
+  const isSelected = ({ references }: ReferencedURL): boolean => {
+    if (options.onlySimple) {
+      return references.some(ref => sourceTypes.get(ref.source) !== 'richText');
+    } else if (options.onlyLongText) {
+      return references.some(ref => sourceTypes.get(ref.source) === 'richText');
+    } else {
+      return true;
+    }
   };
 
-  const prettySize = `${Math.round(fileInfo.ContentLength! / 1024)} KB`;
-  const message = `${kind} ${progressStr} recorded for ${url} as ${fileInfo.ContentType} (${prettySize})`;
-  if (!DRY_RUN) {
-    const uploadedFile = await models.UploadedFile.create(attributes, { validate: false }); // Skipping the validations to allow any `fileType`
-    logger.info(`${message} with id #${uploadedFile.id}`);
-  } else {
-    logger.info(`[DRY RUN] ${message}`);
-  }
-};
+  const recordFile = async ({ url, references }: ReferencedURL): Promise<void> => {
+    // Stale copies of submitted drafts don't make a file needed, unless their expense is deleted
+    const relevantReferences = references.filter(ref => !ref.isStaleDraftCopy || ref.deletedAt !== null);
+    if (!relevantReferences.length) {
+      logger.info(`Not recording ${url}: only referenced by submitted drafts (${formatReferences(references)})`);
+      summary.skipped.push({ url, reason: 'onlyStaleDraftCopies' });
+      return;
+    }
 
-/**
- * /!\ `fieldName` is not escaped, make sure it's not user input.
- *
- * Formats the field name to be used in SQL queries, handling nested JSON fields.
- * Examples:
- * - "url" will be converted to "url"
- * - "Collective.settings.customEmailMessage" will be converted to "settings"->>'customEmailMessage'
- * - "Collective.settings.nested.message" will be converted to "settings"->'nested'->>'message'
- */
-const prepareFieldNameForSQL = (fieldName: string): string => {
-  const [column, ...path] = toPath(fieldName);
-  return !path.length ? `"${column}"` : `"${column}"#>>'{${path.join(',')}}'`;
-};
+    const liveReferences = relevantReferences.filter(isLive);
+    const kindReferences = liveReferences.length ? liveReferences : relevantReferences;
+    const kind = getFileKindFromReferences(uniq(kindReferences.map(ref => ref.kind)));
+    // The last deletion. Compared as dates: the JSON strings have fractions of seconds of varying lengths
+    const deletedAt = liveReferences.length
+      ? null
+      : new Date(max(relevantReferences.map(ref => new Date(ref.deletedAt).getTime())));
+    const CreatedByUserId =
+      [...kindReferences, ...relevantReferences].find(ref => ref.kind === kind && ref.UserId)?.UserId ?? null;
 
-const main = async (options: { concurrency: string; onlySimple?: boolean; onlyLongText?: boolean }) => {
-  const concurrency = parseInt(options['concurrency']) || 3;
+    let fileInfo: Awaited<ReturnType<typeof getFileInfoFromS3>>;
+    try {
+      fileInfo = await getFileInfoFromS3(url);
+    } catch (e) {
+      if (isS3NotFoundError(e)) {
+        logger.warn(`File ${url} (${kind}) not found on S3, not recording it`);
+        summary.skipped.push({ url, reason: 'missingOnS3' });
+        return;
+      }
 
-  // Migrate simple fields
-  if (!options['onlyLongText']) {
-    const simpleFields = pickBy(FileFieldsDefinition, value => value.fieldType === 'url');
+      throw e;
+    }
 
-    // Iterate on fields
-    for (const kind in simpleFields) {
-      const definition = simpleFields[kind];
-      const { model, UserIdField } = definition;
-      const allFields = Array.isArray(definition.field) ? definition.field : [definition.field];
-      for (const fieldStr of allFields) {
-        logger.info(`Migrating ${model['tableName']}.${fieldStr}...`);
-        const hasDeletedAt = Boolean(model['options']['paranoid']);
-        const urlField = prepareFieldNameForSQL(fieldStr);
-        const records = await sequelize.query<FileRecord>(
-          ` SELECT
-            MIN(id) AS id,
-            ${urlField} as "url",
-            ${UserIdField ? `MIN("${UserIdField}")` : 'NULL'} AS "UserId",
-            ${hasDeletedAt ? 'MIN("deletedAt")' : 'NULL'} AS "deletedAt"
-          FROM "${model['tableName']}" model
-          WHERE ${urlField} IS NOT NULL
-          AND ${urlField} ILIKE 'https://%.s3%.amazonaws.com/%'
-          AND NOT EXISTS (
-            SELECT 1
-            FROM "UploadedFiles" uploaded_file
-            WHERE uploaded_file."url" = model.${urlField}
-          )
-          GROUP BY ${urlField} -- It's an anti-pattern, but in practice we have multiple records with the same URL (e.g. there are 3 collectives with the avatar https://opencollective-production.s3.us-west-1.amazonaws.com/1b4efc60-897d-11ea-a8b1-f7f3041d4994.jpg)
+    const status = deletedAt ? `deleted (${deletedAt.toISOString()})` : 'live';
+    const message = `${kind} ${url} as ${fileInfo.ContentType}, ${status}, from ${formatReferences(references)}`;
+    if (!dryRun) {
+      const uploadedFile = await models.UploadedFile.create(
+        {
+          url,
+          kind,
+          CreatedByUserId,
+          createdAt: fileInfo.LastModified,
+          deletedAt,
+          updatedAt: new Date(),
+          fileName: null,
+          fileSize: fileInfo.ContentLength,
+          fileType: fileInfo.ContentType as (typeof SUPPORTED_FILE_TYPES)[number], // Not necessarily supported, but we still want to record everything
+          data: { recordedFrom: 'scripts/uploaded-files/record-existing-files.ts' },
+        },
+        { validate: false }, // Skipping the validations to allow any `fileType`
+      );
+      logger.info(`Recorded ${message} with id #${uploadedFile.id}`);
+    } else {
+      logger.info(`${logPrefix}Would record ${message}`);
+    }
+
+    summary.recorded.push({ url, kind, deletedAt });
+  };
+
+  const restoreFile = async ({ url, id, kind: currentKind, deletedAt, references }: ReferencedURL): Promise<void> => {
+    const liveReferences = references.filter(isLive);
+    const kind = getKindToRestore(currentKind, uniq(liveReferences.map(ref => ref.kind)));
+    const description = `#${id} ${url} (${currentKind}, deleted ${deletedAt.toISOString()})`;
+    if (!kind) {
+      logger.warn(`Not restoring ${description}: its kind does not match ${formatReferences(liveReferences)}`);
+      summary.notRestored.push({ id, url, reason: 'kindMismatch' });
+      return;
+    } else if (!restore) {
+      logger.warn(
+        `Not restoring ${description} as ${kind} (--no-restore), used by ${formatReferences(liveReferences)}`,
+      );
+      summary.notRestored.push({ id, url, reason: 'restoreDisabled' });
+      return;
+    }
+
+    try {
+      await getFileInfoFromS3(url);
+    } catch (e) {
+      if (isS3NotFoundError(e)) {
+        logger.warn(`Not restoring ${description}: not found on S3, used by ${formatReferences(liveReferences)}`);
+        summary.notRestored.push({ id, url, reason: 'missingOnS3' });
+        return;
+      }
+
+      throw e;
+    }
+
+    const message = `${description} as ${kind}, used by ${formatReferences(liveReferences)}`;
+    if (!dryRun) {
+      const restoredFiles = await sequelize.query(
+        `
+          UPDATE "UploadedFiles"
+          SET
+            "deletedAt" = NULL,
+            "kind" = :kind,
+            "updatedAt" = NOW(),
+            "data" = COALESCE("data", '{}'::jsonb) || JSONB_BUILD_OBJECT(
+              'restoredByRecordExistingFiles',
+              JSONB_BUILD_OBJECT('at', NOW(), 'previousKind', "kind", 'previousDeletedAt', "deletedAt")
+            )
+          WHERE "id" = :id
+          AND "deletedAt" IS NOT NULL
+          RETURNING "id"
         `,
-          {
-            type: QueryTypes.SELECT,
-          },
-        );
-
-        // Process files concurrently, but limit the number of concurrent requests to S3
-        logger.info(`Found ${records.length} records for ${model['tableName']} to migrate...`);
-        const queue = new PQueue({ concurrency });
-        records.forEach((record, recordIdx) =>
-          queue.add(() => {
-            const fileAttributes = { CreatedByUserId: record['UserId'], deletedAt: record['deletedAt'] };
-            return recordFile(kind as FileKind, record['url'], fileAttributes, `(${recordIdx + 1}/${records.length})`);
-          }),
-        );
-
-        await queue.onIdle();
+        { type: QueryTypes.SELECT, replacements: { id, kind } },
+      );
+      if (!restoredFiles.length) {
+        logger.warn(`Not restoring ${description}: it changed while the script was running`);
+        return;
       }
+
+      logger.info(`Restored ${message}`);
+    } else {
+      logger.info(`${logPrefix}Would restore ${message}`);
     }
+
+    summary.restored.push({ id, url, previousKind: currentKind, kind });
+  };
+
+  logger.info('Looking for the referenced files that have no live row...');
+  const referencedURLs = (await getReferencedURLsToFix()).filter(isSelected);
+  logger.info(`Found ${referencedURLs.length} referenced files without a live row`);
+
+  // Limits the concurrent requests to S3. Tasks never reject: errors are reported at the end.
+  const queue = new PQueue({ concurrency: options.concurrency || 3 });
+  for (const referencedURL of referencedURLs) {
+    queue.add(async () => {
+      try {
+        await (referencedURL.id ? restoreFile(referencedURL) : recordFile(referencedURL));
+      } catch (e) {
+        logger.error(`Error while processing ${referencedURL.url}: ${(e as Error)?.message}`);
+        summary.errors.push({ url: referencedURL.url, error: e as Error });
+      }
+    });
   }
 
-  // Migrate long text fields
-  if (!options['onlySimple']) {
-    const richTextFields = pickBy(FileFieldsDefinition, value => value.fieldType === 'richText');
-    for (const kind in richTextFields) {
-      const definition = richTextFields[kind];
-      const { model, UserIdField } = definition;
-      const allFields = Array.isArray(definition.field) ? definition.field : [definition.field];
-      for (const fieldStr of allFields) {
-        logger.info(`Migrating ${model['tableName']}.${fieldStr}...`);
-        const hasDeletedAt = Boolean(model['options']['paranoid']);
-        const textField = prepareFieldNameForSQL(fieldStr);
-        const records = await sequelize.query<FileRecord>(
-          ` WITH all_images AS (
-          SELECT
-            (regexp_matches(${textField}, 'src="(https://opencollective-production\.s3\.us-west-1\.amazonaws\.com/[^"]+)', 'g'))[1] as "url",
-            ${UserIdField ? `"${UserIdField}"` : 'NULL'} AS "UserId",
-            ${hasDeletedAt ? '"deletedAt"' : 'NULL'} AS "deletedAt"
-          FROM "${model['tableName']}"
-          WHERE ${textField} IS NOT NULL
-        ) SELECT "url", MIN("UserId"), ${hasDeletedAt ? 'MIN("deletedAt")' : 'NULL'} AS "deletedAt"
-        FROM all_images
-        WHERE NOT EXISTS (
-          SELECT 1
-          FROM "UploadedFiles" uf
-          WHERE uf."url" = all_images."url"
-        )
-        GROUP BY "url"
-      `,
-          {
-            type: QueryTypes.SELECT,
-          },
-        );
+  await queue.onIdle();
+  logger.info(
+    `${logPrefix}Done: ${summary.recorded.length} recorded, ${summary.restored.length} restored, ` +
+      `${summary.notRestored.length} not restored, ${summary.skipped.length} skipped, ${summary.errors.length} errors`,
+  );
 
-        // Process files concurrently, but limit the number of concurrent requests to S3
-        logger.info(`Found ${records.length} records for ${model['tableName']} to migrate...`);
-        const queue = new PQueue({ concurrency });
-        records.forEach((record, recordIdx) =>
-          queue.add(() => {
-            const fileAttributes = { CreatedByUserId: record['UserId'], deletedAt: record['deletedAt'] };
-            return recordFile(kind as FileKind, record['url'], fileAttributes, `(${recordIdx + 1}/${records.length})`);
-          }),
-        );
-
-        await queue.onIdle();
-      }
-    }
-  }
+  return summary;
 };
 
-const program = new Command()
-  .option('--onlySimple', 'Only migrate simple fields')
-  .option('--onlyLongText', 'Only migrate long text fields')
-  .option('--concurrency <number>', 'Number of concurrent requests to S3', '3')
-  .parse(process.argv);
+export const getProgram = () =>
+  new Command()
+    .description(
+      'Records the referenced files of our bucket that have no row, restores the soft-deleted ones still used. Dry run unless DRY_RUN=false.',
+    )
+    .option('--onlySimple', 'Only the files referenced by a field that is not rich text')
+    .option('--onlyLongText', 'Only the files referenced by a rich text field')
+    .option('--no-restore', 'Only report the soft-deleted files that would be restored')
+    .option('--concurrency <number>', 'Number of concurrent requests to S3', '3');
 
 if (require.main === module) {
-  main(program.opts())
-    .then(() => {
-      process.exit(0);
+  const options = getProgram().parse(process.argv).opts();
+  main({
+    dryRun: process.env.DRY_RUN ? parseToBoolean(process.env.DRY_RUN) : true,
+    concurrency: parseInt(options.concurrency) || 3,
+    onlySimple: options.onlySimple,
+    onlyLongText: options.onlyLongText,
+    restore: options.restore,
+  })
+    .then(summary => {
+      process.exit(summary.errors.length ? 1 : 0);
     })
     .catch(e => {
       console.error(e);
