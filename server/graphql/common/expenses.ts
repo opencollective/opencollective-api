@@ -2266,6 +2266,12 @@ export const unscheduleExpensePayment = async (req: express.Request, expense: Ex
   });
 };
 
+const checkReceiptItemsHaveFiles = (items: ExpenseItem[] | Record<string, unknown>[]) => {
+  if (items.some(item => !item.url)) {
+    throw new ValidationFailed('Some items are missing a file');
+  }
+};
+
 /** Check expense's items values, throw if something's wrong */
 const checkExpenseItems = (
   expenseType: ExpenseType,
@@ -2298,9 +2304,9 @@ const checkExpenseItems = (
 
   // If expense is a receipt (not an invoice) then files must be attached. A draft can miss them until it's submitted:
   // the invitee attaches them.
-  if (expenseType === ExpenseType.RECEIPT && !isDraft) {
-    if (items.some(a => !a.url)) {
-      throw new ValidationFailed('Some items are missing a file');
+  if (expenseType === ExpenseType.RECEIPT) {
+    if (!isDraft) {
+      checkReceiptItemsHaveFiles(items);
     }
   } else if (expenseType === ExpenseType.INVOICE) {
     if (items.some(a => a.url)) {
@@ -2369,6 +2375,15 @@ export const checkExpenseType = async (
   }
 };
 
+/**
+ * Payout method of the payee's host, for "Expense Across Hosts". Only once the host has approved the payee: a pending
+ * host application sets `HostCollectiveId` but must not grant access to the host's payout methods.
+ */
+const isApprovedHostPayoutMethod = (fromCollective: Collective, payoutMethod: PayoutMethod): boolean =>
+  fromCollective.hasActiveHost() &&
+  payoutMethod.CollectiveId === fromCollective.HostCollectiveId &&
+  [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL].includes(payoutMethod.type as PayoutMethodTypes);
+
 export const getPayoutMethodFromExpenseData = async (
   expenseData: Pick<ExpenseData, 'payoutMethod'>,
   remoteUser: User,
@@ -2382,14 +2397,7 @@ export const getPayoutMethodFromExpenseData = async (
       if (!pm) {
         throw new Error('This payout method does not exist.');
       }
-      // Special case: Payout Method from the Host for "Expense Accross Hosts"
-      // Only applies once the host has approved the payee: a pending host application sets `HostCollectiveId`
-      // but must not grant access to the host's payout methods.
-      if (
-        fromCollective.hasActiveHost() &&
-        pm.CollectiveId === fromCollective.HostCollectiveId &&
-        [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL].includes(pm.type)
-      ) {
+      if (isApprovedHostPayoutMethod(fromCollective, pm)) {
         return pm;
       }
       if (!remoteUser.isAdmin(pm.CollectiveId)) {
@@ -4348,13 +4356,14 @@ export async function editExpense(
 
   let payoutMethod: PayoutMethod | null | undefined = await expense.getPayoutMethod();
   // A draft can be edited (e.g. by a host admin) without being submitted, so it may hold a payout method of its
-  // author. Never submit it for another payee with it.
+  // author. Never submit it for another payee with a payout method that payee could not pick.
   if (
     options?.isSubmittingDraft &&
     isChangingPayee &&
     expenseData.payoutMethod === undefined &&
     payoutMethod &&
-    payoutMethod.CollectiveId !== fromCollective!.id
+    payoutMethod.CollectiveId !== fromCollective!.id &&
+    !isApprovedHostPayoutMethod(fromCollective!, payoutMethod)
   ) {
     payoutMethod = null;
   }
@@ -4464,6 +4473,10 @@ export async function editExpense(
 
       // Reload items
       expense.items = await expense.getItems({ transaction, order: [['id', 'ASC']] });
+    } else if (options?.isSubmittingDraft && expenseType === ExpenseType.RECEIPT) {
+      // Edits that keep a draft can save receipt items without files (see `checkExpenseItems`): submitting the same
+      // items unchanged must still require them
+      checkReceiptItemsHaveFiles(expense.items!);
     }
 
     // Update expense

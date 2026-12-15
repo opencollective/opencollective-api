@@ -8,10 +8,12 @@ import { DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE } from '../../../../../serv
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { Expense, User } from '../../../../../server/models';
 import { ExpenseLockableFields } from '../../../../../server/models/Expense';
+import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
   fakeCollective,
+  fakePayoutMethod,
   fakePlatformSubscription,
   fakeRecurringExpense,
   fakeUser,
@@ -554,6 +556,28 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       expect(draft.PayoutMethodId).to.be.null;
     });
 
+    it("keeps a payout method of the new payee's host when the invitee submits without one", async () => {
+      const payeeHost = await fakeActiveHost();
+      const payeeAdmin = await fakeUser();
+      const payee = await fakeCollective({ HostCollectiveId: payeeHost.id, approvedAt: new Date(), admin: payeeAdmin });
+      const { draft } = await createDraft({ payee: payee.minimal });
+      const hostPayoutMethod = await fakePayoutMethod({
+        CollectiveId: payeeHost.id,
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+      });
+      await draft.update({ PayoutMethodId: hostPayoutMethod.id });
+
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE), payee: { legacyId: payee.id } } },
+        payeeAdmin,
+      );
+      expect(result.errors).to.not.exist;
+      await expectSubmitted(draft);
+      expect(draft.FromCollectiveId).to.equal(payee.id);
+      expect(draft.PayoutMethodId).to.equal(hostPayoutMethod.id);
+    });
+
     it('keeps a receipt draft whose items have no file when an admin of the collective and its host edits its title', async () => {
       const { hostAdmin, invitee, draft } = await createDraft({ onHost: true });
       await draft.update({ type: ExpenseType.RECEIPT });
@@ -572,6 +596,37 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       );
       expect(submitResult.errors?.[0].message).to.equal('Some items are missing a file');
       await expectStillDraft(draft);
+
+      // Also when submitting the same item rows, unchanged
+      const rows = await draft.getItems({ order: [['order', 'ASC']] });
+      const items = rows.map(row => ({
+        id: row.publicId,
+        description: row.description,
+        incurredAt: row.incurredAt,
+        url: null,
+        amountV2: {
+          valueInCents: row.amount,
+          currency: row.currency,
+          exchangeRate:
+            row.currency === 'USD'
+              ? null
+              : {
+                  source: 'USER',
+                  value: row.expenseCurrencyFxRate,
+                  fromCurrency: row.currency,
+                  toCurrency: 'USD',
+                  date: row.incurredAt,
+                },
+        },
+      }));
+      const unchangedSubmitResult = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { ...submitInput(draft, invitee.CollectiveId), items } },
+        invitee,
+      );
+      expect(unchangedSubmitResult.errors?.[0].message).to.equal('Some items are missing a file');
+      await expectStillDraft(draft);
+      expect(await draft.getItems()).to.have.length(2);
     });
 
     it('keeps a draft as a draft when the invitee edits fields the regular permissions allow with isDraftEdit', async () => {
