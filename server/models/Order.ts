@@ -310,7 +310,7 @@ class Order extends ModelWithPublicId<
       nextReminderDate: Date;
     };
     platformTip?: number;
-    fromAccountInfo?: Record<string, unknown>; // TODO: type me
+    fromAccountInfo?: { name?: string; email?: string };
     reqIp?: string;
     reqMask?: string;
     ordersLimitKeys?: string[];

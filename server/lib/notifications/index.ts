@@ -16,8 +16,9 @@ import {
 } from '../webhooks';
 
 import { notifyByEmail } from './email';
+import type { TypedActivity } from './typed-activity';
 
-const shouldSkipActivity = (activity: Activity) => {
+const shouldSkipActivity = (activity: TypedActivity) => {
   if (activity.type === ActivityTypes.COLLECTIVE_TRANSACTION_CREATED) {
     if (parseToBoolean(config.activities?.skipTransactions)) {
       return true;
@@ -29,7 +30,7 @@ const shouldSkipActivity = (activity: Activity) => {
   return false;
 };
 
-const publishToWebhook = async (notification: Notification, activity: Activity): Promise<boolean> => {
+const publishToWebhook = async (notification: Notification, activity: TypedActivity): Promise<boolean> => {
   if (slackLib.isSlackWebhookUrl(notification.webhookUrl)) {
     await slackLib.postActivityOnPublicChannel(activity, notification.webhookUrl);
     return true;
@@ -69,13 +70,15 @@ const publishToWebhook = async (notification: Notification, activity: Activity):
 };
 
 const dispatch = async (
-  activity: Activity,
+  createdActivity: Activity,
   {
     onlyChannels = null,
     force = false,
     onlyAwaitEmails = false,
   }: { onlyChannels?: ReadonlyArray<`${channels}`> | null; force?: boolean; onlyAwaitEmails?: boolean } = {},
 ): Promise<void> => {
+  // An activity is dispatched right after its creation, so it has what its creation site set: see `TypedActivity`
+  const activity = createdActivity as TypedActivity;
   const shouldNotifyChannel = (channel: channels) => !onlyChannels || onlyChannels.includes(channel);
 
   if (shouldNotifyChannel(channels.EMAIL)) {

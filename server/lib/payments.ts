@@ -42,6 +42,7 @@ import {
 import { applyBalanceAccountingCategory } from './accounting/categorization/balance-accounts';
 import { applyContributionAccountingCategoryRules } from './accounting/categorization/contribution-rules';
 import { notify } from './notifications/email';
+import type { ActivityDataByType } from './notifications/typed-activity-data';
 import {
   MetricEvent,
   MetricFlow,
@@ -1506,11 +1507,11 @@ export const sendReminderPendingOrderEmail = async (order: Order): Promise<void>
 };
 
 export const sendExpiringCreditCardUpdateEmail = async (
-  data: { id?: number; CollectiveId?: number } & Record<string, unknown>,
+  cardData: Omit<ActivityDataByType[activities.PAYMENT_CREDITCARD_EXPIRING], 'updateDetailsLink' | 'isSystem'>,
 ): Promise<void> => {
-  data = {
-    ...data,
-    updateDetailsLink: `${config.host.website}/paymentmethod/${data.id}/update`,
+  const data = {
+    ...cardData,
+    updateDetailsLink: `${config.host.website}/paymentmethod/${cardData.id}/update`,
     isSystem: true,
   };
   await Activity.create({

@@ -1423,7 +1423,7 @@ class Transaction extends ModelWithPublicId<
           }
 
           const activityPayload = {
-            type: activities.COLLECTIVE_TRANSACTION_CREATED,
+            type: activities.COLLECTIVE_TRANSACTION_CREATED as const,
             TransactionId: transaction.id,
             CollectiveId: transaction.CollectiveId,
             UserId: transaction.CreatedByUserId,

@@ -195,7 +195,7 @@ async function run({ dryRun, limit, force }: RunOptions = {}) {
 
     if (shouldNotifyContributor) {
       const activity = {
-        type: activities.CONTRIBUTION_REJECTED,
+        type: activities.CONTRIBUTION_REJECTED as const,
         OrderId: order.id,
         FromCollectiveId: fromCollective.id,
         CollectiveId: collective.id,

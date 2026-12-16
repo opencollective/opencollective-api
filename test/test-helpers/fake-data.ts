@@ -27,6 +27,7 @@ import { VirtualCardLimitIntervals } from '../../server/constants/virtual-cards'
 import { createAccountAdminMembers } from '../../server/lib/account-admins';
 import { crypto } from '../../server/lib/encryption';
 import { KYCProviderName } from '../../server/lib/kyc/providers';
+import type { UncheckedActivityType } from '../../server/lib/notifications/typed-activity';
 import { createTransactionsForManuallyPaidExpense } from '../../server/lib/transactions';
 import { TwoFactorMethod } from '../../server/lib/two-factor-authentication';
 import { parseToBoolean } from '../../server/lib/utils';
@@ -904,7 +905,7 @@ export const fakeActivity = async (
       FromCollectiveId: <number>data.FromCollectiveId || (await optionally(() => fakeCollective().then(c => c.id))),
       HostCollectiveId: <number>data.HostCollectiveId || (await optionally(() => fakeHost().then(c => c.id))),
       UserId: <number>data.UserId || (await fakeUser()).id,
-      type: sample(Object.values(activities))!,
+      type: sample(Object.values(activities))! as UncheckedActivityType,
       ...data,
     },
     sequelizeParams,

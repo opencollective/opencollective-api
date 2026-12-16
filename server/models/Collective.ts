@@ -2196,7 +2196,7 @@ class Collective extends ModelWithPublicId<
         ...order.info,
         tier: order.Tier && order.Tier.minimal,
         subscription: {
-          interval: order.Subscription && order.Subscription.interval,
+          interval: order.Subscription?.interval,
         },
       },
     };

@@ -9,7 +9,7 @@ import { formatCurrency } from './currency';
 import { capitalize } from './utils';
 
 /** The parts of an activity used to format a message (also works with plain activity fixtures) */
-type FormattableActivity = { type: string; data: Activity['data'] };
+type FormattableActivity = { type: string; data: NonNullable<Activity['data']> };
 
 type MessageFormat = 'slack' | 'markdown';
 
