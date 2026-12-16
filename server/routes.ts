@@ -1,6 +1,7 @@
 import http from 'http';
 
 import { ApolloServer } from '@apollo/server';
+import { ApolloServerPluginLandingPageDisabled } from '@apollo/server/plugin/disabled';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { expressMiddleware } from '@as-integrations/express5';
 import { ApolloArmor } from '@escape.tech/graphql-armor';
@@ -292,6 +293,7 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
     ...graphqlProtection.plugins,
     structuralLimitsPlugin, // Log-only until GraphQL Armor is removed, see opencollective/opencollective#9086
     ApolloServerPluginDrainHttpServer({ httpServer }),
+    ApolloServerPluginLandingPageDisabled(), // Answer JSON to GET queries from browsers, not Apollo's welcome page
     apolloSlowRequestCachePlugin,
     apolloSlowResolverDebugPlugin,
     apolloStudioUsagePlugin,
