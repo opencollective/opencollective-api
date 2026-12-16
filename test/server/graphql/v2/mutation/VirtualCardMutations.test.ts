@@ -787,6 +787,42 @@ describe('server/graphql/v2/mutation/VirtualCardMutations', () => {
       expect(result.errors![0].message).to.equal(`You don't have permission to edit this collective`);
     });
 
+    it('fails with a clear error when the account has no active host', async () => {
+      const hostlessCollective = await fakeCollective({ HostCollectiveId: null, admin: collectiveAdminUser });
+      const result = await graphqlQueryV2(
+        CREATE_VIRTUAL_CARD_MUTATION,
+        {
+          name: 'Test Virtual Card!',
+          account: { legacyId: hostlessCollective.id },
+          assignee: { legacyId: collectiveAdminUser.collective.id },
+          limitAmount: { valueInCents: 50000 },
+          limitInterval: VirtualCardLimitIntervals.MONTHLY,
+        },
+        hostAdminUser,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.equal('This account does not have an active host');
+    });
+
+    it('checks that the user is a host admin before the limit and currency', async () => {
+      const result = await graphqlQueryV2(
+        CREATE_VIRTUAL_CARD_MUTATION,
+        {
+          name: 'Test Virtual Card!',
+          account: { legacyId: collective.id },
+          assignee: { legacyId: collectiveAdminUser.collective.id },
+          limitAmount: { valueInCents: 2000000000, currency: host.currency === 'USD' ? 'EUR' : 'USD' },
+          limitInterval: VirtualCardLimitIntervals.MONTHLY,
+        },
+        collectiveAdminUser,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.equal(`You don't have permission to edit this collective`);
+    });
+
     it('creates virtual card using host admin user', async () => {
       sandbox
         .stub(stripeVirtualCards, 'createVirtualCard')
