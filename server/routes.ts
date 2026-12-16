@@ -57,7 +57,8 @@ const ROBOTS_TXT = `# Public data is available through GraphQL v2
 # Documentation: https://developers.opencollective.com/welcome
 # For AI agents: https://opencollective.com/llms.txt
 User-agent: *
-Allow: /graphql/v2
+Allow: /graphql
+Disallow: /graphql/v1
 Disallow: /
 `;
 

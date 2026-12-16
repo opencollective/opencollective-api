@@ -866,9 +866,9 @@ describe('GraphQL CSRF prevention', () => {
     await get('/graphql/v1').expect(400);
   });
 
-  it('serves a robots.txt that allows GraphQL v2', async () => {
+  it('serves a robots.txt that allows GraphQL v2 but not v1', async () => {
     const response = await supertest(app).get('/robots.txt').expect(200);
     expect(response.type).to.equal('text/plain');
-    expect(response.text).to.include('Allow: /graphql/v2');
+    expect(response.text).to.include('Allow: /graphql\nDisallow: /graphql/v1\nDisallow: /\n');
   });
 });
