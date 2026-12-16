@@ -105,10 +105,14 @@ const deriveErrorSummaryFromEvent = (event: ProviderEvent): { name?: string; mes
 
 export const sanitizeActivityData = async (
   req: Express.Request,
-  activity: Pick<Activity, 'type'> & Partial<Activity>,
+  activity: { type: ActivityTypes } & Partial<Activity>,
 ): Promise<Partial<Activity['data']>> => {
   const toPick: string[] = [];
-  if ([ActivityTypes.FISCAL_HOST_NOTE_SET, ActivityTypes.FISCAL_HOST_NOTE_REMOVED].includes(activity.type)) {
+  if (
+    ([ActivityTypes.FISCAL_HOST_NOTE_SET, ActivityTypes.FISCAL_HOST_NOTE_REMOVED] as ActivityTypes[]).includes(
+      activity.type,
+    )
+  ) {
     if (activity.HostCollectiveId && req.remoteUser?.isAdmin(activity.HostCollectiveId)) {
       toPick.push('note');
       toPick.push('noteType');
@@ -165,18 +169,23 @@ export const sanitizeActivityData = async (
       }
     }
   } else if (
-    [ActivityTypes.COLLECTIVE_EXPENSE_ERROR, ActivityTypes.COLLECTIVE_EXPENSE_PAYMENT_ERROR].includes(activity.type)
+    (
+      [ActivityTypes.COLLECTIVE_EXPENSE_ERROR, ActivityTypes.COLLECTIVE_EXPENSE_PAYMENT_ERROR] as ActivityTypes[]
+    ).includes(activity.type)
   ) {
     if (activity.CollectiveId) {
       const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
-      if (req.remoteUser?.isAdmin(collective.HostCollectiveId)) {
+      if (req.remoteUser?.isAdmin(collective.HostCollectiveId!)) {
         toPick.push('error');
       }
     }
   } else if (
-    [ActivityTypes.COLLECTIVE_EXPENSE_MARKED_AS_INCOMPLETE, ActivityTypes.COLLECTIVE_EXPENSE_PROCESSING].includes(
-      activity.type,
-    )
+    (
+      [
+        ActivityTypes.COLLECTIVE_EXPENSE_MARKED_AS_INCOMPLETE,
+        ActivityTypes.COLLECTIVE_EXPENSE_PROCESSING,
+      ] as ActivityTypes[]
+    ).includes(activity.type)
   ) {
     if (activity.ExpenseId) {
       const expense = await req.loaders.Expense.byId.load(activity.ExpenseId);
@@ -187,20 +196,24 @@ export const sanitizeActivityData = async (
   } else if (activity.type === ActivityTypes.COLLECTIVE_EXPENSE_MOVED) {
     toPick.push('movedFromCollective');
   } else if (
-    [
-      ActivityTypes.COLLECTIVE_MEMBER_INVITED,
-      ActivityTypes.COLLECTIVE_CORE_MEMBER_INVITED,
-      ActivityTypes.COLLECTIVE_CORE_MEMBER_INVITATION_DECLINED,
-    ].includes(activity.type)
+    (
+      [
+        ActivityTypes.COLLECTIVE_MEMBER_INVITED,
+        ActivityTypes.COLLECTIVE_CORE_MEMBER_INVITED,
+        ActivityTypes.COLLECTIVE_CORE_MEMBER_INVITATION_DECLINED,
+      ] as ActivityTypes[]
+    ).includes(activity.type)
   ) {
     toPick.push('invitation.role');
   } else if (
-    [
-      ActivityTypes.COLLECTIVE_MEMBER_CREATED,
-      ActivityTypes.COLLECTIVE_CORE_MEMBER_ADDED,
-      ActivityTypes.COLLECTIVE_CORE_MEMBER_REMOVED,
-      ActivityTypes.COLLECTIVE_CORE_MEMBER_EDITED,
-    ].includes(activity.type)
+    (
+      [
+        ActivityTypes.COLLECTIVE_MEMBER_CREATED,
+        ActivityTypes.COLLECTIVE_CORE_MEMBER_ADDED,
+        ActivityTypes.COLLECTIVE_CORE_MEMBER_REMOVED,
+        ActivityTypes.COLLECTIVE_CORE_MEMBER_EDITED,
+      ] as ActivityTypes[]
+    ).includes(activity.type)
   ) {
     toPick.push('member.role');
     toPick.push('invitation.role');
@@ -228,7 +241,7 @@ export const sanitizeActivityData = async (
     ) {
       toPick.push('previousData', 'newData');
     }
-  } else if ([ActivityTypes.VENDOR_EDITED, ActivityTypes.VENDOR_CREATED].includes(activity.type)) {
+  } else if (([ActivityTypes.VENDOR_EDITED, ActivityTypes.VENDOR_CREATED] as ActivityTypes[]).includes(activity.type)) {
     const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
     if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
       toPick.push('vendor');
@@ -236,11 +249,13 @@ export const sanitizeActivityData = async (
       toPick.push('newData');
     }
   } else if (
-    [
-      ActivityTypes.MANUAL_PAYMENT_PROVIDER_CREATED,
-      ActivityTypes.MANUAL_PAYMENT_PROVIDER_DELETED,
-      ActivityTypes.MANUAL_PAYMENT_PROVIDER_ARCHIVED,
-    ].includes(activity.type)
+    (
+      [
+        ActivityTypes.MANUAL_PAYMENT_PROVIDER_CREATED,
+        ActivityTypes.MANUAL_PAYMENT_PROVIDER_DELETED,
+        ActivityTypes.MANUAL_PAYMENT_PROVIDER_ARCHIVED,
+      ] as ActivityTypes[]
+    ).includes(activity.type)
   ) {
     const collective = await req.loaders.Collective.byId.load(activity.CollectiveId!);
     if (req.remoteUser?.isAdminOfCollectiveOrHost(collective)) {
@@ -253,16 +268,18 @@ export const sanitizeActivityData = async (
       toPick.push('newData');
     }
   } else if (
-    [
-      ActivityTypes.ORDER_PAYMENT_FAILED,
-      ActivityTypes.PAYMENT_FAILED,
-      ActivityTypes.ORDER_PROCESSING,
-      ActivityTypes.PAYMENT_CREDITCARD_CONFIRMATION,
-      ActivityTypes.ORDER_REVIEW_OPENED,
-      ActivityTypes.ORDER_REVIEW_CLOSED,
-      ActivityTypes.ORDER_DISPUTE_CREATED,
-      ActivityTypes.ORDER_DISPUTE_CLOSED,
-    ].includes(activity.type)
+    (
+      [
+        ActivityTypes.ORDER_PAYMENT_FAILED,
+        ActivityTypes.PAYMENT_FAILED,
+        ActivityTypes.ORDER_PROCESSING,
+        ActivityTypes.PAYMENT_CREDITCARD_CONFIRMATION,
+        ActivityTypes.ORDER_REVIEW_OPENED,
+        ActivityTypes.ORDER_REVIEW_CLOSED,
+        ActivityTypes.ORDER_DISPUTE_CREATED,
+        ActivityTypes.ORDER_DISPUTE_CLOSED,
+      ] as ActivityTypes[]
+    ).includes(activity.type)
   ) {
     const [collective, fromCollective] = await req.loaders.Collective.byId.loadMany([
       activity.CollectiveId!,

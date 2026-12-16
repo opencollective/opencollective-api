@@ -861,7 +861,7 @@ class Collective extends ModelWithPublicId<
     if (this.type !== 'EVENT') {
       throw new Error('Can only generate ICS for collectives of type EVENT');
     }
-    return new Promise(resolve => {
+    return new Promise<string>(resolve => {
       return this.getParentCollective().then(async parentCollective => {
         const url = `${config.host.website}/${parentCollective!.slug}/events/${this.slug}`;
         const startDate = new Date(this.startsAt);
@@ -1677,7 +1677,7 @@ class Collective extends ModelWithPublicId<
       paranoid = true,
       transaction = undefined,
     }: {
-      collectiveAttributes?: FindAttributeOptions;
+      collectiveAttributes?: FindAttributeOptions | null;
       paranoid?: boolean;
       transaction?: SequelizeTransaction;
     } = {},
@@ -1720,7 +1720,7 @@ class Collective extends ModelWithPublicId<
     }: {
       CollectiveId?: number | number[];
       role?: string | string[];
-      collectiveAttributes?: FindAttributeOptions;
+      collectiveAttributes?: FindAttributeOptions | null;
       paranoid?: boolean;
       transaction?: SequelizeTransaction;
     } = {},
@@ -1734,7 +1734,7 @@ class Collective extends ModelWithPublicId<
         {
           association: 'collective',
           required: true,
-          attributes: collectiveAttributes,
+          attributes: collectiveAttributes ?? undefined,
           paranoid,
           include: [
             {
