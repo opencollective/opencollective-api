@@ -168,4 +168,18 @@ describe('GoCardless: disconnecting a bank account that was reconnected', () => 
     const deleted = deleteRequisition.getCalls().map(call => call.args[0]);
     expect(deleted).to.deep.eq([newRequisitionId]);
   });
+
+  it('disconnecting an account reconnected before its clientId was updated revokes both requisitions', async () => {
+    const requisitionId = await link();
+    const { connectedAccount } = await connect(requisitionId);
+    const row = await ConnectedAccount.findByPk(connectedAccount.legacyId);
+    await row!.update({ clientId: 'previous-requisition' });
+
+    deleteRequisition.resetHistory();
+    deleteRequisition.onFirstCall().rejects({ response: { status: 404 } }); // One already deleted does not stop the other
+    await disconnect(connectedAccount.legacyId);
+
+    const deleted = deleteRequisition.getCalls().map(call => call.args[0]);
+    expect(deleted).to.deep.eq([requisitionId, 'previous-requisition']);
+  });
 });

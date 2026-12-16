@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 
 import config from 'config';
-import { truncate } from 'lodash';
+import { compact, truncate, uniq } from 'lodash';
 import moment from 'moment';
 
 import { Service } from '../../constants/connected-account';
@@ -443,14 +443,19 @@ export const disconnectGoCardlessAccount = async (connectedAccount: ConnectedAcc
 
   const client = getGoCardlessClient();
   await getOrRefreshGoCardlessToken(client);
-  try {
-    await client.requisition.deleteRequisition(connectedAccount.clientId);
-  } catch (error) {
-    // Ignore 404 errors, they are expected when the requisition is already deleted from somewhere else
-    if ((error as { response?: { status?: number } }).response?.status === 404) {
-      return;
-    } else {
-      throw error;
+
+  // Accounts reconnected before `clientId` was updated on reconnect still have their previous requisition there
+  const requisitionIds = uniq(
+    compact([connectedAccount.data?.gocardless?.requisition?.id as string | undefined, connectedAccount.clientId]),
+  );
+  for (const requisitionId of requisitionIds) {
+    try {
+      await client.requisition.deleteRequisition(requisitionId);
+    } catch (error) {
+      // Ignore 404 errors, they are expected when the requisition is already deleted from somewhere else
+      if ((error as { response?: { status?: number } }).response?.status !== 404) {
+        throw error;
+      }
     }
   }
 };
