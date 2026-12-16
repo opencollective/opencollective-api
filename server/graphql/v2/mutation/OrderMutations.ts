@@ -1534,6 +1534,9 @@ const orderMutations = {
       }
 
       const paymentIntentInput = args.stripePaymentIntent;
+      if (!paymentIntentInput.amount.currency) {
+        throw new ValidationFailed('amount.currency is required');
+      }
 
       const toAccount = await fetchAccountWithReference(paymentIntentInput.toAccount, { throwIfMissing: true });
       await assertCanSeeAccount(req, toAccount);
