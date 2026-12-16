@@ -1,30 +1,46 @@
+import type { Plaid } from 'plaid';
 import type { CreationOptional } from 'sequelize';
+import type Stripe from 'stripe';
 
 import type ActivityTypes from '../../constants/activities';
 import type { CollectiveType } from '../../constants/collectives';
 import type { SupportedCurrency } from '../../constants/currencies';
 import type OrderStatuses from '../../constants/order-status';
 import type { PlatformSubscriptionPlan } from '../../constants/plans';
+import type { UseVendorPolicyValue } from '../../constants/policies';
 import type MemberRoles from '../../constants/roles';
+import type AccountingCategory from '../../models/AccountingCategory';
+import type Agreement from '../../models/Agreement';
 import type Application from '../../models/Application';
 import type Collective from '../../models/Collective';
+import type { Settings } from '../../models/Collective';
 import type Comment from '../../models/Comment';
 import type ConnectedAccount from '../../models/ConnectedAccount';
 import type Expense from '../../models/Expense';
 import type ExpenseItem from '../../models/ExpenseItem';
 import type { ExportRequestTypes } from '../../models/ExportRequest';
+import type { FiscalHostNoteLevel } from '../../models/FiscalHostNote';
 import type LegalDocument from '../../models/LegalDocument';
+import type { LEGAL_DOCUMENT_SERVICE } from '../../models/LegalDocument';
+import type { ManualPaymentProviderData, ManualPaymentProviderTypes } from '../../models/ManualPaymentProvider';
+import type Member from '../../models/Member';
 import type MemberInvitation from '../../models/MemberInvitation';
 import type Order from '../../models/Order';
 import type PaymentMethod from '../../models/PaymentMethod';
 import type PayoutMethod from '../../models/PayoutMethod';
+import type PlatformSubscription from '../../models/PlatformSubscription';
+import type { PeriodUtilization } from '../../models/PlatformSubscription';
 import type Subscription from '../../models/Subscription';
 import type Tier from '../../models/Tier';
 import type Transaction from '../../models/Transaction';
 import type Update from '../../models/Update';
 import type User from '../../models/User';
+import type UserTwoFactorMethod from '../../models/UserTwoFactorMethod';
 import type VirtualCard from '../../models/VirtualCard';
 import type VirtualCardRequest from '../../models/VirtualCardRequest';
+import type { ActivityHostEntry } from '../contributor-info-notify';
+import type { TransactionSchema } from '../gocardless/types';
+import type { TwoFactorMethod } from '../two-factor-authentication/two-factor-methods';
 
 /**
  * The `data` of the activities, by type: the contract between where an activity is created and where it is read.
@@ -482,6 +498,531 @@ type DeclaredActivityData = {
     collective: Collective['info'];
     daysLeft: number;
     isSystem?: boolean;
+  };
+  [ActivityTypes.TAXFORM_REQUEST]: {
+    service: LEGAL_DOCUMENT_SERVICE;
+    isSystem: boolean;
+    legalDocument: Partial<LegalDocument>;
+    collective: Collective['activity'];
+    accountName: string;
+  };
+  [ActivityTypes.TAXFORM_RECEIVED]: {
+    service: CreationOptional<LEGAL_DOCUMENT_SERVICE | 'DROPBOX_FORMS' | 'OPENCOLLECTIVE'> | LEGAL_DOCUMENT_SERVICE;
+    document: Partial<LegalDocument>;
+    account: Collective['info'];
+    isManual?: boolean;
+    type?: unknown;
+    valuesHash?: string;
+  };
+  [ActivityTypes.COLLECTIVE_CORE_MEMBER_INVITED]: {
+    notify: false;
+    memberCollective: Collective['activity'];
+    collective: Collective['activity'];
+    invitation: Pick<MemberInvitation, 'id' | 'description' | 'role' | 'since'>;
+  };
+  [ActivityTypes.COLLECTIVE_CORE_MEMBER_ADDED]: {
+    notify: false;
+    memberCollective: Collective['activity'];
+    collective: Collective['activity'];
+    member: Member['info'];
+  };
+  [ActivityTypes.COLLECTIVE_CORE_MEMBER_INVITATION_DECLINED]: {
+    notify: false;
+    memberCollective: Collective['activity'];
+    collective: Collective['activity'];
+    invitation: Pick<MemberInvitation, 'id' | 'description' | 'role' | 'since'>;
+  };
+  [ActivityTypes.COLLECTIVE_UPDATE_CREATED]: {
+    update: Partial<Update>;
+    collective: Collective['activity'];
+    fromCollective: Collective['activity'];
+  };
+  [ActivityTypes.COLLECTIVE_TRANSACTION_CREATED]: {
+    transaction?: Partial<Transaction>;
+    user: any;
+    fromCollective?: Collective['minimal'];
+    collective?: Collective['minimal'];
+  };
+  [ActivityTypes.ORDER_UPDATED]: {
+    notify?: false;
+    order?: Partial<Order>;
+    previousData?: { accountingCategory: Partial<AccountingCategory> | null };
+    newData?: { accountingCategory: Partial<AccountingCategory> | null };
+  };
+  [ActivityTypes.ORDER_DISPUTE_CREATED]: {
+    order?: Partial<Order>;
+    fromAccountInfo?: { name?: string | undefined; email?: string | undefined };
+    fromCollective: Collective['info'];
+    host?: Collective['info'];
+    toCollective: Collective['info'];
+    tierName?: string;
+    reason: string;
+    paymentProcessorUrl: string;
+    dispute: Stripe.Dispute;
+  };
+  [ActivityTypes.ORDER_DISPUTE_CLOSED]: {
+    order?: Partial<Order>;
+    fromAccountInfo?: { name?: string | undefined; email?: string | undefined };
+    fromCollective: Collective['info'];
+    host?: Collective['info'];
+    toCollective: Collective['info'];
+    tierName?: string;
+    reason: Stripe.Dispute.Status;
+    paymentProcessorUrl: string;
+    dispute: Stripe.Dispute;
+  };
+  [ActivityTypes.ORDER_REVIEW_OPENED]: {
+    order?: Partial<Order>;
+    fromAccountInfo?: { name?: string | undefined; email?: string | undefined };
+    fromCollective: Collective['info'];
+    host?: Collective['info'];
+    toCollective: Collective['info'];
+    tierName?: string;
+    reason: Stripe.Review.OpenedReason;
+    paymentProcessorUrl: string;
+  };
+  [ActivityTypes.ORDER_REVIEW_CLOSED]: {
+    order?: Partial<Order>;
+    fromAccountInfo?: { name?: string | undefined; email?: string | undefined };
+    fromCollective: Collective['info'];
+    host?: Collective['info'];
+    toCollective: Collective['info'];
+    tierName?: string;
+    reason: Stripe.Review.ClosedReason | null;
+    paymentProcessorUrl: string;
+  };
+  [ActivityTypes.COLLECTIVE_EDITED]: {
+    collective: Collective['minimal'];
+    previousData:
+      | { currency: SupportedCurrency | null }
+      | Pick<Pick<any, string>, string>
+      | { settings: Pick<Settings, any> }
+      | { hostFeePercent: number | null; useCustomHostFee: unknown }
+      | (Partial<Collective> & Record<string, unknown>)
+      | {
+          policies: Partial<{
+            EXPENSE_POLICIES: {
+              invoicePolicy: string;
+              receiptPolicy: string;
+              titlePolicy: string;
+              grantPolicy: string;
+            };
+            EXPENSE_AUTHOR_CANNOT_APPROVE: {
+              enabled: boolean;
+              amountInCents: number;
+              appliesToHostedCollectives: boolean;
+              appliesToSingleAdminCollectives: boolean;
+            };
+            COLLECTIVE_MINIMUM_ADMINS: Partial<{
+              numberOfAdmins: number;
+              applies: 'ALL_COLLECTIVES' | 'NEW_COLLECTIVES';
+              freeze: boolean;
+            }>;
+            MAXIMUM_VIRTUAL_CARD_LIMIT_AMOUNT_FOR_INTERVAL: Partial<{
+              PER_AUTHORIZATION: number;
+              DAILY: number;
+              WEEKLY: number;
+              MONTHLY: number;
+              YEARLY: number;
+              ALL_TIME: number;
+            }>;
+            REQUIRE_2FA_FOR_ADMINS: boolean;
+            COLLECTIVE_ADMINS_CAN_REFUND: boolean;
+            EXPENSE_CATEGORIZATION: { requiredForExpenseSubmitters: boolean; requiredForCollectiveAdmins: boolean };
+            EXPENSE_PUBLIC_VENDORS: boolean;
+            USE_VENDOR_POLICY: UseVendorPolicyValue;
+            COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS: boolean;
+            CONTRIBUTOR_INFO_THRESHOLDS: { legalName?: number | undefined; address?: number | undefined };
+            TAX_FORM_THRESHOLDS: {
+              US?: number | undefined;
+              NON_US?: number | undefined;
+              includePayPalExpenses?: boolean | undefined;
+            };
+          }>;
+        };
+    newData:
+      | { currency: any }
+      | Pick<Pick<any, string>, string>
+      | { settings: Pick<Settings, any> }
+      | { hostFeePercent: any; useCustomHostFee: any }
+      | (Partial<Collective> & Record<string, unknown>)
+      | { policies: Partial<any> };
+    source?: string;
+  };
+  [ActivityTypes.CONNECTED_ACCOUNT_ERROR]: {
+    connectedAccount: ConnectedAccount['activity'];
+    error: string;
+  };
+  [ActivityTypes.ORDER_PENDING_EXPIRED]: {
+    order?: Partial<Order>;
+    fromAccountInfo?: { name?: string | undefined; email?: string | undefined };
+    fromCollective: Collective['info'];
+    host: Collective['info'] | null;
+    toCollective: Collective['info'];
+    tierName?: string;
+  };
+  [ActivityTypes.ORDER_PROCESSED]: {
+    order?: Partial<Order>;
+  };
+  [ActivityTypes.SUBSCRIPTION_RESUMED]: {
+    order?: Partial<Order>;
+    collective: Collective['info'];
+    user: Partial<User>;
+  };
+  [ActivityTypes.USER_SIGNIN]: {
+    notify: false;
+  };
+  [ActivityTypes.COLLECTIVE_DELETED]: {
+    id: number;
+    publicId: `acc_${string}`;
+    name: string;
+    description: string | null;
+    longDescription: string | null;
+    currency: SupportedCurrency | null;
+    image: string | null;
+    previewImage: string | null;
+    backgroundImage: string | null;
+    startsAt: Date | null;
+    endsAt: Date | null;
+    timezone: string | null;
+    status: unknown;
+    createdAt: Date;
+    updatedAt: Date;
+    isActive: CreationOptional<boolean | null>;
+    hasMoneyManagement: CreationOptional<boolean>;
+    hasHosting: CreationOptional<boolean>;
+    slug: string;
+    tiers?: Tier[];
+    type: CreationOptional<CollectiveType | null>;
+    settings: Settings | null;
+    website: string | null;
+    twitterHandle: string | null;
+    githubHandle: string | null;
+    repositoryUrl: string | null;
+    publicUrl: string;
+    hostFeePercent: number | null;
+    platformFeePercent: number | null;
+    tags: string[] | null;
+    HostCollectiveId: number | null;
+    isPrivate: CreationOptional<boolean>;
+  };
+  [ActivityTypes.ACCOUNTING_CATEGORIES_EDITED]: {
+    added?: Partial<AccountingCategory>[];
+    removed?: Partial<AccountingCategory>[];
+    edited?: { previousData: Partial<AccountingCategory>; newData: Partial<AccountingCategory> }[];
+  };
+  [ActivityTypes.TWO_FACTOR_CODE_REQUESTED]: {
+    alwaysAskForToken?: boolean;
+    sessionDuration?: number;
+    customData?: Record<string, unknown>;
+    ip?: string;
+    userAgent?: string;
+    context: string;
+  };
+  [ActivityTypes.USER_NEW_TOKEN]: {
+    notify: false;
+  };
+  [ActivityTypes.USER_CHANGE_EMAIL]: {
+    notify: false;
+  };
+  [ActivityTypes.TRANSACTIONS_IMPORT_ROW_UPDATED]: {
+    source: string;
+    previousData: Record<string, unknown> | TransactionSchema | null;
+    newData: Plaid.Transaction;
+  };
+  [ActivityTypes.TRANSACTIONS_IMPORT_CREATED]: {
+    TransactionsImportId: number;
+  };
+  [ActivityTypes.COLLECTIVE_ARCHIVED]: {
+    collective: any;
+    host: any;
+    notify: false;
+  };
+  [ActivityTypes.CONTRIBUTOR_REMOVED_BY_HOST]: {
+    collective: Collective['minimal'];
+    host?: Collective['minimal'];
+    user: User['minimal'];
+    fromCollective: Collective['minimal'];
+    order?: Partial<Order>;
+    messageForContributors: string | null;
+    messageSource: string;
+    hostAction?: { cancel: boolean; refund: boolean; removeAsContributor: boolean };
+  };
+  [ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR]: {
+    organization: Collective['activity'];
+    vendor: Collective['activity'];
+    bySupport: boolean;
+  };
+  [ActivityTypes.CONTRIBUTOR_INFO_REQUESTED]: {
+    notify: false;
+    isReminder: boolean;
+    hosts: ActivityHostEntry[];
+    recipientIds: number[];
+    isManual?: boolean;
+    fingerprints?: Record<string, string>;
+    message?: string | null;
+  };
+  [ActivityTypes.TWO_FACTOR_METHOD_DELETED]: {
+    userTwoFactorMethod?: Pick<
+      UserTwoFactorMethod<TwoFactorMethod.TOTP | TwoFactorMethod.YUBIKEY_OTP | TwoFactorMethod.WEBAUTHN>,
+      'id' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'name' | 'publicId' | 'UserId' | 'method'
+    >;
+  };
+  [ActivityTypes.COLLECTIVE_CONVERTED_TO_ORGANIZATION]: {
+    collective: Collective['minimal'];
+  };
+  [ActivityTypes.ADDED_FUNDS_EDITED]: {
+    editedTransactions: number[];
+    newData: object;
+    previousData: object;
+  };
+  [ActivityTypes.AGREEMENT_CREATED]: {
+    agreement: Pick<
+      Agreement,
+      | 'id'
+      | 'CollectiveId'
+      | 'createdAt'
+      | 'updatedAt'
+      | 'deletedAt'
+      | 'publicId'
+      | 'UserId'
+      | 'HostCollectiveId'
+      | 'title'
+      | 'notes'
+      | 'expiresAt'
+    >;
+    collective: Collective['info'];
+    host: Collective['info'];
+    user: Partial<User>;
+  };
+  [ActivityTypes.AGREEMENT_EDITED]: {
+    agreement: Pick<
+      Agreement,
+      | 'id'
+      | 'CollectiveId'
+      | 'createdAt'
+      | 'updatedAt'
+      | 'deletedAt'
+      | 'publicId'
+      | 'UserId'
+      | 'HostCollectiveId'
+      | 'title'
+      | 'notes'
+      | 'expiresAt'
+    >;
+    collective: Collective['info'];
+    host: Collective['info'];
+    user: Partial<User>;
+  };
+  [ActivityTypes.AGREEMENT_DELETED]: {
+    agreement: Pick<
+      Agreement,
+      | 'id'
+      | 'CollectiveId'
+      | 'createdAt'
+      | 'updatedAt'
+      | 'deletedAt'
+      | 'publicId'
+      | 'UserId'
+      | 'HostCollectiveId'
+      | 'title'
+      | 'notes'
+      | 'expiresAt'
+    >;
+    collective: Collective['info'];
+    host: Collective['info'];
+    user: Partial<User>;
+  };
+  [ActivityTypes.FISCAL_HOST_NOTE_SET]: {
+    notify: false;
+    note: string;
+    noteType: any;
+  };
+  [ActivityTypes.FISCAL_HOST_NOTE_REMOVED]: {
+    notify: false;
+    note: string;
+    noteType: FiscalHostNoteLevel;
+  };
+  [ActivityTypes.MANUAL_PAYMENT_PROVIDER_CREATED]: {
+    manualPaymentProvider: {
+      id: number;
+      name: string;
+      type: ManualPaymentProviderTypes;
+      instructions: string;
+      icon: CreationOptional<string | null>;
+      data: CreationOptional<ManualPaymentProviderData | null>;
+      referenceTemplate: CreationOptional<string | null>;
+      order: number;
+      archivedAt: CreationOptional<Date | null>;
+    };
+  };
+  [ActivityTypes.MANUAL_PAYMENT_PROVIDER_UPDATED]: {
+    previousData: {
+      id: number;
+      name: string;
+      type: ManualPaymentProviderTypes;
+      instructions: string;
+      icon: CreationOptional<string | null>;
+      data: CreationOptional<ManualPaymentProviderData | null>;
+      referenceTemplate: CreationOptional<string | null>;
+      order: number;
+      archivedAt: CreationOptional<Date | null>;
+    };
+    newData: {
+      id: number;
+      name: string;
+      type: ManualPaymentProviderTypes;
+      instructions: string;
+      icon: CreationOptional<string | null>;
+      data: CreationOptional<ManualPaymentProviderData | null>;
+      referenceTemplate: CreationOptional<string | null>;
+      order: number;
+      archivedAt: CreationOptional<Date | null>;
+    };
+  };
+  [ActivityTypes.MANUAL_PAYMENT_PROVIDER_DELETED]: {
+    manualPaymentProvider: {
+      id: number;
+      name: string;
+      type: ManualPaymentProviderTypes;
+      instructions: string;
+      icon: CreationOptional<string | null>;
+      data: CreationOptional<ManualPaymentProviderData | null>;
+      referenceTemplate: CreationOptional<string | null>;
+      order: number;
+      archivedAt: CreationOptional<Date | null>;
+    };
+  };
+  [ActivityTypes.MANUAL_PAYMENT_PROVIDER_ARCHIVED]: {
+    manualPaymentProvider: {
+      id: number;
+      name: string;
+      type: ManualPaymentProviderTypes;
+      instructions: string;
+      icon: CreationOptional<string | null>;
+      data: CreationOptional<ManualPaymentProviderData | null>;
+      referenceTemplate: CreationOptional<string | null>;
+      order: number;
+      archivedAt: CreationOptional<Date | null>;
+    };
+  };
+  [ActivityTypes.COLLECTIVE_CORE_MEMBER_EDITED]: {
+    notify: false;
+    memberCollective: any;
+    collective: any;
+    user: Partial<User>;
+    member: {
+      publicId: `mem_${string}`;
+      role: MemberRoles;
+      description: string | null;
+      publicMessage: string | null;
+      CreatedByUserId: number;
+      CollectiveId: number;
+      MemberCollectiveId: number;
+      createdAt: Date;
+      updatedAt: Date;
+      deletedAt: Date | undefined;
+      since: Date;
+    };
+  };
+  [ActivityTypes.COLLECTIVE_CORE_MEMBER_REMOVED]: {
+    notify: false;
+    memberCollective: any;
+    collective: any;
+    user: Partial<User>;
+    member?: {
+      publicId: `mem_${string}`;
+      role: MemberRoles;
+      description: string | null;
+      publicMessage: string | null;
+      CreatedByUserId: number;
+      CollectiveId: number;
+      MemberCollectiveId: number;
+      createdAt: Date;
+      updatedAt: Date;
+      deletedAt: Date | undefined;
+      since: Date;
+    };
+    invitation: any;
+  };
+  [ActivityTypes.ORGANIZATION_CONVERTED_TO_COLLECTIVE]: {
+    collective: Collective['minimal'];
+  };
+  [ActivityTypes.COLLECTIVE_BALANCE_TRANSFERRED]: {
+    amount: number;
+    currency: SupportedCurrency | null;
+    fromAccount: { id: number; slug: string; name: string };
+    toAccount: { id: number; slug: string; name: string };
+    message: any;
+  };
+  [ActivityTypes.VENDOR_CREATED]: {
+    vendor: Collective['minimal'];
+  };
+  [ActivityTypes.VENDOR_EDITED]: {
+    previousData: object;
+    newData: object;
+    vendor: Collective['minimal'];
+  };
+  [ActivityTypes.VENDOR_DELETED]: {
+    vendor: Collective['minimal'];
+  };
+  [ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED]: {
+    virtualCard: VirtualCard['info'];
+    host: Collective['info'];
+    collective: Collective['info'];
+  };
+  [ActivityTypes.SUBSCRIPTION_ACTIVATED]: {
+    subscription?: Subscription;
+    collective: Collective['minimal'];
+    fromCollective: Collective['minimal'];
+    reasonCode:
+      | 'PAUSED'
+      | 'DELETED_TIER'
+      | 'ARCHIVED_ACCOUNT'
+      | 'ARCHIVED_CONTRIBUTOR'
+      | 'UNHOSTED_COLLECTIVE'
+      | 'CHANGED_HOST'
+      | 'CANCELLED_ORDER';
+    reason: string;
+    messageForContributors?: string;
+    messageSource?: 'HOST' | 'PLATFORM' | 'COLLECTIVE';
+    order?: Partial<Order>;
+    tier?: Partial<Tier>;
+  };
+  [ActivityTypes.PLATFORM_BILLING_ADDITIONAL_CHARGES_NOTIFICATION]: {
+    collective: Collective['info'];
+    currentUtilization: PeriodUtilization;
+    subscription: Pick<PlatformSubscription, 'plan' | 'id' | 'CollectiveId' | 'createdAt' | 'updatedAt' | 'period'>;
+    notificationSentAt: Date;
+  };
+  [ActivityTypes.PLATFORM_SUBSCRIPTION_MISSING_ADDRESS_REMINDER]: {
+    collective: Collective['info'];
+    isReminder: boolean;
+  };
+  [ActivityTypes.PLATFORM_BILLING_OVERDUE_REMINDER]: {
+    collective: Collective['info'];
+    expenses: {
+      id: number;
+      amount: number;
+      status: CreationOptional<
+        | 'PENDING'
+        | 'DRAFT'
+        | 'UNVERIFIED'
+        | 'INCOMPLETE'
+        | 'APPROVED'
+        | 'REJECTED'
+        | 'PROCESSING'
+        | 'ERROR'
+        | 'PAID'
+        | 'SCHEDULED_FOR_PAYMENT'
+        | 'SPAM'
+        | 'CANCELED'
+        | 'INVITE_DECLINED'
+      >;
+      dueDate: Date | null;
+    }[];
+    totalAmount: number;
+    currency: string;
   };
 };
 

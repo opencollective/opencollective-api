@@ -28,7 +28,7 @@ type MissingField = 'legalName' | 'address';
 /** Parts of a structured address a host can ask to correct, as stored in `Location.structured` (plus the country) */
 export type AddressPart = 'address1' | 'address2' | 'city' | 'postalCode' | 'zone' | 'country';
 
-type ActivityHostEntry = {
+export type ActivityHostEntry = {
   id: number;
   slug: string;
   name: string;

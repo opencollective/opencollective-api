@@ -171,7 +171,7 @@ type TaxSettings = {
 
 type BudgetVersion = 'v0' | 'v1' | 'v2' | 'v3';
 
-type Settings = {
+export type Settings = {
   goals?: Array<Goal>;
   collectivePage?: {
     sections?: Array<{ section?: string; isEnabled?: boolean }>;

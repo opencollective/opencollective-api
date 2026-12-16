@@ -96,7 +96,7 @@ const UtilizationTypeToPricePlanKeyMap: Record<UtilizationType, keyof PlatformSu
   [UtilizationType.EXPENSES_PAID]: 'pricePerAdditionalExpense',
 };
 
-type PeriodUtilization = Record<UtilizationType, number>;
+export type PeriodUtilization = Record<UtilizationType, number>;
 
 /**
  * True if `next` is a downgrade relative to `prev`.
