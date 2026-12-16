@@ -265,7 +265,7 @@
     ]
   },
   "overrides": {
-    "@types/express-serve-static-core": "5.0.7",
+    "@types/express-serve-static-core": "5.1.4",
     "graphql": "17.1.0"
   },
   "nyc": {
