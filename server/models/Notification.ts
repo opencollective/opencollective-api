@@ -255,7 +255,7 @@ class Notification extends ModelWithPublicId<
 
   static async getUnsubscribers(_where: {
     type?: ActivityClasses | ActivityTypes;
-    CollectiveId?: number;
+    CollectiveId?: number | null;
     UserId?: number | number[];
     channel?: channels;
     attributes?: string[];

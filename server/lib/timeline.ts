@@ -260,7 +260,7 @@ const updateFeed = async (collective: Collective, classes: ActivityClasses[], si
 
   if (!isEmpty(result)) {
     const activities = result.map(({ id, type, createdAt }) => {
-      const value: SerializedActivity = { id, type };
+      const value: SerializedActivity = { id, type: type! };
       return {
         score: toInteger(createdAt.getTime() / 1000),
         value: JSON.stringify(value),
@@ -301,7 +301,7 @@ const createNewFeed = async (collective: Collective, classes: ActivityClasses[])
       total += result.length;
       lastId = last(result)!['id']; // `result` is not empty
       const activities = result.map(({ id, type, createdAt }) => {
-        const value: SerializedActivity = { id, type };
+        const value: SerializedActivity = { id, type: type! };
         return {
           score: toInteger(createdAt.getTime() / 1000),
           value: JSON.stringify(value),
