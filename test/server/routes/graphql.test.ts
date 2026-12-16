@@ -822,11 +822,25 @@ describe('GraphQL CSRF prevention', () => {
     await get('/graphql/v2').query({ query: 'mutation { __typename }' }).expect(405);
   });
 
-  for (const cookie of ['accessTokenPayload=a.b; accessTokenSignature=c', 'accessTokenSignature=c']) {
-    it(`blocks a plain GET query with session cookies (${cookie})`, async () => {
-      const response = await get('/graphql/v2').set('Cookie', cookie).expect(400);
-      expect(response.body.errors[0].message).to.include('Cross-Site Request Forgery');
-    });
+  it('answers JSON to a plain GET query from a browser', async () => {
+    const response = await get('/graphql/v2')
+      .set('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+      .expect(200)
+      .expect('Content-Type', /application\/json/);
+    expect(response.body.data.__typename).to.equal('Query');
+  });
+
+  for (const path of ['/graphql', '/graphql/v2']) {
+    for (const cookie of [
+      'accessTokenPayload=a.b; accessTokenSignature=c',
+      'accessTokenPayload=a.b',
+      'accessTokenSignature=c',
+    ]) {
+      it(`blocks a plain GET query on ${path} with session cookies (${cookie})`, async () => {
+        const response = await get(path).set('Cookie', cookie).expect(400);
+        expect(response.body.errors[0].message).to.include('Cross-Site Request Forgery');
+      });
+    }
   }
 
   for (const header of ['apollo-require-preflight', 'x-apollo-operation-name']) {
