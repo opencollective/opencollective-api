@@ -130,9 +130,14 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
         throw new Forbidden('You need to be an Admin of the account');
       }
 
-      await twoFactorAuthLib.enforceForAccount(req, collective);
-
       const host = await fetchAccountWithReference(args.host);
+      if (host && req.remoteUser.isAdmin(host.id)) {
+        // `addHost` approves the application at once for an admin of the host: ask for a fresh code, once, for both accounts
+        await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, [host, collective], { alwaysAskForToken: true });
+      } else {
+        await twoFactorAuthLib.enforceForAccount(req, collective);
+      }
+
       await assertCanSeeAccount(req, host);
       if (!host) {
         throw new NotFound('Host not found');
