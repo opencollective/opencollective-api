@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import { default as gql, default as gqlV1 } from 'fake-tag';
 import moment from 'moment';
+import { generateSecret, generateSync } from 'otplib';
 import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
 import { activities, roles } from '../../../../../server/constants';
@@ -13,7 +14,12 @@ import VirtualCardProviders from '../../../../../server/constants/virtual-card-p
 import { GraphQLProcessHostApplicationAction } from '../../../../../server/graphql/v2/enum';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models, { Collective, Tier, User } from '../../../../../server/models';
+import { crypto } from '../../../../../server/lib/encryption';
+import {
+  TwoFactorAuthenticationHeader,
+  TwoFactorMethod,
+} from '../../../../../server/lib/two-factor-authentication/lib';
+import models, { Collective, Tier, User, UserTwoFactorMethod } from '../../../../../server/models';
 import { HostApplicationStatus } from '../../../../../server/models/HostApplication';
 import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
 import * as stripeVirtualCardService from '../../../../../server/paymentProviders/stripe/virtual-cards';
@@ -953,6 +959,98 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
   });
 
   describe('applyToHost', () => {
+    describe('two-factor authentication', () => {
+      let secret: string;
+
+      const addTotp = async (user: User) => {
+        secret = generateSecret({ length: 64 });
+        await UserTwoFactorMethod.create({
+          UserId: user.id,
+          method: TwoFactorMethod.TOTP,
+          name: 'TOTP',
+          data: { secret: crypto.encrypt(secret) },
+        });
+      };
+
+      const apply = (user: User, host: Collective, collective: Collective, jwtPayload = null, code?: string) =>
+        graphqlQueryV2(
+          APPLY_TO_HOST_MUTATION,
+          { host: { slug: host.slug }, collective: { slug: collective.slug } },
+          user,
+          jwtPayload,
+          code ? { [TwoFactorAuthenticationHeader]: `totp ${code}` } : {},
+        );
+
+      const fakeOpenHost = (admin: User) =>
+        fakeActiveHost({ currency: 'USD', hasHosting: true, settings: { apply: true }, admin });
+
+      it('asks a host admin with 2FA for a code', async () => {
+        const hostAdmin = await fakeUser();
+        await addTotp(hostAdmin);
+        const host = await fakeOpenHost(hostAdmin);
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: hostAdmin, currency: 'USD' });
+
+        const result = await apply(hostAdmin, host, collective);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].extensions.code).to.eq('2FA_REQUIRED');
+        await collective.reload();
+        expect(collective.HostCollectiveId).to.be.null;
+        expect(await models.HostApplication.count({ where: { CollectiveId: collective.id } })).to.eq(0);
+      });
+
+      it('lets a host admin with a valid code apply', async () => {
+        const hostAdmin = await fakeUser();
+        await addTotp(hostAdmin);
+        const host = await fakeOpenHost(hostAdmin);
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: hostAdmin, currency: 'USD' });
+
+        const result = await apply(hostAdmin, host, collective, null, generateSync({ secret }));
+        expect(result.errors).to.not.exist;
+        expect(result.data.applyToHost.isApproved).to.be.true;
+      });
+
+      it('asks again even when the session already validated a code', async () => {
+        const hostAdmin = await fakeUser();
+        await addTotp(hostAdmin);
+        const host = await fakeOpenHost(hostAdmin);
+        const collective1 = await fakeCollective({ HostCollectiveId: null, admin: hostAdmin, currency: 'USD' });
+        const collective2 = await fakeCollective({ HostCollectiveId: null, admin: hostAdmin, currency: 'USD' });
+        const jwtPayload = { sessionId: 'host-admin-session' } as never;
+
+        const result1 = await apply(hostAdmin, host, collective1, jwtPayload, generateSync({ secret }));
+        expect(result1.errors).to.not.exist;
+
+        const result2 = await apply(hostAdmin, host, collective2, jwtPayload);
+        expect(result2.errors).to.exist;
+        expect(result2.errors![0].extensions.code).to.eq('2FA_REQUIRED');
+      });
+
+      it('does not ask for a fresh code when the user does not administer the host', async () => {
+        const admin = await fakeUser();
+        await addTotp(admin);
+        const host = await fakeOpenHost(await fakeUser());
+        const collective1 = await fakeCollective({ HostCollectiveId: null, admin, currency: 'USD' });
+        const collective2 = await fakeCollective({ HostCollectiveId: null, admin, currency: 'USD' });
+        const jwtPayload = { sessionId: 'collective-admin-session' } as never;
+
+        const result1 = await apply(admin, host, collective1, jwtPayload, generateSync({ secret }));
+        expect(result1.errors).to.not.exist;
+        expect(result1.data.applyToHost.isApproved).to.be.false;
+
+        const result2 = await apply(admin, host, collective2, jwtPayload);
+        expect(result2.errors).to.not.exist;
+      });
+
+      it('does not ask a host admin without 2FA for a code', async () => {
+        const hostAdmin = await fakeUser();
+        const host = await fakeOpenHost(hostAdmin);
+        const collective = await fakeCollective({ HostCollectiveId: null, admin: hostAdmin, currency: 'USD' });
+
+        const result = await apply(hostAdmin, host, collective);
+        expect(result.errors).to.not.exist;
+        expect(result.data.applyToHost.isApproved).to.be.true;
+      });
+    });
     describe('to a private account', () => {
       let adminUser, collective, privateOrganization;
 
