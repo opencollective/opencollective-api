@@ -5,6 +5,7 @@ import { createSandbox } from 'sinon';
 import { run as runCron } from '../../../cron/daily/52-pause-virtual-cards-after-period-of-inactivity';
 import ActivityTypes from '../../../server/constants/activities';
 import VirtualCardProviders from '../../../server/constants/virtual-card-providers';
+import type { UncheckedActivityType } from '../../../server/lib/notifications/typed-activity';
 import { Activity, VirtualCard } from '../../../server/models';
 import { VirtualCardStatus } from '../../../server/models/VirtualCard';
 import * as stripeVirtualCards from '../../../server/paymentProviders/stripe/virtual-cards';
@@ -78,7 +79,7 @@ describe('cron/daily/pause-virtual-cards-after-period-of-inactivity', () => {
     });
 
     await Activity.create({
-      type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED,
+      type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED as UncheckedActivityType,
       createdAt: moment().subtract(32, 'days').toDate(),
       CollectiveId: vc.CollectiveId,
       HostCollectiveId: vc.HostCollectiveId,

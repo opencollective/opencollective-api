@@ -359,7 +359,7 @@ describe('server/lib/timeline', () => {
     const host = await fakeActiveHost();
     const organization = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: host.id });
     const activity = await Activity.create({
-      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR as UncheckedActivityType,
       CollectiveId: host.id,
       HostCollectiveId: host.id,
       FromCollectiveId: organization.id,
@@ -380,7 +380,7 @@ describe('server/lib/timeline', () => {
   it('keeps vendor conversions in feeds served from the cache', async () => {
     const host = await fakeActiveHost();
     const activity = await Activity.create({
-      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR as UncheckedActivityType,
       CollectiveId: host.id,
       HostCollectiveId: host.id,
       data: { notify: false },
@@ -414,7 +414,7 @@ describe('server/lib/timeline', () => {
     const flaggedAccount = await fakeCollective({ HostCollectiveId: host.id });
 
     await Activity.create({
-      type: ActivityTypes.FISCAL_HOST_NOTE_SET,
+      type: ActivityTypes.FISCAL_HOST_NOTE_SET as UncheckedActivityType,
       CollectiveId: host.id,
       HostCollectiveId: host.id,
       FromCollectiveId: flaggedAccount.id,
@@ -423,7 +423,7 @@ describe('server/lib/timeline', () => {
     });
     // Another host flagged this host: that note must not show up in this host's own feed.
     await Activity.create({
-      type: ActivityTypes.FISCAL_HOST_NOTE_SET,
+      type: ActivityTypes.FISCAL_HOST_NOTE_SET as UncheckedActivityType,
       CollectiveId: otherHost.id,
       HostCollectiveId: otherHost.id,
       FromCollectiveId: host.id,
