@@ -2,6 +2,7 @@ import { expect } from 'chai';
 
 import { run } from '../../../scripts/cleanup/strip-virtual-card-privatedata-from-activities';
 import ActivityTypes from '../../../server/constants/activities';
+import type { UncheckedActivityType } from '../../../server/lib/notifications/typed-activity';
 import { Activity } from '../../../server/models';
 import { fakeCollective, fakeHost } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
@@ -17,7 +18,7 @@ describe('scripts/cleanup/strip-virtual-card-privatedata-from-activities', () =>
     const collective = await fakeCollective({ HostCollectiveId: host.id });
     return Activity.create(
       {
-        type,
+        type: type as UncheckedActivityType,
         CollectiveId: collective.id,
         HostCollectiveId: host.id,
         data,

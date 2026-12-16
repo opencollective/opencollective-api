@@ -1,15 +1,20 @@
 import {
+  CreateOptions,
   CreationOptional,
   ForeignKey,
   InferAttributes,
   InferCreationAttributes,
+  Model,
+  ModelStatic,
   NonAttribute,
   Transaction,
 } from 'sequelize';
+import type { MakeNullishOptional } from 'sequelize/types/utils';
 
 import ActivityTypes from '../constants/activities';
 import dispatch from '../lib/notifications';
 import { trackActivityDispatch, waitAllActivityDispatches } from '../lib/notifications/activity-dispatch-tracker';
+import type { ActivityCreationCheck } from '../lib/notifications/typed-activity';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize, { DataTypes } from '../lib/sequelize';
 
@@ -41,6 +46,18 @@ class Activity extends ModelWithPublicId<
   declare public createdAt: CreationOptional<Date>;
 
   public static waitAllDispatch = waitAllActivityDispatches;
+
+  /**
+   * `data` must be the one declared for the `type`, see `ActivityDataByType`. Declared as a method so that `Activity`
+   * stays assignable to `ModelStatic<Model>`.
+   */
+  declare static create: {
+    create<M extends Model, O extends CreateOptions = CreateOptions>(
+      this: ModelStatic<M>,
+      values?: MakeNullishOptional<M['_creationAttributes']> & ActivityCreationCheck,
+      options?: O,
+    ): Promise<O extends { returning: false } | { ignoreDuplicates: true } ? void : M>;
+  }['create'];
 }
 
 const scheduleActivityDispatch = (

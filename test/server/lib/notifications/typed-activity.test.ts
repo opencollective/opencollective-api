@@ -24,16 +24,6 @@ const COLUMNS = [
   'OrderId',
 ];
 
-/** The comment activities are created by one helper, with a type that depends on the commented entity */
-const COMMENT_ACTIVITY_TYPES = [
-  'COLLECTIVE_COMMENT_CREATED',
-  'CONVERSATION_COMMENT_CREATED',
-  'EXPENSE_COMMENT_CREATED',
-  'HOST_APPLICATION_COMMENT_CREATED',
-  'ORDER_COMMENT_CREATED',
-  'UPDATE_COMMENT_CREATED',
-];
-
 type ColumnStatus = 'nonNull' | 'nullable' | 'absent' | 'unknown';
 type CreationSite = { location: string; types: string[]; columns: Record<string, ColumnStatus> | null };
 
@@ -186,18 +176,12 @@ const findCreationSites = (program: ts.Program) => {
     visit(sourceFile);
   }
 
-  // `Expense#createActivity` and the comment helper create their activities from a type given by their callers
+  // `Expense#createActivity` creates its activities from a type given by its callers
   const getWideSite = (file: string) => Object.entries(wideSites).find(([location]) => location.startsWith(file))?.[1];
   const expenseColumns = getWideSite('server/models/Expense.ts') || null;
   for (const site of sites) {
     site.columns = site.columns || expenseColumns;
   }
-  sites.push({
-    location: 'server/graphql/common/comment.ts',
-    types: COMMENT_ACTIVITY_TYPES,
-    columns: getWideSite('server/graphql/common/comment.ts') || null,
-  });
-
   return { sites, wideSiteLocations: Object.keys(wideSites) };
 };
 
@@ -238,10 +222,7 @@ describe('server/lib/notifications/typed-activity', () => {
     const unresolved = sites.flatMap(site => site.types.filter(type => type.startsWith('UNRESOLVED')));
     expect(unresolved).to.deep.eq([]);
 
-    // The only creation sites that don't set a type are the two helpers above
-    expect(wideSiteLocations.map(location => location.split(':')[0]).sort()).to.deep.eq([
-      'server/graphql/common/comment.ts',
-      'server/models/Expense.ts',
-    ]);
+    // The only creation site that doesn't set a type is the helper above
+    expect(wideSiteLocations.map(location => location.split(':')[0])).to.deep.eq(['server/models/Expense.ts']);
   });
 });

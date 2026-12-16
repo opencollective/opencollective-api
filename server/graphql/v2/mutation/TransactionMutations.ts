@@ -173,7 +173,7 @@ const transactionMutations = {
 
       // email contributor(s) to let them know their transaction has been rejected
       const activity = {
-        type: activities.CONTRIBUTION_REJECTED,
+        type: activities.CONTRIBUTION_REJECTED as const,
         OrderId: orderToUpdate.id,
         FromCollectiveId: orderToUpdate.FromCollectiveId,
         CollectiveId: orderToUpdate.CollectiveId,

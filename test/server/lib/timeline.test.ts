@@ -4,6 +4,7 @@ import sinon, { createSandbox } from 'sinon';
 
 import ActivityTypes, { ActivityClasses } from '../../../server/constants/activities';
 import { CollectiveType } from '../../../server/constants/collectives';
+import type { UncheckedActivityType } from '../../../server/lib/notifications/typed-activity';
 import * as redisLib from '../../../server/lib/redis';
 import { getCollectiveFeed } from '../../../server/lib/timeline';
 import { Activity, Collective, Op, User } from '../../../server/models';
@@ -173,7 +174,12 @@ describe('server/lib/timeline', () => {
     };
 
     const createActivity = (collective: Collective, type: ActivityTypes, createdAt: Date) =>
-      Activity.create({ type, CollectiveId: collective.id, createdAt, data: { notify: false } });
+      Activity.create({
+        type: type as UncheckedActivityType,
+        CollectiveId: collective.id,
+        createdAt,
+        data: { notify: false },
+      });
 
     it('keys the cached feed by account id, so a slug taken over by another account starts a new feed', async () => {
       const accountA = await fakeCollective();

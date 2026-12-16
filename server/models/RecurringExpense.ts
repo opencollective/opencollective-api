@@ -135,7 +135,6 @@ class RecurringExpense extends ModelWithPublicId<
       .createActivity(activities.COLLECTIVE_EXPENSE_RECURRING_DRAFTED, expense.User, {
         ...draftedExpense.data,
         inviteUrl,
-        description: draftedExpense.description,
       })
       .catch(e => {
         reportErrorToSentry(e);

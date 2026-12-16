@@ -1,6 +1,8 @@
 import type ActivityTypes from '../../constants/activities';
 import type Activity from '../../models/Activity';
 
+import type { ActivityDataByType } from './typed-activity-data';
+
 /**
  * For each activity type, the columns that all its creation sites set to a value that is never null (checked with the
  * compiler on every `Activity.create`, `Activity.bulkCreate` and `Expense#createActivity` call, see
@@ -160,9 +162,21 @@ type KnownColumns = {
   [ActivityTypes.KYC_VERIFIED]: 'data' | 'CollectiveId' | 'FromCollectiveId' | 'HostCollectiveId' | 'UserId';
 };
 
-type ActivityOfType<T extends ActivityTypes> = Activity & { type: T } & {
-  [Column in T extends keyof KnownColumns ? KnownColumns[T] : never]-?: NonNullable<Activity[Column]>;
-};
+/**
+ * What `data` can hold besides the properties of its type: readers add properties to it before sending the activity
+ * (\`notify\` is read when it is created)
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- the properties readers add are not declared yet
+type ExtraData = Record<string, any> & { notify?: boolean };
+
+/** The \`data\` of the activities that have it declared in \`ActivityDataByType\` */
+type TypedData<T extends ActivityTypes> = T extends keyof ActivityDataByType
+  ? { data: ActivityDataByType[T] & ExtraData }
+  : unknown;
+
+type ActivityOfType<T extends ActivityTypes> = Activity & { type: T } & TypedData<T> & {
+    [Column in T extends keyof KnownColumns ? KnownColumns[T] : never]-?: NonNullable<Activity[Column]>;
+  };
 
 type DistributeActivityTypes<T extends ActivityTypes> = T extends ActivityTypes ? ActivityOfType<T> : never;
 
@@ -171,3 +185,17 @@ type DistributeActivityTypes<T extends ActivityTypes> = T extends ActivityTypes 
  * `Activity` itself can't say that, as every column of its table is nullable.
  */
 export type TypedActivity<T extends ActivityTypes = ActivityTypes> = DistributeActivityTypes<T>;
+
+/**
+ * The types without a declared `data`. Also what creation sites that cannot tell their type to the compiler (helpers
+ * that get it from their caller) cast it to, to opt out of the check.
+ */
+export type UncheckedActivityType = Exclude<ActivityTypes, keyof ActivityDataByType>;
+
+/**
+ * What `Activity.create` accepts on top of the attributes of the model: the `data` declared for the `type`.
+ * The types that don't declare their `data` yet are not constrained.
+ */
+export type ActivityCreationCheck =
+  | { [T in keyof ActivityDataByType]: { type: T; data: ActivityDataByType[T] & ExtraData } }[keyof ActivityDataByType]
+  | { type?: UncheckedActivityType | null };

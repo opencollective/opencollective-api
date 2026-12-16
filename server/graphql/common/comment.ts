@@ -6,6 +6,7 @@ import ActivityTypes from '../../constants/activities';
 import ExpenseStatuses from '../../constants/expense-status';
 import MemberRoles from '../../constants/roles';
 import { mustBeLoggedInTo } from '../../lib/auth';
+import type { CommentActivityExtraData, CommentActivityType } from '../../lib/notifications/typed-activity-data';
 import { assertCanSeeAccount, canSeePrivateAccount } from '../../lib/private-accounts';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../lib/rate-limit';
 import { reportErrorToSentry } from '../../lib/sentry';
@@ -35,10 +36,10 @@ type CreateCommentData = CommentAssociationData & { html?: string; type?: Commen
 const loadCommentedEntity = async (
   commentValues: CommentAssociationData,
   loaders: Loaders,
-): Promise<[CommentableEntity | null | undefined, ActivityTypes, Record<string, unknown>]> => {
-  let activityType = ActivityTypes.COLLECTIVE_COMMENT_CREATED;
+): Promise<[CommentableEntity | null | undefined, CommentActivityType, CommentActivityExtraData]> => {
+  let activityType: CommentActivityType = ActivityTypes.COLLECTIVE_COMMENT_CREATED;
   let entity: CommentableEntity | undefined;
-  let activityData: Record<string, unknown> = {};
+  let activityData: CommentActivityExtraData = {};
 
   if (commentValues.ExpenseId) {
     activityType = ActivityTypes.EXPENSE_COMMENT_CREATED;

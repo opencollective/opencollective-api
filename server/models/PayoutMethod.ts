@@ -221,7 +221,7 @@ class PayoutMethod extends ModelWithPublicId<
     return existingPm || this.createFromUserData(userInput, user, collective, dbTransaction);
   }
 
-  static getLabel(payoutMethod: PayoutMethod): string {
+  static getLabel(payoutMethod: Pick<PayoutMethod, 'type' | 'data'> | null | undefined): string {
     if (!payoutMethod) {
       return 'Other';
     } else if (payoutMethod.type === PayoutMethodTypes.PAYPAL) {

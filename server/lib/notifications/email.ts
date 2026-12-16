@@ -445,11 +445,11 @@ export const notifyByEmail = async (createdActivity: Activity) => {
       if (payee) {
         activity.data.payee = payee?.info;
       }
-      activity.data.expense = await models.Expense.findByPk(activity.ExpenseId, {
+      const expense = (await models.Expense.findByPk(activity.ExpenseId, {
         include: [{ association: 'fromCollective' }],
-      });
-      activity.data.expense = activity.data.expense.info;
-      activity.data.UserId = activity.data.expense.UserId;
+      }))!;
+      activity.data.expense = expense.info;
+      activity.data.UserId = expense.UserId;
       activity.data.path = activity.data.expense.publicId
         ? `/permalink/${activity.data.expense.publicId}`
         : `/${activity.data.collective.slug}/expenses/${activity.data.expense.id}`;

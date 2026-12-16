@@ -3,6 +3,7 @@ import { QueryTypes } from 'sequelize';
 
 import { run } from '../../../scripts/cleanup/strip-w9-data-from-jsonb';
 import ActivityTypes from '../../../server/constants/activities';
+import type { UncheckedActivityType } from '../../../server/lib/notifications/typed-activity';
 import { Activity, sequelize } from '../../../server/models';
 import { fakeCollective, fakeHost } from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
@@ -23,7 +24,7 @@ describe('scripts/cleanup/strip-w9-data-from-jsonb', () => {
     const collective = await fakeCollective({ HostCollectiveId: host.id });
     return Activity.create(
       {
-        type,
+        type: type as UncheckedActivityType,
         CollectiveId: collective.id,
         HostCollectiveId: host.id,
         data,
