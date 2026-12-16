@@ -331,6 +331,9 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Host.duplicatedFromAccount': 'parent-gate',
   'Host.mainProfile': 'parent-gate',
 
+  // ---- Tier ----
+  'Tier.account': 'entry-gate', // Null when the account is private and not visible
+
   // ---- Contributor ----
   'Contributor.account': 'entry-gate',
 
