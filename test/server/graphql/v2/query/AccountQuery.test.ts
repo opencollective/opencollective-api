@@ -1243,6 +1243,87 @@ describe('server/graphql/v2/query/AccountQuery', () => {
         expect(result.data.account.permissions.canDownloadPaymentReceipts.allowed).to.be.false;
       });
     });
+
+    describe('delete', () => {
+      const deletePermissionQuery = gql`
+        query AccountDeletePermission($slug: String!) {
+          account(slug: $slug) {
+            id
+            permissions {
+              delete {
+                allowed
+                reason
+              }
+            }
+          }
+        }
+      `;
+
+      it('is true for an admin of a deletable collective', async () => {
+        const collective = await fakeCollective();
+        const admin = await fakeUser();
+        await collective.addUserWithRole(admin, 'ADMIN');
+        const result = await graphqlQueryV2(deletePermissionQuery, { slug: collective.slug }, admin);
+        expect(result.data.account.permissions.delete.allowed).to.be.true;
+      });
+
+      it('is false for a host', async () => {
+        const host = await fakeHost();
+        const admin = await fakeUser();
+        await host.addUserWithRole(admin, 'ADMIN');
+        const result = await graphqlQueryV2(deletePermissionQuery, { slug: host.slug }, admin);
+        expect(result.data.account.permissions.delete.allowed).to.be.false;
+      });
+
+      it('is false for a collective with transactions', async () => {
+        const collective = await fakeCollective();
+        const admin = await fakeUser();
+        await collective.addUserWithRole(admin, 'ADMIN');
+        await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 1000 });
+        const result = await graphqlQueryV2(deletePermissionQuery, { slug: collective.slug }, admin);
+        expect(result.data.account.permissions.delete.allowed).to.be.false;
+      });
+
+      it('is false for a user who is the last admin of a collective', async () => {
+        const collective = await fakeCollective();
+        const admin = await fakeUser();
+        await collective.addUserWithRole(admin, 'ADMIN');
+        await admin.populateRoles();
+        const result = await graphqlQueryV2(deletePermissionQuery, { slug: admin.collective.slug }, admin);
+        expect(result.data.account.permissions.delete.allowed).to.be.false;
+      });
+
+      it('is true for a user who is not the last admin of any collective', async () => {
+        const collective = await fakeCollective();
+        const admin = await fakeUser();
+        await collective.addUserWithRole(admin, 'ADMIN');
+        await collective.addUserWithRole(await fakeUser(), 'ADMIN');
+        const result = await graphqlQueryV2(deletePermissionQuery, { slug: admin.collective.slug }, admin);
+        expect(result.data.account.permissions.delete.allowed).to.be.true;
+      });
+
+      it('is false, without a reason, for a non-admin', async () => {
+        const collective = await fakeCollective();
+        const randomUser = await fakeUser();
+        const result = await graphqlQueryV2(deletePermissionQuery, { slug: collective.slug }, randomUser);
+        expect(result.data.account.permissions.delete).to.deep.eq({ allowed: false, reason: null });
+      });
+
+      it('is false, without a reason, when logged out', async () => {
+        const collective = await fakeCollective();
+        const result = await graphqlQueryV2(deletePermissionQuery, { slug: collective.slug });
+        expect(result.data.account.permissions.delete).to.deep.eq({ allowed: false, reason: null });
+      });
+
+      it('is false for an OAuth token without the account scope', async () => {
+        const collective = await fakeCollective();
+        const admin = await fakeUser();
+        await collective.addUserWithRole(admin, 'ADMIN');
+        const userToken = await fakeUserToken({ user: admin, scope: ['email'] });
+        const result = await oAuthGraphqlQueryV2(deletePermissionQuery, { slug: collective.slug }, userToken);
+        expect(result.data.account.permissions.delete.allowed).to.be.false;
+      });
+    });
   });
 
   describe('private accounts', () => {
