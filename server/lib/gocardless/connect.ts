@@ -400,6 +400,7 @@ export const reconnectGoCardlessAccount = async (
     await connectedAccount.update(
       {
         authorizationExpiresAt,
+        clientId: requisition.id,
         data: {
           ...connectedAccount.data,
           gocardless: {
