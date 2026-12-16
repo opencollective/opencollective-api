@@ -650,11 +650,22 @@ export const getTaxesSummary = (
   );
 };
 
+/** Like lodash `memoize` for a function of one argument, but a rejected promise is not kept in the cache. */
+const memoizeAsync = <Arg, Result>(func: (arg: Arg) => Promise<Result>) => {
+  const memoized = memoize((arg: Arg): Promise<Result> => {
+    return func(arg).catch(error => {
+      memoized.cache.delete(arg);
+      throw error;
+    });
+  });
+  return memoized;
+};
+
 /**
  * Returns the Vendor account associated with a given tax. This function is memoized as
  * the tax vendor will not change during the lifetime of the server.
  */
-export const getTaxVendor = memoize(async (taxId?: string): Promise<Collective> => {
+export const getTaxVendor = memoizeAsync(async (taxId?: string): Promise<Collective> => {
   const vendorByTaxId = {
     VAT: 'eu-vat-tax-vendor',
     GST: 'nz-gst-tax-vendor',
@@ -745,7 +756,7 @@ export const getOrCreateHostPlatformTipsAccount = async (
  * Returns the Vendor account associated with a payment processor service. This function is memoized as
  * the processor fee vendor will not change during the lifetime of the server.
  */
-export const getPaymentProcessorFeeVendor = memoize(
+export const getPaymentProcessorFeeVendor = memoizeAsync(
   async (service: PAYMENT_METHOD_SERVICE | PayoutMethodTypes | 'OTHER'): Promise<Collective> => {
     const vendorSlugs = {
       // Stripe
