@@ -402,7 +402,10 @@ const orderMutations = {
 
       let paymentMethod;
       if (order.isBalanceTransfer && !order.paymentMethod) {
-        const internalTransferPaymentMethod = await fromCollective!.getOrCreateInternalPaymentMethod();
+        if (!fromCollective) {
+          throw new ValidationFailed('fromAccount is required for balance transfers');
+        }
+        const internalTransferPaymentMethod = await fromCollective.getOrCreateInternalPaymentMethod();
         paymentMethod = internalTransferPaymentMethod;
       } else {
         paymentMethod = await getLegacyPaymentMethodFromPaymentMethodInput(order.paymentMethod);

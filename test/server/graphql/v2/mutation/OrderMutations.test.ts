@@ -1372,6 +1372,20 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
         });
+
+        it('requires fromAccount for a balance transfer', async () => {
+          const fromUser = await fakeUser();
+          const orderData = {
+            ...validOrderParams,
+            fromAccount: undefined,
+            paymentMethod: undefined,
+            isBalanceTransfer: true,
+          };
+          const result = await callCreateOrder({ order: orderData }, fromUser);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+          expect(result.errors![0].message).to.equal('fromAccount is required for balance transfers');
+        });
       });
 
       describe('Quantity', () => {
