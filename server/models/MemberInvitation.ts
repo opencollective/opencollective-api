@@ -340,8 +340,8 @@ MemberInvitation.prototype.accept = async function () {
         notify: false,
         memberCollective: memberCollective!.activity,
         collective: collective.activity,
-        // `addUserWithRole` returns the logger instead of a member for the host role, which is not supported here
-        member: (member as Member).info,
+        // `addUserWithRole` only skips the host role, which is not supported here
+        member: member!.info,
       },
     });
   }
