@@ -174,6 +174,9 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
               where: { CollectiveId: req.remoteUser.CollectiveId, service: 'github' },
             });
             if (githubAccount) {
+              if (!githubHandle) {
+                throw new ValidationFailed('A GitHub repository or organization URL is required');
+              }
               // In e2e/CI environment, checkGithubAdmin will be stubbed
               await github.checkGithubAdmin(githubHandle, githubAccount.token);
 
