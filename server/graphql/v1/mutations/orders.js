@@ -836,14 +836,17 @@ export async function confirmOrder(order, remoteUser, guestToken) {
       // Reload to see changes made by a request that held the lock before this one, and to keep the lock flag in
       // `order.data`, which is written while processing the order
       await order.reload();
+      // The contributor may have been changed since the order was loaded
+      if (!remoteUser.isAdmin(order.FromCollectiveId)) {
+        throw new Unauthorized("You don't have permission to confirm this order");
+      }
+
       confirmedOrder = await processOrderConfirmation(order, remoteUser);
     },
     // Wait for a concurrent confirmation to finish, to report the status it left the order in
     { retries: 10, retryDelay: 500 },
   );
 
-  // Drop the lock flag from this instance
-  await order.reload();
   return confirmedOrder;
 }
 

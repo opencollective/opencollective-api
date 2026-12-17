@@ -1009,6 +1009,17 @@ const orderMutations = {
       // Enforce 2FA
       await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
 
+      // To call once the order is locked: the contribution or its collective may have been moved to another host
+      // since the checks above
+      const assertHostUnchanged = async () => {
+        const currentToAccount = await models.Collective.findByPk(order.CollectiveId, {
+          attributes: ['id', 'HostCollectiveId'],
+        });
+        if (currentToAccount?.id !== toAccount.id || currentToAccount.HostCollectiveId !== host.id) {
+          throw new Unauthorized('Only host admins can process pending contributions');
+        }
+      };
+
       if (args.action === 'MARK_AS_PAID') {
         // Mark the contribution as paid only once, even when several requests to do so run at the same time
         await order.lock(
@@ -1016,6 +1027,7 @@ const orderMutations = {
             // Reload to see changes made by a request that held the lock before this one, and to keep the lock flag in
             // `order.data`, which is written below
             await order.reload();
+            await assertHostUnchanged();
             // The contributor may have been changed since the order was loaded
             fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
 
@@ -1211,9 +1223,6 @@ const orderMutations = {
           { retries: 10, retryDelay: 500 },
         );
 
-        // Drop the lock flag from this instance
-        await order.reload();
-
         const tier = order.TierId && (await req.loaders.Tier.byId.load(order.TierId));
         await models.Activity.create({
           type: activities.ORDER_PENDING_RECEIVED,
@@ -1239,6 +1248,7 @@ const orderMutations = {
         await order.lock(
           async () => {
             await order.reload();
+            await assertHostUnchanged();
             if (!(await OrdersLib.canMarkAsExpired(req, order))) {
               throw new ValidationFailed(
                 `Only pending contributions can be marked as expired, this one is ${order.status}`,
@@ -1250,8 +1260,6 @@ const orderMutations = {
           { retries: 10, retryDelay: 500 },
         );
 
-        // Drop the lock flag from this instance
-        await order.reload();
         return order;
       } else {
         throw new BadRequest(`Unknown action ${args.action}`);

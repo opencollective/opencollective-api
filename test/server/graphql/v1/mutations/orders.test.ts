@@ -163,6 +163,26 @@ describe('server/graphql/v1/mutations/orders', () => {
       expect(processOrder.callCount).to.eq(0);
     });
 
+    it('does not confirm a contribution whose contributor changed before the request gets the lock', async () => {
+      const processOrder = stubCharge(creditcard);
+      const order = await createOrderToConfirm();
+      const otherUser = await fakeUser();
+
+      // Change the contributor after the request checked the permissions, before it locks the order
+      const originalLock = models.Order.prototype.lock;
+      sandbox.stub(models.Order.prototype, 'lock').callsFake(async function (this: Order, ...args) {
+        await models.Order.update({ FromCollectiveId: otherUser.CollectiveId }, { where: { id: order.id } });
+        return originalLock.apply(this, args);
+      });
+
+      const result = await confirm(order);
+      expect(result.errors[0].message).to.match(/You don't have permission to confirm this order/);
+      expect(processOrder.callCount).to.eq(0);
+      await order.reload();
+      expect(order.status).to.eq(OrderStatuses.REQUIRE_CLIENT_CONFIRMATION);
+      expect(order.data?.lockedAt).to.not.exist;
+    });
+
     it('returns the payment processor response when the payment requires an action, and can be confirmed again', async () => {
       const order = await createOrderToConfirm();
       const actionRequired = Object.assign(new Error('Payment Intent require action'), {

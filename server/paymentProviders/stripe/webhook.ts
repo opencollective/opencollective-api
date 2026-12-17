@@ -1143,6 +1143,35 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
     return;
   }
 
+  // Gather the dispute fee details before locking the order, so that it stays locked only while the dispute is recorded
+  const disputeFeeDetails = dispute.balance_transactions
+    .find(tx => tx.type === 'adjustment' && tx.reporting_category === 'dispute')
+    ?.fee_details?.find(feeDetails => feeDetails.description === 'Dispute fee');
+  let disputeFee: {
+    currency: SupportedCurrency;
+    amount: number;
+    fiscalHost: Collective;
+    hostCurrencyFxRate: number;
+    vendor: Collective;
+  } | null = null;
+  if (disputeFeeDetails) {
+    const currency = disputeFeeDetails.currency.toUpperCase() as SupportedCurrency;
+    if (!isSupportedCurrency(currency)) {
+      reportMessageToSentry(`Unsupported currency ${currency} for dispute fee`, {
+        extra: { dispute, chargeTransaction },
+      });
+    }
+
+    const fiscalHost = await models.Collective.findByPk(chargeTransaction.HostCollectiveId);
+    disputeFee = {
+      currency,
+      amount: convertFromStripeAmount(currency, Math.abs(disputeFeeDetails.amount)),
+      fiscalHost,
+      hostCurrencyFxRate: await getFxRate(currency, fiscalHost.currency),
+      vendor: await getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE),
+    };
+  }
+
   // Process the closed dispute only once, even when Stripe delivers the event several times at the same time
   await chargeTransaction.Order!.lock(
     async () => {
@@ -1231,21 +1260,8 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
         }
 
         // Create transaction for dispute fee debiting the fiscal host
-        const feeDetails = disputeTransaction?.fee_details?.find(
-          feeDetails => feeDetails.description === 'Dispute fee',
-        );
-        if (feeDetails) {
-          const currency = feeDetails.currency.toUpperCase() as SupportedCurrency;
-          if (!isSupportedCurrency(currency)) {
-            reportMessageToSentry(`Unsupported currency ${currency} for dispute fee`, {
-              extra: { dispute, chargeTransaction },
-            });
-          }
-
-          const amount = convertFromStripeAmount(currency, Math.abs(feeDetails.amount));
-          const fiscalHost = await models.Collective.findByPk(chargeTransaction.HostCollectiveId);
-          const hostCurrencyFxRate = await getFxRate(currency, fiscalHost.currency);
-          const vendor = await getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE);
+        if (disputeFee) {
+          const { currency, amount, fiscalHost, hostCurrencyFxRate, vendor } = disputeFee;
           await models.Transaction.createDoubleEntry({
             type: 'CREDIT',
             HostCollectiveId: null,

@@ -5602,32 +5602,60 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(order.data?.lockedAt).to.not.exist;
         });
 
-        it('does not mark as expired a contribution paid in the meantime', async () => {
-          const expireSandbox = createSandbox();
-          try {
-            // Make marking as expired slow enough to overlap with marking as paid
-            const markAsExpired = models.Order.prototype.markAsExpired;
-            expireSandbox.stub(models.Order.prototype, 'markAsExpired').callsFake(async function (this: Order, user) {
-              await new Promise(resolve => setTimeout(resolve, 1000));
-              return markAsExpired.call(this, user);
-            });
+        describe('when marking as paid and as expired at the same time', () => {
+          // Holds the first action inside the order lock until the second request is waiting for that lock
+          const runOverlapping = async (firstAction: 'MARK_AS_PAID' | 'MARK_AS_EXPIRED') => {
+            const secondAction = firstAction === 'MARK_AS_PAID' ? 'MARK_AS_EXPIRED' : 'MARK_AS_PAID';
+            const overlapSandbox = createSandbox();
+            try {
+              let signalFirstEntered: () => void;
+              const firstEntered = new Promise<void>(resolve => (signalFirstEntered = resolve));
+              let signalSecondWaiting: () => void;
+              const secondWaiting = new Promise<void>(resolve => (signalSecondWaiting = resolve));
 
-            // Either request can go first: expired then paid is a valid sequence, paid then expired is not
+              const firstMethod = firstAction === 'MARK_AS_PAID' ? 'markAsPaid' : 'markAsExpired';
+              const originalFirstMethod = models.Order.prototype[firstMethod];
+              let firstMethodCalls = 0;
+              overlapSandbox.stub(models.Order.prototype, firstMethod).callsFake(async function (this: Order, user) {
+                if (++firstMethodCalls === 1) {
+                  signalFirstEntered();
+                  await secondWaiting;
+                }
+                return originalFirstMethod.call(this, user);
+              });
+
+              // The second request calls `lock` once, then again on each retry: a retry means it found the order locked
+              const originalLock = models.Order.prototype.lock;
+              let lockCalls = 0;
+              overlapSandbox.stub(models.Order.prototype, 'lock').callsFake(function (this: Order, ...args) {
+                if (++lockCalls === 3) {
+                  signalSecondWaiting();
+                }
+                return originalLock.apply(this, args);
+              });
+
+              const orderReference = { id: idEncode(order.id, 'order') };
+              const firstRequest = graphqlQueryV2(
+                processPendingOrderMutation,
+                { order: orderReference, action: firstAction },
+                hostAdminUser,
+              );
+              await firstEntered;
+              const secondRequest = graphqlQueryV2(
+                processPendingOrderMutation,
+                { order: orderReference, action: secondAction },
+                hostAdminUser,
+              );
+
+              const [first, second] = await Promise.all([firstRequest, secondRequest]);
+              return { first, second };
+            } finally {
+              overlapSandbox.restore();
+            }
+          };
+
+          const expectPaidOnce = async () => {
             const orderReference = { id: idEncode(order.id, 'order') };
-            await Promise.all([
-              graphqlQueryV2(
-                processPendingOrderMutation,
-                { order: orderReference, action: 'MARK_AS_PAID' },
-                hostAdminUser,
-              ),
-              graphqlQueryV2(
-                processPendingOrderMutation,
-                { order: orderReference, action: 'MARK_AS_EXPIRED' },
-                hostAdminUser,
-              ),
-            ]);
-
-            // Whatever the order, the contribution ends up paid once and can't be paid again
             const again = await graphqlQueryV2(
               processPendingOrderMutation,
               { order: orderReference, action: 'MARK_AS_PAID' },
@@ -5638,9 +5666,53 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             expect(order.status).to.eq(OrderStatuses.PAID);
             expect(order.data?.lockedAt).to.not.exist;
             expect(await countContributionCredits()).to.eq(1);
+          };
+
+          it('does not mark as expired a contribution paid in the meantime', async () => {
+            const { first: paid, second: expired } = await runOverlapping('MARK_AS_PAID');
+            expect(paid.errors).to.not.exist;
+            expect(paid.data.processPendingOrder.status).to.eq('PAID');
+            expect(expired.errors![0].message).to.match(/Only pending contributions can be marked as expired/);
+            await expectPaidOnce();
+          });
+
+          it('can mark as paid a contribution expired in the meantime', async () => {
+            const { first: expired, second: paid } = await runOverlapping('MARK_AS_EXPIRED');
+            expect(expired.errors).to.not.exist;
+            expect(expired.data.processPendingOrder.status).to.eq('EXPIRED');
+            expect(paid.errors).to.not.exist;
+            expect(paid.data.processPendingOrder.status).to.eq('PAID');
+            await expectPaidOnce();
+          });
+        });
+
+        it('does not process a contribution moved to another host before the request gets the lock', async () => {
+          const otherCollective = await fakeCollective();
+          const moveSandbox = createSandbox();
+          try {
+            // Move the contribution after the request checked the permissions, before it locks the order
+            const originalLock = models.Order.prototype.lock;
+            moveSandbox.stub(models.Order.prototype, 'lock').callsFake(async function (this: Order, ...args) {
+              await models.Order.update({ CollectiveId: otherCollective.id }, { where: { id: order.id } });
+              return originalLock.apply(this, args);
+            });
+
+            for (const action of ['MARK_AS_PAID', 'MARK_AS_EXPIRED']) {
+              const result = await graphqlQueryV2(
+                processPendingOrderMutation,
+                { order: { id: idEncode(order.id, 'order') }, action },
+                hostAdminUser,
+              );
+              expect(result.errors![0].message).to.match(/Only host admins can process pending contributions/);
+            }
           } finally {
-            expireSandbox.restore();
+            moveSandbox.restore();
           }
+
+          await order.reload();
+          expect(order.status).to.eq(OrderStatuses.PENDING);
+          expect(order.data?.lockedAt).to.not.exist;
+          expect(await countContributionCredits()).to.eq(0);
         });
 
         it('can mark the contribution as paid after a request that failed', async () => {

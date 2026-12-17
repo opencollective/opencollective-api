@@ -1,6 +1,6 @@
 import { TaxType } from '@opencollective/taxes';
 import debugLib from 'debug';
-import { get } from 'lodash';
+import { get, omit } from 'lodash';
 import {
   BelongsToCreateAssociationMixin,
   BelongsToGetAssociationMixin,
@@ -1192,6 +1192,14 @@ Order.prototype.lock = async function (callback, { retries = 0, retryDelay = 500
     await sequelize.query(`UPDATE "Orders" SET data = data - 'lockedAt' WHERE id = :orderId`, {
       replacements: { orderId: this.id },
     });
+
+    // Drop the lock flag from this instance too (the callback may have reloaded it), so that saving it later does not
+    // lock the order again. Previous values are updated as well, to leave the changed fields as they are.
+    for (const values of [this.dataValues, this['_previousDataValues']]) {
+      if (values?.data?.lockedAt) {
+        values.data = omit(values.data, ['lockedAt']);
+      }
+    }
   }
 };
 
