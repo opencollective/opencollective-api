@@ -11,8 +11,8 @@
  * The file is written compact and then formatted with Prettier, which keeps short objects on a single line: each
  * sub-region is one line, so the monthly refresh (`.github/workflows/update-address-metadata.yml`) produces small diffs.
  *
- * A few local deviations from the source are applied on every run, see `COUNTRY_OVERRIDES` and
- * `LEGACY_SUB_REGION_KEYS`.
+ * A few local deviations from the source are applied on every run, see `COUNTRY_OVERRIDES`,
+ * `LEGACY_SUB_REGION_KEYS` and `KEPT_SUB_REGIONS`.
  *
  * Two sources are supported:
  *
@@ -110,42 +110,61 @@ const LEGACY_SUB_REGION_KEYS: Record<string, Record<string, string>> = {
 };
 
 /**
- * Applies `COUNTRY_OVERRIDES` and `LEGACY_SUB_REGION_KEYS`.
+ * Sub-regions the source removed, kept as they last were in the source, for the same reason as
+ * `LEGACY_SUB_REGION_KEYS`: the frontend still offers them. Remove an entry under the same conditions.
+ * New sub-regions from the source are kept alongside them. An entry does nothing while the source still has its key.
+ */
+const KEPT_SUB_REGIONS: Record<string, SubRegion[]> = {
+  // Merged into Jeonnam-Gwangju (key `전남광주통합특별시`)
+  KR: [
+    { key: '29', name: { default: '광주', latin: 'Gwangju' }, zip: '6[12]\\d{2}' },
+    { key: '46', name: { default: '전남', latin: 'Jeollanam-do' }, zip: '5[7-9]\\d{2}' },
+  ],
+};
+
+/** Applies `LEGACY_SUB_REGION_KEYS` to a country, throwing when an entry no longer matches its sub-regions */
+const applyLegacyKeys = (country: Country): SubRegion[] | undefined => {
+  const legacyKeys = LEGACY_SUB_REGION_KEYS[country.key];
+  if (!legacyKeys) {
+    return country.sub_regions;
+  }
+
+  const sourceKeys = new Set(country.sub_regions?.map(subRegion => subRegion.key));
+  for (const [newKey, keptKey] of Object.entries(legacyKeys)) {
+    if (!sourceKeys.has(newKey) && !sourceKeys.has(keptKey)) {
+      throw new Error(`Legacy key override ${country.key}/${newKey} -> ${keptKey}: no sub-region with either key`);
+    }
+    if (sourceKeys.has(newKey) && sourceKeys.has(keptKey)) {
+      throw new Error(`Legacy key override ${country.key}/${newKey} -> ${keptKey}: both keys exist in the source`);
+    }
+  }
+
+  return country.sub_regions?.map(subRegion => ({ ...subRegion, key: legacyKeys[subRegion.key] ?? subRegion.key }));
+};
+
+/**
+ * Applies `COUNTRY_OVERRIDES`, `LEGACY_SUB_REGION_KEYS` and `KEPT_SUB_REGIONS`.
  * Throws when an override no longer matches the data, so that a change in the source gets reviewed rather than
  * silently shadowed or reintroduced.
  */
 export const applyOverrides = (countries: Country[]): Country[] => {
   const byKey = new Map(countries.map(country => [country.key, country]));
-  for (const countryCode of [...Object.keys(COUNTRY_OVERRIDES), ...Object.keys(LEGACY_SUB_REGION_KEYS)]) {
+  const overriddenCountries = [COUNTRY_OVERRIDES, LEGACY_SUB_REGION_KEYS, KEPT_SUB_REGIONS].flatMap(Object.keys);
+  for (const countryCode of overriddenCountries) {
     if (!byKey.has(countryCode)) {
       throw new Error(`Override for ${countryCode}: country not found in the source data`);
     }
   }
 
   return countries.map(country => {
-    const legacyKeys = LEGACY_SUB_REGION_KEYS[country.key];
-    if (!legacyKeys) {
-      return { ...country, ...COUNTRY_OVERRIDES[country.key] };
-    }
-
-    const sourceKeys = new Set(country.sub_regions?.map(subRegion => subRegion.key));
-    for (const [newKey, keptKey] of Object.entries(legacyKeys)) {
-      if (!sourceKeys.has(newKey) && !sourceKeys.has(keptKey)) {
-        throw new Error(`Legacy key override ${country.key}/${newKey} -> ${keptKey}: no sub-region with either key`);
-      }
-      if (sourceKeys.has(newKey) && sourceKeys.has(keptKey)) {
-        throw new Error(`Legacy key override ${country.key}/${newKey} -> ${keptKey}: both keys exist in the source`);
-      }
-    }
-
+    const subRegions = applyLegacyKeys(country);
+    const keys = new Set(subRegions?.map(subRegion => subRegion.key));
+    const keptSubRegions = (KEPT_SUB_REGIONS[country.key] ?? []).filter(subRegion => !keys.has(subRegion.key));
     return {
       ...country,
       ...COUNTRY_OVERRIDES[country.key],
       // eslint-disable-next-line camelcase
-      sub_regions: country.sub_regions?.map(subRegion => ({
-        ...subRegion,
-        key: legacyKeys[subRegion.key] ?? subRegion.key,
-      })),
+      sub_regions: keptSubRegions.length ? [...(subRegions ?? []), ...keptSubRegions] : subRegions,
     };
   });
 };

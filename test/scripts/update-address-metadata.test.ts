@@ -16,6 +16,7 @@ const sourceCountries = () => [
   { key: 'AR', zip: '[A-HJ-NP-Z]\\d{4}[A-Z]{3}' },
   { key: 'CN', sub_regions: subRegions(...CN_SOURCE_KEYS) },
   { key: 'IN', sub_regions: subRegions('AN', 'CG', 'DL', 'OD', 'TS', 'UK') },
+  { key: 'KR', sub_regions: subRegions('11', '전남광주통합특별시') },
   { key: 'US', zip: '(\\d{5})(?:[ \\-](\\d{4}))?', sub_regions: subRegions('CA', 'NY') },
 ];
 
@@ -31,6 +32,23 @@ describe('scripts/update-address-metadata', () => {
       expect(result.find(country => country.key === 'IN').sub_regions[1].name.default).to.equal('Region CG');
     });
 
+    it('keeps the sub-regions used by the frontend when the source removes them', () => {
+      const kr = applyOverrides(sourceCountries()).find(country => country.key === 'KR');
+      expect(kr.sub_regions.map(subRegion => subRegion.key)).to.deep.equal(['11', '전남광주통합특별시', '29', '46']);
+      expect(kr.sub_regions[2]).to.deep.equal({
+        key: '29',
+        name: { default: '광주', latin: 'Gwangju' },
+        zip: '6[12]\\d{2}',
+      });
+    });
+
+    it('does not duplicate a kept sub-region that the source still has', () => {
+      const countries = sourceCountries().map(country =>
+        country.key === 'KR' ? { ...country, sub_regions: subRegions('11', '29', '46') } : country,
+      );
+      expect(getKeys(applyOverrides(countries), 'KR')).to.deep.equal(['11', '29', '46']);
+    });
+
     it('is a no-op on data that already uses the legacy keys', () => {
       const once = applyOverrides(sourceCountries());
       expect(applyOverrides(once)).to.deep.equal(once);
@@ -39,7 +57,7 @@ describe('scripts/update-address-metadata', () => {
     it('overrides the Argentinian zip format and leaves other countries untouched', () => {
       const result = applyOverrides(sourceCountries());
       expect(result.find(country => country.key === 'AR').zip).to.equal('((?:[A-HJ-NP-Z])?\\d{4})([A-Z]{3})?');
-      expect(result.find(country => country.key === 'US')).to.deep.equal(sourceCountries()[3]);
+      expect(result.find(country => country.key === 'US')).to.deep.equal(sourceCountries()[4]);
     });
 
     it('throws when an overridden country is missing from the source', () => {

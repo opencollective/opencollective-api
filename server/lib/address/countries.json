@@ -1091,7 +1091,9 @@
         { "key": "45", "name": "전북", "latin": "Jeollabuk-do", "zip": "5[4-6]\\d{2}" },
         { "key": "49", "name": "제주", "latin": "Jeju-do", "zip": "63[0-356]\\d" },
         { "key": "44", "name": "충남", "latin": "Chungcheongnam-do", "zip": "3[1-3]\\d{2}" },
-        { "key": "43", "name": "충북", "latin": "Chungcheongbuk-do", "zip": "2[789]\\d{2}" }
+        { "key": "43", "name": "충북", "latin": "Chungcheongbuk-do", "zip": "2[789]\\d{2}" },
+        { "key": "29", "name": "광주", "latin": "Gwangju", "zip": "6[12]\\d{2}" },
+        { "key": "46", "name": "전남", "latin": "Jeollanam-do", "zip": "5[7-9]\\d{2}" }
       ]
     },
     "KW": { "name": "KUWAIT", "fmt": "%N%n%O%n%A%n%Z %C", "zip": "\\d{5}" },
