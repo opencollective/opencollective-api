@@ -27,6 +27,7 @@ import { randEmail } from '../../../../stores';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeConnectedAccount,
   fakeEvent,
   fakeHost,
   fakeHostApplication,
@@ -1085,6 +1086,25 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           `You need to be an admin of ${privateOrganization.name} to turn it into a host`,
         );
       });
+    });
+
+    it('rejects GitHub validation with a repository URL that is not on GitHub', async () => {
+      const host = await fakeHost({ settings: { apply: true } });
+      const adminUser = await fakeUser();
+      await fakeConnectedAccount({ CollectiveId: adminUser.CollectiveId, service: 'github', token: 'tok' });
+      const collective = await fakeCollective({ HostCollectiveId: null, admin: adminUser });
+      const result = await graphqlQueryV2(
+        APPLY_TO_HOST_MUTATION,
+        {
+          host: { slug: host.slug },
+          collective: { slug: collective.slug },
+          applicationData: { useGithubValidation: true, repositoryUrl: 'https://gitlab.com/test/test' },
+        },
+        adminUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('ValidationFailed');
+      expect(result.errors![0].message).to.eq('A GitHub repository or organization URL is required');
     });
 
     it('rejects application when collective does not meet host minimum admin policy', async () => {

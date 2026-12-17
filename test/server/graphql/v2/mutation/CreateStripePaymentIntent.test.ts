@@ -61,6 +61,26 @@ describe('server/graphql/v2/mutation/OrderMutations - createStripePaymentIntent'
       user,
     );
 
+  it('rejects an amount without currency before calling Stripe', async () => {
+    const createPaymentIntentStub = sandbox.stub(stripe.paymentIntents, 'create');
+    const result = await graphqlQueryV2(
+      createStripePaymentIntentMutation,
+      {
+        paymentIntent: {
+          amount: { valueInCents: 1000 },
+          fromAccount: { legacyId: user.CollectiveId },
+          toAccount: { legacyId: collective.id },
+        },
+      },
+      user,
+    );
+    expect(result.errors).to.have.length(1);
+    expect(result.errors![0].extensions.code).to.eq('ValidationFailed');
+    expect(result.errors![0].message).to.eq('amount.currency is required');
+    expect(createPaymentIntentStub).to.not.have.been.called;
+    expect(reportErrorToSentryStub).to.not.have.been.called;
+  });
+
   it('returns a typed error without reporting to Sentry when Stripe rejects the amount', async () => {
     const stripeError = Object.assign(new Error('Amount must be at least $0.50 usd'), { code: 'amount_too_small' });
     sandbox.stub(stripe.paymentIntents, 'create').rejects(stripeError);
