@@ -1,6 +1,7 @@
 import http from 'http';
 
 import { ApolloServer } from '@apollo/server';
+import { ApolloServerPluginLandingPageDisabled } from '@apollo/server/plugin/disabled';
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer';
 import { expressMiddleware } from '@as-integrations/express5';
 import { ApolloArmor } from '@escape.tech/graphql-armor';
@@ -53,6 +54,15 @@ import sanitizer from './middleware/sanitizer';
 
 const upload = multer();
 
+const ROBOTS_TXT = `# Public data is available through GraphQL v2
+# Documentation: https://developers.opencollective.com/welcome
+# For AI agents: https://opencollective.com/llms.txt
+User-agent: *
+Allow: /graphql
+Disallow: /graphql/v1
+Disallow: /
+`;
+
 const noCache = (req: express.Request, res: express.Response, next: express.NextFunction) => {
   res.set('Cache-Control', 'no-cache');
   next();
@@ -60,6 +70,11 @@ const noCache = (req: express.Request, res: express.Response, next: express.Next
 
 export default async (app: express.Application & { oauth?: typeof oauth }) => {
   await runBeforeRoutesHooks(app);
+
+  app.get('/robots.txt', (req, res) => {
+    res.type('text/plain').send(ROBOTS_TXT);
+  });
+
   /**
    * Extract GraphQL API Key
    */
@@ -278,6 +293,7 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
     ...graphqlProtection.plugins,
     structuralLimitsPlugin, // Log-only until GraphQL Armor is removed, see opencollective/opencollective#9086
     ApolloServerPluginDrainHttpServer({ httpServer }),
+    ApolloServerPluginLandingPageDisabled(), // Answer JSON to GET queries from browsers, not Apollo's welcome page
     apolloSlowRequestCachePlugin,
     apolloSlowResolverDebugPlugin,
     apolloStudioUsagePlugin,
@@ -295,7 +311,8 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#persistedqueries
     persistedQueries: false as const,
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#csrfprevention
-    csrfPrevention: { requestHeaders: ['Authorization'] },
+    // The last two are Apollo's defaults, which setting `requestHeaders` replaces
+    csrfPrevention: { requestHeaders: ['Authorization', 'x-apollo-operation-name', 'apollo-require-preflight'] },
     // https://www.apollographql.com/docs/apollo-server/api/apollo-server#formaterror
     formatError: formatGraphQLError,
     ...graphqlProtection,
@@ -328,6 +345,15 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
   await graphqlServerV1.start();
 
   app.use('/graphql/v1', expressMiddleware(graphqlServerV1, apolloExpressMiddlewareOptions));
+
+  // Accept plain GET queries on v2 (no special header), so that simple clients and AI agents can read public data.
+  // CSRF relies on the cookies that browsers attach on their own: the check stays for requests with session cookies.
+  app.use('/graphql', (req, res, next) => {
+    if (req.method === 'GET' && !req.cookies?.accessTokenPayload && !req.cookies?.accessTokenSignature) {
+      req.headers['apollo-require-preflight'] = 'true';
+    }
+    next();
+  });
 
   /**
    * GraphQL v2
