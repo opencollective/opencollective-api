@@ -109,7 +109,7 @@ async function checkDuplicateMembers({ fix = false } = {}) {
   }
 }
 
-async function checkMissingMembers({ fix = false }) {
+export async function checkMissingMembers({ fix = false }) {
   const message = 'No missing members';
 
   const results = await sequelize.query<{
@@ -155,6 +155,9 @@ async function checkMissingMembers({ fix = false }) {
       AND "Transactions"."CollectiveId" = o."CollectiveId"
       AND "Transactions"."FromCollectiveId" = o."FromCollectiveId"
       AND "Transactions"."OrderId" = o."id"
+      -- Ignore refunded contributions: hosts can refund and remove a contributor while the order stays PAID
+      AND "Transactions"."RefundTransactionId" IS NULL
+      AND "Transactions"."isRefund" IS NOT TRUE
     )
     GROUP BY o."FromCollectiveId", o."CollectiveId", o."TierId", t."type"
     `,
