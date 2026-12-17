@@ -449,6 +449,36 @@ describe('webhook', () => {
         expect(order.data.lockedAt).to.not.exist;
       });
 
+      it('does not refund again a charge refunded while the event waited for the contribution', async () => {
+        await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
+        const chargeId = (stripeMocks.webhook_dispute_lost.data.object as Stripe.Dispute).charge as string;
+        const chargeTransaction = await models.Transaction.findOne({
+          where: { OrderId: order.id, type: 'CREDIT', data: { charge: { id: chargeId } } },
+        });
+
+        // Refund the charge after the event loaded it, before it locks the contribution
+        const lockSandbox = createSandbox();
+        try {
+          const originalLock = models.Order.prototype.lock;
+          const lock = lockSandbox.stub(models.Order.prototype, 'lock').callsFake(async function (this, ...args) {
+            await libPayments.createRefundTransaction(chargeTransaction!, 0, null, null);
+            return originalLock.apply(this, args);
+          });
+
+          await webhook.chargeDisputeClosed(stripeMocks.webhook_dispute_lost);
+          expect(lock.callCount).to.eq(1);
+        } finally {
+          lockSandbox.restore();
+        }
+
+        const { fees, refunds } = await getDisputeTransactions();
+        expect(fees).to.have.length(1);
+        expect(refunds).to.have.length(2); // Only the refund made while waiting
+        await order.reload();
+        expect(order.status).to.eq(OrderStatuses.CANCELLED);
+        expect(order.data.lockedAt).to.not.exist;
+      });
+
       it('closes an inquiry without a dispute fee only once', async () => {
         await webhook.chargeDisputeCreated(stripeMocks.webhook_dispute_created);
         const event = cloneDeep(stripeMocks.webhook_dispute_created) as Stripe.Event;

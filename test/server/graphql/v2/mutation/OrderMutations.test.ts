@@ -5816,6 +5816,39 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(rootResult.data.processPendingOrder.status).to.eq('PAID');
         });
 
+        it('does not mark as paid a pending contribution whose account moved to another host before the request gets the lock', async () => {
+          const otherHost = await fakeActiveHost({ currency: 'USD' });
+          const source = await fakeCollective({ HostCollectiveId: host!.id, currency: 'USD' });
+          const pendingOrder = await fakePendingContribution(source.id);
+          const moveSandbox = createSandbox();
+          try {
+            // Move the contributing account after the request loaded it, before it locks the order
+            const originalLock = models.Order.prototype.lock;
+            const lock = moveSandbox.stub(models.Order.prototype, 'lock').callsFake(async function (
+              this: Order,
+              ...args
+            ) {
+              await models.Collective.update(
+                { HostCollectiveId: otherHost.id, approvedAt: new Date() },
+                { where: { id: source.id } },
+              );
+              return originalLock.apply(this, args);
+            });
+
+            const result = await markAsPaid(pendingOrder, hostAdminUser);
+            expect(lock.callCount).to.eq(1);
+            expect(result.errors![0].message).to.include(
+              "You don't have the permission to mark contributions from this account as paid",
+            );
+          } finally {
+            moveSandbox.restore();
+          }
+
+          await pendingOrder.reload();
+          expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+          expect(await models.Transaction.count({ where: { OrderId: pendingOrder.id } })).to.eq(0);
+        });
+
         it('only root can mark as paid a pending contribution from an account the host has not approved', async () => {
           const source = await fakeCollective({ HostCollectiveId: host!.id, currency: 'USD' });
           const pendingOrder = await fakePendingContribution(source.id);

@@ -1028,8 +1028,8 @@ const orderMutations = {
             // `order.data`, which is written below
             await order.reload();
             await assertHostUnchanged();
-            // The contributor may have been changed since the order was loaded
-            fromAccount = await req.loaders.Collective.byId.load(order.FromCollectiveId);
+            // The contributor, or its host, may have been changed since the order was loaded
+            fromAccount = await models.Collective.findByPk(order.FromCollectiveId);
 
             if (!(await OrdersLib.canMarkAsPaid(req, order))) {
               throw new ValidationFailed(

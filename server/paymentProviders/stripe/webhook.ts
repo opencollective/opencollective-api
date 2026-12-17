@@ -1179,9 +1179,10 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
       // `order.data`, which is written below
       await chargeTransaction.Order!.reload();
 
-      // A delivery that held the lock before this one already settled the dispute
+      // A delivery that held the lock before this one already settled the dispute. Also re-read whether the charge
+      // was refunded while waiting for the lock.
       const lockedChargeTransaction = await models.Transaction.findByPk(chargeTransaction.id, {
-        attributes: ['id', 'isDisputed'],
+        attributes: ['id', 'isDisputed', 'RefundTransactionId'],
       });
       if (!lockedChargeTransaction?.isDisputed) {
         return;
@@ -1234,7 +1235,7 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
           }
 
           // Create refund transaction for the fraudulent charge
-          if (!chargeTransaction.RefundTransactionId) {
+          if (!lockedChargeTransaction.RefundTransactionId) {
             await createRefundTransaction(
               chargeTransaction,
               0,
