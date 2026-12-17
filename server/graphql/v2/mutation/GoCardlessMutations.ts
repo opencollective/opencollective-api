@@ -86,6 +86,7 @@ const goCardlessMutations = {
 
       return {
         id: link.id,
+        requisitionId: link.id,
         createdAt: new Date(link.created),
         redirect: link.redirect,
         institutionId: link.institution_id,
