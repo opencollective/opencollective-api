@@ -13,14 +13,17 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   update:
     if: github.repository == 'opencollective/opencollective-api'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    # Push the update branch and open the pull request
+    permissions:
+      contents: write
+      pull-requests: write
 
     steps:
       - name: Checkout

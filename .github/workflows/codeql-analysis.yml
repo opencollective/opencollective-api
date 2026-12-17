@@ -16,12 +16,14 @@ concurrency:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   analyze:
     name: Analyze
     runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      security-events: write # upload the analysis results
 
     steps:
       - name: Checkout repository

@@ -53,12 +53,6 @@ else
   echo ""
 fi
 
-UNAME=$(uname -a)
-if [[ $UNAME =~ "Darwin" && $UNAME =~ "arm64" ]]; then
-  echo "✓ Running on Apple Silicon (arm64), installing sharp for arm64"
-  npm install --os=darwin --cpu=arm64 --ignore-scripts --no-save sharp
-fi
-
 echo ""
 echo "You can now start the Open Collective API server by running:"
 echo "$> npm run dev"
