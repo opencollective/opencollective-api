@@ -5702,34 +5702,38 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           });
         });
 
-        it('does not process a contribution moved to another host before the request gets the lock', async () => {
-          const otherCollective = await fakeCollective();
-          const moveSandbox = createSandbox();
-          try {
-            // Move the contribution after the request checked the permissions, before it locks the order
-            const originalLock = models.Order.prototype.lock;
-            moveSandbox.stub(models.Order.prototype, 'lock').callsFake(async function (this: Order, ...args) {
-              await models.Order.update({ CollectiveId: otherCollective.id }, { where: { id: order.id } });
-              return originalLock.apply(this, args);
-            });
+        for (const action of ['MARK_AS_PAID', 'MARK_AS_EXPIRED']) {
+          it(`does not ${action} a contribution moved to another host before the request gets the lock`, async () => {
+            const otherCollective = await fakeCollective();
+            const moveSandbox = createSandbox();
+            try {
+              // Move the contribution after the request checked the permissions, before it locks the order
+              const originalLock = models.Order.prototype.lock;
+              const lock = moveSandbox.stub(models.Order.prototype, 'lock').callsFake(async function (
+                this: Order,
+                ...args
+              ) {
+                await models.Order.update({ CollectiveId: otherCollective.id }, { where: { id: order.id } });
+                return originalLock.apply(this, args);
+              });
 
-            for (const action of ['MARK_AS_PAID', 'MARK_AS_EXPIRED']) {
               const result = await graphqlQueryV2(
                 processPendingOrderMutation,
                 { order: { id: idEncode(order.id, 'order') }, action },
                 hostAdminUser,
               );
+              expect(lock.callCount).to.eq(1);
               expect(result.errors![0].message).to.match(/Only host admins can process pending contributions/);
+            } finally {
+              moveSandbox.restore();
             }
-          } finally {
-            moveSandbox.restore();
-          }
 
-          await order.reload();
-          expect(order.status).to.eq(OrderStatuses.PENDING);
-          expect(order.data?.lockedAt).to.not.exist;
-          expect(await countContributionCredits()).to.eq(0);
-        });
+            await order.reload();
+            expect(order.status).to.eq(OrderStatuses.PENDING);
+            expect(order.data?.lockedAt).to.not.exist;
+            expect(await countContributionCredits()).to.eq(0);
+          });
+        }
 
         it('can mark the contribution as paid after a request that failed', async () => {
           const failureSandbox = createSandbox();
