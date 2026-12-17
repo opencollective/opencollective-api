@@ -9,6 +9,9 @@ on:
       - synchronize
       - reopened
 
+permissions:
+  contents: read
+
 jobs:
   lockfile-lint:
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
