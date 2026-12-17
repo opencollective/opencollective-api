@@ -49,7 +49,6 @@ const connectedAccountsQuery = gqlV1 /* GraphQL */ `
       connectedAccounts {
         id
         service
-        hash
       }
     }
   }
@@ -182,7 +181,6 @@ describe('server/graphql/v1/CollectiveInterface', () => {
       expect(connectedAccounts).to.have.length(1);
       expect(connectedAccounts[0].id).to.equal(connectedAccount.id);
       expect(connectedAccounts[0].service).to.equal('stripe');
-      expect(connectedAccounts[0].hash).to.equal('a-secret-hash');
     });
 
     it('does not leak connected accounts to an admin whose OAuth token lacks the connectedAccounts scope', async () => {

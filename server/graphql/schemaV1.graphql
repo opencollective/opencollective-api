@@ -14,7 +14,6 @@ interface CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -26,7 +25,6 @@ interface CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -39,9 +37,7 @@ interface CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
   isHost: Boolean
-  isTrustedHost: Boolean!
   isFirstPartyHost: Boolean!
   isVerified: Boolean!
   isIncognito: Boolean
@@ -57,7 +53,6 @@ interface CollectiveInterface {
   """
   isSuspended: Boolean!
   isGuest: Boolean
-  canApply: Boolean
   canContact: Boolean!
   isArchived: Boolean
   isApproved: Boolean
@@ -95,11 +90,6 @@ interface CollectiveInterface {
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
   repositoryUrl: String @deprecated(reason: "2023-01-16: Please use socialLinks")
   website: String @deprecated(reason: "2023-01-16: Please use socialLinks")
@@ -118,28 +108,13 @@ interface CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(
-    limit: Int
-    hasBalanceAboveZero: Boolean
-
-    """
-    Filter on given types  (creditcard, giftcard, etc.)
-    """
-    type: [String]
-  ): [PaymentMethodType]
   connectedAccounts: [ConnectedAccountType]
 
   """
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   contributionPolicy: String
-
-  """
-  Categories set by Open Collective to help moderation.
-  """
-  categories: [String]!
 
   """
   Policies for the account. To see non-public policies you need to be admin and have the scope: "account".
@@ -180,83 +155,23 @@ type LocationType {
   Postal address without country (eg. 12 opensource avenue, 7500 Paris)
   """
   address: String
-
-  """
-  Structured JSON address
-  """
-  structured: JSON
 }
+
+scalar DateString
 
 """
 The `JSON` scalar type represents JSON values as specified by [ECMA-404](http://www.ecma-international.org/publications/files/ECMA-ST/ECMA-404.pdf).
 """
 scalar JSON
 
-scalar DateString
-
 """
 This is a Member
 """
 type Member {
   id: Int
-  createdAt: DateString
   collective: CollectiveInterface
   member: CollectiveInterface
   role: String
-  description: String
-  tier: Tier
-  stats: StatsMemberType
-  since: DateString
-}
-
-"""
-This represents an Tier
-"""
-type Tier {
-  id: Int
-  idV2: String!
-  slug: String
-  type: String
-  name: String
-  description: String
-
-  """
-  A long, html-formatted description.
-  """
-  longDescription: String
-
-  """
-  Returns true if the tier has its standalone page activated
-  """
-  useStandalonePage: Boolean
-
-  """
-  Link to a video (YouTube, Vimeo).
-  """
-  videoUrl: String
-  button: String
-  amount: Float
-  minimumAmount: Float
-  amountType: String
-  currency: String
-  interval: String
-  presets: [Float]
-  maxQuantity: Int
-  goal: Float
-  endsAt: DateString
-  collective: CollectiveInterface
-
-  """
-  Returns a list of all the contributors for this tier
-  """
-  contributors(
-    """
-    Maximum number of entries to return
-    """
-    limit: Int = 3000
-  ): [Contributor]
-  stats: TierStatsType
-  data: JSON
 }
 
 "\n    A person or an entity that contributes financially or by any other mean to the mission\n    of the collective. While \"Member\" is dedicated to permissions, this type is meant\n    to surface all the public contributors.\n  "
@@ -370,6 +285,54 @@ enum ContributorRole {
 scalar IsoDateString
 
 """
+This represents an Tier
+"""
+type Tier {
+  id: Int
+  idV2: String!
+  slug: String
+  type: String
+  name: String
+  description: String
+
+  """
+  A long, html-formatted description.
+  """
+  longDescription: String
+
+  """
+  Returns true if the tier has its standalone page activated
+  """
+  useStandalonePage: Boolean
+
+  """
+  Link to a video (YouTube, Vimeo).
+  """
+  videoUrl: String
+  button: String
+  amount: Float
+  minimumAmount: Float
+  amountType: String
+  currency: String
+  interval: String
+  maxQuantity: Int
+  goal: Float
+  endsAt: DateString
+  collective: CollectiveInterface
+
+  """
+  Returns a list of all the contributors for this tier
+  """
+  contributors(
+    """
+    Maximum number of entries to return
+    """
+    limit: Int = 3000
+  ): [Contributor]
+  stats: TierStatsType
+}
+
+"""
 Stats about a tier
 """
 type TierStatsType {
@@ -423,18 +386,6 @@ type ContributorsStats {
 }
 
 """
-Stats about a membership
-"""
-type StatsMemberType {
-  id: Int
-
-  """
-  total amount donated by this member either directly or using a gift card it has emitted
-  """
-  totalDonations: Float
-}
-
-"""
 This is an order (for donations, buying tickets, subscribing to a Tier, pledging to a Collective)
 """
 type OrderType {
@@ -449,11 +400,6 @@ type OrderType {
   Description of the order that will show up in the invoice
   """
   description: String
-
-  """
-  Custom user message to show with the order, e.g. a special dedication, "in memory of", or to add a custom one liner when RSVP for an event
-  """
-  publicMessage: String
 
   """
   Collective ordering (most of the time it will be the collective of the createdByUser)
@@ -538,72 +484,11 @@ A date-time string at UTC, such as 2007-12-03T10:15:30Z, compliant with the `dat
 scalar DateTime
 
 """
-Sanitized PaymentMethod Info (PaymentMethod model)
-"""
-type PaymentMethodType {
-  id: Int
-  uuid: String
-  expiryDate: DateString
-  service: String
-  type: String
-  data: JSON
-  name: String
-  monthlyLimitPerMember: Float
-
-  """
-  Returns the balance in the currency of this paymentMethod
-  """
-  balance: Float
-  orders(
-    """
-    Only returns orders that have an active subscription (monthly/yearly)
-    """
-    hasActiveSubscription: Boolean
-  ): [OrderType]
-  currency: String
-}
-
-"""
 Sanitized ConnectedAccount Info (ConnectedAccount model)
 """
 type ConnectedAccountType {
   id: Int
   service: String
-  username: String
-  hash: String
-  createdAt: DateString
-  updatedAt: DateString
-
-  """
-  The account who connected this account
-  """
-  createdByUser: UserDetails
-}
-
-"""
-This represents the details of a User
-"""
-type UserDetails {
-  id: Int
-  CollectiveId: Int
-  collective: CollectiveInterface
-  image: String
-  email: String
-  memberOf: [Member]
-
-  """
-  Returns true if user account is limited (user can't use any feature)
-  """
-  isLimited: Boolean
-  hasSeenLatestChangelogEntry: Boolean
-  hasTwoFactorAuth: Boolean
-
-  """
-  Has the account a password set?
-  """
-  hasPassword: Boolean
-  requiresProfileCompletion: Boolean
-  isRoot: Boolean!
 }
 
 """
@@ -681,19 +566,6 @@ enum CollectiveFeatureStatus {
   The feature is disabled and cannot be activated for this account
   """
   UNSUPPORTED
-}
-
-"""
-The name of the current plan and its characteristics.
-"""
-type PlanType {
-  id: Int
-  name: String
-  hostedCollectives: Int
-  hostDashboard: Boolean
-  manualPayments: Boolean
-  hostFees: Boolean
-  hostFeeSharePercent: Float
 }
 
 type Policies {
@@ -1596,16 +1468,6 @@ type BackersStatsType {
   Total number of backers that have given money to this collective
   """
   all: Int
-
-  """
-  Number of individuals that have given money to this collective
-  """
-  users: Int
-
-  """
-  Number of organizations that have given money to this collective
-  """
-  organizations: Int
 }
 
 """
@@ -1624,7 +1486,6 @@ type Collective implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -1636,7 +1497,6 @@ type Collective implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -1649,17 +1509,11 @@ type Collective implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -1670,11 +1524,6 @@ type Collective implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -1760,11 +1609,6 @@ type Collective implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -1787,7 +1631,6 @@ type Collective implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -1798,10 +1641,8 @@ type Collective implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
 }
 
@@ -1821,7 +1662,6 @@ type Event implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -1833,7 +1673,6 @@ type Event implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -1846,17 +1685,11 @@ type Event implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -1867,11 +1700,6 @@ type Event implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -1957,11 +1785,6 @@ type Event implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -1984,7 +1807,6 @@ type Event implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -1995,10 +1817,8 @@ type Event implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
 }
 
@@ -2018,7 +1838,6 @@ type Fund implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -2030,7 +1849,6 @@ type Fund implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -2043,17 +1861,11 @@ type Fund implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -2064,11 +1876,6 @@ type Fund implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -2154,11 +1961,6 @@ type Fund implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -2181,7 +1983,6 @@ type Fund implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -2192,10 +1993,8 @@ type Fund implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
 }
 
@@ -2215,7 +2014,6 @@ type Organization implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -2227,7 +2025,6 @@ type Organization implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -2240,17 +2037,11 @@ type Organization implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -2261,11 +2052,6 @@ type Organization implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -2351,11 +2137,6 @@ type Organization implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -2378,7 +2159,6 @@ type Organization implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -2389,10 +2169,8 @@ type Organization implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
 }
 
@@ -2412,7 +2190,6 @@ type Platform implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -2424,7 +2201,6 @@ type Platform implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -2437,17 +2213,11 @@ type Platform implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -2458,11 +2228,6 @@ type Platform implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -2548,11 +2313,6 @@ type Platform implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -2575,7 +2335,6 @@ type Platform implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -2586,10 +2345,8 @@ type Platform implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
 }
 
@@ -2609,7 +2366,6 @@ type Project implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -2621,7 +2377,6 @@ type Project implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -2634,17 +2389,11 @@ type Project implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -2655,11 +2404,6 @@ type Project implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -2745,11 +2489,6 @@ type Project implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -2772,7 +2511,6 @@ type Project implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -2783,10 +2521,8 @@ type Project implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
 }
 
@@ -2806,7 +2542,6 @@ type User implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -2818,7 +2553,6 @@ type User implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -2831,17 +2565,11 @@ type User implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -2852,11 +2580,6 @@ type User implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -2942,11 +2665,6 @@ type User implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -2969,7 +2687,6 @@ type User implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -2980,10 +2697,8 @@ type User implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
   email: String
 }
@@ -3004,7 +2719,6 @@ type Vendor implements CollectiveInterface {
   company: String
   description: String
   longDescription: String
-  expensePolicy: String
   tags: [String]
 
   """
@@ -3016,7 +2730,6 @@ type Vendor implements CollectiveInterface {
   endsAt: DateString
   timezone: String
   hostFeePercent: Float
-  platformFeePercent: Float
   currency: String
   image: String
   imageUrl(height: Int): String
@@ -3029,17 +2742,11 @@ type Vendor implements CollectiveInterface {
   """
   privateInstructions: String
   slug: String
-  path: String
 
   """
   Returns whether this collective can host other collectives (ie. has a Stripe Account connected)
   """
   isHost: Boolean
-
-  """
-  Returns whether this host is trusted or not
-  """
-  isTrustedHost: Boolean!
 
   """
   Returns whether this host is trusted or not
@@ -3050,11 +2757,6 @@ type Vendor implements CollectiveInterface {
   Whether the account is verified
   """
   isVerified: Boolean!
-
-  """
-  Returns whether this host accepts applications for new collectives
-  """
-  canApply: Boolean
 
   """
   Returns whether this collectives can be contacted
@@ -3140,11 +2842,6 @@ type Vendor implements CollectiveInterface {
   platformContributionAvailable: Boolean!
   tiers: [Tier] @deprecated(reason: "2025-12-05: Will be deleted soon. Use GraphQL v2")
   orders(status: OrderStatus): [OrderType]
-
-  """
-  The list of expense types supported by this account
-  """
-  supportedExpenseTypes: [String!]!
   twitterHandle: String @deprecated(reason: "2023-01-16: Please use socialLinks")
 
   """
@@ -3167,7 +2864,6 @@ type Vendor implements CollectiveInterface {
     includeInactive: Boolean = false
   ): [Event]
   projects(limit: Int): [Project]
-  paymentMethods(limit: Int, hasBalanceAboveZero: Boolean, type: [String]): [PaymentMethodType]
 
   """
   The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".
@@ -3178,10 +2874,8 @@ type Vendor implements CollectiveInterface {
   Describes the features enabled and available for this collective
   """
   features: CollectiveFeatures!
-  plan: PlanType @deprecated(reason: "2026-04-02: Replaced by new pricing")
   stats: CollectiveStatsType @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   contributionPolicy: String
-  categories: [String]!
   policies: Policies!
 }
 
@@ -3199,6 +2893,31 @@ type Query {
   ): CollectiveInterface @deprecated(reason: "2025-07-10: Please use GraphQL V2")
   Tier(id: Int!): Tier @deprecated(reason: "2023-05-04: Please use GraphQL V2")
   LoggedInUser: UserDetails @deprecated(reason: "2025-07-10: Please use GraphQL V2")
+}
+
+"""
+This represents the details of a User
+"""
+type UserDetails {
+  id: Int
+  CollectiveId: Int
+  collective: CollectiveInterface
+  email: String
+  memberOf: [Member]
+
+  """
+  Returns true if user account is limited (user can't use any feature)
+  """
+  isLimited: Boolean
+  hasSeenLatestChangelogEntry: Boolean
+  hasTwoFactorAuth: Boolean
+
+  """
+  Has the account a password set?
+  """
+  hasPassword: Boolean
+  requiresProfileCompletion: Boolean
+  isRoot: Boolean!
 }
 
 """

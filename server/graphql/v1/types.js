@@ -11,8 +11,6 @@ import {
   GraphQLString,
 } from 'graphql';
 import { Kind } from 'graphql/language';
-import { GraphQLJSON } from 'graphql-scalars';
-import { pick } from 'lodash';
 import moment from 'moment';
 
 import FEATURE from '../../constants/feature';
@@ -20,7 +18,6 @@ import FEATURE_STATUS from '../../constants/feature-status';
 import INTERVALS from '../../constants/intervals';
 import { maxInteger } from '../../constants/math';
 import orderStatus from '../../constants/order-status';
-import { PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
 import roles, { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { getCollectiveAvatarUrl } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
@@ -87,12 +84,6 @@ export const UserType = new GraphQLObjectType({
           }
           const collective = await req.loaders.Collective.byId.load(user.CollectiveId);
           return (await canSeePrivateAccount(req, collective)) ? collective : null;
-        },
-      },
-      image: {
-        type: GraphQLString,
-        resolve(user) {
-          return user.image;
         },
       },
       email: {
@@ -202,37 +193,6 @@ export const UserType = new GraphQLObjectType({
   },
 });
 
-const StatsMemberType = new GraphQLObjectType({
-  name: 'StatsMemberType',
-  description: 'Stats about a membership',
-  fields: () => {
-    return {
-      // We always have to return an id for apollo's caching (key: __typename+id)
-      id: {
-        type: GraphQLInt,
-        resolve(member) {
-          return member.id;
-        },
-      },
-      totalDonations: {
-        type: GraphQLFloat,
-        description: 'total amount donated by this member either directly or using a gift card it has emitted',
-        async resolve(member, args, req) {
-          const collective = member.collective || (await req.loaders.Collective.byId.load(member.CollectiveId));
-          return (
-            member.totalDonations ||
-            req.loaders.Transaction.totalAmountDonatedFromTo.load({
-              FromCollectiveId: member.MemberCollectiveId,
-              CollectiveId: member.CollectiveId,
-              currency: collective.currency,
-            })
-          );
-        },
-      },
-    };
-  },
-});
-
 export const MemberType = new GraphQLObjectType({
   name: 'Member',
   description: 'This is a Member',
@@ -242,12 +202,6 @@ export const MemberType = new GraphQLObjectType({
         type: GraphQLInt,
         resolve(member) {
           return member.id;
-        },
-      },
-      createdAt: {
-        type: DateString,
-        resolve(member) {
-          return member.createdAt;
         },
       },
       collective: {
@@ -288,30 +242,6 @@ export const MemberType = new GraphQLObjectType({
         type: GraphQLString,
         resolve(member) {
           return member.role;
-        },
-      },
-      description: {
-        type: GraphQLString,
-        resolve(member) {
-          return member.description;
-        },
-      },
-      tier: {
-        type: TierType,
-        resolve(member, args, req) {
-          return member.TierId && req.loaders.Tier.byId.load(member.TierId);
-        },
-      },
-      stats: {
-        type: StatsMemberType,
-        resolve(member) {
-          return member;
-        },
-      },
-      since: {
-        type: DateString,
-        resolve(member) {
-          return member.since;
         },
       },
     };
@@ -470,10 +400,6 @@ export const LocationType = new GraphQLObjectType({
     address: {
       type: GraphQLString,
       description: 'Postal address without country (eg. 12 opensource avenue, 7500 Paris)',
-    },
-    structured: {
-      type: GraphQLJSON,
-      description: 'Structured JSON address',
     },
   }),
 });
@@ -662,12 +588,6 @@ export const TierType = new GraphQLObjectType({
           return tier.interval;
         },
       },
-      presets: {
-        type: new GraphQLList(GraphQLFloat),
-        resolve(tier) {
-          return tier.presets;
-        },
-      },
       maxQuantity: {
         type: GraphQLInt,
         resolve(tier) {
@@ -714,12 +634,6 @@ export const TierType = new GraphQLObjectType({
           return tier;
         },
       },
-      data: {
-        type: GraphQLJSON,
-        resolve(tier) {
-          return tier.data;
-        },
-      },
     };
   },
 });
@@ -753,14 +667,6 @@ export const OrderType = new GraphQLObjectType({
         type: GraphQLString,
         resolve(order) {
           return order.description;
-        },
-      },
-      publicMessage: {
-        description:
-          'Custom user message to show with the order, e.g. a special dedication, "in memory of", or to add a custom one liner when RSVP for an event',
-        type: GraphQLString,
-        resolve(order) {
-          return order.publicMessage;
         },
       },
       fromCollective: {
@@ -814,211 +720,6 @@ export const ConnectedAccountType = new GraphQLObjectType({
         type: GraphQLString,
         resolve(ca) {
           return ca.service;
-        },
-      },
-      username: {
-        type: GraphQLString,
-        resolve(ca, args, req) {
-          // Services which we consider the username to be public
-          const publicServices = ['github'];
-          if (req.remoteUser && req.remoteUser.isAdmin(ca.CollectiveId)) {
-            return ca.username;
-          } else if (publicServices.includes(ca.service)) {
-            return ca.username;
-          } else {
-            return null;
-          }
-        },
-      },
-      hash: {
-        type: GraphQLString,
-      },
-      createdAt: {
-        type: DateString,
-        resolve(ca) {
-          return ca.createdAt;
-        },
-      },
-      updatedAt: {
-        type: DateString,
-        resolve(ca) {
-          return ca.updatedAt;
-        },
-      },
-      createdByUser: {
-        type: UserType,
-        description: 'The account who connected this account',
-        async resolve(connectedAccount, _, req) {
-          const collective = await req.loaders.Collective.byId.load(connectedAccount.CollectiveId);
-          if (!req.remoteUser?.isAdminOfCollective(collective)) {
-            return null;
-          }
-          return connectedAccount.CreatedByUserId && req.loaders.User.byId.load(connectedAccount.CreatedByUserId);
-        },
-      },
-    };
-  },
-});
-
-/**
- * Checks if the user has permission to access the payment method.
- * @param {Request} req - The request object.
- * @param {PaymentMethod} paymentMethod - The payment method to check permission for.
- * @returns {Promise<boolean>} - True if the user has permission, false otherwise.
- */
-const hasPermissionOnPaymentMethod = async (req, paymentMethod) => {
-  if (!req.remoteUser) {
-    return false;
-  }
-
-  const collective = await req.loaders.Collective.byId.load(paymentMethod.CollectiveId);
-  if (!collective) {
-    return false;
-  } else if (req.remoteUser.isAdminOfCollectiveOrHost(collective)) {
-    return true;
-  }
-
-  if (paymentMethod.SourcePaymentMethodId) {
-    const sourcePaymentMethod = await req.loaders.PaymentMethod.byId.load(paymentMethod.SourcePaymentMethodId);
-    if (sourcePaymentMethod) {
-      const sourceCollective = await req.loaders.Collective.byId.load(sourcePaymentMethod.CollectiveId);
-      if (!sourceCollective) {
-        return false;
-      }
-
-      return req.remoteUser.isAdminOfCollectiveOrHost(sourceCollective);
-    }
-  }
-
-  return false;
-};
-
-export const PaymentMethodType = new GraphQLObjectType({
-  name: 'PaymentMethodType',
-  description: 'Sanitized PaymentMethod Info (PaymentMethod model)',
-  fields: () => {
-    return {
-      id: {
-        type: GraphQLInt,
-        resolve(paymentMethod) {
-          return paymentMethod.id;
-        },
-      },
-      uuid: {
-        type: GraphQLString,
-        resolve(paymentMethod, _, req) {
-          const isUnconfirmedGiftCard =
-            paymentMethod.type === PAYMENT_METHOD_TYPE.GIFTCARD && !paymentMethod.confirmedAt;
-          if (isUnconfirmedGiftCard && (!req.remoteUser || !req.remoteUser.isAdmin(paymentMethod.CollectiveId))) {
-            return null;
-          }
-
-          return paymentMethod.uuid;
-        },
-      },
-      expiryDate: {
-        type: DateString,
-        resolve(paymentMethod, _, req) {
-          // Keep gift cards expiry dates public for legacy compatibility when claiming as a new user
-          const isGiftCard = paymentMethod.type === 'giftcard';
-          if (!isGiftCard && !req.remoteUser?.isAdmin(paymentMethod.CollectiveId)) {
-            return null;
-          } else {
-            return paymentMethod.expiryDate;
-          }
-        },
-      },
-      service: {
-        type: GraphQLString,
-        resolve(paymentMethod) {
-          return paymentMethod.service.toUpperCase();
-        },
-      },
-      type: {
-        type: GraphQLString,
-        resolve(paymentMethod) {
-          return paymentMethod.type.toUpperCase();
-        },
-      },
-      data: {
-        type: GraphQLJSON,
-        resolve(paymentMethod, _, req) {
-          if (!req.remoteUser?.isAdmin(paymentMethod.CollectiveId)) {
-            return null;
-          }
-
-          // Protect and limit fields
-          let allowedFields = [];
-          if (paymentMethod.type === PAYMENT_METHOD_TYPE.GIFTCARD) {
-            allowedFields = ['email'];
-          } else if (paymentMethod.type === PAYMENT_METHOD_TYPE.CREDITCARD) {
-            allowedFields = ['fullName', 'expMonth', 'expYear', 'brand', 'country', 'last4'];
-          }
-
-          return pick(paymentMethod.data, allowedFields);
-        },
-      },
-      name: {
-        // last 4 digit of card number for Stripe
-        type: GraphQLString,
-        resolve(paymentMethod, _, req) {
-          if (!req.remoteUser?.isAdmin(paymentMethod.CollectiveId)) {
-            return null;
-          } else {
-            return paymentMethod.name;
-          }
-        },
-      },
-      monthlyLimitPerMember: {
-        type: GraphQLFloat,
-        async resolve(paymentMethod, _, req) {
-          if (!(await hasPermissionOnPaymentMethod(req, paymentMethod))) {
-            return null;
-          }
-          return paymentMethod.monthlyLimitPerMember;
-        },
-      },
-      balance: {
-        type: GraphQLFloat,
-        description: 'Returns the balance in the currency of this paymentMethod',
-        async resolve(paymentMethod, args, req) {
-          if (!(await hasPermissionOnPaymentMethod(req, paymentMethod))) {
-            return null;
-          }
-          const balance = await paymentMethod.getBalanceForUser(req.remoteUser);
-          return balance.amount;
-        },
-      },
-      orders: {
-        type: new GraphQLList(OrderType),
-        args: {
-          hasActiveSubscription: {
-            type: GraphQLBoolean,
-            description: 'Only returns orders that have an active subscription (monthly/yearly)',
-          },
-        },
-        async resolve(paymentMethod, args, req) {
-          if (!(await hasPermissionOnPaymentMethod(req, paymentMethod))) {
-            return null;
-          }
-          const query = {};
-          if (args.hasActiveSubscription) {
-            query.where = { status: { [Op.or]: [orderStatus.ACTIVE, orderStatus.ERROR] } };
-            query.include = [
-              {
-                model: models.Subscription,
-                where: { isActive: true },
-                required: true,
-              },
-            ];
-          }
-          return paymentMethod.getOrders(query);
-        },
-      },
-      currency: {
-        type: GraphQLString,
-        resolve(paymentMethod) {
-          return paymentMethod.currency;
         },
       },
     };
