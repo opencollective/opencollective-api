@@ -4,6 +4,7 @@ import logger from '../lib/logger';
 import { MutexLockError } from '../lib/mutex';
 import { handlePlaidWebhookEvent } from '../lib/plaid/webhooks';
 import { reportErrorToSentry } from '../lib/sentry';
+import { OrderLockedError } from '../models/Order';
 import paymentProviders from '../paymentProviders';
 import paypalWebhookHandler from '../paymentProviders/paypal/webhook';
 import transferwiseWebhookHandler from '../paymentProviders/transferwise/webhook';
@@ -17,6 +18,15 @@ export async function stripeWebhook(
     await paymentProviders.stripe.webhook(req);
     res.sendStatus(200);
   } catch (error) {
+    if (error instanceof OrderLockedError) {
+      // Another process is working on this order: Stripe will deliver the event again later
+      logger.info(
+        `stripe/webhook : order locked while handling ${req.body?.type} event ${req.body?.id}, Stripe will retry`,
+      );
+      res.sendStatus(409);
+      return;
+    }
+
     logger.error(`stripe/webhook : ${(error as Error).message}`, { body: req.body });
     reportErrorToSentry(error as Error, { req, handler: 'WEBHOOK' });
     next(error);

@@ -1,6 +1,6 @@
 import { TaxType } from '@opencollective/taxes';
 import debugLib from 'debug';
-import { get } from 'lodash';
+import { get, omit } from 'lodash';
 import {
   BelongsToCreateAssociationMixin,
   BelongsToGetAssociationMixin,
@@ -30,6 +30,7 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymen
 import PlatformConstants from '../constants/platform';
 import TierType from '../constants/tiers';
 import { TransactionTypes } from '../constants/transactions';
+import { ApolloError } from '../graphql/errors';
 import { executeOrder } from '../lib/payments';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../lib/sanitize-html';
@@ -57,11 +58,11 @@ const debug = debugLib('models:Order');
 
 /**
  * Thrown when an order is already locked by another process (see `Order.prototype.lock`).
- * Usually transient: callers like webhooks can retry later.
+ * Usually transient: callers like webhooks can retry later. Returned to GraphQL clients as an `OrderLocked` error.
  */
-export class OrderLockedError extends Error {
+export class OrderLockedError extends ApolloError {
   constructor() {
-    super('This order is already been processed, please try again later');
+    super('This order is already been processed, please try again later', 'OrderLocked');
     this.name = 'OrderLockedError';
   }
 }
@@ -1191,6 +1192,14 @@ Order.prototype.lock = async function (callback, { retries = 0, retryDelay = 500
     await sequelize.query(`UPDATE "Orders" SET data = data - 'lockedAt' WHERE id = :orderId`, {
       replacements: { orderId: this.id },
     });
+
+    // Drop the lock flag from this instance too (the callback may have reloaded it), so that saving it later does not
+    // lock the order again. Previous values are updated as well, to leave the changed fields as they are.
+    for (const values of [this.dataValues, this['_previousDataValues']]) {
+      if (values?.data?.lockedAt) {
+        values.data = omit(values.data, ['lockedAt']);
+      }
+    }
   }
 };
 

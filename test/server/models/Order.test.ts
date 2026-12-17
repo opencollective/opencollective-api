@@ -77,6 +77,25 @@ describe('server/models/Order', () => {
       expect(order.isLocked()).to.be.false;
     });
 
+    it('removes the lock flag from the instance when releasing the lock', async () => {
+      await order.lock(async () => {
+        await order.reload();
+        order.set('data', { ...order.data, memo: 'updated while locked' });
+      });
+
+      // Unsaved changes made while locked are kept, without the lock flag
+      expect(order.data.lockedAt).to.not.exist;
+      expect(order.data.memo).to.eq('updated while locked');
+      expect(order.changed('data')).to.be.true;
+
+      // Saving the instance afterwards does not lock the order again
+      await order.save();
+      await order.reload();
+      expect(order.data.lockedAt).to.not.exist;
+      expect(order.data.memo).to.eq('updated while locked');
+      expect(order.isLocked()).to.be.false;
+    });
+
     it('throws if the order is already locked', async () => {
       await expect(order.lock(() => order.lock())).to.be.rejectedWith(
         'This order is already been processed, please try again later',

@@ -1197,151 +1197,191 @@ export const chargeDisputeClosed = async (event: Stripe.Event) => {
     return;
   }
 
-  const disputeTransaction = await models.Transaction.findOne({
-    where: { data: { dispute: { id: dispute.id } } },
-  });
-  if (disputeTransaction) {
-    logger.info(
-      `Stripe Webhook: Dispute ${dispute.id} already processed in transaction #${disputeTransaction.id}. Skipping...`,
-    );
-    return;
-  }
-
-  const transactions = await models.Transaction.findAll({
-    where: {
-      TransactionGroup: chargeTransaction.TransactionGroup,
-    },
-    include: {
-      model: models.Order,
-      required: true,
-      include: [models.Subscription],
-    },
-  });
-
-  if (transactions.length > 0) {
-    const order = chargeTransaction.Order as OrderWithAccounts;
-
-    const disputeTransaction = dispute.balance_transactions.find(
-      tx => tx.type === 'adjustment' && tx.reporting_category === 'dispute',
-    );
-    const clearedAt = (disputeTransaction?.created && moment.unix(disputeTransaction.created).toDate()) as
-      Date | undefined;
-    const refundTransactionGroup = uuid();
-    // A lost dispute means it was decided as fraudulent
-    if (dispute.status === 'lost') {
-      await closeOrderDispute(
-        order,
-        order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.REFUNDED,
-        DISPUTE_LOST_RESTORED_ORDER_STATUSES,
-      );
-
-      const paymentMethod = await order.getPaymentMethod();
-      if (paymentMethod?.type === PAYMENT_METHOD_TYPE.CREDITCARD) {
-        await models.SuspendedAsset.suspendCreditCard(paymentMethod, `CreditCard was disputed in order ${order.id}`);
-      }
-
-      // Create refund transaction for the fraudulent charge
-      if (!chargeTransaction.RefundTransactionId) {
-        await createRefundTransaction(
-          chargeTransaction,
-          0,
-          {
-            ...chargeTransaction.data,
-            dispute,
-            refundTransactionId: chargeTransaction.id,
-          },
-          null,
-          refundTransactionGroup,
-          clearedAt,
-          RefundKind.DISPUTE,
-        );
-      }
-      // A won dispute means it was decided as not fraudulent, and a closed inquiry (warning_closed) never escalated
-    } else if (dispute.status === 'won' || dispute.status === 'warning_closed') {
-      // We should not resume the subscription because a dispute is a strong signal the user does not want to pay anymore
-      await closeOrderDispute(
-        order,
-        order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.PAID,
-        DISPUTE_WON_RESTORED_ORDER_STATUSES,
-      );
+  // Gather the dispute fee details before locking the order, so that it stays locked only while the dispute is recorded
+  const disputeFeeDetails = dispute.balance_transactions
+    .find(tx => tx.type === 'adjustment' && tx.reporting_category === 'dispute')
+    ?.fee_details?.find(feeDetails => feeDetails.description === 'Dispute fee');
+  let disputeFee: {
+    currency: SupportedCurrency;
+    amount: number;
+    fiscalHost: Collective;
+    hostCurrencyFxRate: number;
+    vendor: Collective;
+  } | null = null;
+  if (disputeFeeDetails) {
+    const currency = disputeFeeDetails.currency.toUpperCase() as SupportedCurrency;
+    if (!isSupportedCurrency(currency)) {
+      reportMessageToSentry(`Unsupported currency ${currency} for dispute fee`, {
+        extra: { dispute, chargeTransaction },
+      });
     }
 
-    // Create transaction for dispute fee debiting the fiscal host
-    const feeDetails = disputeTransaction?.fee_details?.find(feeDetails => feeDetails.description === 'Dispute fee');
-    if (feeDetails) {
-      const currency = feeDetails.currency.toUpperCase() as SupportedCurrency;
-      if (!isSupportedCurrency(currency)) {
-        reportMessageToSentry(`Unsupported currency ${currency} for dispute fee`, {
-          extra: { dispute, chargeTransaction },
+    const fiscalHost = await models.Collective.findByPk(chargeTransaction.HostCollectiveId);
+    disputeFee = {
+      currency,
+      amount: convertFromStripeAmount(currency, Math.abs(disputeFeeDetails.amount)),
+      fiscalHost,
+      hostCurrencyFxRate: await getFxRate(currency, fiscalHost.currency),
+      vendor: await getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE),
+    };
+  }
+
+  // Process the closed dispute only once, even when Stripe delivers the event several times at the same time
+  await chargeTransaction.Order!.lock(
+    async () => {
+      // Reload to see changes made by a delivery that held the lock before this one, and to keep the lock flag in
+      // `order.data`, which is written below
+      await chargeTransaction.Order!.reload();
+
+      // A delivery that held the lock before this one already settled the dispute. Also re-read whether the charge
+      // was refunded while waiting for the lock.
+      const lockedChargeTransaction = await models.Transaction.findByPk(chargeTransaction.id, {
+        attributes: ['id', 'isDisputed', 'RefundTransactionId'],
+      });
+      if (!lockedChargeTransaction?.isDisputed) {
+        return;
+      }
+
+      const disputeTransaction = await models.Transaction.findOne({
+        where: { data: { dispute: { id: dispute.id } } },
+      });
+      if (disputeTransaction) {
+        logger.info(
+          `Stripe Webhook: Dispute ${dispute.id} already processed in transaction #${disputeTransaction.id}. Skipping...`,
+        );
+        return;
+      }
+
+      const transactions = await models.Transaction.findAll({
+        where: {
+          TransactionGroup: chargeTransaction.TransactionGroup,
+        },
+        include: {
+          model: models.Order,
+          required: true,
+          include: [models.Subscription],
+        },
+      });
+
+      if (transactions.length > 0) {
+        const order = chargeTransaction.Order as OrderWithAccounts;
+
+        const disputeTransaction = dispute.balance_transactions.find(
+          tx => tx.type === 'adjustment' && tx.reporting_category === 'dispute',
+        );
+        const clearedAt = (disputeTransaction?.created && moment.unix(disputeTransaction.created).toDate()) as
+          Date | undefined;
+        const refundTransactionGroup = uuid();
+        // A lost dispute means it was decided as fraudulent
+        if (dispute.status === 'lost') {
+          await closeOrderDispute(
+            order,
+            order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.REFUNDED,
+            DISPUTE_LOST_RESTORED_ORDER_STATUSES,
+          );
+
+          const paymentMethod = await order.getPaymentMethod();
+          if (paymentMethod?.type === PAYMENT_METHOD_TYPE.CREDITCARD) {
+            await models.SuspendedAsset.suspendCreditCard(
+              paymentMethod,
+              `CreditCard was disputed in order ${order.id}`,
+            );
+          }
+
+          // Create refund transaction for the fraudulent charge
+          if (!lockedChargeTransaction.RefundTransactionId) {
+            await createRefundTransaction(
+              chargeTransaction,
+              0,
+              {
+                ...chargeTransaction.data,
+                dispute,
+                refundTransactionId: chargeTransaction.id,
+              },
+              null,
+              refundTransactionGroup,
+              clearedAt,
+              RefundKind.DISPUTE,
+            );
+          }
+          // A won dispute means it was decided as not fraudulent, and a closed inquiry (warning_closed) never escalated
+        } else if (dispute.status === 'won' || dispute.status === 'warning_closed') {
+          // We should not resume the subscription because a dispute is a strong signal the user does not want to pay anymore
+          await closeOrderDispute(
+            order,
+            order.SubscriptionId ? OrderStatuses.CANCELLED : OrderStatuses.PAID,
+            DISPUTE_WON_RESTORED_ORDER_STATUSES,
+          );
+        }
+
+        // Create transaction for dispute fee debiting the fiscal host
+        if (disputeFee) {
+          const { currency, amount, fiscalHost, hostCurrencyFxRate, vendor } = disputeFee;
+          await models.Transaction.createDoubleEntry({
+            type: 'CREDIT',
+            HostCollectiveId: null,
+            CollectiveId: vendor.id,
+            FromCollectiveId: fiscalHost.id,
+            OrderId: chargeTransaction.OrderId,
+            TransactionGroup: refundTransactionGroup,
+            amount: amount,
+            netAmountInCollectiveCurrency: amount,
+            amountInHostCurrency: amount,
+            hostCurrency: currency,
+            currency: currency,
+            description: 'Stripe Transaction Dispute Fee',
+            paymentProcessorFeeInHostCurrency: 0,
+            hostFeeInHostCurrency: 0,
+            platformFeeInHostCurrency: 0,
+            hostCurrencyFxRate,
+            kind: TransactionKind.PAYMENT_PROCESSOR_DISPUTE_FEE,
+            clearedAt,
+            data: { dispute },
+            refundKind: RefundKind.DISPUTE,
+          });
+        }
+
+        // The dispute is settled, whether or not Stripe charged a dispute fee
+        if (['won', 'lost', 'warning_closed'].includes(dispute.status)) {
+          await Promise.all(
+            transactions.map(async transaction => {
+              await transaction.update({ isDisputed: false });
+            }),
+          );
+
+          // A recurring order leaves DISPUTED on its first close, so also look for other charges that are still disputed
+          const user = chargeTransaction.createdByUser!;
+          const userHasDisputedOrders = await user.hasDisputedOrders();
+          const userHasDisputedCharges = await models.Transaction.count({
+            where: { CreatedByUserId: user.id, isDisputed: true },
+          });
+          if (!userHasDisputedOrders && !userHasDisputedCharges) {
+            await user.unlimitFeature(FEATURE.ORDER);
+          }
+        }
+
+        await models.Activity.create({
+          type: ActivityTypes.ORDER_DISPUTE_CLOSED,
+          CollectiveId: order.collective.id,
+          FromCollectiveId: order.FromCollectiveId,
+          OrderId: order.id,
+          HostCollectiveId: order.collective.HostCollectiveId,
+          data: {
+            order: order.info,
+            fromAccountInfo: order.data?.fromAccountInfo,
+            fromCollective: order.fromCollective.info,
+            host: order.collective.host?.info,
+            toCollective: order.collective.info,
+            tierName: order.Tier?.name,
+            reason: dispute.status,
+            paymentProcessorUrl: getDashboardObjectIdURL(dispute.id, event.account),
+            dispute,
+          },
         });
       }
-
-      const amount = convertFromStripeAmount(currency, Math.abs(feeDetails.amount));
-      const fiscalHost = await models.Collective.findByPk(chargeTransaction.HostCollectiveId);
-      const hostCurrencyFxRate = await getFxRate(currency, fiscalHost.currency);
-      const vendor = await getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE);
-      await models.Transaction.createDoubleEntry({
-        type: 'CREDIT',
-        HostCollectiveId: null,
-        CollectiveId: vendor.id,
-        FromCollectiveId: fiscalHost.id,
-        OrderId: chargeTransaction.OrderId,
-        TransactionGroup: refundTransactionGroup,
-        amount: amount,
-        netAmountInCollectiveCurrency: amount,
-        amountInHostCurrency: amount,
-        hostCurrency: currency,
-        currency: currency,
-        description: 'Stripe Transaction Dispute Fee',
-        paymentProcessorFeeInHostCurrency: 0,
-        hostFeeInHostCurrency: 0,
-        platformFeeInHostCurrency: 0,
-        hostCurrencyFxRate,
-        kind: TransactionKind.PAYMENT_PROCESSOR_DISPUTE_FEE,
-        clearedAt,
-        data: { dispute },
-        refundKind: RefundKind.DISPUTE,
-      });
-    }
-
-    // The dispute is settled, whether or not Stripe charged a dispute fee
-    if (['won', 'lost', 'warning_closed'].includes(dispute.status)) {
-      await Promise.all(
-        transactions.map(async transaction => {
-          await transaction.update({ isDisputed: false });
-        }),
-      );
-
-      // A recurring order leaves DISPUTED on its first close, so also look for other charges that are still disputed
-      const user = chargeTransaction.createdByUser!;
-      const userHasDisputedOrders = await user.hasDisputedOrders();
-      const userHasDisputedCharges = await models.Transaction.count({
-        where: { CreatedByUserId: user.id, isDisputed: true },
-      });
-      if (!userHasDisputedOrders && !userHasDisputedCharges) {
-        await user.unlimitFeature(FEATURE.ORDER);
-      }
-    }
-
-    await models.Activity.create({
-      type: ActivityTypes.ORDER_DISPUTE_CLOSED,
-      CollectiveId: order.collective.id,
-      FromCollectiveId: order.FromCollectiveId,
-      OrderId: order.id,
-      HostCollectiveId: order.collective.HostCollectiveId,
-      data: {
-        order: order.info,
-        fromAccountInfo: order.data?.fromAccountInfo,
-        fromCollective: order.fromCollective.info,
-        host: order.collective.host?.info,
-        toCollective: order.collective.info,
-        tierName: order.Tier?.name,
-        reason: dispute.status,
-        paymentProcessorUrl: getDashboardObjectIdURL(dispute.id, event.account),
-        dispute,
-      },
-    });
-  }
+    },
+    { retries: 10, retryDelay: 500 },
+  );
 };
 
 // ERROR is live: a failed recurring charge keeps the subscription active for retries, which must stop during the review
