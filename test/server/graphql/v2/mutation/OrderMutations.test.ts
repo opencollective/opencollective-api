@@ -5603,23 +5603,36 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         });
 
         describe('when marking as paid and as expired at the same time', () => {
+          // Fails instead of waiting forever when an expected step does not happen
+          const waitFor = async (promise: Promise<void>, step: string) => {
+            let timeout: NodeJS.Timeout;
+            const timedOut = new Promise<never>((_, reject) => {
+              timeout = setTimeout(() => reject(new Error(`Timed out waiting for ${step}`)), 5000);
+            });
+            try {
+              await Promise.race([promise, timedOut]);
+            } finally {
+              clearTimeout(timeout);
+            }
+          };
+
           // Holds the first action inside the order lock until the second request is waiting for that lock
           const runOverlapping = async (firstAction: 'MARK_AS_PAID' | 'MARK_AS_EXPIRED') => {
             const secondAction = firstAction === 'MARK_AS_PAID' ? 'MARK_AS_EXPIRED' : 'MARK_AS_PAID';
             const overlapSandbox = createSandbox();
+            let signalFirstEntered: () => void;
+            const firstEntered = new Promise<void>(resolve => (signalFirstEntered = resolve));
+            let signalSecondWaiting: () => void;
+            const secondWaiting = new Promise<void>(resolve => (signalSecondWaiting = resolve));
+            let firstRequest: ReturnType<typeof graphqlQueryV2> | undefined;
             try {
-              let signalFirstEntered: () => void;
-              const firstEntered = new Promise<void>(resolve => (signalFirstEntered = resolve));
-              let signalSecondWaiting: () => void;
-              const secondWaiting = new Promise<void>(resolve => (signalSecondWaiting = resolve));
-
               const firstMethod = firstAction === 'MARK_AS_PAID' ? 'markAsPaid' : 'markAsExpired';
               const originalFirstMethod = models.Order.prototype[firstMethod];
               let firstMethodCalls = 0;
               overlapSandbox.stub(models.Order.prototype, firstMethod).callsFake(async function (this: Order, user) {
                 if (++firstMethodCalls === 1) {
                   signalFirstEntered();
-                  await secondWaiting;
+                  await waitFor(secondWaiting, 'the second request to wait for the lock');
                 }
                 return originalFirstMethod.call(this, user);
               });
@@ -5635,12 +5648,12 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
               });
 
               const orderReference = { id: idEncode(order.id, 'order') };
-              const firstRequest = graphqlQueryV2(
+              firstRequest = graphqlQueryV2(
                 processPendingOrderMutation,
                 { order: orderReference, action: firstAction },
                 hostAdminUser,
               );
-              await firstEntered;
+              await waitFor(firstEntered, 'the first request to get the lock');
               const secondRequest = graphqlQueryV2(
                 processPendingOrderMutation,
                 { order: orderReference, action: secondAction },
@@ -5650,6 +5663,9 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
               const [first, second] = await Promise.all([firstRequest, secondRequest]);
               return { first, second };
             } finally {
+              // Release and settle the first request if a step timed out, before restoring the stubs
+              signalSecondWaiting();
+              await firstRequest?.catch(() => undefined);
               overlapSandbox.restore();
             }
           };
