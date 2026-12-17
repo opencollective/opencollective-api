@@ -1464,6 +1464,18 @@ describe('server/models/Collective', () => {
     });
   });
 
+  describe('addUserWithRole', () => {
+    it('does not add a member for the HOST role and resolves to undefined', async () => {
+      const hostCollective = await fakeCollective();
+      const user = await fakeUser();
+      const result = await hostCollective.addUserWithRole(user, roles.HOST);
+      expect(result).to.be.undefined;
+      expect(await models.Member.count({ where: { MemberCollectiveId: user.CollectiveId, role: roles.HOST } })).to.eq(
+        0,
+      );
+    });
+  });
+
   describe('members', () => {
     describe('getAdminUsers', () => {
       it('gets admin users for collective', async () => {

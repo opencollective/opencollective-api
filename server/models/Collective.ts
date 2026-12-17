@@ -2094,9 +2094,10 @@ class Collective extends ModelWithPublicId<
       order?: Order;
     } = {},
     transaction: SequelizeTransaction | undefined = undefined,
-  ) {
+  ): Promise<Member | undefined> {
     if (role === roles.HOST) {
-      return logger.info('Please use Collective.addHost(hostCollective, remoteUser);');
+      logger.info('Please use Collective.addHost(hostCollective, remoteUser);');
+      return undefined;
     }
 
     const sequelizeParams = transaction ? { transaction } : undefined;
