@@ -105,7 +105,8 @@
     "slowRequest": "SLOW_REQUEST",
     "slowRequestThreshold": "SLOW_REQUEST_THRESHOLD",
     "slowMiddleware": "LOG_SLOW_MIDDLEWARE",
-    "slowMiddlewareThreshold": "LOG_SLOW_MIDDLEWARE_THRESHOLD"
+    "slowMiddlewareThreshold": "LOG_SLOW_MIDDLEWARE_THRESHOLD",
+    "highHeapThreshold": "LOG_HIGH_HEAP_THRESHOLD"
   },
   "platform": {
     "collectiveId": "OC_PLATFORM_COLLECTIVE_ID",
