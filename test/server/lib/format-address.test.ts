@@ -210,6 +210,14 @@ describe('server/lib/format-address', () => {
         expect(result).to.equal('100000, 北京市Dongcheng, 1 Chang An Avenue');
       });
 
+      it('formats a Korean address in a region merged by the source but still offered by the frontend', async () => {
+        const result = await formatAddress({
+          country: 'KR',
+          structured: { address1: '1 Jebong-ro', city: 'Dong-gu', zone: '29', postalCode: '61475' },
+        });
+        expect(result).to.equal('광주 Dong-gu, 1 Jebong-ro, 61475');
+      });
+
       it('accepts the short forms of Argentinian postal codes', async () => {
         const address = { address1: 'Av. Corrientes 1', city: 'Buenos Aires', zone: 'C' };
         for (const postalCode of ['1043', 'C1043', 'C1043AAZ']) {
