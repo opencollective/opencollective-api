@@ -27,7 +27,6 @@ import logger from '../lib/logger';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
 import Temporal from '../lib/sequelize-temporal';
-import twoFactorAuthLib from '../lib/two-factor-authentication';
 import { isValidEmail, parseToBoolean } from '../lib/utils';
 
 import Activity from './Activity';
@@ -55,28 +54,28 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
 
   declare public readonly id: CreationOptional<number>;
   declare public email: string;
-  declare public emailWaitingForValidation: CreationOptional<string>;
-  declare public emailConfirmationToken: CreationOptional<string>;
+  declare public emailWaitingForValidation: CreationOptional<string | null>;
+  declare public emailConfirmationToken: CreationOptional<string | null>;
   /**
    * @deprecated use `UserTwoFactorAuthMethod`
    */
-  declare public twoFactorAuthToken: CreationOptional<string>;
+  declare public twoFactorAuthToken: CreationOptional<string | null>;
   /**
    * @deprecated use `UserTwoFactorAuthMethod`
    */
-  declare public yubikeyDeviceId: CreationOptional<string>;
-  declare public twoFactorAuthRecoveryCodes: CreationOptional<string[]>;
-  declare public CollectiveId: number;
-  declare public newsletterOptIn: boolean;
-  declare public data: CreationOptional<Record<string, unknown> & UserData>;
+  declare public yubikeyDeviceId: CreationOptional<string | null>;
+  declare public twoFactorAuthRecoveryCodes: CreationOptional<string[] | null>;
+  declare public CollectiveId: CreationOptional<number | null>;
+  declare public newsletterOptIn: CreationOptional<boolean>;
+  declare public data: CreationOptional<(Record<string, unknown> & UserData) | null>;
   declare public createdAt: CreationOptional<Date>;
-  declare public changelogViewDate: CreationOptional<Date>;
+  declare public changelogViewDate: CreationOptional<Date | null>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public confirmedAt: CreationOptional<Date>;
-  declare public lastLoginAt: CreationOptional<Date>;
-  declare public passwordHash: CreationOptional<string>;
-  declare public passwordUpdatedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public confirmedAt: CreationOptional<Date | null>;
+  declare public lastLoginAt: CreationOptional<Date | null>;
+  declare public passwordHash: CreationOptional<string | null>;
+  declare public passwordUpdatedAt: CreationOptional<Date | null>;
 
   // TODO: We should ideally rely on this.changed(...)
   public _emailChanged?: NonAttribute<boolean>;
@@ -726,10 +725,6 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   };
 
   // Getters
-
-  hasTwoFactorAuthentication(): NonAttribute<Promise<boolean>> {
-    return twoFactorAuthLib.userHasTwoFactorAuthEnabled(this);
-  }
 
   // @deprecated
   get name(): NonAttribute<Promise<string>> {

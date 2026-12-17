@@ -4,6 +4,7 @@ import sinon, { createSandbox } from 'sinon';
 
 import ActivityTypes, { ActivityClasses } from '../../../server/constants/activities';
 import { CollectiveType } from '../../../server/constants/collectives';
+import type { UncheckedActivityType } from '../../../server/lib/notifications/typed-activity';
 import * as redisLib from '../../../server/lib/redis';
 import { getCollectiveFeed } from '../../../server/lib/timeline';
 import { Activity, Collective, Op, User } from '../../../server/models';
@@ -173,7 +174,12 @@ describe('server/lib/timeline', () => {
     };
 
     const createActivity = (collective: Collective, type: ActivityTypes, createdAt: Date) =>
-      Activity.create({ type, CollectiveId: collective.id, createdAt, data: { notify: false } });
+      Activity.create({
+        type: type as UncheckedActivityType,
+        CollectiveId: collective.id,
+        createdAt,
+        data: { notify: false },
+      });
 
     it('keys the cached feed by account id, so a slug taken over by another account starts a new feed', async () => {
       const accountA = await fakeCollective();
@@ -353,7 +359,7 @@ describe('server/lib/timeline', () => {
     const host = await fakeActiveHost();
     const organization = await fakeCollective({ type: CollectiveType.VENDOR, ParentCollectiveId: host.id });
     const activity = await Activity.create({
-      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR as UncheckedActivityType,
       CollectiveId: host.id,
       HostCollectiveId: host.id,
       FromCollectiveId: organization.id,
@@ -374,7 +380,7 @@ describe('server/lib/timeline', () => {
   it('keeps vendor conversions in feeds served from the cache', async () => {
     const host = await fakeActiveHost();
     const activity = await Activity.create({
-      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+      type: ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR as UncheckedActivityType,
       CollectiveId: host.id,
       HostCollectiveId: host.id,
       data: { notify: false },
@@ -408,7 +414,7 @@ describe('server/lib/timeline', () => {
     const flaggedAccount = await fakeCollective({ HostCollectiveId: host.id });
 
     await Activity.create({
-      type: ActivityTypes.FISCAL_HOST_NOTE_SET,
+      type: ActivityTypes.FISCAL_HOST_NOTE_SET as UncheckedActivityType,
       CollectiveId: host.id,
       HostCollectiveId: host.id,
       FromCollectiveId: flaggedAccount.id,
@@ -417,7 +423,7 @@ describe('server/lib/timeline', () => {
     });
     // Another host flagged this host: that note must not show up in this host's own feed.
     await Activity.create({
-      type: ActivityTypes.FISCAL_HOST_NOTE_SET,
+      type: ActivityTypes.FISCAL_HOST_NOTE_SET as UncheckedActivityType,
       CollectiveId: otherHost.id,
       HostCollectiveId: otherHost.id,
       FromCollectiveId: host.id,

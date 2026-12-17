@@ -3,6 +3,7 @@ import { keyBy, round, sum, uniq } from 'lodash';
 import moment from 'moment';
 import {
   BelongsToGetAssociationMixin,
+  CreationOptional,
   DataTypes,
   ForeignKey,
   InferAttributes,
@@ -95,7 +96,7 @@ const UtilizationTypeToPricePlanKeyMap: Record<UtilizationType, keyof PlatformSu
   [UtilizationType.EXPENSES_PAID]: 'pricePerAdditionalExpense',
 };
 
-type PeriodUtilization = Record<UtilizationType, number>;
+export type PeriodUtilization = Record<UtilizationType, number>;
 
 /**
  * True if `next` is a downgrade relative to `prev`.
@@ -162,13 +163,13 @@ class PlatformSubscription extends Model<
 > {
   public static readonly tableName = 'PlatformSubscriptions' as const;
 
-  declare id: number;
+  declare id: CreationOptional<number>;
   declare CollectiveId: ForeignKey<Collective['id']>;
-  declare plan: Partial<PlatformSubscriptionPlan>;
+  declare plan: CreationOptional<Partial<PlatformSubscriptionPlan>>;
   declare period: Range<Date>;
-  declare featureProvisioningStatus: 'PENDING' | 'PROVISIONED' | 'DEPROVISIONED';
-  declare createdAt: Date;
-  declare updatedAt: Date;
+  declare featureProvisioningStatus: CreationOptional<'PENDING' | 'PROVISIONED' | 'DEPROVISIONED'>;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
   declare deletedAt?: Date;
 
   declare collective?: NonAttribute<Collective>;

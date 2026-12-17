@@ -30,16 +30,16 @@ class PersonalToken extends ModelWithPublicId<
 
   declare public readonly id: CreationOptional<number>;
   declare public token: string;
-  declare public expiresAt: Date;
+  declare public expiresAt: Date | null;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public lastUsedAt: CreationOptional<Date>;
-  declare public data: z.infer<typeof personelTokenDataSchema>;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public lastUsedAt: CreationOptional<Date | null>;
+  declare public data: z.infer<typeof personelTokenDataSchema> | null;
   declare public CollectiveId: number;
   declare public UserId: ForeignKey<User['id']>;
-  declare public scope: oAuthScopes[];
-  declare public name: string;
+  declare public scope: oAuthScopes[] | null;
+  declare public name: string | null;
   declare public preAuthorize2FA: CreationOptional<boolean>;
 
   declare public application?: NonAttribute<Application>;

@@ -1,9 +1,27 @@
 import config from 'config';
+import type { Transaction } from 'sequelize';
 
+import ExpenseType from '../../constants/expense-type';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
 import stripe, { convertToStripeAmount } from '../../lib/stripe';
 import { Expense, PaymentMethod } from '../../models';
 import { PayoutMethodTypes } from '../../models/PayoutMethod';
+
+/**
+ * Only platform invoices (platform billing and settlements, with a Stripe payout method) can be paid by card.
+ * Their payee is the platform, so the payment is always made on the platform Stripe account.
+ */
+export async function isExpensePayableByCard(
+  expense: Expense,
+  { transaction }: { transaction?: Transaction } = {},
+): Promise<boolean> {
+  if (![ExpenseType.PLATFORM_BILLING, ExpenseType.SETTLEMENT].includes(expense.type)) {
+    return false;
+  }
+
+  const payoutMethod = await expense.getPayoutMethod({ transaction });
+  return payoutMethod?.type === PayoutMethodTypes.STRIPE;
+}
 
 export async function chargePlatformBillingExpenseWithStripe(expense: Expense) {
   const payoutMethod = await expense.getPayoutMethod();

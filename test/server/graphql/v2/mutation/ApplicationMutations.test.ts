@@ -3,6 +3,7 @@ import config from 'config';
 import gql from 'fake-tag';
 import { times } from 'lodash';
 import { generateSecret, generateSync } from 'otplib';
+import sinon from 'sinon';
 
 import { crypto } from '../../../../../server/lib/encryption';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
@@ -57,8 +58,16 @@ const VALID_APPLICATION_PARAMS = {
   redirectUri: 'https://example.com/callback',
 };
 
+const stubProductionHosts = () =>
+  sinon.stub(config, 'host').value({
+    ...config.host,
+    website: 'https://opencollective.com',
+    api: 'https://api.opencollective.com',
+  });
+
 describe('server/graphql/v2/mutation/ApplicationMutations', () => {
   before(resetTestDB);
+  afterEach(() => sinon.restore());
 
   describe('createApplicationMutation', () => {
     it('must be logged in', async () => {
@@ -197,6 +206,29 @@ describe('server/graphql/v2/mutation/ApplicationMutations', () => {
 
       expect(result.errors).to.not.exist;
       expect(result.data.createApplication.redirectUri).to.eq('http://localhost:3000/callback');
+    });
+
+    it('rejects redirect URIs on the platform hosts', async () => {
+      stubProductionHosts();
+      const user = await fakeUser();
+      for (const redirectUri of [
+        'https://opencollective.com/some-page?x=1',
+        'https://api.opencollective.com/callback',
+      ]) {
+        const result = await graphqlQueryV2(
+          CREATE_APPLICATION_MUTATION,
+          { application: { ...VALID_APPLICATION_PARAMS, redirectUri } },
+          user,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          `OAuth redirect URIs cannot point to the platform's own hosts: ${redirectUri}`,
+        );
+        expect(result.data.createApplication).to.be.null;
+      }
+
+      expect(await models.Application.count({ where: { CreatedByUserId: user.id } })).to.eq(0);
     });
   });
 
@@ -352,6 +384,49 @@ describe('server/graphql/v2/mutation/ApplicationMutations', () => {
 
       await application.reload();
       expect(application.callbackUrl).to.not.equal('javascript:alert(1)');
+    });
+
+    it('rejects redirect URIs on the platform hosts', async () => {
+      stubProductionHosts();
+      const application = await fakeApplication({ type: 'oAuth', callbackUrl: 'https://example.com/callback' });
+      const user = await application.getCreatedByUser();
+      for (const redirectUri of [
+        'https://opencollective.com/some-page?x=1',
+        'https://api.opencollective.com/callback',
+      ]) {
+        const result = await graphqlQueryV2(
+          UPDATE_APPLICATION_MUTATION,
+          { application: { legacyId: application.id, redirectUri } },
+          user,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors[0].message).to.eq(
+          `OAuth redirect URIs cannot point to the platform's own hosts: ${redirectUri}`,
+        );
+        expect(result.data.updateApplication).to.be.null;
+      }
+
+      await application.reload();
+      expect(application.callbackUrl).to.eq('https://example.com/callback');
+    });
+
+    it('updates the name of an existing application whose redirect URI is on a platform host', async () => {
+      stubProductionHosts();
+      const callbackUrl = 'https://opencollective.com/callback';
+      const application = await fakeApplication({ type: 'oAuth', callbackUrl });
+      const user = await application.getCreatedByUser();
+      for (const input of [{ name: 'Renamed application' }, { name: 'Renamed again', redirectUri: callbackUrl }]) {
+        const result = await graphqlQueryV2(
+          UPDATE_APPLICATION_MUTATION,
+          { application: { legacyId: application.id, ...input } },
+          user,
+        );
+
+        expect(result.errors).to.not.exist;
+        expect(result.data.updateApplication.name).to.eq(input.name);
+        expect(result.data.updateApplication.redirectUri).to.eq(callbackUrl);
+      }
     });
 
     it('rejects data: redirect URIs', async () => {

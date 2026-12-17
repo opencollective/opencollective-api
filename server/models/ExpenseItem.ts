@@ -36,15 +36,15 @@ class ExpenseItem extends ModelWithPublicId<
   declare public CreatedByUserId: ForeignKey<User['id']>;
   declare public amount: number;
   declare public currency: SupportedCurrency;
-  declare public expenseCurrencyFxRate: number;
-  declare public expenseCurrencyFxRateSource: FX_RATE_SOURCE | `${FX_RATE_SOURCE}`;
-  declare public url: string;
+  declare public expenseCurrencyFxRate: CreationOptional<number>;
+  declare public expenseCurrencyFxRateSource: FX_RATE_SOURCE | `${FX_RATE_SOURCE}` | null;
+  declare public url: string | null;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public incurredAt: Date;
-  declare public description: CreationOptional<string>;
-  declare public order: number;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public incurredAt: CreationOptional<Date>;
+  declare public description: CreationOptional<string | null>;
+  declare public order: CreationOptional<number>;
 
   declare public Expense: NonAttribute<Expense>;
 

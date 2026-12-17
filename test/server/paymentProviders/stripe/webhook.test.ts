@@ -10,6 +10,7 @@ import Stripe from 'stripe';
 import ActivityTypes from '../../../../server/constants/activities';
 import { Service } from '../../../../server/constants/connected-account';
 import ExpenseStatuses from '../../../../server/constants/expense-status';
+import ExpenseType from '../../../../server/constants/expense-type';
 import FEATURE from '../../../../server/constants/feature';
 import OrderStatuses from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
@@ -2017,11 +2018,11 @@ describe('webhook', () => {
 
       payee = await fakeCollective();
 
-      // Stripe expense payments are not necessarily paid through a STRIPE payout method (card-funded
-      // expense payments carry the payee's method), so use an explicit non-Stripe one here.
-      const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+      // Only platform invoices with a Stripe payout method can be paid by card
+      const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.STRIPE });
 
       expense = await fakeExpense({
+        type: ExpenseType.PLATFORM_BILLING,
         status: ExpenseStatuses.APPROVED,
         Collective: payee.id,
         FromCollectiveId: fromCollective.id,
@@ -2079,7 +2080,7 @@ describe('webhook', () => {
         expect(metricsCountStub.firstCall.args).to.deep.equal([
           'thirdparty.stripe.payment.succeeded',
           1,
-          { attributes: { flow: 'payout', method: 'BANK_ACCOUNT' } },
+          { attributes: { flow: 'payout', method: 'STRIPE' } },
         ]);
       });
 
@@ -2147,7 +2148,7 @@ describe('webhook', () => {
         expect(metricsCountStub.firstCall.args).to.deep.equal([
           'thirdparty.stripe.payment.failed',
           1,
-          { attributes: { flow: 'payout', method: 'BANK_ACCOUNT', error_type: 'card_declined' } },
+          { attributes: { flow: 'payout', method: 'STRIPE', error_type: 'card_declined' } },
         ]);
       });
 
@@ -2308,6 +2309,148 @@ describe('webhook', () => {
         expect(expense.status).to.eql(ExpenseStatuses.PROCESSING);
         expect(expense.data.stripePaymentIntent!.id).to.eql(olderIntentId);
         expect(expense.data.previousStripePaymentIntents!.map(pi => pi.id)).to.include(currentIntentId);
+      });
+    });
+
+    describe('only platform invoices are paid by card', () => {
+      it('records the payment of a settlement paid on the platform account', async () => {
+        await expense.update({ type: ExpenseType.SETTLEMENT });
+        event.account = config.stripe.accountId;
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PAID);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.have.been.calledOnce;
+      });
+
+      it("records the payment of a platform invoice paid on the Stripe account of its payee's host", async () => {
+        event.account = 'testUserName';
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PAID);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.have.been.calledOnce;
+      });
+
+      it("does not record the payment of a platform invoice paid on the Stripe account of a payee's former host", async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        const otherHost = await fakeActiveHost();
+        await fromCollective.update({ HostCollectiveId: otherHost.id });
+        event.account = 'testUserName';
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+        assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
+      });
+
+      it('does not record the payment of a regular expense to a hosted collective', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        const formerHost = await fakeActiveHost();
+        await fakeConnectedAccount({ CollectiveId: formerHost.id, service: 'stripe', username: 'acct_former' });
+        const currentHost = await fakeActiveHost();
+        await fakeConnectedAccount({ CollectiveId: currentHost.id, service: 'stripe', username: 'acct_current' });
+        const hostedPayee = await fakeCollective({ HostCollectiveId: formerHost.id });
+        const regularExpense = await fakeExpense({
+          type: ExpenseType.INVOICE,
+          status: ExpenseStatuses.APPROVED,
+          FromCollectiveId: hostedPayee.id,
+          PayoutMethodId: (await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT })).id,
+          currency: 'USD',
+          amount: 100e2,
+          data: { stripePaymentIntent: { id: randStr('pi_fake') } },
+        });
+        await hostedPayee.update({ HostCollectiveId: currentHost.id });
+        event.account = 'acct_former';
+        event.data.object.id = regularExpense.data.stripePaymentIntent!.id;
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await regularExpense.reload();
+        expect(regularExpense.status).to.eql(ExpenseStatuses.APPROVED);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+        expect(await models.Transaction.count({ where: { CollectiveId: hostedPayee.id } })).to.eql(0);
+        assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
+      });
+
+      for (const accountLabel of ['the platform account', 'a connected account']) {
+        it(`does not record the payment of a regular expense made on ${accountLabel}`, async () => {
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+          await expense.update({ type: ExpenseType.INVOICE });
+          event.account = accountLabel === 'a connected account' ? 'testUserName' : config.stripe.accountId;
+
+          await webhook.stripePaymentIntentSucceeded(event);
+
+          await expense.reload();
+          expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+          expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+          assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
+        });
+      }
+
+      it('does not record the payment of a platform invoice made on another Stripe account', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        event.account = 'acct_other';
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+        assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
+      });
+
+      it('does not record the payment of a platform invoice without a Stripe payout method', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        await expense.update({ PayoutMethodId: payoutMethod.id });
+
+        await webhook.stripePaymentIntentSucceeded(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+        expect(transactions.createTransactionsFromPaidStripeExpense).to.not.have.been.called;
+        assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
+      });
+
+      it('does not move a regular expense to PROCESSING', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        await expense.update({ type: ExpenseType.INVOICE });
+        event.account = 'testUserName';
+
+        await webhook.stripePaymentIntentProcessing(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+        expect(expense.PaymentMethodId).to.be.null;
+        assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
+      });
+
+      it('does not move a platform invoice to PROCESSING from another Stripe account', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        event.account = 'acct_other';
+
+        await webhook.stripePaymentIntentProcessing(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.APPROVED);
+        assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
+      });
+
+      it('does not move a regular expense to ERROR on a failure event', async () => {
+        const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+        await expense.update({ type: ExpenseType.INVOICE, status: ExpenseStatuses.PROCESSING });
+        event.account = 'testUserName';
+
+        await webhook.stripePaymentIntentFailed(event);
+
+        await expense.reload();
+        expect(expense.status).to.eql(ExpenseStatuses.PROCESSING);
+        assert.calledWithMatch(reportStub, sinon.match('cannot be paid by card'));
       });
     });
   });

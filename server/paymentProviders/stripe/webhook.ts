@@ -31,7 +31,7 @@ import {
 } from '../../lib/payments';
 import { getChargeRetryCount, getNextChargeAndPeriodStartDates, MAX_RETRIES } from '../../lib/recurring-contributions';
 import { cleanOrdersLimitForOrder } from '../../lib/security/limit';
-import { reportMessageToSentry } from '../../lib/sentry';
+import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import {
   mapErrorToType,
   MetricEvent,
@@ -56,6 +56,7 @@ import {
   UNKNOWN_ERROR_MSG,
   userFriendlyErrorMessage,
 } from './common';
+import { isExpensePayableByCard } from './platform-billing';
 import * as virtualcard from './virtual-cards';
 
 const debug = debugLib('stripe');
@@ -86,6 +87,34 @@ const getPreviousStripePaymentIntentsWithCurrent = (
   const previous = data?.previousStripePaymentIntents ?? [];
   const current = data?.stripePaymentIntent;
   return current?.id && current.id !== stripePaymentIntent.id ? [...previous, current] : previous;
+};
+
+/**
+ * Card payments of expenses are only recorded for platform invoices, paid either on the platform Stripe account
+ * or on the Stripe account of the payee's current host (the one `createExpenseStripePaymentIntent` uses).
+ */
+const isExpenseCardPaymentAllowed = async (
+  expense: Expense,
+  stripeAccount: string | undefined,
+  transaction: Transaction,
+): Promise<boolean> => {
+  if (!(await isExpensePayableByCard(expense, { transaction }))) {
+    return false;
+  } else if (isPlatformStripeAccount(stripeAccount)) {
+    return true;
+  }
+
+  const payee = expense.fromCollective || (await expense.getFromCollective({ transaction }));
+  const payeeHostId = await payee?.getHostCollectiveId();
+  const payeeHostStripeAccount =
+    payeeHostId &&
+    (await models.ConnectedAccount.findOne({
+      where: { service: Service.STRIPE, CollectiveId: payeeHostId },
+      order: [['createdAt', 'DESC']],
+      transaction,
+    }));
+
+  return Boolean(payeeHostStripeAccount) && payeeHostStripeAccount.username === stripeAccount;
 };
 
 const isPaymentIntentInExpenseHistory = (expense: Expense, stripePaymentIntentId: string) =>
@@ -524,6 +553,15 @@ async function handleExpensePaymentIntentSucceeded(event: Stripe.Event) {
       return [expense, false];
     }
 
+    if (!(await isExpenseCardPaymentAllowed(expense, event.account, transaction))) {
+      const message = `Stripe Webhook: Payment Intent ${stripePaymentIntent.id} succeeded for Expense ${expense.id}, which cannot be paid by card. The payment probably needs to be refunded.`;
+      logger.error(message);
+      reportMessageToSentry(message, {
+        extra: { paymentIntentId: stripePaymentIntent.id, expenseId: expense.id, chargeId: charge.id, stripeAccount },
+      });
+      return [expense, false];
+    }
+
     const expectedAmount = convertToStripeAmount(expense.currency, expense.amount);
     const expectedCurrency = expense.currency.toLowerCase();
     if (
@@ -786,6 +824,14 @@ async function handleExpensePaymentIntentProcessing(event: Stripe.Event) {
       return;
     }
 
+    if (!(await isExpenseCardPaymentAllowed(expense, stripeAccount, transaction))) {
+      reportMessageToSentry(
+        `Stripe Webhook: Payment Intent ${stripePaymentIntent.id} is processing for Expense ${expense.id}, which cannot be paid by card`,
+        { extra: { paymentIntentId: stripePaymentIntent.id, expenseId: expense.id, stripeAccount } },
+      );
+      return;
+    }
+
     let pm = await models.PaymentMethod.findOne({
       where: {
         data: {
@@ -956,6 +1002,14 @@ async function handleExpensePaymentIntentFailed(event: Stripe.Event) {
       reportMessageToSentry(`Stripe Webhook: Could not find Expense for Payment Intent ${stripePaymentIntent.id}`, {
         extra: { event },
       });
+      return [null, false];
+    }
+
+    if (!(await isExpenseCardPaymentAllowed(expense, event.account, transaction))) {
+      reportMessageToSentry(
+        `Stripe Webhook: Payment Intent ${stripePaymentIntent.id} failed for Expense ${expense.id}, which cannot be paid by card`,
+        { extra: { paymentIntentId: stripePaymentIntent.id, expenseId: expense.id, stripeAccount: event.account } },
+      );
       return [null, false];
     }
 
@@ -1702,6 +1756,33 @@ async function handleIssuingWebhooks(request: Request<unknown, Stripe.Event>) {
   const verifiedCard = verifiedCardId && (await getVirtualCardForTransaction(verifiedCardId));
   if (!verifiedCard || verifiedCard.HostCollectiveId !== secretOwnerHost.id) {
     throw new Error('Source of event not recognized');
+  }
+
+  if (virtualcard.isCollectiveNoLongerHostedByCardHost(verifiedCard)) {
+    reportMessageToSentry(virtualcard.IGNORED_EVENT_FOR_CARD_OF_FORMER_HOST_MESSAGE, {
+      tags: { stripeIssuingEventType: verifiedEvent.type },
+      extra: {
+        virtualCard: verifiedCard.info,
+        collectiveHostCollectiveId: verifiedCard.collective.HostCollectiveId,
+        eventId: verifiedEvent.id,
+        eventType: verifiedEvent.type,
+      },
+    });
+    // Decline explicitly rather than leaving the outcome to the host's Stripe timeout setting
+    if (verifiedEvent.type === 'issuing_authorization.request') {
+      const authorizationId = (<Stripe.Issuing.Authorization>verifiedEvent.data.object).id;
+      try {
+        await stripeClient.issuing.authorizations.decline(authorizationId, {
+          // eslint-disable-next-line camelcase
+          metadata: { oc_decline_code: 'collective_host_changed' },
+        });
+      } catch (e) {
+        reportErrorToSentry(e as Error, {
+          extra: { virtualCard: verifiedCard.info, authorizationId, eventId: verifiedEvent.id },
+        });
+      }
+    }
+    return;
   }
 
   switch (verifiedEvent.type) {

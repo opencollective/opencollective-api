@@ -294,6 +294,17 @@ export const processDeclinedAuthorization = async (event: Stripe.Event) => {
   });
 };
 
+/** Reported when an event is ignored because of `isCollectiveNoLongerHostedByCardHost`. A Sentry alert matches it. */
+export const IGNORED_EVENT_FOR_CARD_OF_FORMER_HOST_MESSAGE =
+  "Stripe Issuing: ignored event for a card whose collective is no longer hosted by the card's host";
+
+/**
+ * Cards are only canceled when their collective changes host: once the collective is hosted elsewhere (or not hosted
+ * anymore), the card's events must not be recorded on it. Returns true when that is the case.
+ */
+export const isCollectiveNoLongerHostedByCardHost = (virtualCard: VirtualCard): boolean =>
+  virtualCard.collective.HostCollectiveId !== virtualCard.HostCollectiveId;
+
 export const processTransaction = async (stripeTransaction: Stripe.Issuing.Transaction) => {
   const cardId = typeof stripeTransaction.card === 'string' ? stripeTransaction.card : stripeTransaction.card.id;
   const virtualCard = await getVirtualCardForTransaction(cardId);
@@ -304,6 +315,17 @@ export const processTransaction = async (stripeTransaction: Stripe.Issuing.Trans
       }`,
     );
     reportMessageToSentry('Stripe: could not find virtual card', { extra: { stripeTransaction } });
+    return;
+  }
+
+  if (isCollectiveNoLongerHostedByCardHost(virtualCard)) {
+    reportMessageToSentry(IGNORED_EVENT_FOR_CARD_OF_FORMER_HOST_MESSAGE, {
+      extra: {
+        virtualCard: virtualCard.info,
+        collectiveHostCollectiveId: virtualCard.collective.HostCollectiveId,
+        stripeTransactionId: stripeTransaction.id,
+      },
+    });
     return;
   }
 

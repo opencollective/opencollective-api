@@ -22,6 +22,13 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymen
 import roles from '../constants/roles';
 import { reduceArrayToCurrency } from '../lib/currency';
 import logger from '../lib/logger';
+import type { UncheckedActivityType } from '../lib/notifications/typed-activity';
+import type {
+  ExpenseActivityData,
+  ExpenseActivityExtraData,
+  ExpenseActivityItem,
+  ExpenseActivityType,
+} from '../lib/notifications/typed-activity-data';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import SQLQueries from '../lib/queries';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../lib/sanitize-html';
@@ -97,65 +104,67 @@ class Expense extends ModelWithPublicId<
   declare public readonly id: CreationOptional<number>;
   declare public UserId: ForeignKey<User['id']>;
   declare public lastEditedById: ForeignKey<User['id']>;
-  declare public HostCollectiveId: number;
+  declare public HostCollectiveId: number | null;
   declare public FromCollectiveId: number;
   declare public CollectiveId: number;
-  declare public PayoutMethodId: ForeignKey<PayoutMethod['id']>;
-  declare public PaymentMethodId: number;
-  declare public VirtualCardId: ForeignKey<VirtualCard['id']>;
-  declare public RecurringExpenseId: ForeignKey<RecurringExpense['id']>;
-  declare public AccountingCategoryId: ForeignKey<AccountingCategory['id']>;
-  declare public BalanceAccountingCategoryId: ForeignKey<AccountingCategory['id']>;
-  declare public InvoiceFileId: UploadedFile['id'];
+  declare public PayoutMethodId: ForeignKey<PayoutMethod['id']> | null;
+  declare public PaymentMethodId: number | null;
+  declare public VirtualCardId: ForeignKey<VirtualCard['id']> | null;
+  declare public RecurringExpenseId: ForeignKey<RecurringExpense['id']> | null;
+  declare public AccountingCategoryId: ForeignKey<AccountingCategory['id']> | null;
+  declare public BalanceAccountingCategoryId: ForeignKey<AccountingCategory['id']> | null;
+  declare public InvoiceFileId: UploadedFile['id'] | null;
 
-  declare public payeeLocation: Location;
-  declare public data: Record<string, unknown> & {
-    batchGroup?: BatchGroup;
-    quote?: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
-    paymentOption?: QuoteV2PaymentOption | QuoteV3PaymentOption;
-    transfer?: Transfer;
-    valuesByRole?: ExpenseDataValuesByRole;
-    recipient?: RecipientAccount;
-    /** From PayPal Payouts */
-    time_processed?: string;
-    payee?: {
-      id?: number;
-      slug?: string;
-      name?: string;
-      email?: string;
-    };
-    draftKey?: string;
-    taxes?: ExpenseTaxDefinition[];
-    lockedFields?: ExpenseLockableFields[];
-    payout_item?: {
-      note?: string;
-      receiver?: string;
-      purpose?: string;
-    };
-    stripePaymentIntent?: Stripe.PaymentIntent;
-    previousStripePaymentIntents?: Stripe.PaymentIntent[];
-    bill?: Billing;
-  };
+  declare public payeeLocation: Location | null;
+  declare public data:
+    | (Record<string, unknown> & {
+        batchGroup?: BatchGroup;
+        quote?: ExpenseDataQuoteV2 | ExpenseDataQuoteV3;
+        paymentOption?: QuoteV2PaymentOption | QuoteV3PaymentOption;
+        transfer?: Transfer;
+        valuesByRole?: ExpenseDataValuesByRole;
+        recipient?: RecipientAccount;
+        /** From PayPal Payouts */
+        time_processed?: string;
+        payee?: {
+          id?: number;
+          slug?: string;
+          name?: string;
+          email?: string;
+        };
+        draftKey?: string;
+        taxes?: ExpenseTaxDefinition[];
+        lockedFields?: ExpenseLockableFields[];
+        payout_item?: {
+          note?: string;
+          receiver?: string;
+          purpose?: string;
+        };
+        stripePaymentIntent?: Stripe.PaymentIntent;
+        previousStripePaymentIntents?: Stripe.PaymentIntent[];
+        bill?: Billing;
+      })
+    | null;
 
   declare public currency: SupportedCurrency;
   declare public amount: number;
   declare public description: string;
-  declare public longDescription: CreationOptional<string>;
-  declare public privateMessage: CreationOptional<string>;
-  declare public invoiceInfo: CreationOptional<string>;
-  declare public legacyPayoutMethod: 'paypal' | 'manual' | 'donation' | 'other';
+  declare public longDescription: CreationOptional<string | null>;
+  declare public privateMessage: CreationOptional<string | null>;
+  declare public invoiceInfo: CreationOptional<string | null>;
+  declare public legacyPayoutMethod: CreationOptional<'paypal' | 'manual' | 'donation' | 'other'>;
 
-  declare public status: keyof typeof ExpenseStatus;
-  declare public onHold: boolean;
-  declare public type: ExpenseType;
-  declare public feesPayer: 'COLLECTIVE' | 'PAYEE';
-  declare public tags: string[];
+  declare public status: CreationOptional<keyof typeof ExpenseStatus>;
+  declare public onHold: CreationOptional<boolean>;
+  declare public type: CreationOptional<ExpenseType | null>;
+  declare public feesPayer: CreationOptional<'COLLECTIVE' | 'PAYEE'>;
+  declare public tags: string[] | null;
 
   declare public incurredAt: CreationOptional<Date>;
-  declare public paidAt: CreationOptional<Date>;
+  declare public paidAt: CreationOptional<Date | null>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   declare public activities?: Activity[];
   declare public Transactions?: Transaction[];
@@ -174,7 +183,7 @@ class Expense extends ModelWithPublicId<
   declare public invoiceFile?: NonAttribute<UploadedFile>;
   declare public accountingCategory?: AccountingCategory;
   declare public balanceAccountingCategory?: AccountingCategory;
-  declare public reference: string;
+  declare public reference: string | null;
 
   // Association getters
   declare getActivities: HasManyGetAssociationsMixin<Activity>;
@@ -203,14 +212,9 @@ class Expense extends ModelWithPublicId<
    */
   createActivity = async function (
     this: Expense,
-    type: ActivityTypes,
+    type: ExpenseActivityType,
     user: User | { id: number } | null = null,
-    data:
-      | ({ notifyCollective?: boolean; ledgerTransaction?: Transaction; notify?: boolean; draftKey?: string } & Record<
-          string,
-          unknown
-        >)
-      | null = {},
+    data: (ExpenseActivityExtraData & { ledgerTransaction?: Transaction }) | null = {},
   ) {
     const submittedByUser = await this.getSubmitterUser();
     const submittedByUserCollective = await Collective.findByPk(submittedByUser!.CollectiveId);
@@ -220,9 +224,7 @@ class Expense extends ModelWithPublicId<
     }
     const host = await this.collective.getHostCollective(); // may be null
     const payoutMethod = await this.getPayoutMethod();
-    const items: Array<{ url?: string } & Record<string, unknown>> = (this.items ||
-      this.data?.items ||
-      (await this.getItems())) as Array<{ url?: string } & Record<string, unknown>>;
+    const items = (this.items || this.data?.items || (await this.getItems())) as ExpenseActivityItem[];
 
     let transaction;
     if (data?.ledgerTransaction) {
@@ -251,59 +253,63 @@ class Expense extends ModelWithPublicId<
       });
     }
 
+    // The compiler checks that `data` is the one declared for the type of the activity, see `ExpenseActivityData`
+    const activityData: ExpenseActivityData = {
+      ...pick(this.data, ['payee', 'bill', 'billPart']),
+      ...pick(data, [
+        'isManualPayout',
+        'error',
+        'errorRetrievalFailed',
+        'payee',
+        'draftKey',
+        'inviteUrl',
+        'recipientNote',
+        'message',
+        'event',
+        'isSystem',
+        'notify',
+        'notifyCollective',
+        'reference',
+        'estimatedDelivery',
+        'previousData',
+        'newData',
+        'taxForm',
+        'payoutResponse',
+        'payoutItem',
+      ]),
+      host: get(host, 'minimal'),
+      collective: { ...this.collective.minimal, isActive: this.collective.isActive },
+      user: submittedByUserCollective!.minimal,
+      fromCollective: fromCollective!.minimal,
+      // `this.info.grossAmount` relies on `this.items`, which most callers don't load: use the items resolved above
+      expense: { ...this.info, grossAmount: Expense.computeTotalAmountForExpense(items || [], []) },
+      transaction: transaction?.info,
+      amountInHostCurrency: Math.abs(transaction?.info?.amountInHostCurrency),
+      payoutMethod: payoutMethod && pick(payoutMethod.dataValues, ['id', 'type', 'data']),
+      items:
+        !isEmpty(items) &&
+        items.map(item => ({
+          id: item.id,
+          incurredAt: item.incurredAt,
+          description: item.description,
+          amount: item.amount,
+          currency: item.currency,
+          expenseCurrencyFxRate: item.expenseCurrencyFxRate,
+          expenseCurrencyFxRateSource: item.expenseCurrencyFxRateSource,
+          url: protectedUrls[item.url] || item.url,
+        })),
+    };
+
+    // The type is one of many: the compiler does not tie it to its `data`, which is checked above
     return Activity.create({
-      type,
+      type: type as UncheckedActivityType,
       UserId: user?.id,
       CollectiveId: this.collective.id,
       FromCollectiveId: this.FromCollectiveId,
       HostCollectiveId: host?.id,
       ExpenseId: this.id,
       TransactionId: transaction?.id,
-      data: {
-        ...pick(this.data, ['payee', 'bill', 'billPart']),
-        ...pick(data, [
-          'isManualPayout',
-          'error',
-          'errorRetrievalFailed',
-          'payee',
-          'draftKey',
-          'inviteUrl',
-          'recipientNote',
-          'message',
-          'event',
-          'isSystem',
-          'notify',
-          'notifyCollective',
-          'reference',
-          'estimatedDelivery',
-          'previousData',
-          'newData',
-          'taxForm',
-          'payoutResponse',
-          'payoutItem',
-        ]),
-        host: get(host, 'minimal'),
-        collective: { ...this.collective.minimal, isActive: this.collective.isActive },
-        user: submittedByUserCollective!.minimal,
-        fromCollective: fromCollective!.minimal,
-        // `this.info.grossAmount` relies on `this.items`, which most callers don't load: use the items resolved above
-        expense: { ...this.info, grossAmount: Expense.computeTotalAmountForExpense(items || [], []) },
-        transaction: transaction?.info,
-        amountInHostCurrency: Math.abs(transaction?.info?.amountInHostCurrency),
-        payoutMethod: payoutMethod && pick(payoutMethod.dataValues, ['id', 'type', 'data']),
-        items:
-          !isEmpty(items) &&
-          items.map(item => ({
-            id: item.id,
-            incurredAt: item.incurredAt,
-            description: item.description,
-            amount: item.amount,
-            currency: item.currency,
-            expenseCurrencyFxRate: item.expenseCurrencyFxRate,
-            expenseCurrencyFxRateSource: item.expenseCurrencyFxRateSource,
-            url: protectedUrls[item.url] || item.url,
-          })),
-      },
+      data: activityData,
     });
   };
 

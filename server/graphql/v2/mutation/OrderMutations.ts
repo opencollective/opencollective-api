@@ -166,7 +166,7 @@ type CreateOrderArgs = {
     amount: AmountInputType;
     frequency: string;
     fromAccount?: AccountReferenceInput;
-    fromAccountInfo?: Record<string, unknown>;
+    fromAccountInfo?: { name?: string; email?: string };
     toAccount: AccountReferenceInput;
     guestInfo?: GraphQLGuestInfoInputFields;
     paymentMethod?: Record<string, unknown> & { stripePaymentIntentId?: string };

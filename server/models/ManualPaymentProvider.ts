@@ -94,14 +94,14 @@ class ManualPaymentProvider extends ModelWithPublicId<
   declare public type: ManualPaymentProviderTypes;
   declare public name: string;
   declare public instructions: string;
-  declare public icon: CreationOptional<string>;
+  declare public icon: CreationOptional<string | null>;
   declare public data: CreationOptional<ManualPaymentProviderData | null>;
   declare public referenceTemplate: CreationOptional<string | null>;
   declare public order: CreationOptional<number>;
-  declare public archivedAt: CreationOptional<Date>;
+  declare public archivedAt: CreationOptional<Date | null>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   // Associations
   declare public collective?: Collective;

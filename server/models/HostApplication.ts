@@ -76,13 +76,13 @@ class HostApplication extends ModelWithPublicId<
   declare public readonly id: CreationOptional<number>;
   declare public CollectiveId: number;
   declare public HostCollectiveId: number;
-  declare public CreatedByUserId: ForeignKey<User['id']>;
+  declare public CreatedByUserId: ForeignKey<User['id']> | null;
   declare public status: HostApplicationStatus;
   declare public customData: HostApplicationCustomData | null;
-  declare public message: string;
+  declare public message: string | null;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   declare public collective?: NonAttribute<Collective>;
   declare public getCollective: BelongsToGetAssociationMixin<Collective>;

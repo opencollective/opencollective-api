@@ -20,10 +20,9 @@ import emailLib from '../../../server/lib/email';
 import * as ImagesLib from '../../../server/lib/images';
 import type { SpamAnalysisReport } from '../../../server/lib/spam';
 import type { Expense, PaymentMethod, PayoutMethod, Transaction as TransactionModel } from '../../../server/models';
-import models, { Collective as CollectiveModel, Op, sequelize, User as UserModel } from '../../../server/models';
+import models, { Collective as CollectiveModel, sequelize, User as UserModel } from '../../../server/models';
 import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
 import type { Location } from '../../../server/types/Location';
-import { randEmail } from '../../stores';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -33,7 +32,6 @@ import {
   fakeHost,
   fakeIncognitoProfile,
   fakeMember,
-  fakeMemberInvitation,
   fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
@@ -1472,13 +1470,13 @@ describe('server/models/Collective', () => {
         let admins = await collective.getAdminUsers();
         expect(admins.length).to.equal(0);
 
-        await collective.editMembers(
-          [
-            { role: 'ADMIN' as roles, member: { id: user1.CollectiveId } },
-            { role: 'ADMIN' as roles, member: { id: user2.CollectiveId } },
-          ],
-          { CreatedByUserId: user1.id },
-        );
+        for (const MemberCollectiveId of [user1.CollectiveId, user2.CollectiveId]) {
+          await models.MemberInvitation.invite(collective, {
+            role: roles.ADMIN,
+            MemberCollectiveId,
+            CreatedByUserId: user1.id,
+          });
+        }
 
         // Invitation needs to be approved before admins can access the email
         const invitation = (await models.MemberInvitation.findOne({
@@ -1555,202 +1553,6 @@ describe('server/models/Collective', () => {
         expect(adminsAndBackers.length).to.equal(2);
         expect(adminsAndBackers[0].CollectiveId).to.equal(backer.CollectiveId);
         expect(adminsAndBackers[1].CollectiveId).to.equal(admin.CollectiveId);
-      });
-    });
-
-    describe('edit members', () => {
-      it('add/update/remove members', async () => {
-        const loadCoreContributors = () => {
-          return models.Member.findAll({
-            where: { CollectiveId: collective.id, role: { [Op.in]: [roles.ADMIN, roles.MEMBER] } },
-          });
-        };
-
-        // Remove all existing members to start from scratch
-        await models.Member.destroy({
-          where: { CollectiveId: collective.id, role: { [Op.in]: [roles.ADMIN, roles.MEMBER] } },
-        });
-
-        let members = (await collective.editMembers(
-          [
-            {
-              role: roles.ADMIN,
-              member: {
-                id: user1.CollectiveId,
-              },
-            },
-            {
-              role: 'MEMBER' as roles,
-              member: {
-                id: user2.CollectiveId,
-              },
-            },
-          ],
-          { CreatedByUserId: user1.id },
-        ))!;
-
-        expect(members.length).to.equal(0);
-
-        const invitation = (await models.MemberInvitation.findOne({
-          where: { CollectiveId: collective.id, MemberCollectiveId: user1.CollectiveId, role: 'ADMIN' },
-        }))!;
-        await invitation.accept();
-
-        members = await loadCoreContributors();
-        expect(members.length).to.equal(1);
-        expect(members[0].role).to.equal('ADMIN');
-
-        const invitation2 = (await models.MemberInvitation.findOne({
-          where: { CollectiveId: collective.id, MemberCollectiveId: user2.CollectiveId, role: 'MEMBER' },
-        }))!;
-        await invitation2.accept();
-
-        members = await loadCoreContributors();
-        expect(members.length).to.equal(2);
-        expect(members.find(m => m.MemberCollectiveId === user1.CollectiveId)!.role).to.equal('ADMIN');
-        expect(members.find(m => m.MemberCollectiveId === user2.CollectiveId)!.role).to.equal('MEMBER');
-      });
-
-      it('does not change members or invitations when the call fails', async () => {
-        const admin = await fakeUser();
-        const memberUser = await fakeUser();
-        const invitedUser = await fakeUser();
-        const newUser = await fakeUser();
-        const testCollective = await fakeCollective({ admin });
-        await fakeMember({
-          CollectiveId: testCollective.id,
-          MemberCollectiveId: memberUser.CollectiveId,
-          role: roles.MEMBER,
-        });
-        await fakeMemberInvitation({
-          CollectiveId: testCollective.id,
-          MemberCollectiveId: invitedUser.CollectiveId,
-          role: roles.MEMBER,
-        });
-        const adminMember = (await models.Member.findOne({
-          where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-        }))!;
-
-        // The last entry fails because the admin already has the ADMIN role
-        await expect(
-          testCollective.editMembers(
-            [
-              { id: adminMember.id, role: roles.ADMIN },
-              { member: { id: newUser.CollectiveId }, role: roles.MEMBER },
-              { member: { id: admin.CollectiveId }, role: roles.ADMIN },
-            ],
-            { CreatedByUserId: admin.id },
-          ),
-        ).to.be.rejectedWith('This user already have the ADMIN role on this Collective');
-
-        // Removed member and invitation are still there
-        const memberCount = await models.Member.count({
-          where: { CollectiveId: testCollective.id, MemberCollectiveId: memberUser.CollectiveId, role: roles.MEMBER },
-        });
-        expect(memberCount).to.eq(1);
-        const invitations = await models.MemberInvitation.findAll({ where: { CollectiveId: testCollective.id } });
-        expect(invitations.map(i => i.MemberCollectiveId)).to.deep.eq([invitedUser.CollectiveId]);
-
-        // No invitation activity was recorded for the rolled back invitation
-        const activities = await models.Activity.count({
-          where: { CollectiveId: testCollective.id, FromCollectiveId: newUser.CollectiveId },
-        });
-        expect(activities).to.eq(0);
-      });
-
-      describe('new members added by email', () => {
-        let emailSandbox: SinonSandbox;
-        beforeEach(() => {
-          emailSandbox = createSandbox();
-        });
-        afterEach(() => emailSandbox.restore());
-
-        it('keeps the new membership when the email fails to send', async () => {
-          const sendStub = emailSandbox.stub(emailLib, 'send').rejects(new Error('SMTP error'));
-          const admin = await fakeUser();
-          const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
-          const adminMember = (await models.Member.findOne({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-          }))!;
-          const email = randEmail();
-
-          await expect(
-            testCollective.editMembers(
-              [
-                { id: adminMember.id, role: roles.ADMIN },
-                { member: { email, name: 'New member' }, role: roles.MEMBER },
-              ],
-              { CreatedByUserId: admin.id },
-            ),
-          ).to.be.rejectedWith("The member was invited, but we couldn't send the email");
-
-          expect(sendStub.callCount).to.eq(1);
-          const newUser = (await models.User.findOne({ where: { email } }))!;
-          expect(newUser).to.exist;
-          const memberCount = await models.Member.count({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: newUser.CollectiveId, role: roles.MEMBER },
-          });
-          expect(memberCount).to.eq(1);
-        });
-
-        it('does not send the email when the call fails', async () => {
-          const sendStub = emailSandbox.stub(emailLib, 'send').resolves();
-          const admin = await fakeUser();
-          const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
-          const adminMember = (await models.Member.findOne({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-          }))!;
-          const email = randEmail();
-
-          // The last entry fails because the admin already has the ADMIN role
-          await expect(
-            testCollective.editMembers(
-              [
-                { id: adminMember.id, role: roles.ADMIN },
-                { member: { email, name: 'New member' }, role: roles.MEMBER },
-                { member: { id: admin.CollectiveId }, role: roles.ADMIN },
-              ],
-              { CreatedByUserId: admin.id },
-            ),
-          ).to.be.rejectedWith('This user already have the ADMIN role on this Collective');
-
-          expect(sendStub.called).to.be.false;
-          expect(await models.User.count({ where: { email } })).to.eq(0);
-        });
-
-        it('creates two new users whose names produce the same slug', async () => {
-          emailSandbox.stub(emailLib, 'send').resolves();
-          const admin = await fakeUser();
-          const testCollective = await fakeCollective({ admin, type: CollectiveType.ORGANIZATION });
-          const adminMember = (await models.Member.findOne({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: admin.CollectiveId, role: roles.ADMIN },
-          }))!;
-          const suffix = randStr();
-          const email1 = randEmail();
-          const email2 = randEmail();
-
-          await testCollective.editMembers(
-            [
-              { id: adminMember.id, role: roles.ADMIN },
-              { member: { email: email1, name: `Review Person ${suffix}` }, role: roles.MEMBER },
-              { member: { email: email2, name: `Review-Person-${suffix}` }, role: roles.MEMBER },
-            ],
-            { CreatedByUserId: admin.id },
-          );
-
-          const users = await Promise.all(
-            [email1, email2].map(email =>
-              models.User.findOne({ where: { email }, include: [{ association: 'collective' }] }),
-            ),
-          );
-          const slugs = users.map(u => u!.collective!.slug);
-          expect(slugs[0]).to.eq(`review-person-${suffix}`.toLowerCase());
-          expect(slugs[1]).to.not.eq(slugs[0]);
-          const memberCount = await models.Member.count({
-            where: { CollectiveId: testCollective.id, MemberCollectiveId: users.map(u => u!.CollectiveId) },
-          });
-          expect(memberCount).to.eq(2);
-        });
       });
     });
   });

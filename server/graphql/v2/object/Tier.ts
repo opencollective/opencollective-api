@@ -5,13 +5,22 @@ import { WhereOptions } from 'sequelize';
 
 import { filterContributors } from '../../../lib/contributors';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
-import models, { Op, type Order, type Tier } from '../../../models';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
+import models, { type Collective, Op, type Order, type Tier } from '../../../models';
 import { enforceScope } from '../../common/scope-check';
 import { GraphQLContributorCollection } from '../collection/ContributorCollection';
 import { GraphQLOrderCollection } from '../collection/OrderCollection';
-import { GraphQLOrderStatus, GraphQLTierAmountType, GraphQLTierInterval, GraphQLTierType } from '../enum';
+import {
+  AccountTypeToModelMapping,
+  GraphQLAccountType,
+  GraphQLOrderStatus,
+  GraphQLTierAmountType,
+  GraphQLTierInterval,
+  GraphQLTierType,
+} from '../enum';
 import { getTierFrequencyFromInterval, GraphQLTierFrequency } from '../enum/TierFrequency';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
+import { GraphQLAccount } from '../interface/Account';
 import { getCollectionArgs } from '../interface/Collection';
 
 import { GraphQLAmount } from './Amount';
@@ -41,6 +50,14 @@ export const GraphQLTier: GraphQLObjectType = new GraphQLObjectType({
         deprecationReason: '2026-02-25: use publicId',
         resolve(tier) {
           return tier.id;
+        },
+      },
+      account: {
+        type: GraphQLAccount,
+        description: 'The account this tier belongs to. Null if it was deleted or if it is private and not visible',
+        async resolve(tier: Tier, _, req: Request): Promise<Collective | null> {
+          const account = await req.loaders.Collective.byId.load(tier.CollectiveId);
+          return account && (await canSeePrivateAccount(req, account)) ? account : null;
         },
       },
       slug: {
@@ -178,12 +195,19 @@ export const GraphQLTier: GraphQLObjectType = new GraphQLObjectType({
         description: 'Returns a list of all the contributors for this tier',
         args: {
           ...getCollectionArgs({ limit: 100 }),
+          accountType: {
+            type: GraphQLAccountType,
+            description: 'Only return and count the contributors with this type of account',
+          },
         },
         async resolve(tier, args, req) {
           const offset = args.offset || 0;
           const limit = args.limit || 100;
           const contributorsCache = await req.loaders.Contributors.forCollectiveId.load(tier.CollectiveId);
-          const tierContributors = contributorsCache?.tiers?.[tier.id.toString()] || [];
+          const allTierContributors = contributorsCache?.tiers?.[tier.id.toString()] || [];
+          const tierContributors = args.accountType
+            ? allTierContributors.filter(({ type }) => type === AccountTypeToModelMapping[args.accountType])
+            : allTierContributors;
           // Only return and count the contributors whose profile can be seen by the user
           const visibleContributors = await filterContributors(req, tierContributors, null);
           return {

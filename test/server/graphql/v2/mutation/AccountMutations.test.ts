@@ -1760,6 +1760,105 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       }
     });
 
+    describe('EXPENSE_POLICIES content', () => {
+      const setExpensePoliciesMutation = gql`
+        mutation SetExpensePolicies($account: AccountReferenceInput!, $policies: PoliciesInput!) {
+          setPolicies(account: $account, policies: $policies) {
+            id
+            expensePolicy
+            policies {
+              EXPENSE_POLICIES {
+                invoicePolicy
+                receiptPolicy
+                grantPolicy
+                titlePolicy
+              }
+            }
+          }
+        }
+      `;
+
+      const POLICY_KEYS = ['invoicePolicy', 'receiptPolicy', 'grantPolicy', 'titlePolicy'] as const;
+
+      it('expense policies are sanitized when saved', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+        const policies = Object.fromEntries(
+          POLICY_KEYS.map(key => [
+            key,
+            `<div id="policy-box" style="color:red" onclick="x()">Read this ${key}</div><script>x()</script><p><a href="https://example.com">link</a></p>`,
+          ]),
+        );
+
+        const result = await graphqlQueryV2(
+          setExpensePoliciesMutation,
+          { account: { legacyId: account.id }, policies: { [POLICIES.EXPENSE_POLICIES]: policies } },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+
+        await account.reload();
+        const returned = result.data.setPolicies.policies.EXPENSE_POLICIES;
+        const values = [
+          ...POLICY_KEYS.map(key => returned[key]),
+          ...POLICY_KEYS.map(key => account.data.policies![POLICIES.EXPENSE_POLICIES][key]),
+          result.data.setPolicies.expensePolicy,
+        ];
+        for (const value of values) {
+          expect(value).to.not.include('id=');
+          expect(value).to.not.include('style=');
+          expect(value).to.not.include('onclick');
+          expect(value).to.not.include('<script');
+          expect(value).to.include('<a href=');
+          expect(value).to.include('>link</a>');
+        }
+
+        for (const key of POLICY_KEYS) {
+          expect(returned[key]).to.include(`<div>Read this ${key}</div>`);
+        }
+      });
+
+      it('keeps the content produced by the rich text editor', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+        const editorHtml =
+          '<div>Please read <strong>carefully</strong>, <em>before</em> submitting <del>anything</del>.<br>Second line</div>' +
+          '<ul><li>First item</li><li>Second item</li></ul>' +
+          '<ol><li>Step one</li><li>Step two</li></ol>' +
+          '<p>See <a href="https://opencollective.com/help">the docs</a></p>';
+        const policies = Object.fromEntries(POLICY_KEYS.map(key => [key, editorHtml]));
+        // Line breaks are serialized as self-closing tags, which is equivalent HTML
+        const expectedHtml = editorHtml.replace('<br>', '<br />');
+
+        const result = await graphqlQueryV2(
+          setExpensePoliciesMutation,
+          { account: { legacyId: account.id }, policies: { [POLICIES.EXPENSE_POLICIES]: policies } },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+        expect(result.data.setPolicies.policies.EXPENSE_POLICIES).to.deep.equal(
+          Object.fromEntries(POLICY_KEYS.map(key => [key, expectedHtml])),
+        );
+        expect(result.data.setPolicies.expensePolicy).to.equal(expectedHtml);
+      });
+
+      it('keeps null and empty values', async () => {
+        const admin = await fakeUser();
+        const account = await fakeCollective({ admin });
+        const policies = { invoicePolicy: '', receiptPolicy: null, grantPolicy: 'Be reasonable' };
+
+        const result = await graphqlQueryV2(
+          setExpensePoliciesMutation,
+          { account: { legacyId: account.id }, policies: { [POLICIES.EXPENSE_POLICIES]: policies } },
+          admin,
+        );
+        expect(result.errors).to.not.exist;
+
+        await account.reload();
+        expect(account.data.policies![POLICIES.EXPENSE_POLICIES]).to.deep.equal(policies);
+      });
+    });
+
     describe('TAX_FORM_THRESHOLDS policy', () => {
       const setTaxFormThresholdsMutation = gql`
         mutation SetPolicies($account: AccountReferenceInput!, $policies: PoliciesInput!) {

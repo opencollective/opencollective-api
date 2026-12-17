@@ -1,9 +1,11 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
+import type { GraphQLObjectType } from 'graphql';
 
 import OrderStatuses from '../../../../../server/constants/order-status';
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
+import schemaV2 from '../../../../../server/graphql/v2/schema';
 import { invalidateContributorsCache } from '../../../../../server/lib/contributors';
 import { Collective, Tier, User } from '../../../../../server/models';
 import {
@@ -16,7 +18,7 @@ import {
   fakeTransaction,
   fakeUser,
 } from '../../../../test-helpers/fake-data';
-import { graphqlQueryV2, resetTestDB } from '../../../../utils';
+import { graphqlQueryV2, makeRequest, resetTestDB } from '../../../../utils';
 
 const tierOrdersQuery = gql`
   query TierOrders($tierId: Int!, $limit: Int!, $offset: Int!) {
@@ -57,11 +59,59 @@ describe('server/graphql/v2/object/Tier', () => {
     });
   });
 
+  describe('account', () => {
+    const tierAccountQuery = gql`
+      query TierAccount($tierId: Int!) {
+        tier(tier: { legacyId: $tierId }) {
+          slug
+          account {
+            slug
+          }
+        }
+      }
+    `;
+
+    it('returns the account of the tier', async () => {
+      const collective = await fakeCollective();
+      const tier = await fakeTier({ CollectiveId: collective.id });
+      const result = await graphqlQueryV2(tierAccountQuery, { tierId: tier.id });
+      expect(result.errors).to.not.exist;
+      expect(result.data.tier.account.slug).to.eq(collective.slug);
+    });
+
+    it('is null when the account was deleted', async () => {
+      const collective = await fakeCollective();
+      const tier = await fakeTier({ CollectiveId: collective.id });
+      await collective.destroy();
+      const result = await graphqlQueryV2(tierAccountQuery, { tierId: tier.id });
+      expect(result.errors).to.not.exist;
+      expect(result.data.tier.slug).to.eq(tier.slug);
+      expect(result.data.tier.account).to.be.null;
+    });
+
+    it('is only visible to people who can see the account when it is private', async () => {
+      const admin = await fakeUser();
+      const organization = await fakePrivateOrganization({ admin });
+      const tier = await fakeTier({ CollectiveId: organization.id });
+      const resolveAccount = async (remoteUser: User | null): Promise<Collective | null> => {
+        await remoteUser?.populateRoles();
+        const tierType = schemaV2.getType('Tier') as GraphQLObjectType;
+        return tierType
+          .getFields()
+          .account.resolve(tier, {}, makeRequest(remoteUser), null) as Promise<Collective | null>;
+      };
+
+      expect(await resolveAccount(null)).to.be.null;
+      expect(await resolveAccount(await fakeUser())).to.be.null;
+      expect((await resolveAccount(admin)).id).to.eq(organization.id);
+    });
+  });
+
   describe('contributors', () => {
     const tierContributorsQuery = gql`
-      query TierContributors($tierId: Int!, $limit: Int! = 100, $offset: Int! = 0) {
+      query TierContributors($tierId: Int!, $limit: Int! = 100, $offset: Int! = 0, $accountType: AccountType) {
         tier(tier: { legacyId: $tierId }) {
-          contributors(limit: $limit, offset: $offset) {
+          contributors(limit: $limit, offset: $offset, accountType: $accountType) {
             totalCount
             nodes {
               id
@@ -166,6 +216,23 @@ describe('server/graphql/v2/object/Tier', () => {
       const lastPage = await queryContributors(null, { limit: 1, offset: 2 });
       expect(lastPage.nodes).to.be.empty;
       expect(lastPage.totalCount).to.eq(2);
+    });
+
+    it('filters by account type', async () => {
+      const individuals = await queryContributors(null, { accountType: 'INDIVIDUAL' });
+      expect(getIds(individuals)).to.deep.eq([String(publicUser.CollectiveId)]);
+      expect(individuals.totalCount).to.eq(1);
+
+      // Organizations with a private profile are still only counted for the people who can see them
+      const organizations = await queryContributors(null, { accountType: 'ORGANIZATION', limit: 1 });
+      expect(getIds(organizations)).to.deep.eq([String(publicOrganization.id)]);
+      expect(organizations.totalCount).to.eq(1);
+      const organizationsForAdmin = await queryContributors(privateOrganizationAdmin, { accountType: 'ORGANIZATION' });
+      expect(organizationsForAdmin.totalCount).to.eq(2);
+
+      const events = await queryContributors(null, { accountType: 'EVENT' });
+      expect(events.nodes).to.be.empty;
+      expect(events.totalCount).to.eq(0);
     });
 
     it('returns the same contributors as the account for this tier', async () => {

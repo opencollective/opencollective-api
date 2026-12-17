@@ -52,7 +52,7 @@ export const notifyCollectiveMissingReceipt = async (expense: Expense, virtualCa
   expense.createActivity(
     activities.COLLECTIVE_EXPENSE_MISSING_RECEIPT,
     { id: virtualCard.UserId },
-    { ...expense.data, user: virtualCard.user },
+    { ...expense.data },
   );
 };
 

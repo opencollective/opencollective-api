@@ -24,6 +24,7 @@ import { getTransactionPdf } from '../pdf';
 import { reportErrorToSentry, reportMessageToSentry } from '../sentry';
 import { toIsoDateStr } from '../utils';
 
+import type { TypedActivity } from './typed-activity';
 import { replaceVideosByImagePreviews } from './utils';
 
 const debug = debugLib('notifications');
@@ -31,14 +32,14 @@ const debug = debugLib('notifications');
 const VENDOR_SUBSCRIBED_ACTIVITIES = [ActivityTypes.ORDER_PROCESSED];
 
 /** The activity to notify about: a full `Activity` or a partial one, but it always has a type */
-type NotifiableActivity = Partial<Activity> & Pick<Activity, 'type'>;
+type NotifiableActivity = Partial<Activity> & { type: ActivityTypes };
 
 type NotifySubscribersOptions = {
   attachments?: NonNullable<SendMailOptions['attachments']>;
   bcc?: string;
   cc?: string;
   collective?: Collective | null;
-  exclude?: number[];
+  exclude?: Array<number | null>;
   from?: string;
   replyTo?: string;
   sendEvenIfNotProduction?: boolean;
@@ -59,7 +60,7 @@ export const notify = {
       skipUnsubscribedCheck?: boolean;
     },
   ) {
-    const userId = options?.user?.id || options?.userId || activity.UserId;
+    const userId = options?.user?.id || options?.userId || activity.UserId || undefined;
     const user = options?.user || (await models.User.findByPk(userId, { include: [{ association: 'collective' }] }));
     if (!user) {
       const activityDescription = `${activity.type} #${activity.id}`;
@@ -128,7 +129,7 @@ export const notify = {
     if (process.env.ONLY) {
       debug('ONLY set to ', process.env.ONLY, ' => skipping subscribers');
       const isTransactional = TransactionalActivities.includes(activity.type);
-      await emailLib.send(options?.template || activity.type, process.env.ONLY, activity.data, {
+      await emailLib.send(options?.template || activity.type, process.env.ONLY, activity.data || {}, {
         ...options,
         isTransactional,
       });
@@ -165,14 +166,14 @@ export const notify = {
       role?: Array<roles>;
     },
   ): Promise<number[]> {
-    const collectiveId = options?.collectiveId || activity.CollectiveId;
+    const collectiveId = options?.collectiveId || activity.CollectiveId || undefined;
     const collective = options?.collective || (await models.Collective.findByPk(collectiveId));
     const isVendor = collective?.type === CollectiveType.VENDOR;
     if (isVendor && VENDOR_SUBSCRIBED_ACTIVITIES.includes(activity.type)) {
       // Notify the vendor, prioritizing the contact information used on the pending contribution data
       const email = activity.data?.fromAccountInfo?.email || collective?.data?.vendorInfo?.contact?.email;
       if (email) {
-        await emailLib.send(options?.template || activity.type, email, activity.data, options);
+        await emailLib.send(options?.template || activity.type, email, activity.data || {}, options);
       }
       return [];
     }
@@ -197,7 +198,13 @@ export const notify = {
   },
 };
 
-const populateCommentActivity = async (activity: Activity) => {
+const populateCommentActivity = async (
+  activity: TypedActivity<
+    | ActivityTypes.CONVERSATION_COMMENT_CREATED
+    | ActivityTypes.UPDATE_COMMENT_CREATED
+    | ActivityTypes.EXPENSE_COMMENT_CREATED
+  >,
+) => {
   const collective = (await models.Collective.findByPk(activity.CollectiveId))!;
   activity.data.collective = collective.info;
   const fromCollective = (await models.Collective.findByPk(activity.FromCollectiveId))!;
@@ -206,7 +213,10 @@ const populateCommentActivity = async (activity: Activity) => {
   return { collective, fromCollective };
 };
 
-export const notifyByEmail = async (activity: Activity) => {
+export const notifyByEmail = async (createdActivity: Activity) => {
+  // An activity is dispatched right after its creation (or re-sent by a script), so it has what its creation site set:
+  // see `TypedActivity`
+  const activity = createdActivity as TypedActivity;
   debug('notifyByEmail', activity.type);
   switch (activity.type) {
     case ActivityTypes.COLLECTIVE_EXPENSE_CREATED:
@@ -220,7 +230,7 @@ export const notifyByEmail = async (activity: Activity) => {
       break;
 
     case ActivityTypes.COLLECTIVE_UNHOSTED: {
-      const host = activity.data.host.id && (await models.Collective.findByPk(activity.data.host.id));
+      const host = activity.data.host?.id && (await models.Collective.findByPk(activity.data.host.id));
       await notify.collective(activity, {
         replyTo: host?.data?.replyToEmail || 'support@opencollective.com',
       });
@@ -301,19 +311,19 @@ export const notifyByEmail = async (activity: Activity) => {
 
     // Custom Notification Logic
     case ActivityTypes.TICKET_CONFIRMED: {
-      const user = (await models.User.findByPk(activity.UserId))!;
+      const user = (await models.User.findByPk(activity.UserId ?? undefined))!;
       const event = (await models.Collective.findByPk(activity.data.EventCollectiveId, {
         include: [{ association: 'location' }],
       }))!;
       const parentCollective = (await event.getParentCollective())!;
       const ics = await event.getICS();
-      const options = {
+      const options: { attachments: Array<{ filename: string; content: string | Buffer }>; from: string } = {
         attachments: [{ filename: `${event.slug}.ics`, content: ics }],
         from: emailLib.generateFromEmailHeader(parentCollective.name),
       };
 
       const transaction = await models.Transaction.findOne({
-        where: { OrderId: activity.data.order.id, type: TransactionTypes.CREDIT, kind: TransactionKind.CONTRIBUTION },
+        where: { OrderId: activity.data.order!.id, type: TransactionTypes.CREDIT, kind: TransactionKind.CONTRIBUTION },
       });
 
       if (transaction) {
@@ -334,7 +344,9 @@ export const notifyByEmail = async (activity: Activity) => {
             const platformTipPdf = await getTransactionPdf(platformTipTransaction, user);
 
             if (platformTipPdf) {
-              const createdAtString = toIsoDateStr(new Date(platformTipTransaction.createdAt));
+              const createdAtString = toIsoDateStr(
+                platformTipTransaction.createdAt ? new Date(platformTipTransaction.createdAt) : new Date(),
+              );
               options.attachments.push({
                 filename: `transaction_opencollective_${createdAtString}_${platformTipTransaction.uuid}.pdf`,
                 content: platformTipPdf,
@@ -360,11 +372,11 @@ export const notifyByEmail = async (activity: Activity) => {
 
       // Load associated data
       const collective = (await models.Collective.findByPk(activity.data.collective.id))!;
-      activity.data.fromCollective = (await models.Collective.findByPk(activity.data.fromCollective.id))?.info;
+      activity.data.fromCollective = (await models.Collective.findByPk(activity.data.fromCollective!.id))?.info;
       activity.data.collective = collective.info;
       activity.data.fromEmail = emailLib.generateFromEmailHeader(activity.data.collective.name);
       activity.CollectiveId = collective.id;
-      activity.data.update.html = replaceVideosByImagePreviews(activity.data.update.html);
+      activity.data.update.html = replaceVideosByImagePreviews(activity.data.update.html!);
 
       // Updates can have many subscribers (e.g. OSC has 6000+). We only load the ID and defer the rest to the email functions.
       const usersIdsToNotify = await update.getUsersIdsToNotify();
@@ -376,7 +388,7 @@ export const notifyByEmail = async (activity: Activity) => {
     case ActivityTypes.COLLECTIVE_CONVERSATION_CREATED:
       activity.data.collective = await models.Collective.findByPk(activity.data.conversation.CollectiveId);
       activity.data.fromCollective = await models.Collective.findByPk(activity.data.conversation.FromCollectiveId);
-      activity.data.rootComment = await models.Comment.findByPk(activity.data.conversation.RootCommentId);
+      activity.data.rootComment = await models.Comment.findByPk(activity.data.conversation.RootCommentId ?? undefined);
       activity.data.collective = activity.data.collective?.info;
       activity.data.fromCollective = activity.data.fromCollective?.info;
       activity.data.rootComment = activity.data.rootComment?.info;
@@ -384,11 +396,11 @@ export const notifyByEmail = async (activity: Activity) => {
       break;
 
     case ActivityTypes.CONVERSATION_COMMENT_CREATED: {
-      await populateCommentActivity(activity);
-      const conversation = (await models.Conversation.findByPk(activity.data.ConversationId))!;
+      const { collective: commentCollective } = await populateCommentActivity(activity);
+      const conversation = (await models.Conversation.findByPk(activity.data.ConversationId ?? undefined))!;
       activity.data.conversation = conversation.info;
       activity.data.UserId = get(activity.data.conversation, 'CreatedByUserId');
-      activity.data.path = `/${activity.data.collective.slug}/conversations/${activity.data.conversation.slug}-${activity.data.conversation.hashId}`;
+      activity.data.path = `/${commentCollective.slug}/conversations/${activity.data.conversation.slug}-${activity.data.conversation.hashId}`;
 
       // Skip root comment as the notification is covered by the "New conversation" email
       if (conversation.RootCommentId === activity.data.comment.id) {
@@ -404,11 +416,11 @@ export const notifyByEmail = async (activity: Activity) => {
     }
 
     case ActivityTypes.UPDATE_COMMENT_CREATED: {
-      await populateCommentActivity(activity);
-      activity.data.update = await models.Update.findByPk(activity.data.UpdateId);
+      const { collective: commentCollective } = await populateCommentActivity(activity);
+      activity.data.update = await models.Update.findByPk(activity.data.UpdateId ?? undefined);
       activity.data.update = activity.data.update.info;
       activity.data.UserId = activity.data.update.CreatedByUserId;
-      activity.data.path = `/${activity.data.collective.slug}/updates/${activity.data.update.slug}`;
+      activity.data.path = `/${commentCollective.slug}/updates/${activity.data.update.slug}`;
 
       // Notify the admins of the collective
       await notify.collective(activity, {
@@ -435,17 +447,17 @@ export const notifyByEmail = async (activity: Activity) => {
       if (payee) {
         activity.data.payee = payee?.info;
       }
-      activity.data.expense = await models.Expense.findByPk(activity.ExpenseId, {
+      const expense = (await models.Expense.findByPk(activity.ExpenseId ?? undefined, {
         include: [{ association: 'fromCollective' }],
-      });
-      activity.data.expense = activity.data.expense.info;
-      activity.data.UserId = activity.data.expense.UserId;
+      }))!;
+      activity.data.expense = expense.info;
+      activity.data.UserId = expense.UserId;
       activity.data.path = activity.data.expense.publicId
         ? `/permalink/${activity.data.expense.publicId}`
-        : `/${activity.data.collective.slug}/expenses/${activity.data.expense.id}`;
+        : `/${collective.slug}/expenses/${activity.data.expense.id}`;
 
       const customEmailHeaders = {
-        'x-opencollective-expense-status': activity.data.expense.status,
+        'x-opencollective-expense-status': activity.data.expense.status!,
       };
 
       // Notify the admins of the host (if any)
@@ -515,7 +527,7 @@ export const notifyByEmail = async (activity: Activity) => {
       if (get(activity, 'data.host.id') && get(activity, 'data.collective.isActive')) {
         await notify.collective(activity, {
           template: 'collective.expense.approved.for.host',
-          collectiveId: activity.data.host.id,
+          collectiveId: activity.data.host!.id,
         });
       }
       break;
@@ -531,7 +543,7 @@ export const notifyByEmail = async (activity: Activity) => {
           await emailLib.send(expenseUpdatedTemplateForInvitee, activity.data.payee.email, activity.data);
         } else if (activity.data.payee?.id) {
           await notify.collective(activity, {
-            collectiveId: activity.data.payee.id,
+            collectiveId: activity.data.payee!.id,
             template: expenseUpdatedTemplateForInvitee,
           });
         } else if (activity.data.payee?.slug) {
@@ -568,7 +580,7 @@ export const notifyByEmail = async (activity: Activity) => {
         });
         if (get(activity, 'data.host.id')) {
           await notify.collective(activity, {
-            collectiveId: activity.data.host.id,
+            collectiveId: activity.data.host!.id,
             template: 'collective.expense.paid.for.host',
           });
         }
@@ -580,7 +592,7 @@ export const notifyByEmail = async (activity: Activity) => {
       // that they can unschedule one they did not expect before it goes out
       if (activity.data.payoutMethod?.type === PayoutMethodTypes.PAYPAL && get(activity, 'data.host.id')) {
         const template = 'collective.expense.scheduledForPayment.for.host';
-        const host = await models.Collective.findByPk(activity.data.host.id);
+        const host = await models.Collective.findByPk(activity.data.host!.id);
         const admins = host ? await host.getMembersUsers({ role: [roles.ADMIN] }) : [];
         // A security alert: it does not follow the admins' settings for expense notifications, only its own
         // unsubscribe link
@@ -620,7 +632,7 @@ export const notifyByEmail = async (activity: Activity) => {
       });
       if (get(activity, 'data.host.id')) {
         await notify.collective(activity, {
-          collectiveId: activity.data.host.id,
+          collectiveId: activity.data.host!.id,
           template: 'collective.expense.error.for.host',
         });
       }
@@ -631,7 +643,7 @@ export const notifyByEmail = async (activity: Activity) => {
       break;
 
     case ActivityTypes.COLLECTIVE_APPROVED: {
-      const host = activity.data.host.id && (await models.Collective.findByPk(activity.data.host.id));
+      const host = activity.data.host?.id && (await models.Collective.findByPk(activity.data.host.id));
       await notify.collective(activity, {
         collectiveId: activity.CollectiveId,
         replyTo: host?.data?.replyToEmail || undefined,
@@ -644,7 +656,7 @@ export const notifyByEmail = async (activity: Activity) => {
       if (get(activity, 'data.collective.type') === 'FUND' || get(activity, 'data.collective.settings.fund') === true) {
         break;
       }
-      const host = activity.data.host.id && (await models.Collective.findByPk(activity.data.host.id));
+      const host = activity.data.host?.id && (await models.Collective.findByPk(activity.data.host.id));
       await notify.collective(activity, {
         collectiveId: activity.CollectiveId,
         template: 'collective.rejected',
@@ -658,20 +670,20 @@ export const notifyByEmail = async (activity: Activity) => {
         attributes: ['id'],
         where: {
           role: MemberRoles.ADMIN,
-          CollectiveId: activity.HostCollectiveId,
+          CollectiveId: activity.HostCollectiveId!,
           MemberCollectiveId: activity.FromCollectiveId,
         },
       });
       const isPrivateNote = activity.data.comment.type === CommentType.PRIVATE_NOTE;
 
       if (isCommentFromHostAdmin && !isPrivateNote) {
-        const host = activity.data.host.id && (await models.Collective.findByPk(activity.data.host.id));
+        const host = activity.data.host?.id && (await models.Collective.findByPk(activity.data.host.id));
         await notify.collective(activity, {
           replyTo: host?.data?.replyToEmail || undefined,
         });
       } else {
         await notify.collective(activity, {
-          collectiveId: activity.data.host.id,
+          collectiveId: activity.data.host!.id,
           exclude: [activity.UserId],
           template: 'host.application.comment.created.host',
         });
@@ -681,7 +693,7 @@ export const notifyByEmail = async (activity: Activity) => {
     }
     case ActivityTypes.COLLECTIVE_APPLY:
       await notify.collective(activity, {
-        collectiveId: activity.data.host.id,
+        collectiveId: activity.data.host!.id,
         template: 'collective.apply.for.host',
         replyTo: activity.data.user.email,
       });
@@ -705,7 +717,7 @@ export const notifyByEmail = async (activity: Activity) => {
         get(activity, 'data.host.id') === PlatformConstants.FiscalHostOSCCollectiveId
       ) {
         break;
-      } else if (!['COLLECTIVE', 'FUND'].includes(activity.data.collective.type)) {
+      } else if (!['COLLECTIVE', 'FUND'].includes(activity.data.collective.type ?? '')) {
         break;
       }
 
@@ -749,11 +761,11 @@ export const notifyByEmail = async (activity: Activity) => {
         await emailLib.send(activity.type, activity.data.payee.email, activity.data, {
           replyTo: sender?.email,
         });
-      } else if (activity.data.payee.id || activity.data.payee.slug) {
+      } else if (activity.data.payee!.id || activity.data.payee!.slug) {
         const payee = (
-          activity.data.payee.id
-            ? await models.Collective.findByPk(activity.data.payee.id)
-            : await models.Collective.findBySlug(activity.data.payee.slug)
+          activity.data.payee!.id
+            ? await models.Collective.findByPk(activity.data.payee!.id)
+            : await models.Collective.findBySlug(activity.data.payee!.slug!)
         )!;
 
         // If the payee is hosted by a different host, we need to notify the host admins as they're the ones setting the payout method
@@ -771,7 +783,7 @@ export const notifyByEmail = async (activity: Activity) => {
 
     case ActivityTypes.COLLECTIVE_EXPENSE_RECURRING_DRAFTED:
       await notify.collective(activity, {
-        collectiveId: activity.data.payee.id,
+        collectiveId: activity.data.payee!.id,
       });
       break;
 
@@ -788,13 +800,13 @@ export const notifyByEmail = async (activity: Activity) => {
         collectiveId: activity.data.collective.id,
       });
       await notify.collective(activity, {
-        collectiveId: activity.data.host.id,
+        collectiveId: activity.data.host!.id,
       });
       break;
 
     case ActivityTypes.VIRTUAL_CARD_REQUESTED:
       await notify.collective(activity, {
-        collectiveId: activity.data.host.id,
+        collectiveId: activity.data.host!.id,
         template: 'virtualcard.requested',
         replyTo: activity.data.user.email,
       });
@@ -827,7 +839,7 @@ export const notifyByEmail = async (activity: Activity) => {
     case ActivityTypes.ORDER_PENDING_CONTRIBUTION_NEW:
     case ActivityTypes.ORDER_PENDING_CONTRIBUTION_REMINDER:
       await notify.collective(activity, {
-        collectiveId: activity.data.host.id,
+        collectiveId: activity.data.host!.id,
         replyTo: activity.data.replyTo,
       });
       break;

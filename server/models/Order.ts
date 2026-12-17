@@ -232,10 +232,10 @@ class Order extends ModelWithPublicId<
   public static readonly tableName = 'Orders' as const;
 
   declare public readonly id: CreationOptional<number>;
-  declare CreatedByUserId: ForeignKey<User['id']>;
+  declare CreatedByUserId: ForeignKey<User['id']> | null;
   declare CollectiveId: ForeignKey<Collective['id']>;
-  declare currency: SupportedCurrency;
-  declare totalAmount: number;
+  declare currency: SupportedCurrency | null;
+  declare totalAmount: number | null;
   declare description?: string;
   declare SubscriptionId?: number;
   declare createdAt: CreationOptional<Date>;
@@ -247,7 +247,7 @@ class Order extends ModelWithPublicId<
   declare FromCollectiveId: ForeignKey<Collective['id']>;
   declare publicMessage?: string;
   declare quantity?: number;
-  declare status: OrderStatus;
+  declare status: CreationOptional<OrderStatus>;
   declare data: {
     hostFeePercent?: number;
     paymentProcessorFee?: number;
@@ -311,7 +311,7 @@ class Order extends ModelWithPublicId<
       nextReminderDate: Date;
     };
     platformTip?: number;
-    fromAccountInfo?: Record<string, unknown>; // TODO: type me
+    fromAccountInfo?: { name?: string; email?: string };
     reqIp?: string;
     reqMask?: string;
     ordersLimitKeys?: string[];
@@ -332,8 +332,8 @@ class Order extends ModelWithPublicId<
   declare taxAmount?: number;
   declare interval?: 'month' | 'year' | null;
   declare tags?: string[];
-  declare platformTipAmount: number;
-  declare platformTipEligible: boolean;
+  declare platformTipAmount: number | null;
+  declare platformTipEligible: boolean | null;
   declare AccountingCategoryId?: number;
   declare BalanceAccountingCategoryId?: number;
   declare ManualPaymentProviderId?: number;

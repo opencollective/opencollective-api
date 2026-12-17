@@ -6,6 +6,7 @@ Account.expensesTags: Aggregate
 Account.paymentReceipts: Aggregate
 Account.transactionReports: Report
 Account.transactions: Query to Aggregate (arguments)
+AccountPermissions.delete: Query
 AccountStats.activeRecurringContributions: Query
 AccountStats.activeRecurringContributionsBreakdown: Query
 AccountStats.activeRecurringContributionsV2: Query

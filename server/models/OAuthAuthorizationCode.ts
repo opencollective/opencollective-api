@@ -20,15 +20,15 @@ class OAuthAuthorizationCode extends ModelWithPublicId<
   declare public code: string;
   declare public redirectUri: string;
   declare public expiresAt: Date;
-  declare public data: Record<string, unknown>;
+  declare public data: Record<string, unknown> | null;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
   declare public ApplicationId: number;
   declare public UserId: ForeignKey<User['id']>;
-  declare public scope: string[];
-  declare public codeChallenge: CreationOptional<string>;
-  declare public codeChallengeMethod: CreationOptional<string>;
+  declare public scope: string[] | null;
+  declare public codeChallenge: CreationOptional<string | null>;
+  declare public codeChallengeMethod: CreationOptional<string | null>;
 
   declare public application?: NonAttribute<Application>;
   declare public user?: NonAttribute<User>;

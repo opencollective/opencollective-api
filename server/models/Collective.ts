@@ -9,7 +9,6 @@ import {
   cloneDeep,
   compact,
   defaults,
-  differenceBy,
   differenceWith,
   get,
   includes,
@@ -75,7 +74,6 @@ import {
   getTotalMoneyManagedAmount,
   getYearlyBudgetAmount,
 } from '../lib/budget';
-import { purgeCacheForCollective } from '../lib/cache';
 import {
   collectiveSlugReservedList,
   filterCollectiveSettings,
@@ -85,7 +83,6 @@ import {
   parseImageServiceUrl,
   validateSettings,
 } from '../lib/collectivelib';
-import { invalidateContributorsCache } from '../lib/contributors';
 import { getFxRate, roundCentsAmount } from '../lib/currency';
 import emailLib from '../lib/email';
 import { formatAddress } from '../lib/format-address';
@@ -119,7 +116,6 @@ import HostApplication, { HostApplicationStatus } from './HostApplication';
 import LegalDocument from './LegalDocument';
 import Location from './Location';
 import Member from './Member';
-import MemberInvitation, { PRIVATE_ACCOUNTS_SUPPORTED_ROLES } from './MemberInvitation';
 import { ModelWithPublicId } from './ModelWithPublicId';
 import Order from './Order';
 import PaymentMethod from './PaymentMethod';
@@ -160,15 +156,6 @@ type RawCurrencyTotal = { currency: SupportedCurrency; total: number };
 /** Result of the `COUNT(DISTINCT FromCollectiveId)` query in `getBackersCount` */
 type BackersCountRow = { dataValues?: { count?: number | string }; count?: number | string };
 
-/** A member entry passed to `editMembers` */
-type EditMemberInput = {
-  id?: number;
-  role: roles;
-  description?: string;
-  since?: Date;
-  member?: { id?: number; email?: string; name?: string; company?: string; website?: string };
-};
-
 type Goal = {
   type: string;
   amount: number;
@@ -184,7 +171,7 @@ type TaxSettings = {
 
 type BudgetVersion = 'v0' | 'v1' | 'v2' | 'v3';
 
-type Settings = {
+export type Settings = {
   goals?: Array<Goal>;
   collectivePage?: {
     sections?: Array<{ section?: string; isEnabled?: boolean }>;
@@ -381,50 +368,50 @@ class Collective extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.Collective;
   public static readonly tableName = 'Collectives' as const;
 
-  declare public id: number;
-  declare public type: CollectiveType;
+  declare public id: CreationOptional<number>;
+  declare public type: CreationOptional<CollectiveType | null>;
   declare public slug: string;
   declare public name: string;
-  declare public legalName: string;
-  declare public company: string;
+  declare public legalName: string | null;
+  declare public company: string | null;
 
-  declare public CreatedByUserId: number;
-  declare public LastEditedByUserId: number;
-  declare public ParentCollectiveId: number;
+  declare public CreatedByUserId: number | null;
+  declare public LastEditedByUserId: number | null;
+  declare public ParentCollectiveId: number | null;
   declare public parentCollective?: Collective;
-  declare public HostCollectiveId: number;
+  declare public HostCollectiveId: number | null;
 
-  declare public hostFeePercent: number;
-  declare public platformFeePercent: number;
-  declare public description: string;
-  declare public longDescription: string;
+  declare public hostFeePercent: number | null;
+  declare public platformFeePercent: number | null;
+  declare public description: string | null;
+  declare public longDescription: string | null;
   /** @deprecated Use policies @see {@link Policies.EXPENSE_POLICIES}*/
   declare public expensePolicy: string;
-  declare public contributionPolicy: string;
-  declare public currency: SupportedCurrency;
-  declare public image: string;
-  declare public backgroundImage: string;
-  declare public countryISO: string;
-  declare public settings: Settings;
-  declare public data: Data;
-  declare public startsAt: Date;
-  declare public endsAt: Date;
-  declare public timezone: string;
-  declare public isActive: boolean;
-  declare public isIncognito: boolean;
-  declare public isPrivate: boolean;
-  declare public approvedAt: Date;
-  declare public twitterHandle: string;
-  declare public githubHandle: string;
-  declare public repositoryUrl: string;
-  declare public website: string;
+  declare public contributionPolicy: string | null;
+  declare public currency: SupportedCurrency | null;
+  declare public image: string | null;
+  declare public backgroundImage: string | null;
+  declare public countryISO: string | null;
+  declare public settings: Settings | null;
+  declare public data: Data | null;
+  declare public startsAt: Date | null;
+  declare public endsAt: Date | null;
+  declare public timezone: string | null;
+  declare public isActive: CreationOptional<boolean | null>;
+  declare public isIncognito: CreationOptional<boolean | null>;
+  declare public isPrivate: CreationOptional<boolean>;
+  declare public approvedAt: Date | null;
+  declare public twitterHandle: string | null;
+  declare public githubHandle: string | null;
+  declare public repositoryUrl: string | null;
+  declare public website: string | null;
   declare public publicUrl: string;
-  declare public tags: Array<string>;
+  declare public tags: Array<string> | null;
   declare public monthlySpending: number;
-  declare public deactivatedAt: Date;
-  declare public hasMoneyManagement: boolean;
-  declare public hasHosting: boolean;
-  declare public plan: string;
+  declare public deactivatedAt: Date | null;
+  declare public hasMoneyManagement: CreationOptional<boolean>;
+  declare public hasHosting: CreationOptional<boolean>;
+  declare public plan: string | null;
 
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
@@ -874,7 +861,7 @@ class Collective extends ModelWithPublicId<
     if (this.type !== 'EVENT') {
       throw new Error('Can only generate ICS for collectives of type EVENT');
     }
-    return new Promise(resolve => {
+    return new Promise<string>(resolve => {
       return this.getParentCollective().then(async parentCollective => {
         const url = `${config.host.website}/${parentCollective!.slug}/events/${this.slug}`;
         const startDate = new Date(this.startsAt);
@@ -1690,7 +1677,7 @@ class Collective extends ModelWithPublicId<
       paranoid = true,
       transaction = undefined,
     }: {
-      collectiveAttributes?: FindAttributeOptions;
+      collectiveAttributes?: FindAttributeOptions | null;
       paranoid?: boolean;
       transaction?: SequelizeTransaction;
     } = {},
@@ -1733,7 +1720,7 @@ class Collective extends ModelWithPublicId<
     }: {
       CollectiveId?: number | number[];
       role?: string | string[];
-      collectiveAttributes?: FindAttributeOptions;
+      collectiveAttributes?: FindAttributeOptions | null;
       paranoid?: boolean;
       transaction?: SequelizeTransaction;
     } = {},
@@ -1747,7 +1734,7 @@ class Collective extends ModelWithPublicId<
         {
           association: 'collective',
           required: true,
-          attributes: collectiveAttributes,
+          attributes: collectiveAttributes ?? undefined,
           paranoid,
           include: [
             {
@@ -2209,7 +2196,7 @@ class Collective extends ModelWithPublicId<
         ...order.info,
         tier: order.Tier && order.Tier.minimal,
         subscription: {
-          interval: order.Subscription && order.Subscription.interval,
+          interval: order.Subscription?.interval,
         },
       },
     };
@@ -3130,184 +3117,6 @@ class Collective extends ModelWithPublicId<
     return this;
   };
 
-  // edit the list of members and admins of this collective (create/update/remove)
-  // creates a User and a UserCollective if needed
-  editMembers = async function (
-    this: Collective,
-    members: EditMemberInput[] | null | undefined,
-    defaultAttributes: { remoteUserCollectiveId?: number; CreatedByUserId?: number } = {},
-  ) {
-    if (!members || members.length === 0) {
-      return null;
-    }
-
-    if (members.filter(m => m.role === roles.ADMIN).length === 0) {
-      throw new Error('There must be at least one admin for the account');
-    }
-
-    const allowedRoles: readonly roles[] = this.isPrivate
-      ? PRIVATE_ACCOUNTS_SUPPORTED_ROLES
-      : [roles.ADMIN, roles.MEMBER, roles.ACCOUNTANT];
-
-    // Ensure only ADMIN and MEMBER roles are used here
-    members.forEach(member => {
-      if (!allowedRoles.includes(member.role)) {
-        throw new Error(`Cant edit or create membership with role ${member.role}`);
-      }
-    });
-
-    // Load existing data
-    const [oldMembers, oldInvitations] = <[Array<Member>, Array<MemberInvitation>]>await Promise.all([
-      this.getMembers({ where: { role: { [Op.in]: allowedRoles } } }),
-      MemberInvitation.findAll({
-        where: { CollectiveId: this.id, role: { [Op.in]: allowedRoles } },
-      }),
-    ]);
-
-    // remove the members that are not present anymore
-    const { remoteUserCollectiveId } = defaultAttributes;
-
-    // At least one admin must remain once the edit is applied. Pending invitations don't count,
-    // only existing members and the remote user adding themselves (which creates a membership directly).
-    const nbAdminsBefore = oldMembers.filter(m => m.role === roles.ADMIN).length;
-    const nbAdmins = members.filter(
-      m => m.role === roles.ADMIN && (m.id || (remoteUserCollectiveId && m.member?.id === remoteUserCollectiveId)),
-    ).length;
-    if (nbAdminsBefore && !nbAdmins) {
-      throw new Error('There must be at least one admin for the account');
-    }
-
-    const diff: Member[] = differenceBy(oldMembers, members, (m: { id?: number }) => m.id);
-
-    // Remove the invitations that are not present anymore
-    const invitationsDiff = oldInvitations.filter(invitation => {
-      return !members.some(
-        m => !m.id && m.member && m.member.id === invitation.MemberCollectiveId && m.role === invitation.role,
-      );
-    });
-
-    // Run all the writes in one transaction, so that an error (e.g. a failed invitation) does not leave
-    // members or invitations removed. "New member" emails are only sent once the transaction is committed.
-    const newMemberEmails: Array<{ user: User; role: string; member: Member }> = [];
-    await sequelize.transaction(async transaction => {
-      if (diff.length > 0) {
-        debug('editMembers', 'delete', diff);
-        const diffMemberIds = diff.map(m => m.id);
-        await Member.update({ deletedAt: new Date() }, { where: { id: { [Op.in]: diffMemberIds } }, transaction });
-      }
-
-      if (invitationsDiff.length > 0) {
-        await MemberInvitation.update(
-          { deletedAt: new Date() },
-          {
-            where: {
-              id: { [Op.in]: invitationsDiff.map(i => i.id) },
-              CollectiveId: this.id,
-            },
-            transaction,
-          },
-        );
-      }
-
-      // Add new members
-      for (const member of members) {
-        const memberAttributes = {
-          ...defaultAttributes,
-          description: member.description,
-          since: member.since,
-          role: member.role,
-        };
-
-        if (member.id) {
-          // Edit an existing membership (edit the role/description)
-          const editableAttributes = pick(member, ['role', 'description', 'since']);
-          debug('editMembers', 'update member', member.id, editableAttributes);
-          await Member.update(editableAttributes, {
-            where: {
-              id: member.id,
-              CollectiveId: this.id,
-              role: { [Op.in]: allowedRoles },
-            },
-            transaction,
-          });
-        } else if (remoteUserCollectiveId && member.member?.id === remoteUserCollectiveId) {
-          // When users try to add themselves (ie. when creating a collective) we don't need to send an invitation
-          await Member.create(
-            { ...memberAttributes, MemberCollectiveId: member.member.id, CollectiveId: this.id },
-            { transaction },
-          );
-        } else if (member.member?.id) {
-          // Create new membership invitation
-          await MemberInvitation.invite(
-            this,
-            { ...memberAttributes, MemberCollectiveId: member.member.id },
-            { transaction },
-          );
-        } else if (member.member?.email) {
-          // Add user by email
-          const user = await User.findOne({
-            include: {
-              model: Collective,
-              as: 'collective',
-              where: { type: CollectiveType.USER, isIncognito: false },
-            },
-            where: { email: member.member.email },
-            transaction,
-          });
-
-          if (user) {
-            // If user exists for this email, send an invitation
-            await MemberInvitation.invite(
-              this,
-              { ...memberAttributes, MemberCollectiveId: user.collective!.id },
-              { transaction },
-            );
-          } else {
-            // Otherwise create and add the user directly
-            const userFields = ['email', 'name', 'company', 'website'];
-            const user = await User.createUserWithCollective(pick(member.member, userFields), transaction);
-            const newMember = await this.addUserWithRole(
-              user,
-              member.role,
-              { ...memberAttributes, MemberCollectiveId: user.collective!.id },
-              { skipNewMemberEmail: true },
-              transaction,
-            );
-            newMemberEmails.push({ user, role: member.role, member: newMember as Member });
-          }
-        } else {
-          throw new Error('Invited member collective has not been set');
-        }
-      }
-    });
-
-    /**
-     * Because we don't update the model directly (we use Model.update(..., {where}))
-     * when removing members, Member's `afterUpdate` hook is not triggered. Therefore it
-     * is necessary to update the cache used in the collective page so that removed team
-     * members don't persist in the Team section on the frontend.
-     */
-    invalidateContributorsCache(this.id);
-    purgeCacheForCollective(this.slug);
-
-    // Send all the emails, then report the first failure (if any). Memberships are already committed.
-    let emailError;
-    for (const { user, role, member } of newMemberEmails) {
-      try {
-        await this.sendNewMemberEmail(user, role as roles, member);
-      } catch (e) {
-        emailError = emailError || e;
-      }
-    }
-    if (emailError) {
-      throw emailError;
-    }
-
-    return this.getMembers({
-      where: { role: { [Op.in]: allowedRoles } },
-    });
-  };
-
   // Where `this` collective is a type == ORGANIZATION collective.
   getExpensesForHost = function (
     this: Collective,
@@ -4160,6 +3969,18 @@ class Collective extends ModelWithPublicId<
       if (!POLICIES[policy as keyof typeof POLICIES]) {
         throw new Error(`Policy ${policy} is not supported`);
       }
+    }
+
+    // Expense policies are rich text (HTML) edited with the simplified editor: sanitize them like `expensePolicy`
+    const expensePolicies = policies[POLICIES.EXPENSE_POLICIES];
+    if (expensePolicies) {
+      const sanitizedExpensePolicies = { ...expensePolicies };
+      for (const key of ['invoicePolicy', 'receiptPolicy', 'grantPolicy', 'titlePolicy'] as const) {
+        if (typeof sanitizedExpensePolicies[key] === 'string') {
+          sanitizedExpensePolicies[key] = sanitizeHTML(sanitizedExpensePolicies[key], optsSanitizeHtmlForSimplified);
+        }
+      }
+      policies = { ...policies, [POLICIES.EXPENSE_POLICIES]: sanitizedExpensePolicies };
     }
 
     return this.update({ data: { ...this.data, policies: policies } });

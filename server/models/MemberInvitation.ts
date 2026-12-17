@@ -3,6 +3,7 @@ import { pick } from 'lodash';
 import {
   BelongsToGetAssociationMixin,
   CreateOptions,
+  CreationOptional,
   InferAttributes,
   InferCreationAttributes,
   Transaction,
@@ -28,7 +29,7 @@ export const MEMBER_INVITATION_SUPPORTED_ROLES = [
   roles.MEMBER,
   roles.COMMUNITY_MANAGER,
 ] as const;
-export const PRIVATE_ACCOUNTS_SUPPORTED_ROLES = [roles.ACCOUNTANT, roles.ADMIN] as const;
+const PRIVATE_ACCOUNTS_SUPPORTED_ROLES = [roles.ACCOUNTANT, roles.ADMIN] as const;
 
 class MemberInvitation extends ModelWithPublicId<
   EntityShortIdPrefix.MemberInvitation,
@@ -38,18 +39,18 @@ class MemberInvitation extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.MemberInvitation;
   public static readonly tableName = 'MemberInvitations' as const;
 
-  declare id: number;
+  declare id: CreationOptional<number>;
   declare CreatedByUserId: number;
   declare MemberCollectiveId: number;
   declare CollectiveId: number;
-  declare TierId: number;
+  declare TierId: number | null;
   declare role: roles.ACCOUNTANT | roles.ADMIN | roles.MEMBER | roles.COMMUNITY_MANAGER;
-  declare description: string;
+  declare description: string | null;
 
-  declare createdAt: Date;
-  declare updatedAt: Date;
+  declare createdAt: CreationOptional<Date>;
+  declare updatedAt: CreationOptional<Date>;
   declare deletedAt?: Date;
-  declare since: Date | string;
+  declare since: CreationOptional<Date | string>;
 
   declare collective?: Collective;
   declare memberCollective?: Collective;
@@ -339,7 +340,8 @@ MemberInvitation.prototype.accept = async function () {
         notify: false,
         memberCollective: memberCollective!.activity,
         collective: collective.activity,
-        member: member.info,
+        // `addUserWithRole` returns the logger instead of a member for the host role, which is not supported here
+        member: (member as Member).info,
       },
     });
   }

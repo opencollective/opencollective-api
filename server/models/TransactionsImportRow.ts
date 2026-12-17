@@ -26,20 +26,20 @@ class TransactionsImportRow extends ModelWithPublicId<
 
   declare public id: CreationOptional<number>;
   declare public TransactionsImportId: ForeignKey<TransactionsImport['id']>;
-  declare public ExpenseId: ForeignKey<Expense['id']>;
-  declare public OrderId: ForeignKey<Order['id']>;
-  declare public sourceId: string;
-  declare public status: TransactionsImportRowStatus | `${TransactionsImportRowStatus}`;
-  declare public description: string;
+  declare public ExpenseId: ForeignKey<Expense['id']> | null;
+  declare public OrderId: ForeignKey<Order['id']> | null;
+  declare public sourceId: string | null;
+  declare public status: CreationOptional<TransactionsImportRowStatus | `${TransactionsImportRowStatus}`>;
+  declare public description: CreationOptional<string>;
   declare public date: Date;
   declare public amount: number;
-  declare public isUnique: boolean;
+  declare public isUnique: CreationOptional<boolean>;
   declare public currency: string;
   declare public accountId: string | null;
-  declare public rawValue: Record<string, unknown> | BookedTransaction;
+  declare public rawValue: Record<string, unknown> | BookedTransaction | null;
   declare public note: string | null;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
   declare public deletedAt: Date | null;
 
   declare public import?: TransactionsImport;

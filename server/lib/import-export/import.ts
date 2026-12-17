@@ -264,8 +264,8 @@ const TABLE_TO_MODEL = mapValues(
 type ModelColumn = ModelAttributeColumnOptions & { fieldName: string };
 
 const FOREIGN_KEYS: Record<ModelNames, Partial<Record<ModelNames, string[]>>> = mapValues(
-  models,
-  (model: ModelStatic<SequelizeModel>) =>
+  models as Record<ModelNames, ModelStatic<SequelizeModel>>,
+  model =>
     Object.values(model.rawAttributes as Record<string, ModelColumn>)
       .filter(column => Boolean(column.references))
       .reduce(

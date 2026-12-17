@@ -31,6 +31,7 @@ import models, { sequelize } from '../../../models';
 import type Collective from '../../../models/Collective';
 import { CommentType } from '../../../models/Comment';
 import ExpenseModel, { ExpenseLockableFields } from '../../../models/Expense';
+import { isExpensePayableByCard } from '../../../paymentProviders/stripe/platform-billing';
 import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
 import { createComment } from '../../common/comment';
 import {
@@ -949,6 +950,10 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       if (!(await canPayExpense(req, expense))) {
         throw new Forbidden("You don't have permission to pay this expense");
+      }
+
+      if (!(await isExpensePayableByCard(expense))) {
+        throw new Forbidden('Only platform billing and settlement expenses can be paid by card');
       }
 
       const payeeHostStripeAccount = await payee.getHostStripeAccount();

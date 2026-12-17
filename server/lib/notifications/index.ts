@@ -16,12 +16,13 @@ import {
 } from '../webhooks';
 
 import { notifyByEmail } from './email';
+import type { TypedActivity } from './typed-activity';
 
-const shouldSkipActivity = (activity: Activity) => {
+const shouldSkipActivity = (activity: TypedActivity) => {
   if (activity.type === ActivityTypes.COLLECTIVE_TRANSACTION_CREATED) {
     if (parseToBoolean(config.activities?.skipTransactions)) {
       return true;
-    } else if (!['CONTRIBUTION', 'ADDED_FUNDS'].includes(activity.data?.transaction?.kind)) {
+    } else if (!['CONTRIBUTION', 'ADDED_FUNDS'].includes(activity.data?.transaction?.kind ?? '')) {
       return true;
     }
   }
@@ -29,16 +30,16 @@ const shouldSkipActivity = (activity: Activity) => {
   return false;
 };
 
-const publishToWebhook = async (notification: Notification, activity: Activity): Promise<boolean> => {
-  if (slackLib.isSlackWebhookUrl(notification.webhookUrl)) {
-    await slackLib.postActivityOnPublicChannel(activity, notification.webhookUrl);
+const publishToWebhook = async (notification: Notification, activity: TypedActivity): Promise<boolean> => {
+  if (slackLib.isSlackWebhookUrl(notification.webhookUrl!)) {
+    await slackLib.postActivityOnPublicChannel(activity, notification.webhookUrl!);
     return true;
   } else {
     const sanitizedActivity = sanitizeActivityForWebhookPayload(activity);
     const enrichedActivity = enrichActivityForWebhookPayload(sanitizedActivity);
     try {
-      const agents = await getPinnedAxiosAgentsForWebhookUrl(notification.webhookUrl);
-      const response = await axios.post(notification.webhookUrl, enrichedActivity, {
+      const agents = await getPinnedAxiosAgentsForWebhookUrl(notification.webhookUrl!);
+      const response = await axios.post(notification.webhookUrl!, enrichedActivity, {
         maxRedirects: 0,
         timeout: 30000,
         ...agents,
@@ -69,13 +70,15 @@ const publishToWebhook = async (notification: Notification, activity: Activity):
 };
 
 const dispatch = async (
-  activity: Activity,
+  createdActivity: Activity,
   {
     onlyChannels = null,
     force = false,
     onlyAwaitEmails = false,
   }: { onlyChannels?: ReadonlyArray<`${channels}`> | null; force?: boolean; onlyAwaitEmails?: boolean } = {},
 ): Promise<void> => {
+  // An activity is dispatched right after its creation, so it has what its creation site set: see `TypedActivity`
+  const activity = createdActivity as TypedActivity;
   const shouldNotifyChannel = (channel: channels) => !onlyChannels || onlyChannels.includes(channel);
 
   if (shouldNotifyChannel(channels.EMAIL)) {
@@ -116,13 +119,13 @@ const dispatch = async (
     const notificationChannels = await Notification.findAll({ where });
     return Promise.all(
       notificationChannels.map(async notifConfig => {
-        if (!shouldNotifyChannel(notifConfig.channel)) {
+        if (!shouldNotifyChannel(notifConfig.channel!)) {
           return;
         }
 
         try {
           if (notifConfig.channel === channels.SLACK) {
-            await slackLib.postActivityOnPublicChannel(activity, notifConfig.webhookUrl);
+            await slackLib.postActivityOnPublicChannel(activity, notifConfig.webhookUrl!);
             notifConfig.recordSuccess(); // No need to await
           } else if (notifConfig.channel === channels.WEBHOOK) {
             // Send message to Webhook and ignore any failures
@@ -146,7 +149,7 @@ const dispatch = async (
             e.message = `Error sending Activity notification`;
           }
           reportErrorToSentry(e as Error, {
-            tags: { notificationChannel: notifConfig.channel },
+            tags: { notificationChannel: notifConfig.channel! },
             // Group failures per channel (and status, added by the Sentry lib) without exposing the URL
             requestPath: e instanceof AxiosError ? `${notifConfig.channel}/[REDACTED]` : undefined,
             extra: {

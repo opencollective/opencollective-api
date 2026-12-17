@@ -479,7 +479,7 @@ const virtualCardMutations = {
       });
 
       const activity = {
-        type: activities.VIRTUAL_CARD_REQUESTED,
+        type: activities.VIRTUAL_CARD_REQUESTED as const,
         UserId: req.remoteUser.id,
         CollectiveId: collective.id,
         HostCollectiveId: host.id,
