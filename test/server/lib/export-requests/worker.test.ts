@@ -14,6 +14,7 @@ import ExportWorker, {
 } from '../../../../server/lib/export-requests/worker';
 import * as mutexLib from '../../../../server/lib/mutex';
 import { MutexLockError } from '../../../../server/lib/mutex';
+import * as postgresTriggersLib from '../../../../server/lib/postgres-triggers';
 import { createRedisClient } from '../../../../server/lib/redis';
 import * as SentryLib from '../../../../server/lib/sentry';
 import Activity from '../../../../server/models/Activity';
@@ -90,6 +91,43 @@ describe('server/lib/export-requests/worker', () => {
         expect(ExportWorker.interval).to.have.property('_destroyed', false);
         expect(ExportWorker.interval).to.have.property('_idleTimeout').that.is.greaterThan(0);
       });
+
+      it('should not duplicate the triggers when started twice', async () => {
+        subscriber = await ExportWorker.start();
+        await subscriber.close();
+        subscriber = await ExportWorker.start();
+        const [triggers] = await sequelize.query(`SELECT tgname FROM pg_trigger WHERE tgname LIKE 'export_requests_%'`);
+        expect(triggers).to.deep.eq([{ tgname: 'export_requests_insert_trigger' }]);
+      });
+
+      it('should keep running on polling when the triggers cannot be synced, and retry on next tick', async () => {
+        const syncStub = sandbox
+          .stub(postgresTriggersLib, 'syncPostgresTriggers')
+          .rejects(new Error('canceling statement due to lock timeout'));
+        subscriber = await ExportWorker.start();
+        expect(ExportWorker.interval).to.have.property('_destroyed', false);
+        expect(ExportWorker.triggersSynced).to.be.false;
+        expect(sentryReportErrorStub).to.have.been.calledWithMatch(
+          { message: 'canceling statement due to lock timeout' },
+          { severity: 'warning' },
+        );
+
+        syncStub.resolves('updated');
+        await ExportWorker.tick();
+        expect(ExportWorker.triggersSynced).to.be.true;
+      });
+
+      it('should remove the triggers and only poll when EXPORTS_POSTGRES_TRIGGERS is false', async () => {
+        await ExportWorker.start();
+        expect(await checkIfExportTriggerExists()).to.be.true;
+        await ExportWorker.stop();
+
+        sandbox.stub(config.exports, 'postgresTriggers').value('false');
+        subscriber = await ExportWorker.start();
+        expect(subscriber).to.be.undefined;
+        expect(await checkIfExportTriggerExists()).to.be.false;
+        expect(ExportWorker.interval).to.have.property('_destroyed', false);
+      });
     });
 
     describe('stop', () => {
@@ -102,14 +140,14 @@ describe('server/lib/export-requests/worker', () => {
         }
       });
 
-      it('should close connections and remove triggers', async () => {
+      it('should close connections and keep the triggers (no DDL on shutdown)', async () => {
         subscriber = await ExportWorker.start();
         const listenerCloseSpy = sandbox.spy(subscriber, 'close');
 
         await ExportWorker.stop();
 
         expect(listenerCloseSpy.calledOnce).to.be.true;
-        expect(await checkIfExportTriggerExists()).to.be.false;
+        expect(await checkIfExportTriggerExists()).to.be.true;
       });
 
       it('should stop the interval tick', async () => {

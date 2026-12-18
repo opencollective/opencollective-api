@@ -336,6 +336,7 @@
     "maximumStripeAmountInUSD": 100000
   },
   "exports": {
+    "postgresTriggers": true,
     "expirationDays": {
       "TRANSACTIONS": 90,
       "HOSTED_COLLECTIVES": 90

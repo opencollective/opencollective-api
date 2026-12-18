@@ -8,12 +8,14 @@ import PQueue from 'p-queue';
 import ActivityTypes from '../../constants/activities';
 import Activity from '../../models/Activity';
 import ExportRequest, { ExportRequestStatus, ExportRequestTypes } from '../../models/ExportRequest';
-import { createPostgresListener, removePostgresTriggers, setupPostgresTriggers } from '../db';
+import { createPostgresListener } from '../db';
 import logger from '../logger';
 import { lockUntilOrThrow, MutexLockError } from '../mutex';
+import { PostgresNotifyTriggers, syncPostgresTriggers } from '../postgres-triggers';
 import { runWithTimeout } from '../promises';
 import { HandlerType, reportErrorToSentry } from '../sentry';
-import sequelize, { Op } from '../sequelize';
+import { Op } from '../sequelize';
+import { parseToBoolean } from '../utils';
 
 import { processHostedCollectivesRequest, processTransactionsRequest } from './export-csv';
 import type { ExportProcessor, NotificationEvent } from './types';
@@ -35,7 +37,20 @@ export const STUCK_THRESHOLD = 10 * 60_000;
  * it (#8765); a crashed run stops renewing and its lock expires within this TTL, so it can then be reaped.
  */
 export const EXPORT_REQUEST_LOCK_TTL_MS = 2 * STUCK_THRESHOLD;
-const TABLES = [{ tableName: 'ExportRequests', triggerPrefix: 'export_requests' }];
+/**
+ * Notifies the worker of new export requests. The triggers stay in place when the worker stops (notifications sent
+ * while no worker listens are dropped, and `tick` polls for missed requests): restarts must not run DDL on the table.
+ */
+export const EXPORT_REQUESTS_TRIGGERS: PostgresNotifyTriggers = {
+  channelName: CHANNEL_NAME,
+  functionName: FUNCTION_NAME,
+  tables: [{ tableName: 'ExportRequests', triggerPrefix: 'export_requests' }],
+  operations: ['INSERT'],
+  insertTriggersUpdate: false,
+};
+
+/** Set `EXPORTS_POSTGRES_TRIGGERS=false` to remove the triggers and rely on `tick` polling only */
+const arePostgresTriggersEnabled = (): boolean => parseToBoolean(config.exports?.postgresTriggers ?? true);
 
 /** `data.retryCount` is the number of retries granted so far: a request runs at most `1 + MAX_RETRIES` times. */
 const canRetry = (request: ExportRequest): boolean => (request.data?.retryCount || 0) < MAX_RETRIES;
@@ -79,6 +94,8 @@ class ExportWorker {
   queue: PQueue;
   controller: AbortController;
   interval: NodeJS.Timeout | null = null;
+  /** False until the triggers match `EXPORT_REQUESTS_TRIGGERS` (or are removed when disabled): `tick` retries */
+  triggersSynced = false;
 
   constructor() {
     this.queue = new PQueue({ concurrency: config?.exports?.concurrency || 5 });
@@ -344,6 +361,10 @@ class ExportWorker {
   async tick(): Promise<void> {
     debug(`Exports Worker Tick: running ${this.queue.pending} tasks, ${this.queue.size} more tasks in the queue`);
 
+    if (!this.triggersSynced) {
+      await this.syncTriggers();
+    }
+
     await this.checkStuckTasks();
     await this.checkErroredTasks();
 
@@ -375,49 +396,69 @@ class ExportWorker {
     }
   }
 
+  /**
+   * Creates, updates or removes the notification triggers if they don't match the code. Never throws: if the table
+   * is busy, the worker runs on `tick` polling and the next tick tries again.
+   */
+  async syncTriggers(): Promise<void> {
+    const enabled = arePostgresTriggersEnabled();
+    try {
+      const result = await syncPostgresTriggers(EXPORT_REQUESTS_TRIGGERS, { enabled });
+      this.triggersSynced = result !== 'busy';
+      if (result === 'updated') {
+        logger.info(`Exports Worker: Postgres triggers ${enabled ? 'updated' : 'removed'}`);
+      } else if (result === 'busy') {
+        debug('Postgres triggers are being synced by another process, will check again on next tick');
+      }
+    } catch (error) {
+      this.triggersSynced = false;
+      logger.warn(
+        `Exports Worker: could not sync Postgres triggers, will retry on next tick: ${(error as Error).message}`,
+      );
+      reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER, severity: 'warning' });
+    }
+  }
+
   async start() {
     delete this.shutdownPromise;
     logger.info('Starting Exports Worker...');
-    // Setup DB message queue
-    this.subscriber = createPostgresListener();
-    this.subscriber.notifications.on(CHANNEL_NAME, (event: NotificationEvent) => {
-      if (!this.validateEvent(event)) {
-        reportErrorToSentry(new Error('Invalid Export Request'), {
-          extra: { event: event },
-          handler: HandlerType.EXPORTS_WORKER,
-          severity: 'error',
-        });
-        return;
-      }
-      try {
-        this.queue.add(({ signal }) => this.makeTask(event, signal!), {
-          signal: this.controller.signal,
-          id: `export-request-${event.payload.id}`,
-        });
-        logger.info(`Queued export request ${event.payload.id} for processing`);
-      } catch (error) {
-        reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
-      }
-    });
 
-    this.subscriber.events.on('error', error => {
-      reportErrorToSentry(error, { handler: HandlerType.EXPORTS_WORKER });
-    });
-
-    await this.subscriber.connect();
-    await this.subscriber.listenTo(CHANNEL_NAME);
-
-    // Setup postgres triggers
-    try {
-      await setupPostgresTriggers(sequelize, CHANNEL_NAME, FUNCTION_NAME, TABLES, {
-        insertTriggersUpdate: false,
-        operations: ['INSERT'],
+    if (arePostgresTriggersEnabled()) {
+      // Setup DB message queue
+      this.subscriber = createPostgresListener();
+      this.subscriber.notifications.on(CHANNEL_NAME, (event: NotificationEvent) => {
+        if (!this.validateEvent(event)) {
+          reportErrorToSentry(new Error('Invalid Export Request'), {
+            extra: { event: event },
+            handler: HandlerType.EXPORTS_WORKER,
+            severity: 'error',
+          });
+          return;
+        }
+        try {
+          this.queue.add(({ signal }) => this.makeTask(event, signal!), {
+            signal: this.controller.signal,
+            id: `export-request-${event.payload.id}`,
+          });
+          logger.info(`Queued export request ${event.payload.id} for processing`);
+        } catch (error) {
+          reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
+        }
       });
-    } catch (error) {
-      logger.error(`Error setting up Postgres triggers: ${JSON.stringify(error)}`);
-      reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
-      throw new Error('Failed to setup Postgres triggers');
+
+      this.subscriber.events.on('error', error => {
+        reportErrorToSentry(error, { handler: HandlerType.EXPORTS_WORKER });
+      });
+
+      await this.subscriber.connect();
+      await this.subscriber.listenTo(CHANNEL_NAME);
+    } else {
+      this.subscriber = undefined;
+      logger.info('Exports Worker: Postgres triggers disabled, polling for new requests every tick');
     }
+
+    // Create, update or remove the triggers. Only runs DDL if they differ from the code.
+    await this.syncTriggers();
 
     this.interval = setInterval(() => this.tick(), TICK_INTERVAL);
     logger.info('Exports Worker Running');
@@ -431,12 +472,12 @@ class ExportWorker {
       logger.info('Shutting down Exports Worker <-> Postgres sync job');
       this.shutdownPromise = runWithTimeout(
         (async () => {
-          await removePostgresTriggers(sequelize, FUNCTION_NAME, TABLES);
+          // No DDL here: the triggers stay in place (see `EXPORT_REQUESTS_TRIGGERS`)
           if (this.interval) {
             clearInterval(this.interval);
           }
           this.controller?.abort();
-          this.subscriber?.close?.();
+          await this.subscriber?.close?.();
           await this.queue?.onPendingZero();
           logger.info('Exports Worker <-> Postgres sync job shutdown complete');
         })(),

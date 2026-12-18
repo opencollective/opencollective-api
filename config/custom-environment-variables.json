@@ -21,7 +21,8 @@
     }
   },
   "exports": {
-    "concurrency": "EXPORTS_CONCURRENCY"
+    "concurrency": "EXPORTS_CONCURRENCY",
+    "postgresTriggers": "EXPORTS_POSTGRES_TRIGGERS"
   },
   "database": {
     "url": "PG_URL",
