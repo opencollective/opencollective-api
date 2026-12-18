@@ -15,7 +15,7 @@ import pg from 'pg';
 import pgConnectionString from 'pg-connection-string';
 import format from 'pg-format';
 import createSubscriber from 'pg-listen';
-import { QueryTypes, type Sequelize } from 'sequelize';
+import { QueryTypes, type Sequelize, type Transaction } from 'sequelize';
 
 import logger from './logger';
 import { reportErrorToSentry } from './sentry';
@@ -243,7 +243,8 @@ const assertValidTriggersOptions = (
   );
   operations.forEach(op => assert(TRIGGER_OPERATIONS.includes(op), `Invalid trigger operation: ${op}`));
   assert(new Set(operations).size === operations.length, 'Duplicate trigger operations');
-  assert(Number.isFinite(lockTimeoutMs) && lockTimeoutMs > 0, 'lockTimeoutMs must be > 0 (0 waits forever)');
+  // Whole milliseconds: Postgres reads 0 as "wait forever"
+  assert(Number.isInteger(lockTimeoutMs) && lockTimeoutMs > 0, 'lockTimeoutMs must be an integer > 0');
 };
 
 /**
@@ -252,15 +253,18 @@ const assertValidTriggersOptions = (
  * A trigger's `signature` is `<table>.<trigger>: <type> <enabled> <function>`, with a suffix when it has a `WHEN`
  * condition, a column list or arguments, which the triggers we create never have.
  */
+type DeployedPostgresTriggers = {
+  functionExists: boolean;
+  functionSource: string | null;
+  triggers: { tableName: string; signature: string }[];
+};
+
 async function getDeployedPostgresTriggers(
   sequelize: Sequelize,
   functionName: string,
   tables: PostgresTriggerTable[],
-): Promise<{
-  functionExists: boolean;
-  functionSource: string | null;
-  triggers: { tableName: string; signature: string }[];
-}> {
+  transaction?: Transaction,
+): Promise<DeployedPostgresTriggers> {
   const [deployedFunction] = await sequelize.query<{ source: string | null }>(
     `
     SELECT CASE WHEN l.lanname = 'plpgsql' AND p.prorettype = 'trigger'::regtype AND p.proconfig IS NULL
@@ -268,7 +272,7 @@ async function getDeployedPostgresTriggers(
     FROM pg_proc p INNER JOIN pg_language l ON l.oid = p.prolang
     WHERE p.proname = :functionName AND p.pronargs = 0 AND pg_function_is_visible(p.oid)
     `,
-    { type: QueryTypes.SELECT, replacements: { functionName } },
+    { type: QueryTypes.SELECT, replacements: { functionName }, transaction },
   );
   const triggers = await sequelize.query<{ tableName: string; signature: string }>(
     `
@@ -290,6 +294,7 @@ async function getDeployedPostgresTriggers(
           TRIGGER_OPERATIONS.map(op => `${t.triggerPrefix}_${op.toLowerCase()}_trigger`),
         ),
       },
+      transaction,
     },
   );
   return {
@@ -299,9 +304,13 @@ async function getDeployedPostgresTriggers(
   };
 }
 
+/** The DDL to run, and the tables where it drops a trigger. `null` when the database already matches the code. */
+type PostgresTriggersPlan = { sql: string; tablesWithDrops: string[] } | null;
+
 /**
- * Runs trigger DDL in one transaction that gives up after `lockTimeoutMs` instead of waiting for its locks: while a
- * DDL statement waits for its lock, every later query on the table (plain SELECTs included) queues behind it.
+ * Runs the DDL that `getPlan` returns for the deployed state, if any, in one transaction that gives up after
+ * `lockTimeoutMs` instead of waiting for its locks: while a DDL statement waits for its lock, every later query on the
+ * table (plain SELECTs included) queues behind it.
  *
  * The tables are locked first, in the strongest mode the DDL needs, so that the transaction never upgrades a lock
  * (upgrading would deadlock with an app transaction that reads, then writes the table):
@@ -309,23 +318,53 @@ async function getDeployedPostgresTriggers(
  * - `SHARE ROW EXCLUSIVE` otherwise (enough for `CREATE OR REPLACE TRIGGER`, and doesn't block readers).
  * Both modes conflict with themselves and with each other, so concurrent setups/removals (e.g. old and new dynos
  * during a restart) take turns instead of deadlocking on the function and the table.
+ *
+ * The plan is computed again once the tables are locked, as another process may have changed the triggers since the
+ * first read. If it now drops a trigger on a table locked in the weaker mode, the transaction is retried with the
+ * stronger one.
+ *
+ * @returns whether DDL was run
  */
-async function runPostgresTriggersDDL(
+async function applyPostgresTriggersPlan(
   sequelize: Sequelize,
+  functionName: string,
   tables: PostgresTriggerTable[],
-  tablesWithDrops: Set<string>,
-  sql: string,
+  getPlan: (deployed: DeployedPostgresTriggers) => PostgresTriggersPlan,
   lockTimeoutMs: number,
-): Promise<void> {
-  await sequelize.transaction(async transaction => {
-    await sequelize.query(`SET LOCAL lock_timeout = '${Math.round(lockTimeoutMs)}ms'`, { transaction });
-    const lockTables = tables.map(
-      ({ tableName }) =>
-        `LOCK TABLE "${tableName}" IN ${tablesWithDrops.has(tableName) ? 'ACCESS EXCLUSIVE' : 'SHARE ROW EXCLUSIVE'} MODE;`,
-    );
-    await sequelize.query(lockTables.join('\n'), { transaction });
-    await sequelize.query(sql, { transaction });
-  });
+): Promise<boolean> {
+  // Fast path, without any table lock: nothing to do
+  const initialPlan = getPlan(await getDeployedPostgresTriggers(sequelize, functionName, tables));
+  if (!initialPlan) {
+    return false;
+  }
+
+  const exclusiveTables = new Set(initialPlan.tablesWithDrops);
+  while (true) {
+    const result = await sequelize.transaction(async transaction => {
+      await sequelize.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`, { transaction });
+      const lockTables = tables.map(
+        ({ tableName }) =>
+          `LOCK TABLE "${tableName}" IN ${exclusiveTables.has(tableName) ? 'ACCESS EXCLUSIVE' : 'SHARE ROW EXCLUSIVE'} MODE;`,
+      );
+      await sequelize.query(lockTables.join('\n'), { transaction });
+
+      // The triggers can't change anymore: a concurrent change needs the same locks
+      const plan = getPlan(await getDeployedPostgresTriggers(sequelize, functionName, tables, transaction));
+      if (!plan) {
+        return 'unchanged'; // Another process did it
+      } else if (plan.tablesWithDrops.some(tableName => !exclusiveTables.has(tableName))) {
+        plan.tablesWithDrops.forEach(tableName => exclusiveTables.add(tableName));
+        return 'retry'; // Nothing was changed: commits an empty transaction, releasing the locks
+      }
+
+      await sequelize.query(plan.sql, { transaction });
+      return 'changed';
+    });
+
+    if (result !== 'retry') {
+      return result === 'changed';
+    }
+  }
 }
 
 /**
@@ -397,27 +436,33 @@ export async function setupPostgresTriggers(
     )
     .join('\n');
 
-  // Skip the DDL when the database already matches the code: that's every call, unless the triggers changed
-  const deployed = await getDeployedPostgresTriggers(sequelize, functionName, tables);
-  const expectedTriggers = tables.flatMap(({ tableName, triggerPrefix }) =>
-    normalizedOperations.map(
-      op =>
-        `${tableName}.${triggerPrefix}_${op.toLowerCase()}_trigger: ${AFTER_ROW_TRIGGER_TYPES[op]} O ${functionName}`,
-    ),
-  );
-  const deployedTriggers = deployed.triggers.map(t => t.signature);
-  if (deployed.functionSource === functionBody && isEqual(deployedTriggers.sort(), expectedTriggers.sort())) {
-    return false;
-  }
-
-  // Tables with a trigger to drop: one we don't want anymore. (`DROP TRIGGER IF EXISTS` on a missing trigger takes no
-  // lock, and `CREATE OR REPLACE TRIGGER` replaces a trigger with `SHARE ROW EXCLUSIVE`.)
+  const expectedTriggers = tables
+    .flatMap(({ tableName, triggerPrefix }) =>
+      normalizedOperations.map(
+        op =>
+          `${tableName}.${triggerPrefix}_${op.toLowerCase()}_trigger: ${AFTER_ROW_TRIGGER_TYPES[op]} O ${functionName}`,
+      ),
+    )
+    .sort();
   const expectedTriggerNames = new Set(expectedTriggers.map(t => t.split(':')[0]));
-  const tablesWithDrops = new Set(
-    deployed.triggers.filter(t => !expectedTriggerNames.has(t.signature.split(':')[0])).map(t => t.tableName),
+
+  return applyPostgresTriggersPlan(
+    sequelize,
+    functionName,
+    tables,
+    deployed => {
+      // No DDL when the database already matches the code: that's every call, unless the triggers changed
+      const deployedTriggers = deployed.triggers.map(t => t.signature).sort();
+      if (deployed.functionSource === functionBody && isEqual(deployedTriggers, expectedTriggers)) {
+        return null;
+      }
+      // Drops happen only for triggers we don't want anymore: `DROP TRIGGER IF EXISTS` on a missing trigger takes no
+      // lock, and `CREATE OR REPLACE TRIGGER` replaces a trigger with `SHARE ROW EXCLUSIVE`
+      const unwantedTriggers = deployed.triggers.filter(t => !expectedTriggerNames.has(t.signature.split(':')[0]));
+      return { sql: triggerFunction + triggers, tablesWithDrops: unwantedTriggers.map(t => t.tableName) };
+    },
+    lockTimeoutMs,
   );
-  await runPostgresTriggersDDL(sequelize, tables, tablesWithDrops, triggerFunction + triggers, lockTimeoutMs);
-  return true;
 }
 
 /**
@@ -435,11 +480,6 @@ export async function removePostgresTriggers(
   { lockTimeoutMs = DEFAULT_TRIGGERS_LOCK_TIMEOUT_MS }: { lockTimeoutMs?: number } = {},
 ): Promise<boolean> {
   assertValidTriggersOptions(functionName, tables, [], lockTimeoutMs);
-  const deployed = await getDeployedPostgresTriggers(sequelize, functionName, tables);
-  if (!deployed.functionExists && deployed.triggers.length === 0) {
-    return false;
-  }
-
   const dropTriggers = tables
     .map(
       ({ tableName, triggerPrefix }) => `
@@ -450,14 +490,18 @@ export async function removePostgresTriggers(
     )
     .join('\n');
 
-  await runPostgresTriggersDDL(
-    sequelize,
-    tables,
-    new Set(deployed.triggers.map(t => t.tableName)),
-    `${dropTriggers}
+  const sql = `${dropTriggers}
     DROP FUNCTION IF EXISTS ${functionName}();
-  `,
+  `;
+
+  return applyPostgresTriggersPlan(
+    sequelize,
+    functionName,
+    tables,
+    deployed =>
+      deployed.functionExists || deployed.triggers.length > 0
+        ? { sql, tablesWithDrops: deployed.triggers.map(t => t.tableName) }
+        : null,
     lockTimeoutMs,
   );
-  return true;
 }

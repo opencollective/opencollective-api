@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import pg from 'pg';
 import { QueryTypes } from 'sequelize';
+import sinon from 'sinon';
 
 import { getDBUrl, removePostgresTriggers, setupPostgresTriggers } from '../../../server/lib/db';
 import { fakeExportRequest, sequelize } from '../../test-helpers/fake-data';
@@ -201,6 +202,41 @@ describe('server/lib/db', () => {
       expect(await getTriggers()).to.be.empty;
     });
 
+    it('re-plans under the lock when another process changed the triggers after the first read', async () => {
+      await setup();
+      await sequelize.query(`DROP TRIGGER test_notify_insert_trigger ON "ExportRequests"`);
+      const other = await connect('test-other-process');
+
+      // Between the first (unlocked) read and the transaction, another process creates a trigger that this setup must
+      // drop: the setup must not drop it under SHARE ROW EXCLUSIVE, but retry with ACCESS EXCLUSIVE
+      const sandbox = sinon.createSandbox();
+      const transaction = sequelize.transaction.bind(sequelize);
+      const transactionStub = sandbox.stub(sequelize, 'transaction').callsFake(async (...args) => {
+        if (transactionStub.callCount === 1) {
+          await other.query(
+            `CREATE TRIGGER test_notify_insert_trigger AFTER INSERT ON "ExportRequests" FOR EACH ROW EXECUTE FUNCTION ${FUNCTION}()`,
+          );
+        }
+        return transaction(...args);
+      });
+      const querySpy = sandbox.spy(sequelize, 'query');
+      try {
+        expect(await setup({ operations: ['UPDATE'] })).to.be.true;
+      } finally {
+        sandbox.restore();
+      }
+
+      const lockQueries = querySpy
+        .getCalls()
+        .map(call => String(call.args[0]))
+        .filter(sql => sql.startsWith('LOCK TABLE'));
+      expect(lockQueries).to.deep.eq([
+        'LOCK TABLE "ExportRequests" IN SHARE ROW EXCLUSIVE MODE;',
+        'LOCK TABLE "ExportRequests" IN ACCESS EXCLUSIVE MODE;',
+      ]);
+      expect(await getTriggers()).to.deep.eq([{ name: 'test_notify_update_trigger', enabled: 'O' }]);
+    });
+
     it('detects up-to-date triggers whatever their sort order', async () => {
       // With a text collation like en_US, SQL and JS sort these two differently (underscores): the comparison must not
       // depend on the order rows come back in
@@ -218,12 +254,13 @@ describe('server/lib/db', () => {
           ...OPTIONS,
           ...options,
         });
-      await expect(call({ lockTimeoutMs: 0 })).to.be.rejectedWith('lockTimeoutMs must be > 0');
+      await expect(call({ lockTimeoutMs: 0 })).to.be.rejectedWith('lockTimeoutMs must be an integer > 0');
+      await expect(call({ lockTimeoutMs: 0.1 })).to.be.rejectedWith('lockTimeoutMs must be an integer > 0'); // Would be '0ms'
       await expect(call({ operations: ['INSERT', 'insert'] })).to.be.rejectedWith('Duplicate trigger operations');
       await expect(call({ operations: ['TRUNCATE'] })).to.be.rejectedWith('Invalid trigger operation');
       await expect(call({}, { functionName: 'Test_Fn' })).to.be.rejectedWith('Invalid trigger function name');
       await expect(call({}, { triggerPrefix: 'Test' })).to.be.rejectedWith('Invalid trigger prefix');
-      await expect(remove({ lockTimeoutMs: 0 })).to.be.rejectedWith('lockTimeoutMs must be > 0');
+      await expect(remove({ lockTimeoutMs: 0 })).to.be.rejectedWith('lockTimeoutMs must be an integer > 0');
     });
 
     describe('updates what differs from the code', () => {
