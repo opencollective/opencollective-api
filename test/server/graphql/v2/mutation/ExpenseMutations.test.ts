@@ -14,6 +14,7 @@ import { CollectiveType } from '../../../../../server/constants/collectives';
 import ExpenseTypes from '../../../../../server/constants/expense-type';
 import FEATURE from '../../../../../server/constants/feature';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
+import PlatformConstants from '../../../../../server/constants/platform';
 import { UseVendorPolicyValue } from '../../../../../server/constants/policies';
 import {
   US_TAX_FORM_THRESHOLD_POST_2026,
@@ -1770,6 +1771,60 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         );
         expect(await models.Expense.count({ where: { CollectiveId: collective.id } })).to.eq(0);
         expect(await payee.getBalance()).to.eq(0);
+      });
+
+      describe('with a payee hosted by another fiscal host and a payout method of that host', () => {
+        const importExpense = async (hostData: Collective['data'] = {}) => {
+          const user = await fakeUser();
+          const host = await fakeActiveHost({ admin: user, data: hostData });
+          const collective = await fakeCollective({ HostCollectiveId: host.id });
+          const payeeHost = await fakeActiveHost();
+          const payee = await fakeCollective({ HostCollectiveId: payeeHost.id, admin: user });
+          const payoutMethod = await fakePayoutMethod({
+            type: PayoutMethodTypes.PAYPAL,
+            CollectiveId: payeeHost.id,
+            data: { email: randEmail(), currency: 'USD' },
+          });
+          const expenseData = {
+            ...getValidExpenseData(),
+            payee: { legacyId: payee.id },
+            payoutMethod: { id: idEncode(payoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) },
+          };
+          const transactionsImport = await fakeTransactionsImport({ CollectiveId: host.id });
+          const transactionsImportRow = await fakeTransactionsImportRow({
+            TransactionsImportId: transactionsImport.id,
+          });
+
+          const result = await graphqlQueryV2(
+            createExpenseMutation,
+            {
+              expense: expenseData,
+              account: { legacyId: collective.id },
+              transactionsImportRow: { id: idEncode(transactionsImportRow.id, 'transactions-import-row') },
+            },
+            user,
+          );
+          return { result, collective, payee, transactionsImportRow };
+        };
+
+        it('is refused if the host is not trusted', async () => {
+          const { result, collective, payee, transactionsImportRow } = await importExpense();
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            'This payee is hosted by another fiscal host: pay it through Wise or PayPal, or contact support.',
+          );
+          expect(await models.Expense.count({ where: { CollectiveId: collective.id } })).to.eq(0);
+          expect(await payee.getBalance()).to.eq(0);
+          expect((await transactionsImportRow.reload()).ExpenseId).to.be.null;
+        });
+
+        it('is recorded as paid if the host is trusted', async () => {
+          const { result, payee } = await importExpense({ isTrustedHost: true });
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.createExpense.status).to.eq('PAID');
+          expect(await payee.getBalance()).to.be.above(0);
+        });
       });
 
       it('stamps the balance accounting category from the row bank sub-account', async () => {
@@ -7133,6 +7188,17 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         sandbox.restore();
       });
 
+      /** Runs `fn` with `data` merged into the paying host's data */
+      const withHostData = async <T>(data: Collective['data'], fn: () => Promise<T>): Promise<T> => {
+        const initialData = host.data;
+        await host.update({ data: { ...initialData, ...data } });
+        try {
+          return await fn();
+        } finally {
+          await host.update({ data: initialData });
+        }
+      };
+
       it('Needs to be authenticated', async () => {
         const expense = await fakeExpense({ CollectiveId: collective.id, status: 'APPROVED' });
         const mutationParams = { expenseId: expense.id, action: 'PAY' };
@@ -8117,6 +8183,16 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           expect(await expense.reload()).to.have.property('status', 'PAID');
         };
 
+        const expectNotRecorded = async (result: TestResult, expense: Expense, payee: Collective) => {
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            'This payee is hosted by another fiscal host: pay it through Wise or PayPal, or contact support.',
+          );
+          expect(await expense.reload()).to.have.property('status', 'APPROVED');
+          expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
+          expect(await payee.getBalance()).to.eq(0);
+        };
+
         it('refuses a manual payment to a payout method owned by the payee', async () => {
           const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
           const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payee.id });
@@ -8150,13 +8226,108 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           await expectRefused(await payManually(expense), expense, payee);
         });
 
-        it('pays to a payout method of the payee host', async () => {
+        it('pays to a payout method of the payee host if the host is trusted', async () => {
+          await withHostData({ isTrustedHost: true }, async () => {
+            const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
+            for (const type of [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL, PayoutMethodTypes.OTHER]) {
+              const payoutMethod = await fakePayoutMethod({ type, CollectiveId: otherHost.id });
+              const expense = await prepareExpense(payee, payoutMethod);
+              await expectPaid(await payManually(expense), expense);
+            }
+
+            const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: otherHost.id });
+            const expense = await prepareExpense(payee, payoutMethod);
+            await expectPaid(await pay(expense), expense);
+          });
+        });
+
+        it('refuses a manual payment to a payout method of the payee host if the host is not trusted', async () => {
           const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
           for (const type of [PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.PAYPAL, PayoutMethodTypes.OTHER]) {
             const payoutMethod = await fakePayoutMethod({ type, CollectiveId: otherHost.id });
             const expense = await prepareExpense(payee, payoutMethod);
-            await expectPaid(await payManually(expense), expense);
+            await expectNotRecorded(await payManually(expense), expense, payee);
           }
+        });
+
+        it('refuses a payment to an OTHER payout method of the payee host without forceManual if the host is not trusted', async () => {
+          const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: otherHost.id });
+          const expense = await prepareExpense(payee, payoutMethod);
+          await expectNotRecorded(await pay(expense), expense, payee);
+        });
+
+        it('pays to a payout method of the payee host if the host is first-party', async () => {
+          const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: otherHost.id });
+          await withHostData({ isFirstPartyHost: true }, async () => {
+            const expense = await prepareExpense(payee, payoutMethod);
+            await expectPaid(await payManually(expense), expense);
+          });
+
+          sandbox.stub(PlatformConstants, 'FirstPartyHostCollectiveIds').get(() => [host.id]);
+          const expense = await prepareExpense(payee, payoutMethod);
+          await expectPaid(await payManually(expense), expense);
+        });
+
+        it('pays to a payout method of the payee host as root', async () => {
+          const rootUser = await fakeUser({ data: { isRoot: true } });
+          const payingHost = await fakeActiveHost({ admin: rootUser, currency: 'USD' });
+          await (await getOrCreatePlatformAccount()).addUserWithRole(rootUser, 'ADMIN');
+          await rootUser.populateRoles();
+          const payingCollective = await fakeCollective({ HostCollectiveId: payingHost.id, currency: 'USD' });
+          await fakeTransaction({
+            type: 'CREDIT',
+            CollectiveId: payingCollective.id,
+            HostCollectiveId: payingHost.id,
+            amount: 1000,
+          });
+          const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: otherHost.id });
+          const expense = await fakeExpense({
+            amount: 1000,
+            currency: 'USD',
+            CollectiveId: payingCollective.id,
+            FromCollectiveId: payee.id,
+            status: 'APPROVED',
+            PayoutMethodId: payoutMethod.id,
+          });
+
+          const paymentParams = { forceManual: true, totalAmountPaidInHostCurrency: 1000 };
+          const mutationParams = { expenseId: expense.id, action: 'PAY', paymentParams };
+          await expectPaid(await graphqlQueryV2(processExpenseMutation, mutationParams, rootUser), expense);
+        });
+
+        it('pays through Wise to a bank account of the payee host if the host is not trusted', async () => {
+          const quote = {
+            payOut: 'BANK_TRANSFER',
+            paymentOption: {
+              payInProduct: 'BALANCE',
+              fee: { total: 1.74 },
+              payIn: 'BALANCE',
+              sourceCurrency: 'USD',
+              targetCurrency: 'EUR',
+              payOut: 'BANK_TRANSFER',
+              disabled: false,
+            },
+          } as unknown as ExpenseDataQuoteV3;
+          sandbox.stub(paymentProviders.transferwise, 'quoteExpense').resolves(quote);
+          const wisePayExpense = sandbox
+            .stub(paymentProviders.transferwise, 'payExpense')
+            .resolves({ quote } as unknown as Awaited<ReturnType<typeof paymentProviders.transferwise.payExpense>>);
+          const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
+          const payoutMethod = await fakePayoutMethod({
+            type: PayoutMethodTypes.BANK_ACCOUNT,
+            CollectiveId: otherHost.id,
+            data: { accountHolderName: 'Payee Host', currency: 'EUR', type: 'iban', details: { IBAN: 'BE123' } },
+          });
+          const expense = await prepareExpense(payee, payoutMethod);
+
+          const result = await pay(expense);
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.processExpense.status).to.eq('PROCESSING');
+          expect(wisePayExpense.calledOnce).to.be.true;
         });
 
         it('pays a payee that is its own host to its own payout method', async () => {
@@ -8318,7 +8489,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
               forceManual: true,
             },
           };
-          const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+          const result = await withHostData({ isTrustedHost: true }, () =>
+            graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin),
+          );
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           expect(result.data.processExpense.status).to.eq('PAID');
@@ -8367,6 +8540,37 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           // Email to collective
           expect(emailSendMessageSpy.args[1][0]).to.equal(hostAdmin.email);
           expect(emailSendMessageSpy.args[1][1]).to.contain(`Expense paid for ${collective.name}`);
+        });
+
+        it('Refuses a manual payment with an active account if the host is not trusted', async () => {
+          const payeeHost = await fakeHost({ currency: 'NZD', name: 'PayeeHost' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payeeHost.id });
+          const payee = await fakeCollective({ name: 'Payee', HostCollectiveId: payeeHost.id });
+          const expense = await fakeExpense({
+            amount: 100e2,
+            FromCollectiveId: payee.id,
+            CollectiveId: collective.id,
+            status: 'APPROVED',
+            PayoutMethodId: payoutMethod.id,
+            currency: 'BRL',
+          });
+          await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 1700 });
+          const mutationParams = {
+            expenseId: expense.id,
+            action: 'PAY',
+            paymentParams: {
+              paymentProcessorFeeInHostCurrency: 100,
+              totalAmountPaidInHostCurrency: 1700,
+              forceManual: true,
+            },
+          };
+          const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            'This payee is hosted by another fiscal host: pay it through Wise or PayPal, or contact support.',
+          );
+          expect(await expense.reload()).to.have.property('status', 'APPROVED');
+          expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
         });
       });
 
@@ -8698,6 +8902,110 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, rootUser);
         expect(result.errors).to.not.exist;
         expect(result.data.processExpense.status).to.eq('APPROVED');
+      });
+
+      describe('with a payee hosted by another fiscal host', () => {
+        let payingHost: Collective,
+          payingHostAdmin: User,
+          rootUser: User,
+          payingCollective: Collective,
+          otherHost: Collective;
+
+        before(async () => {
+          payingHostAdmin = await fakeUser();
+          rootUser = await fakeUser({ data: { isRoot: true } });
+          payingHost = await fakeActiveHost({ admin: [payingHostAdmin, rootUser], currency: 'USD' });
+          await (await getOrCreatePlatformAccount()).addUserWithRole(rootUser, 'ADMIN');
+          await Promise.all([payingHostAdmin, rootUser].map(user => user.populateRoles({ force: true })));
+          payingCollective = await fakeCollective({ HostCollectiveId: payingHost.id, currency: 'USD' });
+          otherHost = await fakeActiveHost({ currency: 'USD' });
+        });
+
+        const payManually = async (payee: Collective, payoutMethod: PayoutMethod, remoteUser: User) => {
+          await fakeTransaction({
+            type: 'CREDIT',
+            CollectiveId: payingCollective.id,
+            HostCollectiveId: payingHost.id,
+            amount: 1000,
+          });
+          const expense = await fakeExpense({
+            amount: 1000,
+            currency: 'USD',
+            CollectiveId: payingCollective.id,
+            FromCollectiveId: payee.id,
+            status: 'APPROVED',
+            PayoutMethodId: payoutMethod.id,
+          });
+          await payExpense(makeRequest(remoteUser), {
+            id: expense.id,
+            forceManual: true,
+            totalAmountPaidInHostCurrency: 1000,
+          });
+          return expense.reload();
+        };
+
+        const markAsUnpaid = (expense: Expense, remoteUser: User) =>
+          graphqlQueryV2(processExpenseMutation, { expenseId: expense.id, action: 'MARK_AS_UNPAID' }, remoteUser);
+
+        it('can only be marked as unpaid by root', async () => {
+          const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: otherHost.id });
+          const expense = await payManually(payee, payoutMethod, rootUser);
+          const payeeBalance = await payee.getBalance();
+          expect(payeeBalance).to.be.above(0);
+
+          const result = await markAsUnpaid(expense, payingHostAdmin);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq("You don't have permission to mark this expense as unpaid");
+          expect(await expense.reload()).to.have.property('status', 'PAID');
+          expect(await payee.getBalance()).to.eq(payeeBalance);
+
+          const rootResult = await markAsUnpaid(expense, rootUser);
+          rootResult.errors && console.error(rootResult.errors);
+          expect(rootResult.errors).to.not.exist;
+          expect(rootResult.data.processExpense.status).to.eq('APPROVED');
+          expect(await payee.getBalance()).to.eq(0);
+        });
+
+        it('can only be marked as unpaid by root once the payee has moved to the paying host', async () => {
+          const payee = await fakeCollective({ HostCollectiveId: otherHost.id, currency: 'USD' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: otherHost.id });
+          const expense = await payManually(payee, payoutMethod, rootUser);
+          await payee.update({ HostCollectiveId: payingHost.id, approvedAt: new Date() });
+
+          const result = await markAsUnpaid(expense, payingHostAdmin);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            'This expense was paid to a payee hosted by another fiscal host: contact support to mark it as unpaid.',
+          );
+          expect(await expense.reload()).to.have.property('status', 'PAID');
+
+          const rootResult = await markAsUnpaid(expense, rootUser);
+          rootResult.errors && console.error(rootResult.errors);
+          expect(rootResult.errors).to.not.exist;
+          expect(rootResult.data.processExpense.status).to.eq('APPROVED');
+        });
+
+        it('can be marked as unpaid by the host for payees on the same host, without a host or their own host', async () => {
+          const payees: [Collective, PayoutMethodTypes][] = [
+            [
+              await fakeCollective({ HostCollectiveId: payingHost.id, currency: 'USD' }),
+              PayoutMethodTypes.ACCOUNT_BALANCE,
+            ],
+            [await fakeOrganization(), PayoutMethodTypes.OTHER],
+            [await fakeActiveHost({ currency: 'USD' }), PayoutMethodTypes.OTHER],
+          ];
+          for (const [payee, type] of payees) {
+            const payoutMethod = await fakePayoutMethod({ type, CollectiveId: payee.id });
+            const expense = await payManually(payee, payoutMethod, payingHostAdmin);
+            expect(expense).to.have.property('status', 'PAID');
+
+            const result = await markAsUnpaid(expense, payingHostAdmin);
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(result.data.processExpense.status).to.eq('APPROVED');
+          }
+        });
       });
 
       describe('Taxes', () => {

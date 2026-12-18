@@ -1589,6 +1589,26 @@ export const canMarkAsUnpaid: ExpensePermissionEvaluator = async (
     return false;
   }
 
+  // Marking as unpaid also debits the payee: only root can do it for a payee hosted by another fiscal host
+  if (!(req.remoteUser?.isRoot() && checkScope(req, 'root'))) {
+    const host = await loadHostForExpense(req, expense);
+    const payee =
+      expense.fromCollective ||
+      (await (req.loaders
+        ? req.loaders.Collective.byId.load(expense.FromCollectiveId)
+        : Collective.findByPk(expense.FromCollectiveId)));
+    const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
+    if (payeeHost && payeeHost.id !== payee!.id && payeeHost.id !== host?.id) {
+      if (options?.throw) {
+        throw new Forbidden(
+          'This payee is hosted by another fiscal host: contact support to mark this expense as unpaid.',
+          EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+        );
+      }
+      return false;
+    }
+  }
+
   return true;
 };
 
@@ -2152,6 +2172,29 @@ const checkPayoutMethodForHostedPayee = async (
   } else if (payoutMethod?.CollectiveId !== payeeHost.id) {
     throw new ValidationFailed(
       'This payee is hosted by another fiscal host: the expense must use a payout method of that host.',
+    );
+  }
+};
+
+/** Only trusted hosts can record a manual payment to a payee hosted by another fiscal host */
+const checkCanRecordManualPaymentToPayee = async (
+  req: express.Request,
+  host: Collective,
+  payee: Collective | null | undefined,
+): Promise<void> => {
+  if (
+    (req.remoteUser?.isRoot() && checkScope(req, 'root')) ||
+    host.data?.isFirstPartyHost ||
+    host.data?.isTrustedHost ||
+    PlatformConstants.FirstPartyHostCollectiveIds.includes(host.id)
+  ) {
+    return;
+  }
+
+  const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
+  if (payeeHost && payeeHost.id !== payee!.id && payeeHost.id !== host.id) {
+    throw new Forbidden(
+      'This payee is hosted by another fiscal host: pay it through Wise or PayPal, or contact support.',
     );
   }
 };
@@ -3168,6 +3211,7 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
 
     // The expense is marked as paid right away
     await checkPayoutMethodForHostedPayee(req, collective.host, fromCollective, payoutMethod);
+    await checkCanRecordManualPaymentToPayee(req, collective.host, fromCollective);
 
     if (!balanceAccountingCategoryId) {
       balanceAccountingCategoryId = getBalanceAccountingCategoryIdForImportRow(
@@ -5344,6 +5388,15 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
     if (forceManual || payoutMethodType !== PayoutMethodTypes.ACCOUNT_BALANCE) {
       await checkPayoutMethodForHostedPayee(req, host, expense.fromCollective, payoutMethod);
     }
+    // Recorded by hand: `forceManual` and the legacy manual/other payouts below
+    if (
+      forceManual ||
+      ![PayoutMethodTypes.PAYPAL, PayoutMethodTypes.BANK_ACCOUNT, PayoutMethodTypes.ACCOUNT_BALANCE].includes(
+        payoutMethodType,
+      )
+    ) {
+      await checkCanRecordManualPaymentToPayee(req, host, expense.fromCollective);
+    }
 
     // 2FA for payouts
     const isTwoFactorAuthenticationRequiredForPayoutMethod = [
@@ -5515,6 +5568,20 @@ export async function markExpenseAsUnpaid(
       },
       include: [{ model: models.Expense }],
     });
+
+    // The refund debits the payee on the host recorded on its credit, even if the payee has moved since
+    const payeeCredit =
+      transaction?.type === 'CREDIT' ? transaction : await transaction?.getRelatedTransaction({ type: 'CREDIT' });
+    if (
+      payeeCredit?.HostCollectiveId &&
+      payeeCredit.HostCollectiveId !== payeeCredit.CollectiveId &&
+      !(req.remoteUser?.isRoot() && checkScope(req, 'root')) &&
+      payeeCredit.HostCollectiveId !== (await loadHostForExpense(req, expense))?.id
+    ) {
+      throw new Forbidden(
+        'This expense was paid to a payee hosted by another fiscal host: contact support to mark it as unpaid.',
+      );
+    }
 
     // Load payment processor fee amount, either from the column or from the related transaction
     let refundedPaymentProcessorFeeAmount = 0;

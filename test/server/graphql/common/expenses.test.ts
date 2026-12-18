@@ -2668,6 +2668,50 @@ describe('server/graphql/common/expenses', () => {
       );
     });
 
+    it('only by root if the payee is hosted by another fiscal host, even for trusted hosts', async () => {
+      const hostAdmin = await fakeUser();
+      const rootUser = await fakeUser({ data: { isRoot: true } });
+      const host = await fakeHost({ admin: hostAdmin, data: { isTrustedHost: true, isFirstPartyHost: true } });
+      await host.addUserWithRole(rootUser, 'ADMIN');
+      await (await getOrCreatePlatformAccount()).addUserWithRole(rootUser, 'ADMIN');
+      await Promise.all([hostAdmin, rootUser].map(u => u.populateRoles()));
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const payee = await fakeCollective({ HostCollectiveId: (await fakeHost()).id });
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        FromCollectiveId: payee.id,
+        HostCollectiveId: host.id,
+        status: 'PAID',
+      });
+
+      expect(await canMarkAsUnpaid(makeRequest(hostAdmin), expense)).to.be.false;
+      expect(await getApolloErrorCode(canMarkAsUnpaid(makeRequest(hostAdmin), expense, { throw: true }))).to.equal(
+        EXPENSE_PERMISSION_ERROR_CODES.EXPENSE_BELONGS_TO_DIFFERENT_HOST,
+      );
+      expect(await canMarkAsUnpaid(makeRequest(rootUser), expense)).to.be.true;
+    });
+
+    it('by the host if the payee is on the same host, has no host or is its own host', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeHost({ admin: hostAdmin });
+      await hostAdmin.populateRoles();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const payees = [
+        await fakeCollective({ HostCollectiveId: host.id }),
+        await fakeCollective({ HostCollectiveId: null }),
+        await fakeHost(),
+      ];
+      for (const payee of payees) {
+        const expense = await fakeExpense({
+          CollectiveId: collective.id,
+          FromCollectiveId: payee.id,
+          HostCollectiveId: host.id,
+          status: 'PAID',
+        });
+        expect(await canMarkAsUnpaid(makeRequest(hostAdmin), expense)).to.be.true;
+      }
+    });
+
     describe('only with the allowed roles', () => {
       runEachForAllContexts(key => {
         it(key, async () => {
