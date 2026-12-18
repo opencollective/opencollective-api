@@ -125,7 +125,7 @@ const tierMutations = {
       }
 
       // Update tier
-      const updatedTier = await tier.update(transformTierInputToAttributes(args.tier));
+      const updatedTier = await tier.update(transformTierInputToAttributes(args.tier, tier));
 
       // Purge cache
       purgeCacheForCollective(collective.slug);
