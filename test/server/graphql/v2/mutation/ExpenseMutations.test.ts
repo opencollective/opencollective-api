@@ -3797,6 +3797,15 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.data.editExpense.attachedFiles).to.exist;
         expect(result.data.editExpense.attachedFiles).to.have.length(1);
         expect(result.data.editExpense.attachedFiles[0].url).to.eql(expenseAttachedFile.url);
+
+        // The notification must name the new payee, not the account that created the draft
+        const activity = await models.Activity.findOne({
+          where: { ExpenseId: expense.id, type: activities.COLLECTIVE_EXPENSE_CREATED },
+        });
+        expect(activity).to.exist;
+        expect(activity.FromCollectiveId).to.equal(anotherUser.collective!.id);
+        expect(activity.data.fromCollective.id).to.equal(anotherUser.collective!.id);
+        expect(activity.data.user.id).to.equal(anotherUser.collective!.id);
       });
 
       describe('keeps the files provided by the inviter', () => {
