@@ -1,16 +1,19 @@
 import type express from 'express';
-import { compact, uniq, uniqBy } from 'lodash';
+import { compact, omit, uniq, uniqBy } from 'lodash';
 import type { Transaction } from 'sequelize';
 
 import ActivityTypes from '../../constants/activities';
 import { CollectiveType } from '../../constants/collectives';
 import roles from '../../constants/roles';
-import { isRemoteUserRoot } from '../../graphql/common/scope-check';
-import { Forbidden, ValidationFailed } from '../../graphql/errors';
+import { checkScope, isRemoteUserRoot } from '../../graphql/common/scope-check';
+import { Forbidden, Unauthorized, ValidationFailed } from '../../graphql/errors';
 import { Activity, Collective, Member, MemberInvitation, Op, Order, sequelize, User } from '../../models';
 import FiscalHostBlockedAccount from '../../models/FiscalHostBlockedAccount';
+import type VirtualCard from '../../models/VirtualCard';
 import { notify } from '../notifications/email';
+import { assertCanSeeAccount } from '../private-accounts';
 import { reportErrorToSentry } from '../sentry';
+import twoFactorAuthLib from '../two-factor-authentication';
 
 import { findOrdersPausedByHost, pausePaypalSubscriptions, resumePaypalSubscription } from './blocked-subscriptions';
 import {
@@ -56,6 +59,21 @@ const getBlockTarget = async (account: Collective): Promise<Collective> => {
   return mainProfile;
 };
 
+/** What a block paused that is still to be resumed */
+const hasPendingRecovery = (block: FiscalHostBlockedAccount): boolean =>
+  Boolean(
+    block.data?.pausedOrderIds?.length ||
+    block.data?.frozenCards?.length ||
+    block.data?.pendingResume?.orderIds.length ||
+    block.data?.pendingResume?.frozenCards.length,
+  );
+
+/** Whether the account is a fiscal host with blocks in place, or lifted but not fully resumed */
+export const hasBlocksSetBy = async (host: Collective): Promise<boolean> => {
+  const blocks = await FiscalHostBlockedAccount.findAll({ where: { HostCollectiveId: host.id }, paranoid: false });
+  return blocks.some(block => !block.deletedAt || hasPendingRecovery(block));
+};
+
 export const findHostBlocks = async (
   hostId: number | null | undefined,
   { user, accounts }: BlockSubject,
@@ -88,8 +106,10 @@ export const assertNotBlockedByHost = async (hostId: number | null | undefined, 
 /** Whether any host has a block on this account, on the person behind it, or set by picking it */
 export const hasBlockFromAnyHost = async (account: Collective): Promise<boolean> => {
   const ids = [account.id, ...(account.isIncognito ? await getMainProfileIds([account.id]) : [])];
+  // Projects and events are covered by the blocks of their parent
+  const covered = compact([...ids, account.ParentCollectiveId]);
   const count = await FiscalHostBlockedAccount.count({
-    where: { [Op.or]: [{ CollectiveId: ids }, { SourceCollectiveId: ids }] },
+    where: { [Op.or]: [{ CollectiveId: covered }, { SourceCollectiveId: ids }] },
   });
   return count > 0;
 };
@@ -104,7 +124,7 @@ export const assertNotBlockedByHostForRequester = async (
   req: express.Request,
 ) => {
   if (hostId && (await isBlockedByHost(hostId, subject))) {
-    const canKnow = isRemoteUserRoot(req) || req.remoteUser!.isAdmin(hostId);
+    const canKnow = isRemoteUserRoot(req) || Boolean(req.remoteUser?.isAdmin(hostId));
     throw new Forbidden(canKnow ? 'This account is blocked by the fiscal host' : REFUSAL_MESSAGE);
   }
 };
@@ -119,16 +139,21 @@ export const logContributionFromBlockedAccount = async (
   host: Collective,
   user: User,
 ) => {
-  if (await isBlockedByHost(host.id, { accounts: [fromAccount] })) {
-    await Activity.create({
-      type: ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
-      CollectiveId: host.id,
-      FromCollectiveId: fromAccount.id,
-      HostCollectiveId: host.id,
-      OrderId: order.id,
-      UserId: user.id,
-      data: { notify: false, order: order.info },
-    });
+  // The contribution is recorded already: a failure here must not report it as failed
+  try {
+    if (await isBlockedByHost(host.id, { accounts: [fromAccount] })) {
+      await Activity.create({
+        type: ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
+        CollectiveId: host.id,
+        FromCollectiveId: fromAccount.id,
+        HostCollectiveId: host.id,
+        OrderId: order.id,
+        UserId: user.id,
+        data: { notify: false, order: order.info },
+      });
+    }
+  } catch (error) {
+    reportErrorToSentry(error as Error, { extra: { orderId: order.id, hostId: host.id } });
   }
 };
 
@@ -170,6 +195,45 @@ const assertCanBlock = async (host: Collective, accountIds: number[]) => {
 };
 
 /**
+ * The account a host admin picks to block or unblock. They must be able to see it, as the related accounts listed come
+ * from its administrators. An incognito profile gives the person behind it: it needs the `incognito` scope, and is only
+ * for the host that it contributed to.
+ */
+export const assertCanPickAccountToBlock = async (
+  req: express.Request,
+  host: Collective,
+  account: Collective,
+): Promise<void> => {
+  await assertCanSeeAccount(req, account);
+  if (!account.isIncognito) {
+    return;
+  }
+  if (!checkScope(req, 'incognito')) {
+    throw new Forbidden('You need the "incognito" scope to block an incognito profile');
+  }
+  const contribution = await Order.findOne({
+    where: { FromCollectiveId: account.id },
+    include: [{ association: 'collective', required: true, attributes: [], where: { HostCollectiveId: host.id } }],
+  });
+  if (
+    !contribution &&
+    !(await FiscalHostBlockedAccount.findOne({ where: { HostCollectiveId: host.id, SourceCollectiveId: account.id } }))
+  ) {
+    throw new Forbidden('Only the hosts that this incognito profile contributed to can block it');
+  }
+};
+
+/** Only the admins of a fiscal host can see and set its blocks. Requires 2FA on login, if the host asks for it. */
+export const assertCanManageBlocks = async (req: express.Request, host: Collective): Promise<void> => {
+  if (!req.remoteUser?.isAdminOfCollective(host)) {
+    throw new Unauthorized('Only host admins can block accounts');
+  } else if (!(await host.isHost())) {
+    throw new ValidationFailed('Only fiscal hosts can block accounts');
+  }
+  await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
+};
+
+/**
  * The picked account (or the person behind it, if incognito), followed by the related accounts that can be blocked with it, one step away. Events and
  * projects are not listed: they are covered through their parent when checking.
  */
@@ -201,7 +265,7 @@ export const getBlockableAccounts = async (host: Collective, pickedAccount: Coll
 
 /** The activities must not say which account the host picked: it could link a person to an account */
 const logActivities = async (
-  type: ActivityTypes,
+  type: ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED | ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
   host: Collective,
   accountIds: number[],
   user: User,
@@ -264,33 +328,84 @@ const addFrozenCards = async (block: FiscalHostBlockedAccount, cards: FrozenVirt
 
 /**
  * Resumes the subscriptions paused by blocks that are now lifted, unless another block still applies to them. Returns
- * how many could not be resumed.
+ * the IDs of those that could not be resumed.
  */
-const resumeSubscriptions = async (hostId: number, orderIds: number[]): Promise<number> => {
-  let failures = 0;
+const resumeSubscriptions = async (hostId: number, orderIds: number[]): Promise<number[]> => {
+  const failed: number[] = [];
   for (const order of await findOrdersPausedByHost(orderIds)) {
     const [remaining] = await findHostBlocks(hostId, { user: order.createdByUser, accounts: [order.fromCollective] });
     if (remaining) {
       await addPausedOrders(remaining, [order.id]);
     } else if (!(await resumePaypalSubscription(order))) {
-      failures++;
+      failed.push(order.id);
     }
   }
-  return failures;
+  return failed;
 };
 
 /** Same as `resumeSubscriptions`, for virtual cards */
-const unfreezeCards = async (hostId: number, frozen: FrozenVirtualCard[], remoteUser: User): Promise<number> => {
-  let failures = 0;
+const unfreezeCards = async (
+  hostId: number,
+  frozen: FrozenVirtualCard[],
+  remoteUser: User,
+): Promise<FrozenVirtualCard[]> => {
+  const failed: FrozenVirtualCard[] = [];
   for (const { card, entry } of await findStillFrozenVirtualCards(frozen)) {
     const [remaining] = await findHostBlocks(hostId, { user: card.user, accounts: [card.collective] });
     if (remaining) {
       await addFrozenCards(remaining, [entry]);
     } else if (!(await unfreezeVirtualCard(card, entry, remoteUser))) {
-      failures++;
+      failed.push(entry);
     }
   }
-  return failures;
+  return failed;
+};
+
+type UnblockResult = { notResumedPaypalSubscriptionsCount: number; notResumedVirtualCardsCount: number };
+
+/**
+ * Resumes what the lifted blocks paused, and keeps what could not be resumed on the first of them, to be retried with
+ * `unblockAccount`: it is only dropped once resumed, or taken over by a block that applies since.
+ */
+const resumeWhatWasPaused = async (
+  host: Collective,
+  lifted: FiscalHostBlockedAccount[],
+  remoteUser: User,
+): Promise<UnblockResult> => {
+  const failedOrderIds = await resumeSubscriptions(
+    host.id,
+    uniq(
+      lifted.flatMap(block => [...(block.data?.pausedOrderIds ?? []), ...(block.data?.pendingResume?.orderIds ?? [])]),
+    ),
+  );
+  const failedCards = await unfreezeCards(
+    host.id,
+    uniqBy(
+      lifted.flatMap(block => [...(block.data?.frozenCards ?? []), ...(block.data?.pendingResume?.frozenCards ?? [])]),
+      'id',
+    ),
+    remoteUser,
+  );
+
+  for (const [index, block] of lifted.entries()) {
+    const data = omit(block.data ?? {}, ['pausedOrderIds', 'frozenCards', 'pendingResume']);
+    const pending = index === 0 && (failedOrderIds.length || failedCards.length);
+    await FiscalHostBlockedAccount.update(
+      { data: { ...data, ...(pending && { pendingResume: { orderIds: failedOrderIds, frozenCards: failedCards } }) } },
+      { where: { id: block.id }, paranoid: false },
+    );
+  }
+
+  return { notResumedPaypalSubscriptionsCount: failedOrderIds.length, notResumedVirtualCardsCount: failedCards.length };
+};
+
+/** What blocking did to the contributions and cards of one blocked account */
+export type BlockedAccountOutcome = {
+  account: Collective;
+  pausedPaypalSubscriptionsCount: number;
+  failedPaypalSubscriptionsCount: number;
+  frozenVirtualCardsCount: number;
+  failedVirtualCardsCount: number;
 };
 
 export const blockAccount = async (
@@ -304,7 +419,7 @@ export const blockAccount = async (
     pausePaypal = false,
     freezeCards = false,
   }: { relatedAccountIds?: number[]; notificationMessage?: string; pausePaypal?: boolean; freezeCards?: boolean } = {},
-): Promise<Collective[]> => {
+): Promise<BlockedAccountOutcome[]> => {
   const message = notificationMessage?.trim() || undefined;
   if (message && message.length > NOTIFICATION_MAX_LENGTH) {
     throw new ValidationFailed(`The notification message is too long (maximum ${NOTIFICATION_MAX_LENGTH} characters)`);
@@ -355,17 +470,55 @@ export const blockAccount = async (
       where: { HostCollectiveId: host.id, SourceCollectiveId: picked.id, CollectiveId: picked.id },
     });
 
+  const outcomes: BlockedAccountOutcome[] = targets.map(account => ({
+    account,
+    pausedPaypalSubscriptionsCount: 0,
+    failedPaypalSubscriptionsCount: 0,
+    frozenVirtualCardsCount: 0,
+    failedVirtualCardsCount: 0,
+  }));
+  // The blocked account that a resource belongs to: the first of these that is blocked, from the most to the least direct
+  const outcomeFor = (...accountIds: Array<number | null | undefined>) => {
+    for (const id of accountIds) {
+      const outcome = outcomes.find(o => o.account.id === id);
+      if (outcome) {
+        return outcome;
+      }
+    }
+    return outcomes[0];
+  };
+  const orderAccountIds = (order: Order) => [
+    order.FromCollectiveId,
+    order.fromCollective?.ParentCollectiveId,
+    order.createdByUser?.CollectiveId,
+  ];
+  const cardAccountIds = (card: VirtualCard) => [
+    card.CollectiveId,
+    card.collective?.ParentCollectiveId,
+    card.user?.CollectiveId,
+  ];
+
   if (pausePaypal) {
-    const pausedIds = await pausePaypalSubscriptions(host.id, targets);
-    if (pausedIds.length) {
-      await addPausedOrders((await findPickedBlock())!, pausedIds);
+    const { paused, failed } = await pausePaypalSubscriptions(host.id, targets);
+    paused.forEach(order => outcomeFor(...orderAccountIds(order)).pausedPaypalSubscriptionsCount++);
+    failed.forEach(order => outcomeFor(...orderAccountIds(order)).failedPaypalSubscriptionsCount++);
+    if (paused.length) {
+      await addPausedOrders(
+        (await findPickedBlock())!,
+        paused.map(order => order.id),
+      );
     }
   }
 
   if (freezeCards) {
-    const frozen = await freezeVirtualCards(host.id, targets, remoteUser);
+    const { frozen, failed } = await freezeVirtualCards(host.id, targets, remoteUser);
+    frozen.forEach(({ card }) => outcomeFor(...cardAccountIds(card)).frozenVirtualCardsCount++);
+    failed.forEach(card => outcomeFor(...cardAccountIds(card)).failedVirtualCardsCount++);
     if (frozen.length) {
-      await addFrozenCards((await findPickedBlock())!, frozen);
+      await addFrozenCards(
+        (await findPickedBlock())!,
+        frozen.map(({ entry }) => entry),
+      );
     }
   }
 
@@ -373,21 +526,43 @@ export const blockAccount = async (
     await sendNotification(ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED, host, picked, { message });
   }
 
-  return targets;
+  return outcomes;
 };
 
+/**
+ * Lifts the block on the account and resumes what it paused. Calling it again finishes what could not be resumed, even
+ * once the block is lifted.
+ */
 export const unblockAccount = async (
   host: Collective,
   pickedAccount: Collective,
   remoteUser: User,
-): Promise<{ notResumedPaypalSubscriptionsCount: number; notResumedVirtualCardsCount: number }> => {
+  {
+    expectedBlockId,
+    assertCanResume,
+  }: {
+    expectedBlockId?: number;
+    /** Called before anything is lifted, with what there is to resume */
+    assertCanResume?: (toResume: { paypal: boolean; cards: boolean }) => void;
+  } = {},
+): Promise<UnblockResult> => {
+  const check = (blocks: FiscalHostBlockedAccount[]) =>
+    assertCanResume?.({
+      paypal: blocks.some(b => b.data?.pausedOrderIds?.length || b.data?.pendingResume?.orderIds.length),
+      cards: blocks.some(b => b.data?.frozenCards?.length || b.data?.pendingResume?.frozenCards.length),
+    });
   const account = await getBlockTarget(pickedAccount);
+  const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
   const lifted = await sequelize.transaction(async transaction => {
-    const where = { HostCollectiveId: host.id, SourceCollectiveId: account.id };
     const blocks = await FiscalHostBlockedAccount.findAll({ where, transaction, lock: true });
     if (!blocks.length) {
-      throw new ValidationFailed('This account is not blocked');
+      return [];
     }
+    // The block that was seen may have been lifted and set again since, with other accounts or for another reason
+    if (expectedBlockId && !blocks.some(block => block.id === expectedBlockId)) {
+      throw new ValidationFailed('This block changed since it was loaded. Reload it and try again.');
+    }
+    check(blocks);
     await FiscalHostBlockedAccount.destroy({ where, transaction });
 
     const accountIds = blocks.map(block => block.CollectiveId);
@@ -396,15 +571,22 @@ export const unblockAccount = async (
     return blocks;
   });
 
-  const notResumedPaypalSubscriptionsCount = await resumeSubscriptions(
-    host.id,
-    lifted.flatMap(block => block.data?.pausedOrderIds ?? []),
-  );
-  const notResumedVirtualCardsCount = await unfreezeCards(
-    host.id,
-    lifted.flatMap(block => block.data?.frozenCards ?? []),
-    remoteUser,
-  );
+  if (!lifted.length) {
+    const pending = (
+      await FiscalHostBlockedAccount.findAll({
+        where: { ...where, deletedAt: { [Op.ne]: null } },
+        paranoid: false,
+        order: [['id', 'ASC']],
+      })
+    ).filter(hasPendingRecovery);
+    if (!pending.length) {
+      throw new ValidationFailed('This account is not blocked');
+    }
+    check(pending);
+    return resumeWhatWasPaused(host, pending, remoteUser);
+  }
+
+  const result = await resumeWhatWasPaused(host, lifted, remoteUser);
 
   // Not while another block still applies to the account, it would be wrong to say it is unblocked
   const wasNotified = lifted.some(block => block.data?.isNotified);
@@ -412,5 +594,5 @@ export const unblockAccount = async (
     await sendNotification(ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED, host, account);
   }
 
-  return { notResumedPaypalSubscriptionsCount, notResumedVirtualCardsCount };
+  return result;
 };

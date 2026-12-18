@@ -2,7 +2,8 @@ import OrderStatuses from '../../constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../constants/paymentMethods';
 import roles from '../../constants/roles';
 import { Collective, Member, Op, Order, User } from '../../models';
-import { pauseOrder, resumeOrder } from '../payments';
+import paypalSubscriptions from '../../paymentProviders/paypal/subscription';
+import { pauseOrderInDb, resumeOrder } from '../payments';
 import { reportErrorToSentry } from '../sentry';
 
 // Shared with the contributor, by PayPal too: they must not mention the block
@@ -55,18 +56,52 @@ export const findPaypalSubscriptions = async (hostId: number, accounts: Collecti
   });
 };
 
-/** Returns the IDs of the orders that were paused. Failures are reported and don't stop the others. */
-export const pausePaypalSubscriptions = async (hostId: number, accounts: Collective[]): Promise<number[]> => {
-  const pausedIds: number[] = [];
+/**
+ * Pauses the subscription on PayPal and in the database, together: if one fails, the other is put back so they do not
+ * disagree.
+ */
+const pauseOrderEverywhere = async (order: Order): Promise<void> => {
+  await paypalSubscriptions.pauseSubscription(order, PAUSE_REASON);
+  try {
+    await pauseOrderInDb(order, PAUSE_REASON, 'HOST');
+  } catch (error) {
+    await order.reload();
+    if (order.status === OrderStatuses.PAUSED) {
+      await resumeOrder(order, RESUME_REASON); // The database was partly written: resumes PayPal too
+    } else {
+      await paypalSubscriptions.resumeSubscription(order, RESUME_REASON);
+    }
+    throw error;
+  }
+};
+
+const isStillPausedByHost = async (order: Order): Promise<boolean> => {
+  try {
+    await order.reload();
+    return order.status === OrderStatuses.PAUSED && order.data?.pausedBy === 'HOST';
+  } catch {
+    return false;
+  }
+};
+
+/** Failures are reported and don't stop the others */
+export const pausePaypalSubscriptions = async (
+  hostId: number,
+  accounts: Collective[],
+): Promise<{ paused: Order[]; failed: Order[] }> => {
+  const paused: Order[] = [];
+  const failed: Order[] = [];
   for (const order of await findPaypalSubscriptions(hostId, accounts)) {
     try {
-      await pauseOrder(order, PAUSE_REASON, 'HOST');
-      pausedIds.push(order.id);
+      await pauseOrderEverywhere(order);
+      paused.push(order);
     } catch (error) {
       reportErrorToSentry(error as Error, { extra: { OrderId: order.id } });
+      // If it could not be put back, it is still paused and has to be tracked to be resumed
+      ((await isStillPausedByHost(order)) ? paused : failed).push(order);
     }
   }
-  return pausedIds;
+  return { paused, failed };
 };
 
 /** The orders among these that a block paused and that are still paused by the host */

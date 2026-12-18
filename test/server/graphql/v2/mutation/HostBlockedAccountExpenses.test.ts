@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { blockAccount, isBlockedByHost } from '../../../../../server/lib/moderation/blocked-accounts';
@@ -13,9 +14,11 @@ import {
   fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
+  fakeTier,
   fakeUser,
+  fakeUserToken,
 } from '../../../../test-helpers/fake-data';
-import { graphqlQueryV2, resetTestDB } from '../../../../utils';
+import { graphqlQueryV2, oAuthGraphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const REFUSAL = 'This fiscal host cannot accept this transaction';
 
@@ -172,6 +175,14 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
       expect(result.errors[0].message).to.eq(REFUSAL);
     });
 
+    it('remains possible for the charge of a card that was already used', async () => {
+      const expense = await userExpense({ type: 'CHARGE', status: 'PAID' });
+      await block();
+      const result = await edit(expense, user);
+      expect(result.errors?.[0]?.message).to.not.exist;
+      expect((await expense.reload()).description).to.eq('Updated');
+    });
+
     it('remains possible for host admins', async () => {
       const expense = await userExpense();
       await block();
@@ -267,6 +278,12 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
   it('lets host admins record a contribution for a blocked account', async () => {
     const organization = await fakeOrganization({ HostCollectiveId: null, admin: hostAdmin.collective });
     const hosted = await fakeCollective({ HostCollectiveId: host.id });
+    const freeTier = await fakeTier({
+      CollectiveId: hosted.id,
+      currency: hosted.currency,
+      amount: 0,
+      amountType: 'FIXED',
+    });
     await models.FiscalHostBlockedAccount.create({
       HostCollectiveId: host.id,
       CollectiveId: organization.id,
@@ -283,6 +300,7 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
           fromAccount: { legacyId: organization.id },
           toAccount: { legacyId: hosted.id },
           amount: { valueInCents: 0, currency: hosted.currency },
+          tier: { legacyId: freeTier.id },
           frequency: 'ONETIME',
         },
       },
@@ -433,5 +451,22 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
 
     const asCollectiveAdmin = await graphqlQueryV2(securityChecksQuery, variables, collectiveAdmin);
     expect(asCollectiveAdmin.data.expense.securityChecks).to.be.null;
+  });
+
+  it('needs the expenses scope to show the block warning', async () => {
+    const expense = await userExpense();
+    await block();
+    const variables = { expense: { legacyId: expense.id } };
+
+    const withoutScope = await fakeUserToken({ user: hostAdmin, scope: [OAuthScopes.account] });
+    const refused = await oAuthGraphqlQueryV2(securityChecksQuery, variables, withoutScope);
+    expect(refused.data.expense.securityChecks).to.be.null;
+
+    const withScope = await fakeUserToken({ user: hostAdmin, scope: [OAuthScopes.expenses] });
+    const allowed = await oAuthGraphqlQueryV2(securityChecksQuery, variables, withScope);
+    expect(allowed.data.expense.securityChecks).to.deep.include({
+      level: 'HIGH',
+      message: 'Payee is blocked by this fiscal host',
+    });
   });
 });

@@ -84,10 +84,12 @@ type CommunitySummaryQueryBuilder = SelectQueryBuilder<
 
 /**
  * The accounts blocked by a host, shaped like the rows of `AdminCommunityActivitySummary`. Blocked accounts are
- * listed even without any activity with the host, e.g. the admin of a blocked organization.
+ * listed even without any activity with the host, e.g. the admin of a blocked organization. The accounts under a
+ * blocked account (projects and events) are covered by its block, and listed too.
  */
-const selectBlockedAccountsSummary = (hostId: number) =>
-  getKysely()
+const selectBlockedAccountsSummary = (hostId: number) => {
+  const db = getKysely();
+  const direct = db
     .selectFrom('FiscalHostBlockedAccounts as hba')
     .leftJoin('AdminCommunityActivitySummary as s', join =>
       join
@@ -96,8 +98,24 @@ const selectBlockedAccountsSummary = (hostId: number) =>
     )
     .where('hba.HostCollectiveId', '=', hostId)
     .where('hba.deletedAt', 'is', null)
-    .select(['hba.HostCollectiveId', 'hba.CollectiveId as FromCollectiveId', 's.CollectiveId', 's.relations'])
-    .as('cas');
+    .select(['hba.HostCollectiveId', 'hba.CollectiveId as FromCollectiveId', 's.CollectiveId', 's.relations']);
+  const covered = db
+    .selectFrom('FiscalHostBlockedAccounts as hba')
+    .innerJoin('Collectives as child', join =>
+      join
+        .onRef('child.ParentCollectiveId', '=', 'hba.CollectiveId')
+        .on('child.deletedAt', 'is', null)
+        // Private accounts are not listed to those who cannot see them: only public ones are covered here
+        .on('child.isPrivate', '=', false),
+    )
+    .leftJoin('AdminCommunityActivitySummary as s', join =>
+      join.onRef('s.FromCollectiveId', '=', 'child.id').onRef('s.HostCollectiveId', '=', 'hba.HostCollectiveId'),
+    )
+    .where('hba.HostCollectiveId', '=', hostId)
+    .where('hba.deletedAt', 'is', null)
+    .select(['hba.HostCollectiveId', 'child.id as FromCollectiveId', 's.CollectiveId', 's.relations']);
+  return direct.union(covered).as('cas');
+};
 
 type CommunitySummaryOptions = {
   orderBy?: {
@@ -201,7 +219,12 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
           exists(
             selectFrom('FiscalHostBlockedAccounts')
               .select('FiscalHostBlockedAccounts.id')
-              .whereRef('FiscalHostBlockedAccounts.CollectiveId', '=', 'fc.id')
+              .where(({ eb, or }) =>
+                or([
+                  eb('FiscalHostBlockedAccounts.CollectiveId', '=', eb.ref('fc.id')),
+                  eb('FiscalHostBlockedAccounts.CollectiveId', '=', eb.ref('fc.ParentCollectiveId')),
+                ]),
+              )
               .where('FiscalHostBlockedAccounts.HostCollectiveId', '=', replacements.HostCollectiveId!)
               .where('FiscalHostBlockedAccounts.deletedAt', 'is', null),
           ),

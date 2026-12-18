@@ -2,9 +2,15 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { createSandbox } from 'sinon';
 
-import { blockAccount, isBlockedByHost } from '../../../../../server/lib/moderation/blocked-accounts';
+import { CollectiveType } from '../../../../../server/constants/collectives';
+import OAuthScopes from '../../../../../server/constants/oauth-scopes';
+import roles from '../../../../../server/constants/roles';
+import { blockAccount, isBlockedByHost, unblockAccount } from '../../../../../server/lib/moderation/blocked-accounts';
 import * as payments from '../../../../../server/lib/payments';
-import { processOrderWithSubscription } from '../../../../../server/lib/recurring-contributions';
+import {
+  ordersWithPendingCharges,
+  processOrderWithSubscription,
+} from '../../../../../server/lib/recurring-contributions';
 import { getHostBlockSecurityChecks } from '../../../../../server/lib/security/expense';
 import stripe from '../../../../../server/lib/stripe';
 import models from '../../../../../server/models';
@@ -15,16 +21,35 @@ import {
   fakeExpense,
   fakeOrder,
   fakeOrganization,
+  fakePrivateOrganization,
+  fakeTier,
   fakeUser,
+  fakeUserToken,
 } from '../../../../test-helpers/fake-data';
-import { graphqlQueryV2, resetTestDB } from '../../../../utils';
+import { graphqlQueryV2, oAuthGraphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const REFUSAL = 'This fiscal host cannot accept this transaction';
 
 const blockMutation = gql`
-  mutation Block($host: AccountReferenceInput!, $account: AccountReferenceInput!, $dryRun: Boolean) {
-    blockAccountForHost(host: $host, account: $account, reason: "Fraud", dryRun: $dryRun) {
-      legacyId
+  mutation Block($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
+    blockAccountForHost(host: $host, account: $account, reason: "Fraud") {
+      accounts {
+        account {
+          legacyId
+        }
+      }
+    }
+  }
+`;
+
+const blockableAccountsQuery = gql`
+  query BlockableAccounts($host: String!, $account: AccountReferenceInput!) {
+    host(slug: $host) {
+      blockableAccounts(account: $account) {
+        account {
+          legacyId
+        }
+      }
     }
   }
 `;
@@ -56,7 +81,7 @@ const paymentIntentMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
-  let host, hostAdmin, collective, user;
+  let host, hostAdmin, collective, user, freeTier;
   const sandbox = createSandbox();
 
   afterEach(() => sandbox.restore());
@@ -67,7 +92,27 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
     host = await fakeActiveHost({ admin: hostAdmin });
     collective = await fakeCollective({ HostCollectiveId: host.id });
     user = await fakeUser();
+    // Contributions without a tier must have an amount
+    freeTier = await fakeTier({
+      CollectiveId: collective.id,
+      currency: collective.currency,
+      amount: 0,
+      amountType: 'FIXED',
+    });
   });
+
+  // An incognito profile of `user`, that contributed to the collective of the host
+  const incognitoProfile = async () => {
+    const incognito = await fakeCollective({ type: CollectiveType.USER, isIncognito: true, CreatedByUserId: user.id });
+    await models.Member.create({
+      CollectiveId: incognito.id,
+      MemberCollectiveId: user.CollectiveId,
+      role: roles.ADMIN,
+      CreatedByUserId: user.id,
+    });
+    await fakeOrder({ FromCollectiveId: incognito.id, CollectiveId: collective.id });
+    return incognito;
+  };
 
   const blockVariables = () => ({ host: { legacyId: host.id }, account: { legacyId: user.CollectiveId } });
 
@@ -76,15 +121,212 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
     expect(result.errors[0].message).to.eq('Only host admins can block accounts');
   });
 
-  it('previews without blocking, then blocks', async () => {
-    const preview = await graphqlQueryV2(blockMutation, { ...blockVariables(), dryRun: true }, hostAdmin);
-    expect(preview.errors).to.not.exist;
-    expect(preview.data.blockAccountForHost).to.deep.eq([{ legacyId: user.CollectiveId }]);
+  it('needs the scopes of what it pauses and freezes, when using a token', async () => {
+    const mutation = gql`
+      mutation Block(
+        $host: AccountReferenceInput!
+        $account: AccountReferenceInput!
+        $paypal: Boolean
+        $cards: Boolean
+      ) {
+        blockAccountForHost(
+          host: $host
+          account: $account
+          reason: "Fraud"
+          pausePaypalSubscriptions: $paypal
+          freezeVirtualCards: $cards
+        ) {
+          accounts {
+            account {
+              legacyId
+            }
+          }
+        }
+      }
+    `;
+    const token = await fakeUserToken({ user: hostAdmin, scope: [OAuthScopes.host] });
+    const paypal = await oAuthGraphqlQueryV2(mutation, { ...blockVariables(), paypal: true }, token);
+    expect(paypal.errors[0].message).to.contain('scope "orders"');
+    const cards = await oAuthGraphqlQueryV2(mutation, { ...blockVariables(), cards: true }, token);
+    expect(cards.errors[0].message).to.contain('scope "virtualCards"');
     expect(await isBlockedByHost(host.id, { user })).to.be.false;
 
+    const plain = await oAuthGraphqlQueryV2(mutation, blockVariables(), token);
+    expect(plain.errors).to.not.exist;
+  });
+
+  it('needs the scopes of what it resumes to unblock, when using a token', async () => {
+    await blockAccount(host, user.collective, 'Fraud', hostAdmin);
+    await models.FiscalHostBlockedAccount.update(
+      { data: { pausedOrderIds: [1], frozenCards: [{ id: 'card', frozenAt: 'now', wasActive: true }] } },
+      { where: { HostCollectiveId: host.id } },
+    );
+    const mutation = gql`
+      mutation Unblock($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
+        unblockAccountForHost(host: $host, account: $account) {
+          notResumedPaypalSubscriptionsCount
+        }
+      }
+    `;
+    const token = await fakeUserToken({ user: hostAdmin, scope: [OAuthScopes.host] });
+    const refused = await oAuthGraphqlQueryV2(mutation, blockVariables(), token);
+    expect(refused.errors[0].message).to.contain('scope "orders"');
+    expect(await isBlockedByHost(host.id, { user })).to.be.true;
+  });
+
+  it('requires 2FA, when the host asks for it', async () => {
+    await host.update({ data: { ...host.data, policies: { REQUIRE_2FA_FOR_ADMINS: true } } });
+    const refused = await graphqlQueryV2(blockMutation, blockVariables(), hostAdmin);
+    expect(refused.errors[0].extensions.code).to.eq('2FA_REQUIRED');
+    expect(await isBlockedByHost(host.id, { user })).to.be.false;
+  });
+
+  it('blocks the account', async () => {
     const result = await graphqlQueryV2(blockMutation, blockVariables(), hostAdmin);
     expect(result.errors).to.not.exist;
+    expect(result.data.blockAccountForHost.accounts).to.deep.eq([{ account: { legacyId: user.CollectiveId } }]);
     expect(await isBlockedByHost(host.id, { user })).to.be.true;
+  });
+
+  describe('blockableAccounts', () => {
+    it('lists what blocking would block, without blocking', async () => {
+      const organization = await fakeOrganization({ admin: user.collective });
+      const result = await graphqlQueryV2(
+        blockableAccountsQuery,
+        { host: host.slug, account: { legacyId: user.CollectiveId } },
+        hostAdmin,
+      );
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.blockableAccounts.map(b => b.account.legacyId)).to.deep.eq([
+        user.CollectiveId,
+        organization.id,
+      ]);
+      expect(await isBlockedByHost(host.id, { user })).to.be.false;
+    });
+
+    it('starts with the person behind an incognito profile', async () => {
+      const incognito = await incognitoProfile();
+      const result = await graphqlQueryV2(
+        blockableAccountsQuery,
+        { host: host.slug, account: { legacyId: incognito.id } },
+        hostAdmin,
+      );
+      expect(result.errors).to.not.exist;
+      expect(result.data.host.blockableAccounts[0].account.legacyId).to.eq(user.CollectiveId);
+    });
+
+    it('only gives the person behind an incognito profile to the hosts that it contributed to', async () => {
+      const incognito = await incognitoProfile();
+      const otherHostAdmin = await fakeUser();
+      const otherHost = await fakeActiveHost({ admin: otherHostAdmin });
+      const message = 'Only the hosts that this incognito profile contributed to can block it';
+
+      const listed = await graphqlQueryV2(
+        blockableAccountsQuery,
+        { host: otherHost.slug, account: { legacyId: incognito.id } },
+        otherHostAdmin,
+      );
+      expect(listed.errors[0].message).to.eq(message);
+
+      const blocked = await graphqlQueryV2(
+        blockMutation,
+        { host: { legacyId: otherHost.id }, account: { legacyId: incognito.id } },
+        otherHostAdmin,
+      );
+      expect(blocked.errors[0].message).to.eq(message);
+      expect(await isBlockedByHost(otherHost.id, { user })).to.be.false;
+    });
+
+    it('needs the incognito scope to pick an incognito profile', async () => {
+      const incognito = await incognitoProfile();
+      const variables = { host: host.slug, account: { legacyId: incognito.id } };
+      const message = 'You need the "incognito" scope to block an incognito profile';
+
+      const withoutScope = await fakeUserToken({ user: hostAdmin, scope: [OAuthScopes.host] });
+      const refused = await oAuthGraphqlQueryV2(blockableAccountsQuery, variables, withoutScope);
+      expect(refused.errors[0].message).to.eq(message);
+
+      const withScope = await fakeUserToken({ user: hostAdmin, scope: [OAuthScopes.host, OAuthScopes.incognito] });
+      const allowed = await oAuthGraphqlQueryV2(blockableAccountsQuery, variables, withScope);
+      expect(allowed.errors).to.not.exist;
+      expect(allowed.data.host.blockableAccounts[0].account.legacyId).to.eq(user.CollectiveId);
+
+      const blocked = await oAuthGraphqlQueryV2(
+        blockMutation,
+        { host: { legacyId: host.id }, account: { legacyId: incognito.id } },
+        withoutScope,
+      );
+      expect(blocked.errors[0].message).to.eq(message);
+      expect(await isBlockedByHost(host.id, { user })).to.be.false;
+    });
+
+    it('does not list the administrators of an account that the host admin cannot see', async () => {
+      const privateOrganization = await fakePrivateOrganization({ admin: user.collective });
+      const listed = await graphqlQueryV2(
+        blockableAccountsQuery,
+        { host: host.slug, account: { legacyId: privateOrganization.id } },
+        hostAdmin,
+      );
+      expect(listed.errors[0].message).to.contain('private');
+
+      const blocked = await graphqlQueryV2(
+        blockMutation,
+        { host: { legacyId: host.id }, account: { legacyId: privateOrganization.id } },
+        hostAdmin,
+      );
+      expect(blocked.errors[0].message).to.contain('private');
+      expect(await isBlockedByHost(host.id, { user })).to.be.false;
+    });
+
+    it('can only be used by host admins', async () => {
+      const result = await graphqlQueryV2(
+        blockableAccountsQuery,
+        { host: host.slug, account: { legacyId: user.CollectiveId } },
+        user,
+      );
+      expect(result.errors[0].message).to.eq('Only host admins can block accounts');
+      const loggedOut = await graphqlQueryV2(blockableAccountsQuery, {
+        host: host.slug,
+        account: { legacyId: user.CollectiveId },
+      });
+      expect(loggedOut.errors).to.exist;
+    });
+  });
+
+  it('reports the current blocks when they change within a request', async () => {
+    const mutation = gql`
+      mutation Blocks($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
+        first: blockAccountForHost(host: $host, account: $account, reason: "First") {
+          accounts {
+            account {
+              hostBlocks(host: $host) {
+                reason
+              }
+            }
+          }
+        }
+        unblock: unblockAccountForHost(host: $host, account: $account) {
+          notResumedPaypalSubscriptionsCount
+        }
+        second: blockAccountForHost(host: $host, account: $account, reason: "Second") {
+          accounts {
+            account {
+              hostBlocks(host: $host) {
+                reason
+              }
+            }
+          }
+        }
+      }
+    `;
+    const result = await graphqlQueryV2(
+      mutation,
+      { host: { legacyId: host.id }, account: { legacyId: user.CollectiveId } },
+      hostAdmin,
+    );
+    expect(result.errors).to.not.exist;
+    expect(result.data.first.accounts[0].account.hostBlocks).to.deep.eq([{ reason: 'First' }]);
+    expect(result.data.second.accounts[0].account.hostBlocks).to.deep.eq([{ reason: 'Second' }]);
   });
 
   it('tells host admins who blocked an account', async () => {
@@ -110,6 +352,36 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
     ]);
   });
 
+  it('does not show the picked account when it is a private account the host admin cannot see', async () => {
+    const privateOrganization = await fakePrivateOrganization({ admin: user.collective });
+    await models.FiscalHostBlockedAccount.create({
+      HostCollectiveId: host.id,
+      CollectiveId: user.CollectiveId,
+      SourceCollectiveId: privateOrganization.id,
+      CreatedByUserId: hostAdmin.id,
+      reason: 'Fraud',
+    });
+    const query = gql`
+      query HostBlocks($account: String!, $host: AccountReferenceInput!) {
+        account(slug: $account) {
+          hostBlocks(host: $host) {
+            reason
+            sourceAccount {
+              slug
+            }
+          }
+        }
+      }
+    `;
+    const result = await graphqlQueryV2(
+      query,
+      { account: user.collective.slug, host: { legacyId: host.id } },
+      hostAdmin,
+    );
+    expect(result.errors).to.not.exist;
+    expect(result.data.account.hostBlocks).to.deep.eq([{ reason: 'Fraud', sourceAccount: null }]);
+  });
+
   it('tells apart the account that was picked from the related ones', async () => {
     const organization = await fakeOrganization({ admin: user });
     await blockAccount(host, user.collective, 'Fraud', hostAdmin, { relatedAccountIds: [organization.id] });
@@ -132,16 +404,87 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
     expect(await getBlocks(organization.slug)).to.deep.eq([{ isSource: false }]);
   });
 
-  it('requires a reason to block, but not to preview', async () => {
-    const mutation = gql`
-      mutation Block($host: AccountReferenceInput!, $account: AccountReferenceInput!, $dryRun: Boolean) {
-        blockAccountForHost(host: $host, account: $account, reason: " ", dryRun: $dryRun) {
-          id
+  describe('unblocking a block that changed', () => {
+    const hostBlocksQuery = gql`
+      query HostBlocks($account: String!, $host: AccountReferenceInput!) {
+        account(slug: $account) {
+          hostBlocks(host: $host) {
+            id
+          }
         }
       }
     `;
-    const preview = await graphqlQueryV2(mutation, { ...blockVariables(), dryRun: true }, hostAdmin);
-    expect(preview.errors).to.not.exist;
+    const unblockWith = gql`
+      mutation Unblock($host: AccountReferenceInput!, $account: AccountReferenceInput!, $block: ID) {
+        unblockAccountForHost(host: $host, account: $account, block: $block) {
+          notResumedPaypalSubscriptionsCount
+        }
+      }
+    `;
+    const blockIdSeenBy = async () => {
+      const result = await graphqlQueryV2(
+        hostBlocksQuery,
+        { account: user.collective.slug, host: { legacyId: host.id } },
+        hostAdmin,
+      );
+      return result.data.account.hostBlocks[0].id;
+    };
+
+    it('is refused, as someone else lifted and set it again since', async () => {
+      await blockAccount(host, user.collective, 'First', hostAdmin);
+      const seen = await blockIdSeenBy();
+      await unblockAccount(host, user.collective, hostAdmin);
+      await blockAccount(host, user.collective, 'Second', hostAdmin);
+
+      const variables = { host: { legacyId: host.id }, account: { legacyId: user.CollectiveId }, block: seen };
+      const result = await graphqlQueryV2(unblockWith, variables, hostAdmin);
+      expect(result.errors[0].message).to.eq('This block changed since it was loaded. Reload it and try again.');
+      expect(await isBlockedByHost(host.id, { user })).to.be.true;
+    });
+
+    it('goes through when it is the block that was seen', async () => {
+      await blockAccount(host, user.collective, 'First', hostAdmin);
+      const variables = {
+        host: { legacyId: host.id },
+        account: { legacyId: user.CollectiveId },
+        block: await blockIdSeenBy(),
+      };
+      const result = await graphqlQueryV2(unblockWith, variables, hostAdmin);
+      expect(result.errors).to.not.exist;
+      expect(await isBlockedByHost(host.id, { user })).to.be.false;
+    });
+  });
+
+  it('refuses related accounts that the host admin cannot see, as accepting them would disclose the relation', async () => {
+    const privateOrganization = await fakePrivateOrganization({ admin: user.collective });
+    const mutation = gql`
+      mutation Block(
+        $host: AccountReferenceInput!
+        $account: AccountReferenceInput!
+        $related: [AccountReferenceInput!]
+      ) {
+        blockAccountForHost(host: $host, account: $account, reason: "Fraud", relatedAccounts: $related) {
+          failedVirtualCardsCount
+        }
+      }
+    `;
+    const result = await graphqlQueryV2(
+      mutation,
+      { ...blockVariables(), related: [{ legacyId: privateOrganization.id }] },
+      hostAdmin,
+    );
+    expect(result.errors[0].message).to.contain('private');
+    expect(await isBlockedByHost(host.id, { user })).to.be.false;
+  });
+
+  it('requires a reason to block', async () => {
+    const mutation = gql`
+      mutation Block($host: AccountReferenceInput!, $account: AccountReferenceInput!) {
+        blockAccountForHost(host: $host, account: $account, reason: " ") {
+          failedVirtualCardsCount
+        }
+      }
+    `;
     const result = await graphqlQueryV2(mutation, blockVariables(), hostAdmin);
     expect(result.errors[0].message).to.eq('A reason is required');
     expect(await isBlockedByHost(host.id, { user })).to.be.false;
@@ -157,7 +500,11 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
         $related: [AccountReferenceInput!]
       ) {
         blockAccountForHost(host: $host, account: $account, reason: "Fraud", relatedAccounts: $related) {
-          legacyId
+          accounts {
+            account {
+              legacyId
+            }
+          }
         }
       }
     `;
@@ -167,7 +514,10 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
       hostAdmin,
     );
     expect(result.errors).to.not.exist;
-    expect(result.data.blockAccountForHost.map(a => a.legacyId)).to.deep.eq([user.CollectiveId, organization.id]);
+    expect(result.data.blockAccountForHost.accounts.map(a => a.account.legacyId)).to.deep.eq([
+      user.CollectiveId,
+      organization.id,
+    ]);
     expect(await isBlockedByHost(host.id, { accounts: [organization] })).to.be.true;
     expect(await isBlockedByHost(host.id, { accounts: [other] })).to.be.false;
   });
@@ -204,6 +554,7 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
           fromAccount: { legacyId: incognito.id },
           toAccount: { legacyId: collective.id },
           amount: { valueInCents: 0, currency: collective.currency },
+          tier: { legacyId: freeTier.id },
           frequency: 'ONETIME',
         },
       },
@@ -238,6 +589,7 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
           fromAccount: { legacyId: incognito.id },
           toAccount: { legacyId: collective.id },
           amount: { valueInCents: 0, currency: collective.currency },
+          tier: { legacyId: freeTier.id },
           frequency: 'ONETIME',
         },
       },
@@ -287,6 +639,7 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
         guestInfo: { email: guest.email },
         toAccount: { legacyId: collective.id },
         amount: { valueInCents: 0, currency: collective.currency },
+        tier: { legacyId: freeTier.id },
         frequency: 'ONETIME',
       },
     });
@@ -350,6 +703,52 @@ describe('server/graphql/v2/mutation/HostBlockedAccountMutations', () => {
     await order.reload();
     expect(order.status).to.eq(status);
     expect(order.updatedAt).to.deep.eq(updatedAt);
+  });
+
+  describe('charging batch', () => {
+    beforeEach(() => collective.update({ isActive: true }));
+
+    const dueOrder = (fromAccount, createdBy) => {
+      const dueDate = new Date(Date.now() - 24 * 3600 * 1000);
+      return fakeOrder(
+        {
+          CreatedByUserId: createdBy.id,
+          FromCollectiveId: fromAccount.id,
+          CollectiveId: collective.id,
+          subscription: { nextChargeDate: dueDate, activatedAt: dueDate },
+        },
+        { withSubscription: true },
+      );
+    };
+
+    it('is not filled by blocked contributions, which come first', async () => {
+      const blockedOrder = await dueOrder(user.collective, user);
+      const otherUser = await fakeUser();
+      const otherOrder = await dueOrder(otherUser.collective, otherUser);
+      await blockAccount(host, user.collective, 'Fraud', hostAdmin);
+
+      const { rows } = await ordersWithPendingCharges({ limit: 1 });
+      expect(rows.map(order => order.id)).to.deep.eq([otherOrder.id]);
+      expect(rows.map(order => order.id)).to.not.include(blockedOrder.id);
+    });
+
+    it('leaves out the contributions from the incognito profile of a blocked user', async () => {
+      const incognito = await user.collective.getOrCreateIncognitoProfile();
+      const blockedOrder = await dueOrder(incognito, user);
+      const otherUser = await fakeUser();
+      const otherOrder = await dueOrder(otherUser.collective, otherUser);
+      await blockAccount(host, user.collective, 'Fraud', hostAdmin);
+
+      const { rows } = await ordersWithPendingCharges({ limit: 1 });
+      expect(rows.map(order => order.id)).to.deep.eq([otherOrder.id]);
+      expect(rows.map(order => order.id)).to.not.include(blockedOrder.id);
+    });
+
+    it('still lists the contributions of unblocked users', async () => {
+      const order = await dueOrder(user.collective, user);
+      const { rows } = await ordersWithPendingCharges({ limit: 10 });
+      expect(rows.map(row => row.id)).to.include(order.id);
+    });
   });
 
   it('silently skips recurring expenses', async () => {

@@ -836,6 +836,21 @@ describe('server/lib/merge-accounts', () => {
       await assertRefused(other.collective, blocked.collective);
     });
 
+    it('cannot be a fiscal host that set blocks, which would be left behind', async () => {
+      await blockAccount(host, blocked.collective, 'Fraud', hostAdmin);
+      const otherHost = await Faker.fakeActiveHost();
+      const hostMessage = 'Cannot merge a fiscal host that has blocked accounts. Unblock them first.';
+      await expect(simulateMergeAccounts(host, otherHost)).to.be.rejectedWith(hostMessage);
+      await expect(mergeAccounts(host, otherHost)).to.be.rejectedWith(hostMessage);
+    });
+
+    it('can be a fiscal host once its blocks are lifted and resumed', async () => {
+      await blockAccount(host, blocked.collective, 'Fraud', hostAdmin);
+      await unblockAccount(host, blocked.collective, hostAdmin);
+      const otherHost = await Faker.fakeActiveHost();
+      await expect(simulateMergeAccounts(host, otherHost)).to.not.be.rejectedWith('blocked accounts');
+    });
+
     it('include those blocked along with another account', async () => {
       const organization = await Faker.fakeOrganization({ admin: blocked });
       await blockAccount(host, blocked.collective, 'Fraud', hostAdmin, { relatedAccountIds: [organization.id] });

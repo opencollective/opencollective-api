@@ -14,6 +14,7 @@ import {
   fakeActiveHost,
   fakeCollective,
   fakeOrganization,
+  fakeProject,
   fakeUser,
   fakeVirtualCard,
 } from '../../../../test-helpers/fake-data';
@@ -33,7 +34,15 @@ const blockMutation = gql`
       relatedAccounts: $relatedAccounts
       freezeVirtualCards: $freezeVirtualCards
     ) {
-      id
+      frozenVirtualCardsCount
+      failedVirtualCardsCount
+      accounts {
+        account {
+          legacyId
+        }
+        frozenVirtualCardsCount
+        failedVirtualCardsCount
+      }
     }
   }
 `;
@@ -48,9 +57,11 @@ const unblockMutation = gql`
 `;
 
 const countQuery = gql`
-  query Count($slug: String!, $host: AccountReferenceInput!) {
-    account(slug: $slug) {
-      activeVirtualCardsCount(host: $host)
+  query Count($host: String!, $account: AccountReferenceInput!) {
+    host(slug: $host) {
+      blockableAccounts(account: $account) {
+        activeVirtualCardsCount
+      }
     }
   }
 `;
@@ -139,6 +150,7 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', (
       hostAdmin,
     );
     expect(result.errors).to.not.exist;
+    return result.data.blockAccountForHost;
   };
 
   describe('when blocking', () => {
@@ -187,6 +199,15 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', (
       expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
     });
 
+    it('includes the cards of the projects under a blocked organization', async () => {
+      const organization = await fakeOrganization({ admin: user, HostCollectiveId: host.id });
+      const project = await fakeProject({ ParentCollectiveId: organization.id, HostCollectiveId: host.id });
+      const virtualCard = await card({ CollectiveId: project.id, UserId: collectiveAdmin.id });
+      await block({ relatedAccounts: [{ legacyId: organization.id }] });
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+    });
+
     it('stops cards paused for missing receipts from being reactivated automatically', async () => {
       const virtualCard = await card({
         data: { status: VirtualCardStatus.INACTIVE, pauseReason: 'MISSING_RECEIPTS' },
@@ -197,10 +218,25 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', (
       expect(virtualCard.data.pauseReason).to.eq('MANUAL');
     });
 
-    it('still blocks if Stripe fails', async () => {
+    it('reports how many cards were frozen for each account', async () => {
+      const organization = await fakeOrganization({ admin: user, HostCollectiveId: host.id });
+      await card();
+      await card({ CollectiveId: organization.id, UserId: collectiveAdmin.id });
+      await card({ CollectiveId: organization.id, UserId: collectiveAdmin.id });
+
+      const result = await block({ relatedAccounts: [{ legacyId: organization.id }] });
+      expect(result).to.deep.include({ frozenVirtualCardsCount: 3, failedVirtualCardsCount: 0 });
+      expect(result.accounts).to.deep.eq([
+        { account: { legacyId: user.CollectiveId }, frozenVirtualCardsCount: 1, failedVirtualCardsCount: 0 },
+        { account: { legacyId: organization.id }, frozenVirtualCardsCount: 2, failedVirtualCardsCount: 0 },
+      ]);
+    });
+
+    it('still blocks if Stripe fails, and says so', async () => {
       pauseOnStripe.rejects(new Error('Stripe is down'));
       const virtualCard = await card();
-      await block();
+      const result = await block();
+      expect(result).to.deep.include({ frozenVirtualCardsCount: 0, failedVirtualCardsCount: 1 });
 
       expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
       expect(await models.FiscalHostBlockedAccount.count()).to.eq(1);
@@ -231,6 +267,68 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', (
       expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
       expect(virtualCard.data.pauseReason).to.not.exist;
       expect(await models.Activity.count({ where: { type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED } })).to.eq(1);
+    });
+
+    it('puts back a card whose pause failed after it took effect', async () => {
+      const virtualCard = await card();
+      const pause = models.VirtualCard.prototype.pause;
+      const stub = sandbox.stub(models.VirtualCard.prototype, 'pause').callsFake(async function (
+        this: any,
+        ...args: [any]
+      ) {
+        await pause.apply(this, args);
+        throw new Error('Could not reload the card');
+      });
+      await block();
+      stub.restore();
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+
+      expect(await unblock()).to.deep.eq({ notResumedPaypalSubscriptionsCount: 0, notResumedVirtualCardsCount: 0 });
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+    });
+
+    it('does not report a card as not resumed when only its activity could not be saved', async () => {
+      const virtualCard = await card();
+      await block();
+      const create = models.Activity.create.bind(models.Activity);
+      sandbox.stub(models.Activity, 'create').callsFake(async (values: any, ...args: any[]) => {
+        if (values?.type === ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED) {
+          throw new Error('Database is down');
+        }
+        return create(values, ...args);
+      });
+
+      expect(await unblock()).to.deep.eq({ notResumedPaypalSubscriptionsCount: 0, notResumedVirtualCardsCount: 0 });
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+    });
+
+    it('resumes the cards that could not be, when unblocking again', async () => {
+      const virtualCard = await card();
+      await block();
+      resumeOnStripe.rejects(new Error('Stripe is down'));
+      expect(await unblock()).to.deep.eq({ notResumedPaypalSubscriptionsCount: 0, notResumedVirtualCardsCount: 1 });
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+
+      resumeOnStripe.resolves();
+      expect(await unblock()).to.deep.eq({ notResumedPaypalSubscriptionsCount: 0, notResumedVirtualCardsCount: 0 });
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+    });
+
+    it('keeps the marker with the pause, so a card is never frozen without it', async () => {
+      const virtualCard = await card();
+      await block();
+      expect((await virtualCard.reload()).data.frozenByHostBlock).to.be.a('string');
+    });
+
+    it('leaves a card that someone paused again while it was frozen', async () => {
+      const virtualCard = await card();
+      await block();
+      await (await virtualCard.reload()).pause({ pauseReason: 'MANUAL' });
+      resumeOnStripe.resetHistory();
+      await unblock();
+
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.INACTIVE);
+      expect(resumeOnStripe.called).to.be.false;
     });
 
     it('leaves the cards that were paused before the block', async () => {
@@ -297,15 +395,14 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', (
     });
   });
 
-  describe('Account.activeVirtualCardsCount', () => {
+  describe('Host.blockableAccounts, activeVirtualCardsCount', () => {
     const count = async remoteUser => {
       const result = await graphqlQueryV2(
         countQuery,
-        { slug: user.collective.slug, host: { legacyId: host.id } },
+        { host: host.slug, account: { legacyId: user.CollectiveId } },
         remoteUser,
       );
-      expect(result.errors).to.not.exist;
-      return result.data.account.activeVirtualCardsCount;
+      return result.errors ? null : result.data.host.blockableAccounts[0].activeVirtualCardsCount;
     };
 
     it('counts the cards that blocking the account would freeze, for host admins only', async () => {

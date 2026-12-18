@@ -4,8 +4,8 @@ import path from 'path';
 import { pick, startCase } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
-import models, { Collective, Op, sequelize } from '../models';
-import { MigrationLogType } from '../models/MigrationLog';
+import models, { Collective, Op, sequelize } from '../../models';
+import { MigrationLogType } from '../../models/MigrationLog';
 
 /**
  * From a given account, returns its entire network of accounts: administrated profiles,
@@ -193,7 +193,7 @@ type BanResult = Record<string, number>;
  * A wrapper around the ban-collectives.sql query. Use carefully!
  */
 export const banAccounts = (accounts: Collective[], userId: number): Promise<BanResult> => {
-  const banCollectivesQuery = readFileSync(path.join(__dirname, '../../sql/ban-collectives.sql'), 'utf8');
+  const banCollectivesQuery = readFileSync(path.join(__dirname, '../../../sql/ban-collectives.sql'), 'utf8');
 
   return sequelize.transaction(async transaction => {
     const result = await sequelize.query<BanResult>(banCollectivesQuery, {

@@ -4,11 +4,19 @@ import roles from '../../../../server/constants/roles';
 import {
   assertNotBlockedByHost,
   blockAccount,
+  hasBlockFromAnyHost,
   isBlockedByHost,
   unblockAccount,
 } from '../../../../server/lib/moderation/blocked-accounts';
 import models, { FiscalHostNote } from '../../../../server/models';
-import { fakeActiveHost, fakeCollective, fakeEvent, fakeOrganization, fakeUser } from '../../../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeEvent,
+  fakeOrganization,
+  fakeProject,
+  fakeUser,
+} from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
 describe('server/lib/moderation/blocked-accounts', () => {
@@ -126,7 +134,7 @@ describe('server/lib/moderation/blocked-accounts', () => {
   it('blocks and unblocks the person behind an incognito profile', async () => {
     const incognito = await user.collective.getOrCreateIncognitoProfile();
     const blocked = await blockAccount(host, incognito, 'Fraud', hostAdmin);
-    expect(blocked.map(a => a.id)).to.deep.eq([user.CollectiveId]);
+    expect(blocked.map(o => o.account.id)).to.deep.eq([user.CollectiveId]);
     expect(await isBlocked(user.collective)).to.be.true;
     await expect(blockAccount(host, user.collective, 'Fraud', hostAdmin)).to.be.rejectedWith(
       'This account is already blocked',
@@ -163,5 +171,18 @@ describe('server/lib/moderation/blocked-accounts', () => {
         'fiscal.host.account.unblocked',
       ]);
     }
+  });
+
+  describe('hasBlockFromAnyHost', () => {
+    it('is true for an account that is blocked, or whose parent is', async () => {
+      const project = await fakeProject({ ParentCollectiveId: organization.id });
+      const unrelated = await fakeOrganization();
+      expect(await hasBlockFromAnyHost(project)).to.be.false;
+
+      await blockAccount(host, organization, 'Fraud', hostAdmin);
+      expect(await hasBlockFromAnyHost(organization)).to.be.true;
+      expect(await hasBlockFromAnyHost(project)).to.be.true;
+      expect(await hasBlockFromAnyHost(unrelated)).to.be.false;
+    });
   });
 });

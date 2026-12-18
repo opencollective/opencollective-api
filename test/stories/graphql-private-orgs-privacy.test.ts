@@ -77,6 +77,8 @@ const PRIVACY_STRATEGY: Record<string, string> = {
 
   // ---- Host type nested fields ----
   'Host.hostedAccounts': 'entry-gate', // Private accounts are only listed to the people who have access to them
+  'HostBlockableAccount.account': 'admin-only', // Listed by `Host.blockableAccounts` to host admins only, filtered with `canSeePrivateAccount`
+  'BlockedAccountOutcome.account': 'admin-only', // Result of a host admin's mutation, filtered with `canSeePrivateAccount`
 
   // ---- Query.me ----
   'Query.me': 'no-private', // Returns the authenticated user, always accessible if logged in
@@ -100,6 +102,11 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   // ---- ExportRequest nested fields ----
   'ExportRequest.account': 'admin-only',
   'ExportRequest.createdBy': 'admin-only',
+
+  // ---- Host blocks: only visible to the admins of the host ----
+  'HostBlock.createdBy': 'admin-only',
+  'HostBlock.sourceAccount': 'admin-only',
+  'Mutation.blockAccountForHost': 'admin-only', // Host admins only, and filtered with `canSeePrivateAccount`
 
   // ---- Response types from mutations - mutations are not in scope for entry-gate ----
   'AddTwoFactorAuthTokenToIndividualResponse.account': 'no-private',

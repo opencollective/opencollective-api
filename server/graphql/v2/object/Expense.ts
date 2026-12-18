@@ -804,14 +804,14 @@ export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = 
       },
       securityChecks: {
         type: new GraphQLList(GraphQLSecurityCheck),
-        extensions: { cost: { listSize: 20 } },
+        extensions: { cost: { weight: CostTier.Query, listSize: 20 } },
         description: '[Admin only] Security checks for this expense. Only available to expenses under trusted hosts.',
         async resolve(expense, _, req) {
           if (expense.type === ExpenseTypes.CHARGE) {
             return null;
           } else if (await ExpenseLib.canSeeExpenseSecurityChecks(req, expense)) {
             return req.loaders.Expense.securityChecks.load(expense);
-          } else if (await ExpenseLib.isHostAdmin(req, expense)) {
+          } else if (checkScope(req, OAuthScopes.expenses) && (await ExpenseLib.isHostAdmin(req, expense))) {
             // Block warnings are shown to all host admins, even without access to the other security checks
             const collective = await req.loaders.Collective.byId.load(expense.CollectiveId);
             const checks = await getHostBlockSecurityChecks(

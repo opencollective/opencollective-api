@@ -15,28 +15,37 @@ export type FrozenVirtualCard = {
 };
 
 /**
- * The cards from this host held by these people, or belonging to these accounts, that can still be used. Includes
- * those paused automatically, as they would be reactivated automatically too.
+ * The cards from this host held by these people, or belonging to these accounts or the projects and events under them,
+ * that can still be used. Includes those paused automatically, as they would be reactivated automatically too.
  */
 export const findFreezableVirtualCards = async (hostId: number, accounts: Collective[]): Promise<VirtualCard[]> => {
   const accountIds = accounts.map(account => account.id);
   const users = await User.findAll({ where: { CollectiveId: accountIds }, attributes: ['id'] });
+  const children = await Collective.findAll({ where: { ParentCollectiveId: accountIds }, attributes: ['id'] });
 
   const cards = await VirtualCard.findAll({
     where: {
       HostCollectiveId: hostId,
-      [Op.or]: [{ UserId: users.map(user => user.id) }, { CollectiveId: accountIds }],
+      [Op.or]: [
+        { UserId: users.map(user => user.id) },
+        { CollectiveId: [...accountIds, ...children.map(child => child.id)] },
+      ],
     },
     include: [
       { association: 'host', required: true },
       { association: 'collective', required: true },
+      { association: 'user' },
     ],
   });
 
   return cards.filter(card => card.isActive() || (card.isPaused() && card.data.pauseReason !== 'MANUAL'));
 };
 
-const logCardActivity = (type: ActivityTypes, card: VirtualCard, remoteUser: User) =>
+const logCardActivity = (
+  type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_SUSPENDED | ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED,
+  card: VirtualCard,
+  remoteUser: User,
+) =>
   Activity.create({
     type,
     CollectiveId: card.CollectiveId,
@@ -45,29 +54,59 @@ const logCardActivity = (type: ActivityTypes, card: VirtualCard, remoteUser: Use
     data: { virtualCard: card.info, host: card.host!.info, collective: card.collective!.info },
   });
 
+/** A failure to log the activity of a card that was paused or resumed is reported, but does not undo it */
+const tryToLogCardActivity = async (...args: Parameters<typeof logCardActivity>) => {
+  try {
+    await logCardActivity(...args);
+  } catch (error) {
+    reportErrorToSentry(error as Error, { extra: { VirtualCardId: args[1].id } });
+  }
+};
+
+const hasBeenFrozen = async (cardId: string, frozenAt: string): Promise<boolean> => {
+  try {
+    const card = await VirtualCard.findByPk(cardId);
+    return Boolean(card?.isPaused() && card.data.pauseReason === 'MANUAL' && card.data.frozenByHostBlock === frozenAt);
+  } catch {
+    return false;
+  }
+};
+
 /** Pauses the cards like a host admin would: only the host can resume them */
 export const freezeVirtualCards = async (
   hostId: number,
   accounts: Collective[],
   remoteUser: User,
-): Promise<FrozenVirtualCard[]> => {
-  const frozen: FrozenVirtualCard[] = [];
+): Promise<{ frozen: Array<{ card: VirtualCard; entry: FrozenVirtualCard }>; failed: VirtualCard[] }> => {
+  const frozen: Array<{ card: VirtualCard; entry: FrozenVirtualCard }> = [];
+  const failed: VirtualCard[] = [];
   for (const card of await findFreezableVirtualCards(hostId, accounts)) {
     const wasActive = card.isActive();
     const pauseReason = card.data.pauseReason as string | undefined;
+    const frozenAt = new Date().toISOString();
+    let isFrozen: boolean;
     try {
-      await card.pause({ pauseReason: 'MANUAL' });
-      frozen.push({ id: card.id, frozenAt: new Date().toISOString(), wasActive, pauseReason });
-      await logCardActivity(ActivityTypes.COLLECTIVE_VIRTUAL_CARD_SUSPENDED, card, remoteUser);
+      await card.pause({ pauseReason: 'MANUAL', frozenByHostBlock: frozenAt });
+      isFrozen = true;
     } catch (error) {
       reportErrorToSentry(error as Error, { extra: { VirtualCardId: card.id } });
+      // The pause can fail after it took effect, e.g. when only reloading the card did: it still has to be put back
+      isFrozen = await hasBeenFrozen(card.id, frozenAt);
+    }
+
+    if (isFrozen) {
+      frozen.push({ card, entry: { id: card.id, frozenAt, wasActive, pauseReason } });
+      await tryToLogCardActivity(ActivityTypes.COLLECTIVE_VIRTUAL_CARD_SUSPENDED, card, remoteUser);
+    } else {
+      failed.push(card);
     }
   }
-  return frozen;
+  return { frozen, failed };
 };
 
 /**
- * The cards among these that are still frozen. Those that the host resumed since are left alone, even if paused again.
+ * The cards among these that are still frozen by the block. Those that anyone resumed or paused again since are left
+ * alone, as that was a decision of their own.
  */
 export const findStillFrozenVirtualCards = async (
   frozen: FrozenVirtualCard[],
@@ -85,8 +124,9 @@ export const findStillFrozenVirtualCards = async (
 
   return cards.flatMap(card => {
     const entry = frozen.find(e => e.id === card.id)!;
-    const wasResumedSince = card.resumedAt && new Date(card.resumedAt) > new Date(entry.frozenAt);
-    return card.isPaused() && card.data.pauseReason === 'MANUAL' && !wasResumedSince ? [{ card, entry }] : [];
+    const isStillFrozen =
+      card.isPaused() && card.data.pauseReason === 'MANUAL' && card.data.frozenByHostBlock === entry.frozenAt;
+    return isStillFrozen ? [{ card, entry }] : [];
   });
 };
 
@@ -105,9 +145,11 @@ export const unfreezeVirtualCard = async (
 
     if (wasActive || hasReceivedReceipts) {
       await card.resume();
-      await logCardActivity(ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED, card, remoteUser);
+      await tryToLogCardActivity(ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED, card, remoteUser);
     } else {
-      await card.update({ data: { ...omit(card.data, ['pauseReason']), ...(pauseReason && { pauseReason }) } });
+      await card.update({
+        data: { ...omit(card.data, ['pauseReason', 'frozenByHostBlock']), ...(pauseReason && { pauseReason }) },
+      });
     }
     return true;
   } catch (error) {

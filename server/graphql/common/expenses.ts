@@ -3081,7 +3081,11 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
   await checkFromCollective(fromCollective, remoteUser, collective);
   assertPrivateOrganizationNoCrossHostExpense(fromCollective, collective);
   assertPayeeHasSamePrivacyAsAccount(fromCollective, collective, expenseData.type!);
-  await assertNotBlockedByHost(collective.HostCollectiveId, { user: remoteUser, accounts: [fromCollective] });
+  await assertNotBlockedByHostForRequester(
+    collective.HostCollectiveId,
+    { user: remoteUser, accounts: [fromCollective] },
+    req,
+  );
 
   // Update payee's location
   const existingLocation = await fromCollective.getLocation();
@@ -3467,7 +3471,12 @@ export async function submitExpenseDraft(
     req,
   );
 
-  await assertNotBlockedByHost(collective.HostCollectiveId, { user: req.remoteUser, accounts: [fromCollective] });
+  // Only the payee given: without one, the draft's own payee is a placeholder that `editExpense` replaces and checks
+  await assertNotBlockedByHostForRequester(
+    collective.HostCollectiveId,
+    { user: req.remoteUser, accounts: [expenseData.fromCollective || requestedPayee] },
+    req,
+  );
 
   const options: {
     overrideRemoteUser: User | undefined;
@@ -3928,7 +3937,10 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
   const attachedFiles =
     (await prepareAttachedFiles(req, expenseData.attachedFiles)) || existingExpense.data.attachedFiles;
 
-  if (!req.remoteUser?.isAdmin(existingExpense.collective!.HostCollectiveId!)) {
+  if (
+    existingExpense.type !== ExpenseType.CHARGE &&
+    !req.remoteUser?.isAdmin(existingExpense.collective!.HostCollectiveId!)
+  ) {
     await assertNotBlockedByHost(existingExpense.collective!.HostCollectiveId, {
       user: req.remoteUser,
       accounts: [await existingExpense.getFromCollective()],
@@ -4387,10 +4399,11 @@ export async function editExpense(
     );
   }
 
-  // Host admins keep processing expenses of blocked accounts. A draft's current payee is only a placeholder.
+  // Host admins keep processing expenses of blocked accounts, and whoever made a card charge can still document it.
+  // A draft's current payee is only a placeholder.
   const editor = options?.overrideRemoteUser ?? remoteUser;
   const hostId = expense.collective.HostCollectiveId;
-  if (!remoteUser?.isAdmin(hostId)) {
+  if (expense.type !== ExpenseType.CHARGE && !remoteUser?.isAdmin(hostId)) {
     const isNewDraftPayee = expense.status === ExpenseStatus.DRAFT && expenseData.fromCollective;
     await assertNotBlockedByHost(hostId, {
       user: editor,

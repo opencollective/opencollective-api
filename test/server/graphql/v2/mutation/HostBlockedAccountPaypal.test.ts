@@ -5,6 +5,7 @@ import { createSandbox, SinonStub } from 'sinon';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import roles from '../../../../../server/constants/roles';
+import models from '../../../../../server/models';
 import paypalSubscriptions from '../../../../../server/paymentProviders/paypal/subscription';
 import {
   fakeActiveHost,
@@ -32,7 +33,19 @@ const blockMutation = gql`
       relatedAccounts: $relatedAccounts
       pausePaypalSubscriptions: $pausePaypalSubscriptions
     ) {
-      legacyId
+      pausedPaypalSubscriptionsCount
+      failedPaypalSubscriptionsCount
+      frozenVirtualCardsCount
+      failedVirtualCardsCount
+      accounts {
+        account {
+          legacyId
+        }
+        pausedPaypalSubscriptionsCount
+        failedPaypalSubscriptionsCount
+        frozenVirtualCardsCount
+        failedVirtualCardsCount
+      }
     }
   }
 `;
@@ -47,9 +60,11 @@ const unblockMutation = gql`
 `;
 
 const countQuery = gql`
-  query Count($slug: String!, $host: AccountReferenceInput!) {
-    account(slug: $slug) {
-      activePaypalSubscriptionsCount(host: $host)
+  query Count($host: String!, $account: AccountReferenceInput!) {
+    host(slug: $host) {
+      blockableAccounts(account: $account) {
+        activePaypalSubscriptionsCount
+      }
     }
   }
 `;
@@ -107,6 +122,7 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, PayPal subscripti
       hostAdmin,
     );
     expect(result.errors).to.not.exist;
+    return result.data.blockAccountForHost;
   };
 
   const unblock = async (account = user.collective) => {
@@ -121,6 +137,37 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, PayPal subscripti
   const status = async order => (await order.reload()).status;
 
   describe('when blocking', () => {
+    it('reports what was paused, and what could not be, for each account', async () => {
+      const organization = await fakeOrganization({ admin: user.collective });
+      await subscription();
+      await subscription({ from: organization });
+      const failing = await subscription({ from: organization });
+      pauseOnPaypal.callsFake(async order => {
+        if (order.id === failing.id) {
+          throw new Error('PayPal is down');
+        }
+      });
+
+      const result = await block({ relatedAccounts: [{ legacyId: organization.id }] });
+      expect(result).to.deep.include({ pausedPaypalSubscriptionsCount: 2, failedPaypalSubscriptionsCount: 1 });
+      expect(result.accounts).to.deep.eq([
+        {
+          account: { legacyId: user.CollectiveId },
+          pausedPaypalSubscriptionsCount: 1,
+          failedPaypalSubscriptionsCount: 0,
+          frozenVirtualCardsCount: 0,
+          failedVirtualCardsCount: 0,
+        },
+        {
+          account: { legacyId: organization.id },
+          pausedPaypalSubscriptionsCount: 1,
+          failedPaypalSubscriptionsCount: 1,
+          frozenVirtualCardsCount: 0,
+          failedVirtualCardsCount: 0,
+        },
+      ]);
+    });
+
     it('leaves them running unless asked to pause them', async () => {
       const order = await subscription();
       await block({ pausePaypalSubscriptions: undefined });
@@ -194,6 +241,46 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, PayPal subscripti
       expect(await status(failing)).to.eq(OrderStatuses.ACTIVE);
       expect(await status(working)).to.eq(OrderStatuses.PAUSED);
     });
+
+    it('puts the subscription back on PayPal if it could not be paused in the database', async () => {
+      const order = await subscription();
+      const update = models.Subscription.prototype.update;
+      let isFirst = true;
+      // Fails once, after the order itself was saved as paused
+      sandbox.stub(models.Subscription.prototype, 'update').callsFake(async function (this: any, ...args: [any]) {
+        if (isFirst) {
+          isFirst = false;
+          throw new Error('Database is down');
+        }
+        return update.apply(this, args);
+      });
+      const result = await block();
+
+      expect(result.failedPaypalSubscriptionsCount).to.eq(1);
+      expect(pauseOnPaypal.callCount).to.eq(1);
+      expect(resumeOnPaypal.callCount).to.eq(1);
+      expect(await status(order)).to.eq(OrderStatuses.ACTIVE);
+    });
+
+    it('still resumes on unblock a subscription that could not be put back after a failed pause', async () => {
+      const order = await subscription();
+      const update = models.Subscription.prototype.update;
+      let isFirst = true;
+      sandbox.stub(models.Subscription.prototype, 'update').callsFake(async function (this: any, ...args: [any]) {
+        if (isFirst) {
+          isFirst = false;
+          throw new Error('Database is down');
+        }
+        return update.apply(this, args);
+      });
+      resumeOnPaypal.rejects(new Error('PayPal is down'));
+      await block();
+      expect(await status(order)).to.eq(OrderStatuses.PAUSED);
+
+      resumeOnPaypal.resolves({ resumed: true, shouldCancel: false });
+      await unblock();
+      expect(await status(order)).to.eq(OrderStatuses.ACTIVE);
+    });
   });
 
   describe('when unblocking', () => {
@@ -248,6 +335,46 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, PayPal subscripti
       expect(result.data.unblockAccountForHost).to.include({ notResumedPaypalSubscriptionsCount: 1 });
     });
 
+    it('resumes only what is left when unblocking again, until nothing is', async () => {
+      const failing = await subscription();
+      const working = await subscription();
+      await block();
+      resumeOnPaypal.callsFake(async order => {
+        if (order.id === failing.id) {
+          throw new Error('PayPal is down');
+        }
+        return { resumed: true, shouldCancel: false };
+      });
+      await unblock();
+      expect(await status(working)).to.eq(OrderStatuses.ACTIVE);
+      expect(await status(failing)).to.eq(OrderStatuses.PAUSED);
+      resumeOnPaypal.resetHistory();
+
+      const variables = { host: { legacyId: host.id }, account: { legacyId: user.CollectiveId } };
+      const stillDown = await graphqlQueryV2(unblockMutation, variables, hostAdmin);
+      expect(stillDown.data.unblockAccountForHost).to.include({ notResumedPaypalSubscriptionsCount: 1 });
+      expect(resumeOnPaypal.callCount).to.eq(1);
+
+      resumeOnPaypal.resolves({ resumed: true, shouldCancel: false });
+      const recovered = await graphqlQueryV2(unblockMutation, variables, hostAdmin);
+      expect(recovered.errors).to.not.exist;
+      expect(recovered.data.unblockAccountForHost).to.include({ notResumedPaypalSubscriptionsCount: 0 });
+      expect(await status(failing)).to.eq(OrderStatuses.ACTIVE);
+
+      const nothingLeft = await graphqlQueryV2(unblockMutation, variables, hostAdmin);
+      expect(nothingLeft.errors[0].message).to.eq('This account is not blocked');
+    });
+
+    it('only lets host admins unblock again', async () => {
+      await subscription();
+      await block();
+      resumeOnPaypal.rejects(new Error('PayPal is down'));
+      await unblock();
+      const variables = { host: { legacyId: host.id }, account: { legacyId: user.CollectiveId } };
+      const result = await graphqlQueryV2(unblockMutation, variables, user);
+      expect(result.errors[0].message).to.eq('Only host admins can block accounts');
+    });
+
     it('waits for the last block that applies to be lifted', async () => {
       const organization = await fakeOrganization({ admin: user });
       const order = await subscription();
@@ -262,11 +389,14 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, PayPal subscripti
     });
   });
 
-  describe('Account.activePaypalSubscriptionsCount', () => {
+  describe('Host.blockableAccounts, activePaypalSubscriptionsCount', () => {
     const count = async (remoteUser, account = user.collective) => {
-      const result = await graphqlQueryV2(countQuery, { slug: account.slug, host: { legacyId: host.id } }, remoteUser);
-      expect(result.errors).to.not.exist;
-      return result.data.account.activePaypalSubscriptionsCount;
+      const result = await graphqlQueryV2(
+        countQuery,
+        { host: host.slug, account: { legacyId: account.id } },
+        remoteUser,
+      );
+      return result.errors ? null : result.data.host.blockableAccounts[0].activePaypalSubscriptionsCount;
     };
 
     it('counts those that blocking the account would pause, for host admins only', async () => {

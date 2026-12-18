@@ -67,9 +67,18 @@ export async function editPublicMessage(
 }
 
 /** The existing accounts that the input invites as admins, without inviting them */
+const MAX_INVITATIONS = 30;
+
+const assertNotTooManyInvitations = (inviteMemberInputs: unknown[]) => {
+  if (inviteMemberInputs.length > MAX_INVITATIONS) {
+    throw new Error('You exceeded the maximum number of invitations allowed at Collective creation.');
+  }
+};
+
 export async function fetchInvitedAdminAccounts(
   inviteMemberInputs: Parameters<typeof processInviteMembersInput>[1] | null | undefined,
 ): Promise<Collective[]> {
+  assertNotTooManyInvitations(inviteMemberInputs ?? []);
   const accounts: Collective[] = [];
   for (const { role, memberAccount, memberInfo } of inviteMemberInputs ?? []) {
     if (role !== roles.ADMIN) {
@@ -104,9 +113,7 @@ export async function processInviteMembersInput(
     isPrivate?: boolean;
   } = {},
 ) {
-  if (inviteMemberInputs.length > 30) {
-    throw new Error('You exceeded the maximum number of invitations allowed at Collective creation.');
-  }
+  assertNotTooManyInvitations(inviteMemberInputs);
 
   const returnValue: MemberInvitation[] = [];
   for (const inviteMember of inviteMemberInputs) {

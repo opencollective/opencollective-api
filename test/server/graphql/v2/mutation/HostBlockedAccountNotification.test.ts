@@ -16,7 +16,6 @@ const blockMutation = gql`
     $account: AccountReferenceInput!
     $relatedAccounts: [AccountReferenceInput!]
     $notificationMessage: String
-    $dryRun: Boolean
   ) {
     blockAccountForHost(
       host: $host
@@ -24,9 +23,9 @@ const blockMutation = gql`
       reason: "Internal fraud report"
       relatedAccounts: $relatedAccounts
       notificationMessage: $notificationMessage
-      dryRun: $dryRun
     ) {
-      legacyId
+      failedPaypalSubscriptionsCount
+      failedVirtualCardsCount
     }
   }
 `;
@@ -132,11 +131,6 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, notification', ()
     const result = await block({ notificationMessage: 'a'.repeat(1001) });
     expect(result.errors[0].message).to.eq('The notification message is too long (maximum 1000 characters)');
     expect(await isBlockedByHost(host.id, { user })).to.be.false;
-    expect(sendMessage.called).to.be.false;
-  });
-
-  it('sends nothing on a dry run', async () => {
-    await block({ notificationMessage: 'Hello', dryRun: true });
     expect(sendMessage.called).to.be.false;
   });
 

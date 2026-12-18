@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
+import { createSandbox } from 'sinon';
 
 import ActivityTypes from '../../../../../server/constants/activities';
 import { blockAccount } from '../../../../../server/lib/moderation/blocked-accounts';
@@ -33,6 +34,9 @@ const createPendingOrderMutation = gql`
 
 describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, contributions recorded by the host', () => {
   let host, hostAdmin, collective, contributor;
+  const sandbox = createSandbox();
+
+  afterEach(() => sandbox.restore());
 
   beforeEach(async () => {
     await resetTestDB();
@@ -64,6 +68,21 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, contributions rec
         expect(result.errors?.[0]?.message).to.not.exist;
         return result.data[field].legacyId;
       };
+
+      it('are still recorded when the note in the history cannot be saved', async () => {
+        await blockAccount(host, contributor, 'Fraud', hostAdmin);
+        const create = models.Activity.create.bind(models.Activity);
+        sandbox.stub(models.Activity, 'create').callsFake(async (values, ...args) => {
+          if (values?.type === ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED) {
+            throw new Error('Database is down');
+          }
+          return create(values, ...args);
+        });
+
+        const orderId = await record();
+        expect(await models.Order.findByPk(orderId)).to.exist;
+        expect(await findActivities()).to.have.length(0);
+      });
 
       it('are allowed from a blocked account, and noted in its history for the host', async () => {
         await blockAccount(host, contributor, 'Fraud', hostAdmin);

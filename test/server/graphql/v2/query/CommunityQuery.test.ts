@@ -24,6 +24,7 @@ import {
   fakeMember,
   fakeOrganization,
   fakePayoutMethod,
+  fakeProject,
   fakeRequiredLegalDocument,
   fakeTransaction,
   fakeUser,
@@ -1594,6 +1595,44 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       const ids = await getIds({ isBlocked: false });
       expect(ids).to.include(contributor2.CollectiveId);
       expect(ids).to.not.include(contributor1.CollectiveId);
+    });
+
+    it('covers the accounts under a blocked account', async () => {
+      const organization = await fakeOrganization();
+      const project = await fakeProject({ ParentCollectiveId: organization.id });
+      await models.FiscalHostBlockedAccount.create({
+        HostCollectiveId: host.id,
+        CollectiveId: organization.id,
+        SourceCollectiveId: organization.id,
+        reason: 'Fraud',
+      });
+      try {
+        expect(await getIds({ isBlocked: true })).to.include.members([organization.id, project.id]);
+      } finally {
+        await models.FiscalHostBlockedAccount.destroy({
+          where: { HostCollectiveId: host.id, CollectiveId: organization.id },
+        });
+      }
+    });
+
+    it('does not list the private accounts under a blocked account', async () => {
+      const organization = await fakeOrganization();
+      const privateProject = await fakeProject({ ParentCollectiveId: organization.id, isPrivate: true });
+      await models.FiscalHostBlockedAccount.create({
+        HostCollectiveId: host.id,
+        CollectiveId: organization.id,
+        SourceCollectiveId: organization.id,
+        reason: 'Fraud',
+      });
+      try {
+        const ids = await getIds({ isBlocked: true });
+        expect(ids).to.include(organization.id);
+        expect(ids).to.not.include(privateProject.id);
+      } finally {
+        await models.FiscalHostBlockedAccount.destroy({
+          where: { HostCollectiveId: host.id, CollectiveId: organization.id },
+        });
+      }
     });
 
     it('ignores lifted blocks and blocks from other hosts', async () => {

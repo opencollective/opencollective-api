@@ -69,7 +69,14 @@ class VirtualCard extends ModelWithPublicId<
     });
   }
 
-  async pause({ pauseReason }: { pauseReason?: 'MISSING_RECEIPTS' | 'INACTIVITY' | 'MANUAL' }) {
+  async pause({
+    pauseReason,
+    frozenByHostBlock,
+  }: {
+    pauseReason?: 'MISSING_RECEIPTS' | 'INACTIVITY' | 'MANUAL';
+    /** When a fiscal host block froze the card, to tell it from a pause made later by anyone else */
+    frozenByHostBlock?: string;
+  }) {
     switch (this.provider) {
       case VirtualCardProviders.STRIPE:
         await stripeVirtualCards.pauseCard(this);
@@ -80,9 +87,11 @@ class VirtualCard extends ModelWithPublicId<
 
     await this.update({
       data: {
-        ...this.data,
+        // A pause by anyone else is not the pause made by a fiscal host block
+        ...omit(this.data, ['frozenByHostBlock']),
         status: VirtualCardStatus.INACTIVE,
         pauseReason,
+        ...(frozenByHostBlock && { frozenByHostBlock }),
       },
     });
 
@@ -101,7 +110,7 @@ class VirtualCard extends ModelWithPublicId<
     await this.update({
       resumedAt: new Date(),
       data: {
-        ...omit(this.data, ['pauseReason']),
+        ...omit(this.data, ['pauseReason', 'frozenByHostBlock']),
         status: VirtualCardStatus.ACTIVE,
       },
     });

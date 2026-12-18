@@ -59,6 +59,29 @@ type ProcessedOrderActivityData = Record<string, unknown> & {
   fromCollective: { id: number };
 };
 
+/**
+ * Orders whose contributor is blocked by the host of the collective are not charged, and left untouched. They are
+ * excluded here too, as they would otherwise be the first of the batch every time and starve the others of the `limit`.
+ * It follows `findHostBlocks`: the account, its parent, the user who created the order, and the person behind an
+ * incognito profile. Needs the `collective`, `fromCollective` and `createdByUser` includes of the query.
+ */
+const NOT_BLOCKED_BY_HOST = sequelize.literal(`NOT EXISTS (
+  SELECT 1 FROM "FiscalHostBlockedAccounts" b
+  WHERE b."deletedAt" IS NULL
+  AND b."HostCollectiveId" = "collective"."HostCollectiveId"
+  AND (
+    b."CollectiveId" IN ("Order"."FromCollectiveId", "fromCollective"."ParentCollectiveId", "createdByUser"."CollectiveId")
+    OR (
+      "fromCollective"."isIncognito" IS TRUE
+      AND b."CollectiveId" IN (
+        SELECT m."MemberCollectiveId" FROM "Members" m
+        INNER JOIN "Collectives" mc ON mc.id = m."MemberCollectiveId" AND mc."isIncognito" IS NOT TRUE
+        WHERE m."CollectiveId" = "Order"."FromCollectiveId" AND m."role" = 'ADMIN' AND m."deletedAt" IS NULL
+      )
+    )
+  )
+)`);
+
 /** Find all orders with subscriptions that are active & due.
  *
  * Subscriptions are considered due if their `nextChargeDate` is
@@ -78,6 +101,7 @@ export async function ordersWithPendingCharges({
       status: { [Op.notIn]: [status.PAUSED, status.PROCESSING, status.CANCELLED] },
       SubscriptionId: { [Op.ne]: null },
       deletedAt: null,
+      [Op.and]: [NOT_BLOCKED_BY_HOST],
       ...(limitedToOrderIds && { id: { [Op.in]: limitedToOrderIds } }),
     },
     order: [

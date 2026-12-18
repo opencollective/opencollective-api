@@ -27,11 +27,13 @@ class FiscalHostBlockedAccount extends Model<
    * - `isNotified`: the account was emailed about it, so it is told when it is lifted
    * - `pausedOrderIds`: the PayPal subscriptions it paused, to be resumed
    * - `frozenCards`: the virtual cards it froze, to be put back as they were
+   * - `pendingResume`: once lifted, what could not be resumed yet, to retry
    */
   declare public data: CreationOptional<{
     isNotified?: boolean;
     pausedOrderIds?: number[];
     frozenCards?: FrozenVirtualCard[];
+    pendingResume?: { orderIds: number[]; frozenCards: FrozenVirtualCard[] };
   } | null>;
 
   declare public createdAt: CreationOptional<Date>;

@@ -6,7 +6,7 @@ import models, { Collective, Op, sequelize } from '../models';
 import { MigrationLogType } from '../models/MigrationLog';
 import User from '../models/User';
 
-import { hasBlockFromAnyHost } from './moderation/blocked-accounts';
+import { hasBlockFromAnyHost, hasBlocksSetBy } from './moderation/blocked-accounts';
 import { DEFAULT_GUEST_NAME } from './guest-accounts';
 import { safeJsonStringify } from './safe-json-stringify';
 
@@ -80,6 +80,11 @@ const checkMergeCollective = async (from: Collective, into: Collective): Promise
     } else if (!from.HostCollectiveId || from.HostCollectiveId !== into.HostCollectiveId) {
       throw new Error('A project can only be merged into a collective hosted by the same host');
     }
+  }
+
+  // Blocks and what they paused are tied to the host that set them: merging it away would orphan them
+  if (await hasBlocksSetBy(from)) {
+    throw new Error('Cannot merge a fiscal host that has blocked accounts. Unblock them first.');
   }
 
   // Blocks are not moved by merges: merging would lift them
