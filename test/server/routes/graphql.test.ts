@@ -34,12 +34,12 @@ const buildDeepQuery = (path: string, repeat: number, lastField = 'id'): string 
 };
 
 /**
- * A valid query with more than 1,500 tokens: each value of the list is a token. Repeating a field instead
- * would make the validation abort on overlapping fields.
+ * A valid query with about `nbValues` tokens: each value of the list is a token. Repeating a field instead
+ * would make the validation abort on overlapping fields. The default is above the token limit of 2,000.
  */
-const buildQueryWithManyTokens = (rootField: string): string => {
+const buildQueryWithManyTokens = (rootField: string, nbValues = 2100): string => {
   const isV1 = rootField.startsWith('Collective');
-  const values = Array(1600)
+  const values = Array(nbValues)
     .fill(isV1 ? '"ADMIN"' : 'ADMIN')
     .join(' ');
   const membersField = isV1 ? `members(roles: [${values}]) { id }` : `members(role: [${values}]) { totalCount }`;
@@ -262,9 +262,16 @@ describe('GraphQL Armor Protection Tests', () => {
         duplicatedAccounts { ${paginationFields} nodes { ${baseAccountFields} } }
       `;
 
+      // The second (aliased) selection keeps the query above the token limit of 2,000
       const queryExceedingCostLimit = `
         query QueryExceedingCostLimit {
           accounts {
+            ${paginationFields}
+            nodes {
+              ${nestedAccountFields}
+            }
+          }
+          moreAccounts: accounts(offset: 10) {
             ${paginationFields}
             nodes {
               ${nestedAccountFields}
@@ -283,6 +290,17 @@ describe('GraphQL Armor Protection Tests', () => {
       const reports = reportMessageToSentry.getCalls().map(call => call.args[0]);
       expect(reports).to.include('Query complexity is too high (maxTokens)');
       expectOneStructuralLimitsReport('maxTokens', 'log-only');
+    });
+
+    it('accepts queries between the old token limit (1,500) and the new one (2,000)', async () => {
+      // The ExpensePage query of the frontend reached 1,572 tokens on 2026-12-18
+      const query = buildQueryWithManyTokens('account(slug: "test")', 1600);
+      const response = await request(app).post('/graphql/v2').send({ query }).expect(200);
+
+      expect(response.body.errors?.[0]?.message || '').to.not.include('Token limit');
+      const reports = reportMessageToSentry.getCalls().map(call => call.args[0]);
+      expect(reports).to.not.include('Query complexity is too high (maxTokens)');
+      expect(getStructuralLimitsReports()).to.have.length(0);
     });
   });
 
@@ -326,7 +344,7 @@ describe('GraphQL Armor Protection Tests', () => {
             .expect(400);
 
           expect(response.body.errors).to.have.length(1);
-          expectValidationError(response, 'Token limit of 1500 exceeded, found more than 1500.');
+          expectValidationError(response, 'Token limit of 2000 exceeded, found more than 2000.');
           expectOneStructuralLimitsReport('maxTokens', 'reject');
         });
 
@@ -353,11 +371,21 @@ describe('GraphQL Armor Protection Tests', () => {
       });
     }
 
+    it('should not reject queries between the old token limit (1,500) and the new one (2,000)', async () => {
+      const query = buildQueryWithManyTokens('account(slug: "test")', 1600);
+      const response = await request(app).post('/graphql/v2').send({ query }).expect(200);
+
+      expect(response.body.errors?.[0]?.message || '').to.not.include('Token limit');
+      expect(getStructuralLimitsReports()).to.have.length(0);
+    });
+
     it('should reject GET queries exceeding token limit', async () => {
       const query = buildQueryWithManyTokens('account(slug: "test")');
-      const response = await request(app).get('/graphql/v2').query({ query }).expect(400);
+      // Spaces are sent as `+` rather than `%20`, to keep the URL below Node's maximum header size (16 KiB)
+      const encodedQuery = encodeURIComponent(query).replace(/%20/g, '+');
+      const response = await request(app).get(`/graphql/v2?query=${encodedQuery}`).expect(400);
 
-      expectValidationError(response, 'Token limit of 1500 exceeded, found more than 1500.');
+      expectValidationError(response, 'Token limit of 2000 exceeded, found more than 2000.');
       expectOneStructuralLimitsReport('maxTokens', 'reject');
     });
 

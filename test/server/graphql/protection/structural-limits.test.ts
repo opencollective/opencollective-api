@@ -108,8 +108,24 @@ describe('server/graphql/protection/structural-limits', () => {
 
     it('stops counting once the limit is exceeded', () => {
       const query = `{ ${Array(10_000).fill('a').join(' ')} }`;
+      expect(countTokens(query)).to.equal(2001);
       expect(countTokens(query, 1500)).to.equal(1501);
       expect(countTokens(query, 10)).to.equal(11);
+    });
+
+    it('accepts queries between the old limit (1,500) and the new one (2,000), like Armor', async () => {
+      // The ExpensePage query of the frontend reached 1,572 tokens on 2026-12-18
+      const query = `{ account(slug: "test") { members(role: [${Array(1600).fill('ADMIN').join(' ')}]) { totalCount } } }`;
+      const tokens = countTokens(query);
+      expect(tokens).to.be.within(1501, 2000);
+      expect(tokens).to.equal((await getArmorCounts(query)).tokens);
+      expect(getTokenLimitViolation(tokens)).to.be.null;
+    });
+
+    it('accepts the largest frontend query, the ExpensePage query as sent by Apollo Client', () => {
+      const query = fs.readFileSync(path.join(__dirname, 'corpora/safe/frontend-ExpensePage.graphql'), 'utf8');
+      expect(countTokens(query)).to.equal(1572);
+      expect(getTokenLimitViolation(countTokens(query))).to.be.null;
     });
 
     it('returns the count reached on syntax errors', () => {
@@ -188,7 +204,7 @@ describe('server/graphql/protection/structural-limits', () => {
   describe('violations', () => {
     it('reports nothing within the limits', () => {
       expect(getStructuralLimitViolations({ depth: 20, aliases: 100, directives: 100 })).to.deep.equal([]);
-      expect(getTokenLimitViolation(1500)).to.be.null;
+      expect(getTokenLimitViolation(2000)).to.be.null;
     });
 
     it('states the limit and the value found', () => {
@@ -198,7 +214,7 @@ describe('server/graphql/protection/structural-limits', () => {
         'Aliases limit of 100 exceeded, found 101.',
         'Directives limit of 100 exceeded, found 150.',
       ]);
-      expect(getTokenLimitViolation(1501).message).to.equal('Token limit of 1500 exceeded, found more than 1500.');
+      expect(getTokenLimitViolation(2001).message).to.equal('Token limit of 2000 exceeded, found more than 2000.');
     });
   });
 
