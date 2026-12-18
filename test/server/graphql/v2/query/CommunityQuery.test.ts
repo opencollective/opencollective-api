@@ -7,7 +7,7 @@ import { v4 as uuid } from 'uuid';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import ExpenseStatuses from '../../../../../server/constants/expense-status';
 import MemberRoles from '../../../../../server/constants/roles';
-import { US_TAX_FORM_THRESHOLD_POST_2026 } from '../../../../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold } from '../../../../../server/constants/tax-form';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import * as CommunitySearchLib from '../../../../../server/lib/community-search';
@@ -31,6 +31,8 @@ import {
   randStr,
 } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
+
+const US_TAX_FORM_THRESHOLD = getDefaultUSTaxFormThreshold(new Date().getFullYear());
 
 /** A person or an organization expected in the search results */
 interface SearchPerson {
@@ -469,7 +471,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         PayoutMethodId: otherPayoutMethod.id,
         type: 'INVOICE',
         status: 'PENDING',
-        amount: US_TAX_FORM_THRESHOLD_POST_2026 + 100e2,
+        amount: US_TAX_FORM_THRESHOLD + 100e2,
         currency: 'USD',
       });
       await fakeExpense({
@@ -478,7 +480,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         PayoutMethodId: otherPayoutMethod.id,
         type: 'INVOICE',
         status: 'PENDING',
-        amount: US_TAX_FORM_THRESHOLD_POST_2026 + 100e2,
+        amount: US_TAX_FORM_THRESHOLD + 100e2,
         currency: 'USD',
       });
       // taxFormReceivedOrg already filed its tax form
@@ -491,7 +493,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         PayoutMethodId: otherPayoutMethod.id,
         type: 'INVOICE',
         status: 'PENDING',
-        amount: US_TAX_FORM_THRESHOLD_POST_2026 - 200e2,
+        amount: US_TAX_FORM_THRESHOLD - 200e2,
         currency: 'USD',
       });
 
@@ -593,7 +595,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
           PayoutMethodId: (await fakePayoutMethod({ type: PayoutMethodTypes.OTHER })).id,
           type: 'INVOICE',
           status: 'PAID',
-          amount: US_TAX_FORM_THRESHOLD_POST_2026 + 100e2,
+          amount: US_TAX_FORM_THRESHOLD + 100e2,
           currency: 'USD',
           paidAt,
         });
@@ -667,7 +669,7 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
         PayoutMethodId: (await fakePayoutMethod({ type: PayoutMethodTypes.OTHER })).id,
         type: 'INVOICE',
         status: 'PENDING',
-        amount: US_TAX_FORM_THRESHOLD_POST_2026 + 100e2,
+        amount: US_TAX_FORM_THRESHOLD + 100e2,
         currency: 'USD',
       });
       await refreshCommunityMaterializedViews();

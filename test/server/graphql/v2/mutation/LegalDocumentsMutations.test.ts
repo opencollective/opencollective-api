@@ -4,11 +4,7 @@ import { describe, it } from 'mocha';
 import moment from 'moment';
 import { createSandbox, SinonSpy } from 'sinon';
 
-import {
-  US_TAX_FORM_THRESHOLD_POST_2026,
-  US_TAX_FORM_THRESHOLD_PRE_2026,
-  US_TAX_FORM_VALIDITY_IN_YEARS,
-} from '../../../../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold, US_TAX_FORM_VALIDITY_IN_YEARS } from '../../../../../server/constants/tax-form';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
 import * as PDFLib from '../../../../../server/lib/pdf';
@@ -33,7 +29,7 @@ describe('LegalDocumentsMutations', () => {
   let sandbox, sendEmailSpy: SinonSpy, host, hostAdmin: User, collective: Collective, collectiveAdmin: User;
 
   const YEAR = moment().year();
-  const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
+  const US_TAX_FORM_THRESHOLD = getDefaultUSTaxFormThreshold(YEAR);
 
   before(async () => {
     sandbox = createSandbox();

@@ -7,11 +7,7 @@ import { SupportedCurrency } from '../../../server/constants/currencies';
 import ExpenseStatus from '../../../server/constants/expense-status';
 import expenseTypes from '../../../server/constants/expense-type';
 import POLICIES from '../../../server/constants/policies';
-import {
-  US_TAX_FORM_THRESHOLD_FOR_PAYPAL,
-  US_TAX_FORM_THRESHOLD_POST_2026,
-  US_TAX_FORM_THRESHOLD_PRE_2026,
-} from '../../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold, US_TAX_FORM_THRESHOLD_FOR_PAYPAL } from '../../../server/constants/tax-form';
 import * as LibS3 from '../../../server/lib/awsS3';
 import SQLQueries from '../../../server/lib/queries';
 import {
@@ -43,7 +39,7 @@ const { RECEIPT, INVOICE } = expenseTypes;
 const { RequiredLegalDocument, LegalDocument, Collective, User, Expense } = models;
 
 const YEAR = moment().year();
-const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
+const US_TAX_FORM_THRESHOLD = getDefaultUSTaxFormThreshold(YEAR);
 
 describe('server/lib/tax-forms', () => {
   // globals to be set in the before hooks.
@@ -408,7 +404,63 @@ describe('server/lib/tax-forms', () => {
     await LegalDocument.expireOldDocuments();
   });
 
+  describe('getDefaultUSTaxFormThreshold', () => {
+    it('returns the default threshold for the year of the payments', () => {
+      expect(getDefaultUSTaxFormThreshold(2020)).to.eq(600e2);
+      expect(getDefaultUSTaxFormThreshold(2025)).to.eq(600e2);
+      expect(getDefaultUSTaxFormThreshold(2026)).to.eq(2000e2);
+      expect(getDefaultUSTaxFormThreshold(2027)).to.eq(2100e2);
+    });
+
+    it('carries the latest known threshold forward', () => {
+      expect(getDefaultUSTaxFormThreshold(2030)).to.eq(2100e2);
+    });
+  });
+
   describe('amountsRequireTaxForm', () => {
+    describe('default thresholds (no custom host threshold)', () => {
+      const requiresTaxForm = (amount: number, year: number) =>
+        amountsRequireTaxForm(0, amount, year, { isUSEntity: true });
+
+      it('uses $600 for 2025', () => {
+        expect(requiresTaxForm(600e2, 2025)).to.be.true;
+        expect(requiresTaxForm(600e2 - 1, 2025)).to.be.false;
+      });
+
+      it('uses $2,000 for 2026', () => {
+        expect(requiresTaxForm(2000e2, 2026)).to.be.true;
+        expect(requiresTaxForm(2000e2 - 1, 2026)).to.be.false;
+        expect(requiresTaxForm(2050e2, 2026)).to.be.true;
+      });
+
+      it('uses $2,100 for 2027', () => {
+        expect(requiresTaxForm(2050e2, 2027)).to.be.false;
+        expect(requiresTaxForm(2100e2 - 1, 2027)).to.be.false;
+        expect(requiresTaxForm(2100e2, 2027)).to.be.true;
+      });
+
+      it('falls back to the latest known threshold for later years', () => {
+        expect(requiresTaxForm(2050e2, 2030)).to.be.false;
+        expect(requiresTaxForm(2100e2, 2030)).to.be.true;
+      });
+
+      it('applies the same default to non-US entities', () => {
+        expect(amountsRequireTaxForm(0, 2050e2, 2027, { isUSEntity: false })).to.be.false;
+        expect(amountsRequireTaxForm(0, 2100e2, 2027, { isUSEntity: false })).to.be.true;
+      });
+    });
+
+    it('keeps using a custom threshold over the default in 2027', () => {
+      expect(amountsRequireTaxForm(0, 2050e2, 2027, { isUSEntity: true, taxFormThresholds: { US: 2000e2 } })).to.be
+        .true;
+    });
+
+    it('keeps the PayPal threshold unchanged in 2027', () => {
+      const options = { isUSEntity: true, includePayPalExpenses: true };
+      expect(amountsRequireTaxForm(US_TAX_FORM_THRESHOLD_FOR_PAYPAL, 0, 2027, options)).to.be.true;
+      expect(amountsRequireTaxForm(US_TAX_FORM_THRESHOLD_FOR_PAYPAL - 1, 0, 2027, options)).to.be.false;
+    });
+
     it('uses the configured threshold for the matching entity type', () => {
       expect(
         amountsRequireTaxForm(0, 100, YEAR, {
