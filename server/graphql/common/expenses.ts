@@ -207,6 +207,24 @@ const isOwnerAccountant = async (req: express.Request, expense: Expense): Promis
   return req.remoteUser.hasRole(roles.ACCOUNTANT, expense.FromCollectiveId);
 };
 
+/**
+ * Whether the user can act in the name of a payee: as one of its admins or, for a collective, as an admin of the
+ * fiscal host that approved it (e.g. a host admin submitting a cross-host grant for one of its collectives). A
+ * pending host application doesn't count, like in `isApprovedHostPayoutMethod`. Users and vendors are not affected:
+ * vendors go through `canUserUseVendor`, and a user can only be represented by their own admins.
+ */
+export const isAdminOfPayeeOrItsActiveHost = (user: User | null | undefined, payee: Collective | null | undefined) => {
+  if (!user || !payee) {
+    return false;
+  } else if (user.isAdminOfCollective(payee)) {
+    return true;
+  } else if ([CollectiveType.USER, CollectiveType.VENDOR].includes(payee.type as CollectiveType)) {
+    return false;
+  } else {
+    return payee.hasActiveHost() && payee.HostCollectiveId !== payee.id && user.isAdmin(payee.HostCollectiveId);
+  }
+};
+
 export const isDraftPayee = async (req: express.Request, expense: Expense): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
@@ -225,9 +243,12 @@ export const isDraftPayee = async (req: express.Request, expense: Expense): Prom
   const payee = await fetchAccountWithReference(payeeReference);
   if (!payee) {
     return false;
+  } else if (payee.type === CollectiveType.VENDOR) {
+    // Vendors keep their own rules: only their direct admins are invitees (`canUserUseVendor` covers the rest)
+    return req.remoteUser.isAdmin(payee.id);
   }
 
-  return req.remoteUser.isAdmin(payee.id);
+  return isAdminOfPayeeOrItsActiveHost(req.remoteUser, payee);
 };
 
 const hasCorrectDraftKey =
@@ -2461,7 +2482,7 @@ export const getPayoutMethodFromExpenseData = async (
       let payoutMethodCollective: Collective | null = fromCollective;
       if (
         isCrossHostExpense &&
-        fromCollective.HostCollectiveId &&
+        fromCollective.hasActiveHost() &&
         fromCollective.HostCollectiveId !== fromCollective.id &&
         !remoteUser.isAdmin(fromCollective.id) &&
         remoteUser.isAdmin(fromCollective.HostCollectiveId)
@@ -2736,8 +2757,10 @@ const checkFromCollective = async (
       });
       assert(permitted, new ValidationFailed('User cannot submit expenses on behalf of this vendor'));
     }
-  } else if (!skipPermissionCheck && !remoteUser.isAdminOfCollective(fromCollective)) {
-    throw new ValidationFailed('You must be an admin of the account to submit an expense in its name');
+  } else if (!skipPermissionCheck && !isAdminOfPayeeOrItsActiveHost(remoteUser, fromCollective)) {
+    throw new ValidationFailed(
+      'You must be an admin of the account (or of its fiscal host) to submit an expense in its name',
+    );
   }
 };
 
@@ -3452,7 +3475,7 @@ export async function submitExpenseDraft(
   }
 
   const userIsOriginalPayee = originalPayee
-    ? req.remoteUser?.isAdminOfCollective(originalPayee)
+    ? isAdminOfPayeeOrItsActiveHost(req.remoteUser, originalPayee)
     : await isDraftPayee(req, existingExpense);
   const userIsAuthor = Boolean(req.remoteUser) && req.remoteUser!.id === existingExpense.UserId;
   if (existingExpense.data?.draftKey !== args!.draftKey && !userIsOriginalPayee && !userIsAuthor) {
@@ -3583,9 +3606,9 @@ export async function submitExpenseDraft(
       const payeeName = requestedPayee.isPrivate ? 'the payee account' : requestedPayee.name;
       const signInAs = requestedPayee.type === CollectiveType.USER ? payeeName : `an admin of ${payeeName}`;
       throw new Unauthorized(`Please sign in as ${signInAs} to submit this expense`);
-    } else if (!req.remoteUser.isAdminOfCollectiveOrHost(requestedPayee)) {
+    } else if (!isAdminOfPayeeOrItsActiveHost(req.remoteUser, requestedPayee)) {
       // Also allow admins of the payee's fiscal host (e.g. a host admin completing a cross-host
-      // draft invite on behalf of one of their hosted collectives)
+      // draft invite on behalf of one of their hosted collectives), once the host has approved it
       throw new Forbidden(
         'User needs to be an admin of the payee (or its fiscal host) to submit an expense on their behalf',
       );
@@ -3890,8 +3913,9 @@ export const getDraftExpenseValues = async (
     assertCanUsePayoutMethodType(payoutMethod.type);
     values.PayoutMethodId = payoutMethod.id;
     data.payoutMethod = null;
-  } else if (expenseData.payoutMethod && payeeAccount && remoteUser.isAdminOfCollective(payeeAccount)) {
-    // Same rules as when submitting an expense for this payee. A new payout method is checked before it's created.
+  } else if (expenseData.payoutMethod && payeeAccount && isAdminOfPayeeOrItsActiveHost(remoteUser, payeeAccount)) {
+    // Same rules as when submitting an expense for this payee (its host admins can use a payout method of its host).
+    // A new payout method is checked before it's created.
     if (!expenseData.payoutMethod.id) {
       assertCanUsePayoutMethodType(expenseData.payoutMethod.type);
     }

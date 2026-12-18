@@ -52,6 +52,7 @@ import {
   editExpenseDraft,
   getDraftExpenseValues,
   holdExpense,
+  isAdminOfPayeeOrItsActiveHost,
   isDraftPayee,
   markAsPaidWithStripe,
   markExpenseAsIncomplete,
@@ -339,8 +340,9 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       };
 
       const userIsAuthor = req.remoteUser?.id === existingExpense.UserId;
+      // Admins of the invited payee, or of its fiscal host, submit the draft (even when they're also its author)
       const userIsOriginalPayee = originalPayee
-        ? req.remoteUser?.isAdminOfCollective(originalPayee)
+        ? isAdminOfPayeeOrItsActiveHost(req.remoteUser, originalPayee)
         : !userIsAuthor && (await isDraftPayee(req, existingExpense));
       const isRecurring = Boolean(existingExpense.RecurringExpenseId);
       const isDraft = existingExpense.status === expenseStatus.DRAFT;

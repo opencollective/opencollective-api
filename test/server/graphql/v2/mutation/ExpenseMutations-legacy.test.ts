@@ -454,7 +454,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors![0].message).to.eq('You must be an admin of the account to submit an expense in its name');
+      expect(result.errors![0].message).to.eq(
+        'You must be an admin of the account (or of its fiscal host) to submit an expense in its name',
+      );
     });
 
     it('with VAT', async () => {
