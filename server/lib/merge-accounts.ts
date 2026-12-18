@@ -6,6 +6,7 @@ import models, { Collective, Op, sequelize } from '../models';
 import { MigrationLogType } from '../models/MigrationLog';
 import User from '../models/User';
 
+import { hasBlockFromAnyHost, hasBlocksSetBy } from './moderation/blocked-accounts';
 import { DEFAULT_GUEST_NAME } from './guest-accounts';
 import { safeJsonStringify } from './safe-json-stringify';
 
@@ -59,7 +60,7 @@ export const getMovableItemsCounts = async (
 const getStaleBalancesWarning = (from: Collective, into: Collective): string =>
   `Merging ${from.slug} into ${into.slug} moves transactions: balances will be stale until the materialized views are refreshed. Run \`npm run script cron/daily/92-refresh-daily-materialized-views.ts\` to refresh them now, or wait for the next daily refresh.`;
 
-const checkMergeCollective = (from: Collective, into: Collective): void => {
+const checkMergeCollective = async (from: Collective, into: Collective): Promise<void> => {
   const isProjectIntoCollective = from?.type === CollectiveType.PROJECT && into?.type === CollectiveType.COLLECTIVE;
   if (!from || !into) {
     throw new Error('Cannot merge profiles, one of them does not exist');
@@ -80,6 +81,16 @@ const checkMergeCollective = (from: Collective, into: Collective): void => {
       throw new Error('A project can only be merged into a collective hosted by the same host');
     }
   }
+
+  // Blocks and what they paused are tied to the host that set them: merging it away would orphan them
+  if (await hasBlocksSetBy(from)) {
+    throw new Error('Cannot merge a fiscal host that has blocked accounts. Unblock them first.');
+  }
+
+  // Blocks are not moved by merges: merging would lift them
+  if ((await hasBlockFromAnyHost(from)) || (await hasBlockFromAnyHost(into))) {
+    throw new Error('Cannot merge accounts that are blocked by a fiscal host. Unblock them first.');
+  }
 };
 
 /**
@@ -87,7 +98,7 @@ const checkMergeCollective = (from: Collective, into: Collective): void => {
  */
 export const simulateMergeAccounts = async (from: Collective, into: Collective): Promise<string> => {
   // Detect errors that would completely block the process (throws)
-  checkMergeCollective(from, into);
+  await checkMergeCollective(from, into);
 
   // Generate a summary of the changes
   const movedItemsCounts = await getMovableItemsCounts(from);
@@ -936,7 +947,7 @@ export const mergeAccounts = async (
   userId: number | null = null,
 ): Promise<string[]> => {
   // Make sure all conditions are met before we start
-  checkMergeCollective(from, into);
+  await checkMergeCollective(from, into);
 
   // When moving users, we'll also update the user entries
   let fromUser: User | null | undefined, toUser: User | null | undefined;

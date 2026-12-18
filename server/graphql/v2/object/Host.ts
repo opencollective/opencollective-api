@@ -27,8 +27,13 @@ import {
   HostedCollectivesHostingPeriods,
   HostedCollectivesMembership,
 } from '../../../lib/metrics/sources';
+import {
+  assertCanManageBlocks,
+  assertCanPickAccountToBlock,
+  getBlockableAccounts,
+} from '../../../lib/moderation/blocked-accounts';
 import { EntityShortIdPrefix } from '../../../lib/permalink/entity-map';
-import { canSeeAllHostedAccounts } from '../../../lib/private-accounts';
+import { canSeeAllHostedAccounts, canSeePrivateAccount } from '../../../lib/private-accounts';
 import SQLQueries from '../../../lib/queries';
 import sequelize from '../../../lib/sequelize';
 import { buildSearchConditions } from '../../../lib/sql-search';
@@ -93,6 +98,7 @@ import {
 import { CollectionArgs, getCollectionArgs } from '../interface/Collection';
 import URL from '../scalar/URL';
 
+import { GraphQLHostBlockableAccount } from './HostBlockableAccount';
 import { GraphQLHostExpensesReports } from './HostExpensesReport';
 import { GraphQLHostMetrics } from './HostMetrics';
 import { GraphQLHostMetricsTimeSeries } from './HostMetricsTimeSeries';
@@ -635,6 +641,27 @@ export const GraphQLHost: GraphQLObjectType = new GraphQLObjectType({
             dateTo: args.dateTo,
             nodes: queryResult,
           };
+        },
+      },
+      blockableAccounts: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLHostBlockableAccount))),
+        description:
+          'The accounts that blocking the given account would block for this host: the account (or the person behind it, if incognito) first, then its related accounts. Only for the host admins. An incognito profile can only be picked by the hosts that it contributed to. Scope: "host", and "incognito" to pick an incognito profile.',
+        extensions: { cost: { weight: CostTier.Query, listSize: 50 } },
+        args: {
+          account: {
+            type: new GraphQLNonNull(GraphQLAccountReferenceInput),
+            description: 'The account to block',
+          },
+        },
+        resolve: async (host, args, req) => {
+          checkRemoteUserCanUseHost(req);
+          await assertCanManageBlocks(req, host);
+          const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+          await assertCanPickAccountToBlock(req, host, account);
+          const accounts = await getBlockableAccounts(host, account);
+          const visible = await Promise.all(accounts.map(a => canSeePrivateAccount(req, a)));
+          return accounts.filter((_, index) => visible[index]).map(blockable => ({ host, account: blockable }));
         },
       },
       hostApplications: {

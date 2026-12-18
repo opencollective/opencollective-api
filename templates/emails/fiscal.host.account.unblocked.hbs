@@ -1,0 +1,25 @@
+Subject: {{{host.name}}} has unblocked {{#if isOrganization}}{{{account.name}}}{{else}}your account{{/if}}
+
+{{> header}}
+
+{{#if recipientName}}
+<p>Hi {{recipientName}},</p>
+{{else}}
+<p>Hi,</p>
+{{/if}}
+
+<p>
+  <a href="{{accountUrl host}}">{{host.name}}</a>, a fiscal host on Open Collective, has unblocked
+  {{#if isOrganization}}<strong>{{account.name}}</strong>{{else}}your account{{/if}}.
+</p>
+
+<p>
+  {{#if isOrganization}}{{account.name}}{{else}}You{{/if}} can contribute to the Collectives they host, submit expenses
+  to them and apply to join them again.
+</p>
+
+<p>
+  If you have any questions, please <a href="{{config.host.website}}/{{host.slug}}/contact">contact {{host.name}}</a>.
+</p>
+
+{{> footer}}

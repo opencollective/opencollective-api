@@ -38,6 +38,11 @@ import { checkCaptcha } from '../../../lib/check-captcha';
 import { roundCentsAmount } from '../../../lib/currency';
 import logger from '../../../lib/logger';
 import {
+  assertNotBlockedByHost,
+  assertNotBlockedByHostForRequester,
+  logContributionFromBlockedAccount,
+} from '../../../lib/moderation/blocked-accounts';
+import {
   createOrderUpdatedActivity,
   moveBackerMembership,
   syncBackerMembershipTier,
@@ -703,6 +708,14 @@ const orderMutations = {
         }
       }
 
+      // Blocked contributors can't change their contribution. Cancelling it remains possible.
+      if (!req.remoteUser.isAdmin(order.collective.HostCollectiveId)) {
+        await assertNotBlockedByHost(order.collective.HostCollectiveId, {
+          user: req.remoteUser,
+          accounts: [order.fromCollective],
+        });
+      }
+
       // Check 2FA
       await twoFactorAuthLib.enforceForAccount(req, order.fromCollective!, { onlyAskOnLogin: true });
 
@@ -1351,6 +1364,12 @@ const orderMutations = {
 
       for (const order of orders) {
         if (fromAccount) {
+          await assertNotBlockedByHostForRequester(
+            order.collective!.HostCollectiveId,
+            { accounts: [fromAccount] },
+            req,
+          );
+
           if (isAddedFund(order)) {
             if (get(order, 'fromCollective.HostCollectiveId', null) !== get(fromAccount, 'HostCollectiveId', null)) {
               throw new ValidationFailed(
@@ -1637,6 +1656,13 @@ const orderMutations = {
         }
       }
 
+      // Logged out visitors are matched through the account that uses their email
+      const guestEmail = !req.remoteUser && args.guestInfo.email.toLowerCase();
+      await assertNotBlockedByHost(toAccount.HostCollectiveId, {
+        user: req.remoteUser || (await models.User.findOne({ where: { email: guestEmail } })),
+        accounts: [fromAccount],
+      });
+
       await checkOrdersLimit(
         {
           user: req.remoteUser,
@@ -1856,6 +1882,7 @@ const orderMutations = {
           tierName: tier?.name,
         },
       });
+      await logContributionFromBlockedAccount(order, fromAccount, host, req.remoteUser);
 
       // Update VENDOR contact info if needed
       if (

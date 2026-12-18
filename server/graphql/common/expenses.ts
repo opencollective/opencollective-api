@@ -65,6 +65,7 @@ import { formatAddress } from '../../lib/format-address';
 import { handleExpensePayoutMethodChange } from '../../lib/kyc/expenses/kyc-expenses-check';
 import logger from '../../lib/logger';
 import { fetchExpenseCategoryPredictions } from '../../lib/ml-service';
+import { assertNotBlockedByHost, assertNotBlockedByHostForRequester } from '../../lib/moderation/blocked-accounts';
 import { lockUntilResolved } from '../../lib/mutex';
 import { areNamesMatching } from '../../lib/name-matching';
 import { createRefundTransaction } from '../../lib/payments';
@@ -3123,6 +3124,11 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
   await checkFromCollective(fromCollective, remoteUser, collective);
   assertPrivateOrganizationNoCrossHostExpense(fromCollective, collective);
   assertPayeeHasSamePrivacyAsAccount(fromCollective, collective, expenseData.type!);
+  await assertNotBlockedByHostForRequester(
+    collective.HostCollectiveId,
+    { user: remoteUser, accounts: [fromCollective] },
+    req,
+  );
 
   // Update payee's location
   const existingLocation = await fromCollective.getLocation();
@@ -3506,6 +3512,13 @@ export async function submitExpenseDraft(
     collective!.host,
     existingExpense,
     req.remoteUser,
+    req,
+  );
+
+  // Only the payee given: without one, the draft's own payee is a placeholder that `editExpense` replaces and checks
+  await assertNotBlockedByHostForRequester(
+    collective.HostCollectiveId,
+    { user: req.remoteUser, accounts: [expenseData.fromCollective || requestedPayee] },
     req,
   );
 
@@ -3968,6 +3981,16 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
   const attachedFiles =
     (await prepareAttachedFiles(req, expenseData.attachedFiles)) || existingExpense.data.attachedFiles;
 
+  if (
+    existingExpense.type !== ExpenseType.CHARGE &&
+    !req.remoteUser?.isAdmin(existingExpense.collective!.HostCollectiveId!)
+  ) {
+    await assertNotBlockedByHost(existingExpense.collective!.HostCollectiveId, {
+      user: req.remoteUser,
+      accounts: [await existingExpense.getFromCollective()],
+    });
+  }
+
   const existingInvoiceFileUrl = (existingExpense.data.invoiceFile as { url?: string } | undefined)?.['url'];
 
   let invoiceFileUrl: string | null | undefined =
@@ -4418,6 +4441,18 @@ export async function editExpense(
       expense.host ?? expense.collective!.host,
       expense.collective!,
     );
+  }
+
+  // Host admins keep processing expenses of blocked accounts, and whoever made a card charge can still document it.
+  // A draft's current payee is only a placeholder.
+  const editor = options?.overrideRemoteUser ?? remoteUser;
+  const hostId = expense.collective.HostCollectiveId;
+  if (expense.type !== ExpenseType.CHARGE && !remoteUser?.isAdmin(hostId)) {
+    const isNewDraftPayee = expense.status === ExpenseStatus.DRAFT && expenseData.fromCollective;
+    await assertNotBlockedByHost(hostId, {
+      user: editor,
+      accounts: [!isNewDraftPayee && expense.fromCollective, expenseData.fromCollective],
+    });
   }
 
   // Edit directly the expense when touching only tags and/or accounting category. It's ok to do that here,
@@ -5756,6 +5791,12 @@ export const moveExpenses = async (req: express.Request, expenses: Expense[], de
   } else if (destinationAccount.type === CollectiveType.USER) {
     throw new ValidationFailed('The "destinationAccount" must not be an USER account');
   }
+
+  await assertNotBlockedByHostForRequester(
+    destinationAccount.HostCollectiveId,
+    { accounts: [destinationAccount] },
+    req,
+  );
 
   // -- Move expenses --
   const expenseIds: number[] = uniq(expenses.map(expense => expense.id));

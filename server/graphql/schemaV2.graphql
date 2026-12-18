@@ -1248,6 +1248,16 @@ interface Account {
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
 
   """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
+
+  """
   A host-private note about this account, only visible to admins of the given fiscal host
   """
   fiscalHostNote(
@@ -4207,6 +4217,16 @@ type Host implements Account & AccountWithContributions & AccountWithPlatformSub
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
 
   """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
+
+  """
   A host-private note about this account, only visible to admins of the given fiscal host
   """
   fiscalHostNote(
@@ -4407,6 +4427,16 @@ type Host implements Account & AccountWithContributions & AccountWithPlatformSub
   EXPERIMENTAL (this may change or be removed)
   """
   hostContributionsReport(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): HostExpensesReports
+
+  """
+  The accounts that blocking the given account would block for this host: the account (or the person behind it, if incognito) first, then its related accounts. Only for the host admins. An incognito profile can only be picked by the hosts that it contributed to. Scope: "host", and "incognito" to pick an incognito profile.
+  """
+  blockableAccounts(
+    """
+    The account to block
+    """
+    account: AccountReferenceInput!
+  ): [HostBlockableAccount!]!
 
   """
   Applications for this host. Scope: "applications".
@@ -6182,6 +6212,9 @@ enum ActivityType {
   DEACTIVATED_HOSTING
   FISCAL_HOST_NOTE_SET
   FISCAL_HOST_NOTE_REMOVED
+  FISCAL_HOST_ACCOUNT_BLOCKED
+  FISCAL_HOST_ACCOUNT_UNBLOCKED
+  FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED
   AGREEMENT_CREATED
   AGREEMENT_EDITED
   AGREEMENT_DELETED
@@ -8217,6 +8250,33 @@ type TransactionsAmountGroup {
 }
 
 """
+A block set by a fiscal host that applies to an account. Only visible to admins of the host.
+"""
+type HostBlock {
+  """
+  Identifies this block. Pass it to `unblockAccountForHost` to make sure that it is this block that is lifted.
+  """
+  id: ID!
+  reason: String!
+  createdAt: DateTime!
+
+  """
+  The host admin who set the block
+  """
+  createdBy: Individual
+
+  """
+  Whether the host picked the account this block is on, rather than a related one
+  """
+  isSource: Boolean!
+
+  """
+  The account the host picked. This is the one to unblock. Null if it is a private account that the user cannot see.
+  """
+  sourceAccount: Account
+}
+
+"""
 A host-private note about an account, set by a fiscal host admin
 """
 type FiscalHostNote {
@@ -9496,6 +9556,23 @@ type HostExpensesReportNode {
   accountingCategory: AccountingCategory
   amount: Amount!
   count: Int!
+}
+
+"""
+An account that a fiscal host can block, with what blocking it can pause. Only for the host admins.
+"""
+type HostBlockableAccount {
+  account: Account!
+
+  """
+  Active PayPal subscriptions of the account to the host, that blocking it can pause
+  """
+  activePaypalSubscriptionsCount: Int!
+
+  """
+  Virtual cards of the account issued by the host, that blocking it can freeze
+  """
+  activeVirtualCardsCount: Int!
 }
 
 """
@@ -11978,6 +12055,16 @@ type Bot implements Account {
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
 
   """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
+
+  """
   A host-private note about this account, only visible to admins of the given fiscal host
   """
   fiscalHostNote(
@@ -13090,6 +13177,16 @@ type Collective implements Account & AccountWithHost & AccountWithContributions 
   EXPERIMENTAL (this may change or be removed)
   """
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
+
+  """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
 
   """
   A host-private note about this account, only visible to admins of the given fiscal host
@@ -14801,6 +14898,16 @@ type Event implements Account & AccountWithHost & AccountWithContributions & Acc
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
 
   """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
+
+  """
   A host-private note about this account, only visible to admins of the given fiscal host
   """
   fiscalHostNote(
@@ -16215,6 +16322,16 @@ type Individual implements Account {
   EXPERIMENTAL (this may change or be removed)
   """
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
+
+  """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
 
   """
   A host-private note about this account, only visible to admins of the given fiscal host
@@ -17668,6 +17785,16 @@ type Organization implements Account & AccountWithContributions & AccountWithPla
   EXPERIMENTAL (this may change or be removed)
   """
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
+
+  """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
 
   """
   A host-private note about this account, only visible to admins of the given fiscal host
@@ -19193,6 +19320,16 @@ type Platform implements Account & AccountWithHost & AccountWithParent {
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
 
   """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
+
+  """
   A host-private note about this account, only visible to admins of the given fiscal host
   """
   fiscalHostNote(
@@ -20416,6 +20553,16 @@ type Vendor implements Account & AccountWithContributions {
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
 
   """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
+
+  """
   A host-private note about this account, only visible to admins of the given fiscal host
   """
   fiscalHostNote(
@@ -20986,6 +21133,11 @@ type Query {
     Filter accounts missing any of the given information
     """
     missingInformation: [MissingInformationField!]
+
+    """
+    Only return accounts that are blocked (true) or not blocked (false) by the host
+    """
+    isBlocked: Boolean
     orderBy: OrderByInput
 
     """
@@ -23522,6 +23674,9 @@ enum ActivityAndClassesType {
   DEACTIVATED_HOSTING
   FISCAL_HOST_NOTE_SET
   FISCAL_HOST_NOTE_REMOVED
+  FISCAL_HOST_ACCOUNT_BLOCKED
+  FISCAL_HOST_ACCOUNT_UNBLOCKED
+  FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED
   AGREEMENT_CREATED
   AGREEMENT_EDITED
   AGREEMENT_DELETED
@@ -24839,6 +24994,16 @@ type Fund implements Account & AccountWithHost & AccountWithContributions {
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
 
   """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
+
+  """
   A host-private note about this account, only visible to admins of the given fiscal host
   """
   fiscalHostNote(
@@ -26113,6 +26278,16 @@ type Project implements Account & AccountWithHost & AccountWithContributions & A
   EXPERIMENTAL (this may change or be removed)
   """
   transactionReports(timeUnit: TimeUnit = MONTH, dateFrom: DateTime, dateTo: DateTime): TransactionReports
+
+  """
+  The blocks of the given fiscal host that apply to this account, only visible to its admins
+  """
+  hostBlocks(
+    """
+    The fiscal host that set the blocks
+    """
+    host: AccountReferenceInput!
+  ): [HostBlock!]
 
   """
   A host-private note about this account, only visible to admins of the given fiscal host
@@ -29376,6 +29551,48 @@ type Mutation {
   removeFiscalHostNote(input: RemoveFiscalHostNoteInput!): Boolean!
 
   """
+  Block an account for a fiscal host, with the related accounts listed. Reports what was blocked, paused and frozen, and what failed to be. Use `Host.blockableAccounts` to list those that can be blocked. Requires 2FA, if enabled. Scope: "host", plus "orders" to pause PayPal subscriptions, "virtualCards" to freeze virtual cards and "incognito" to block an incognito profile.
+  """
+  blockAccountForHost(
+    host: AccountReferenceInput!
+    account: AccountReferenceInput!
+    reason: String!
+
+    """
+    Related accounts to block as well, among those returned by `Host.blockableAccounts`. Only `account` is blocked by default.
+    """
+    relatedAccounts: [AccountReferenceInput!]
+
+    """
+    Pause the active PayPal subscriptions of the blocked accounts to this host. They are resumed on unblock.
+    """
+    pausePaypalSubscriptions: Boolean = false
+
+    """
+    Pause the virtual cards of the blocked accounts issued by this host. They are resumed on unblock.
+    """
+    freezeVirtualCards: Boolean = false
+
+    """
+    Set to email `account` that it is blocked, with this message, and again when it is unblocked. The `reason` is not shared. Blocks are silent by default.
+    """
+    notificationMessage: String
+  ): BlockAccountForHostResult!
+
+  """
+  Lift a block set with `blockAccountForHost`, resuming what it paused. Call it again to retry what could not be resumed. The account is emailed if it was told about the block. Requires 2FA, if enabled. Scope: "host", plus "orders" and "virtualCards" to resume PayPal subscriptions and virtual cards that the block paused.
+  """
+  unblockAccountForHost(
+    host: AccountReferenceInput!
+    account: AccountReferenceInput!
+
+    """
+    The `id` of the block that is lifted, as seen by the user. Refused if it changed since, e.g. if it was lifted and set again.
+    """
+    block: ID
+  ): UnblockAccountForHostResult!
+
+  """
   Create a new vendor for given host
   """
   createVendor(
@@ -32283,6 +32500,75 @@ input RemoveFiscalHostNoteInput {
   The account the note is about
   """
   account: AccountReferenceInput!
+}
+
+"""
+The result of blocking an account for a fiscal host
+"""
+type BlockAccountForHostResult {
+  """
+  The blocked accounts that the user can see
+  """
+  accounts: [BlockedAccountOutcome!]!
+
+  """
+  PayPal subscriptions that were paused, among all the blocked accounts
+  """
+  pausedPaypalSubscriptionsCount: Int!
+
+  """
+  PayPal subscriptions that could not be paused, among all the blocked accounts. They are still active.
+  """
+  failedPaypalSubscriptionsCount: Int!
+
+  """
+  Virtual cards that were frozen, among all the blocked accounts
+  """
+  frozenVirtualCardsCount: Int!
+
+  """
+  Virtual cards that could not be frozen, among all the blocked accounts
+  """
+  failedVirtualCardsCount: Int!
+}
+
+"""
+What blocking did to the contributions and cards of one blocked account
+"""
+type BlockedAccountOutcome {
+  account: Account!
+
+  """
+  PayPal subscriptions of the account that were paused
+  """
+  pausedPaypalSubscriptionsCount: Int!
+
+  """
+  PayPal subscriptions of the account that could not be paused, still active
+  """
+  failedPaypalSubscriptionsCount: Int!
+
+  """
+  Virtual cards of the account that were frozen
+  """
+  frozenVirtualCardsCount: Int!
+
+  """
+  Virtual cards of the account that could not be frozen
+  """
+  failedVirtualCardsCount: Int!
+}
+
+type UnblockAccountForHostResult {
+  """
+  PayPal subscriptions paused by the block that are still paused. Call `unblockAccountForHost` again to retry.
+  """
+  notResumedPaypalSubscriptionsCount: Int!
+
+  """
+  Virtual cards frozen by the block that are still frozen. Call `unblockAccountForHost` again to retry.
+  """
+  notResumedVirtualCardsCount: Int!
 }
 
 input VendorCreateInput {

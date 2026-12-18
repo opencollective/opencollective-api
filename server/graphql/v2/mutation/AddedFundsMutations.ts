@@ -13,6 +13,7 @@ import { TransactionKind } from '../../../constants/transaction-kind';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { roundCentsAmount } from '../../../lib/currency';
 import { getDiffBetweenInstances } from '../../../lib/data';
+import { logContributionFromBlockedAccount } from '../../../lib/moderation/blocked-accounts';
 import { executeOrder } from '../../../lib/payments';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { Collective, Order, sequelize } from '../../../models';
@@ -268,7 +269,7 @@ export default {
           throwIfMissing: true,
         }));
 
-      return addFunds(
+      const order = await addFunds(
         {
           totalAmount,
           paymentProcessorFee,
@@ -288,6 +289,9 @@ export default {
         },
         req,
       );
+      await logContributionFromBlockedAccount(order, fromAccount, host!, req.remoteUser!);
+
+      return order;
     },
   },
   editAddedFunds: {

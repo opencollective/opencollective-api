@@ -1,7 +1,7 @@
 import assert from 'assert';
 
 import type Express from 'express';
-import { GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 import { type SelectQueryBuilder, sql } from 'kysely';
 import { isNil } from 'lodash';
 
@@ -55,6 +55,8 @@ type CommunitySummaryArgs = {
   missingCurrentYearTaxFormAccountIds?: number[];
   /** Accounts that require a US tax form for the previous year but have not received one (`US_TAX_FORM_PREVIOUS_YEAR`) */
   missingPreviousYearTaxFormAccountIds?: number[];
+  /** Only accounts blocked (`true`) or not blocked (`false`) by the host */
+  isBlocked?: boolean;
 };
 
 /**
@@ -80,6 +82,41 @@ type CommunitySummaryQueryBuilder = SelectQueryBuilder<
   DatabaseWithViews['AdminCommunityActivitySummary']
 >;
 
+/**
+ * The accounts blocked by a host, shaped like the rows of `AdminCommunityActivitySummary`. Blocked accounts are
+ * listed even without any activity with the host, e.g. the admin of a blocked organization. The accounts under a
+ * blocked account (projects and events) are covered by its block, and listed too.
+ */
+const selectBlockedAccountsSummary = (hostId: number) => {
+  const db = getKysely();
+  const direct = db
+    .selectFrom('FiscalHostBlockedAccounts as hba')
+    .leftJoin('AdminCommunityActivitySummary as s', join =>
+      join
+        .onRef('s.FromCollectiveId', '=', 'hba.CollectiveId')
+        .onRef('s.HostCollectiveId', '=', 'hba.HostCollectiveId'),
+    )
+    .where('hba.HostCollectiveId', '=', hostId)
+    .where('hba.deletedAt', 'is', null)
+    .select(['hba.HostCollectiveId', 'hba.CollectiveId as FromCollectiveId', 's.CollectiveId', 's.relations']);
+  const covered = db
+    .selectFrom('FiscalHostBlockedAccounts as hba')
+    .innerJoin('Collectives as child', join =>
+      join
+        .onRef('child.ParentCollectiveId', '=', 'hba.CollectiveId')
+        .on('child.deletedAt', 'is', null)
+        // Private accounts are not listed to those who cannot see them: only public ones are covered here
+        .on('child.isPrivate', '=', false),
+    )
+    .leftJoin('AdminCommunityActivitySummary as s', join =>
+      join.onRef('s.FromCollectiveId', '=', 'child.id').onRef('s.HostCollectiveId', '=', 'hba.HostCollectiveId'),
+    )
+    .where('hba.HostCollectiveId', '=', hostId)
+    .where('hba.deletedAt', 'is', null)
+    .select(['hba.HostCollectiveId', 'child.id as FromCollectiveId', 's.CollectiveId', 's.relations']);
+  return direct.union(covered).as('cas');
+};
+
 type CommunitySummaryOptions = {
   orderBy?: {
     field?: string;
@@ -103,7 +140,8 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
   // Text search: where it is faster, look for the matching accounts first (see `findCommunitySearchAccountIds`).
   // `null` means that the regular conditions below apply.
   const searchAccountIds =
-    parsed?.term && parsed.type === 'text'
+    // The faster search relies on the size of the activity summary, which blocked accounts are not read from
+    parsed?.term && parsed.type === 'text' && !replacements.isBlocked
       ? await findCommunitySearchAccountIds(parsed.term.toString(), replacements)
       : null;
 
@@ -115,11 +153,13 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
       (parsed.type !== 'slug' && parsed.type !== 'id' && parsed.type !== 'number' && parsed.type !== 'publicId'));
 
   const buildBaseQuery = () => {
-    let query = db
-      .selectFrom('AdminCommunityActivitySummary as cas')
-      .innerJoin('Collectives as fc', join =>
-        join.onRef('fc.id', '=', 'cas.FromCollectiveId').on('fc.deletedAt', 'is', null),
-      ) as unknown as CommunitySummaryQueryBuilder;
+    const source = replacements.isBlocked
+      ? db.selectFrom(selectBlockedAccountsSummary(replacements.HostCollectiveId!))
+      : db.selectFrom('AdminCommunityActivitySummary as cas');
+    let query = (source as ReturnType<typeof db.selectFrom<'AdminCommunityActivitySummary as cas'>>).innerJoin(
+      'Collectives as fc',
+      join => join.onRef('fc.id', '=', 'cas.FromCollectiveId').on('fc.deletedAt', 'is', null),
+    ) as unknown as CommunitySummaryQueryBuilder;
 
     // Users join for search
     if (parsed?.term) {
@@ -173,6 +213,24 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
     }
 
     // WHERE conditions
+    if (replacements.isBlocked === false) {
+      query = query.where(({ not, exists, selectFrom }) =>
+        not(
+          exists(
+            selectFrom('FiscalHostBlockedAccounts')
+              .select('FiscalHostBlockedAccounts.id')
+              .where(({ eb, or }) =>
+                or([
+                  eb('FiscalHostBlockedAccounts.CollectiveId', '=', eb.ref('fc.id')),
+                  eb('FiscalHostBlockedAccounts.CollectiveId', '=', eb.ref('fc.ParentCollectiveId')),
+                ]),
+              )
+              .where('FiscalHostBlockedAccounts.HostCollectiveId', '=', replacements.HostCollectiveId!)
+              .where('FiscalHostBlockedAccounts.deletedAt', 'is', null),
+          ),
+        ),
+      );
+    }
     if ('HostCollectiveId' in replacements && replacements.HostCollectiveId !== undefined) {
       query = query.where('cas.HostCollectiveId', '=', replacements.HostCollectiveId);
     }
@@ -358,6 +416,10 @@ const CommunityQuery = {
       type: new GraphQLList(new GraphQLNonNull(GraphQLMissingInformationField)),
       description: 'Filter accounts missing any of the given information',
     },
+    isBlocked: {
+      type: GraphQLBoolean,
+      description: 'Only return accounts that are blocked (true) or not blocked (false) by the host',
+    },
     orderBy: {
       type: GraphQLOrderByInput,
     },
@@ -383,6 +445,7 @@ const CommunityQuery = {
       searchTerm?: string;
       relation?: string[];
       missingInformation?: MissingInformationField[];
+      isBlocked?: boolean;
       orderBy?: CommunitySummaryOptions['orderBy'];
       totalContributed?: AmountRangeWithYearInputType;
       totalExpended?: AmountRangeWithYearInputType;
@@ -464,6 +527,9 @@ const CommunityQuery = {
       if (args.missingInformation.includes('US_TAX_FORM_PREVIOUS_YEAR')) {
         replacements.missingPreviousYearTaxFormAccountIds = await getAccountIdsMissingTaxForm(currentYear - 1);
       }
+    }
+    if (!isNil(args.isBlocked)) {
+      replacements.isBlocked = args.isBlocked;
     }
     if (args.searchTerm) {
       replacements.searchTerm = args.searchTerm;

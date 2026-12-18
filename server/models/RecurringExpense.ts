@@ -6,6 +6,7 @@ import { v4 as uuid } from 'uuid';
 
 import { activities } from '../constants';
 import expenseStatus from '../constants/expense-status';
+import { isBlockedByHost } from '../lib/moderation/blocked-accounts';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { reportErrorToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
@@ -81,6 +82,13 @@ class RecurringExpense extends ModelWithPublicId<
     });
     if (!expense) {
       throw new Error(`Could not find previous expense for RecurringExpense #${this.id}`);
+    }
+
+    // Silently skip blocked accounts. The date moves forward, so that missed expenses are not created later.
+    const hostId = expense.collective!.HostCollectiveId;
+    if (await isBlockedByHost(hostId, { user: expense.User, accounts: [expense.fromCollective] })) {
+      await this.update({ lastDraftedAt: new Date() });
+      return null;
     }
 
     const draftKey = uuid();

@@ -130,6 +130,7 @@ const modelsDeduplicationSchema: Record<ModelNames, { unique?: string[] }> = {
   RequiredLegalDocument: {},
   SocialLink: { unique: ['CollectiveId', 'type', 'url'] },
   Subscription: {},
+  FiscalHostBlockedAccount: {},
   SuspendedAsset: {},
   Tier: {},
   Transaction: { unique: ['uuid'] },

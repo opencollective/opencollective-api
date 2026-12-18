@@ -25,6 +25,7 @@ export const IDENTIFIER_TYPES = {
   COMMENT_REACTION: 'comment-reaction',
   CONVERSATION: 'conversation',
   HOST_APPLICATION: 'host-application',
+  HOST_BLOCK: 'host-block',
   MEMBER: 'member',
   MEMBER_INVITATION: 'member-invitation',
   PAYOUT_METHOD: 'payout-method',

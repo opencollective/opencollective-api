@@ -8,6 +8,7 @@ import OrderStatuses from '../../../constants/order-status';
 import { assertSettingsChangeAllowed } from '../../../lib/account-settings';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import * as github from '../../../lib/github';
+import { assertCanApplyToHost } from '../../../lib/moderation/blocked-accounts';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { formatCurrency } from '../../../lib/utils';
@@ -131,6 +132,13 @@ export function editCollective(_, args, req) {
             newCollectiveData.HostCollectiveId &&
             (await req.loaders.Collective.byId.load(newCollectiveData.HostCollectiveId));
           await assertCanSeeAccount(req, newHost);
+          if (newHost) {
+            await assertCanApplyToHost(newHost.id, {
+              user: req.remoteUser,
+              accounts: [collective],
+              adminsOf: collective,
+            });
+          }
           await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, [collective, newHost].filter(Boolean), {
             alwaysAskForToken: true,
           });

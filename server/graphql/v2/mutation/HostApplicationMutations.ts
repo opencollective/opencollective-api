@@ -20,6 +20,7 @@ import { checkFeatureAccess } from '../../../lib/allowed-features';
 import { purgeAllCachesForAccount, purgeCacheForCollective } from '../../../lib/cache';
 import emailLib from '../../../lib/email';
 import * as github from '../../../lib/github';
+import { assertCanApplyToHost } from '../../../lib/moderation/blocked-accounts';
 import { OSCValidator, ValidatedRepositoryInfo } from '../../../lib/osc-validator';
 import { isBlockedForUnpaidPlatformBilling } from '../../../lib/platform-subscriptions';
 import { getPolicy, POLICIES_EDITABLE_BY_HOST_ONLY } from '../../../lib/policies';
@@ -31,7 +32,7 @@ import models, { Collective, Op, sequelize } from '../../../models';
 import ConversationModel from '../../../models/Conversation';
 import HostApplication, { HostApplicationStatus } from '../../../models/HostApplication';
 import type User from '../../../models/User';
-import { processInviteMembersInput } from '../../common/members';
+import { fetchInvitedAdminAccounts, processInviteMembersInput } from '../../common/members';
 import { checkRemoteUserCanUseAccount, checkRemoteUserCanUseHost, checkScope } from '../../common/scope-check';
 import { Forbidden, NotFound, ValidationFailed } from '../../errors';
 import { GraphQLProcessHostApplicationAction } from '../enum/ProcessHostApplicationAction';
@@ -146,6 +147,12 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
           'This account already has an active host. It must leave its current host before applying to a new one.',
         );
       }
+
+      await assertCanApplyToHost(host.id, {
+        user: req.remoteUser,
+        accounts: [collective, ...(await fetchInvitedAdminAccounts(args.inviteMembers))],
+        adminsOf: collective,
+      });
 
       const isProd = config.env === 'production';
 

@@ -24,6 +24,7 @@ import {
   fakeMember,
   fakeOrganization,
   fakePayoutMethod,
+  fakeProject,
   fakeRequiredLegalDocument,
   fakeTransaction,
   fakeUser,
@@ -66,6 +67,7 @@ const communityQuery = gql`
     $orderBy: OrderByInput
     $totalContributed: AmountRangeWithYearInput
     $totalExpended: AmountRangeWithYearInput
+    $isBlocked: Boolean
     $limit: Int!
     $offset: Int!
   ) {
@@ -78,6 +80,7 @@ const communityQuery = gql`
       missingInformation: $missingInformation
       orderBy: $orderBy
       totalContributed: $totalContributed
+      isBlocked: $isBlocked
       totalExpended: $totalExpended
       limit: $limit
       offset: $offset
@@ -87,6 +90,7 @@ const communityQuery = gql`
       offset
       nodes {
         id
+        legacyId
         slug
         name
         type
@@ -1539,6 +1543,110 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       );
       expect(result.errors).to.not.exist;
       expect(result.data.community.nodes.length).to.be.greaterThan(0);
+    });
+  });
+
+  describe('isBlocked filter', () => {
+    let unrelatedUser: User;
+
+    const getIds = async (variables: Record<string, unknown>) => {
+      const result = await graphqlQueryV2(
+        communityQuery,
+        { host: { legacyId: host.id }, limit: 100, offset: 0, ...variables },
+        hostAdmin,
+      );
+      expect(result.errors).to.not.exist;
+      const ids = result.data.community.nodes.map(node => node.legacyId);
+      expect(result.data.community.totalCount).to.equal(ids.length);
+      return ids;
+    };
+
+    before(async () => {
+      // Never interacted with the host: not part of its community
+      unrelatedUser = await fakeUser({}, { name: 'Dana Unrelated' });
+      for (const user of [contributor1, unrelatedUser]) {
+        await models.FiscalHostBlockedAccount.create({
+          HostCollectiveId: host.id,
+          CollectiveId: user.CollectiveId,
+          SourceCollectiveId: user.CollectiveId,
+          reason: 'Fraud',
+        });
+      }
+    });
+
+    after(async () => {
+      await models.FiscalHostBlockedAccount.destroy({ where: { HostCollectiveId: host.id } });
+    });
+
+    it('lists all blocked accounts, with or without activity', async () => {
+      expect(await getIds({ isBlocked: true })).to.have.members([
+        contributor1.CollectiveId,
+        unrelatedUser.CollectiveId,
+      ]);
+    });
+
+    it('combines with the other filters', async () => {
+      expect(await getIds({ isBlocked: true, searchTerm: 'Dana' })).to.deep.equal([unrelatedUser.CollectiveId]);
+      expect(await getIds({ isBlocked: true, relation: ['CONTRIBUTOR'] })).to.deep.equal([contributor1.CollectiveId]);
+      expect(await getIds({ isBlocked: true, type: ['ORGANIZATION'] })).to.be.empty;
+    });
+
+    it('excludes blocked accounts when false', async () => {
+      const ids = await getIds({ isBlocked: false });
+      expect(ids).to.include(contributor2.CollectiveId);
+      expect(ids).to.not.include(contributor1.CollectiveId);
+    });
+
+    it('covers the accounts under a blocked account', async () => {
+      const organization = await fakeOrganization();
+      const project = await fakeProject({ ParentCollectiveId: organization.id });
+      await models.FiscalHostBlockedAccount.create({
+        HostCollectiveId: host.id,
+        CollectiveId: organization.id,
+        SourceCollectiveId: organization.id,
+        reason: 'Fraud',
+      });
+      try {
+        expect(await getIds({ isBlocked: true })).to.include.members([organization.id, project.id]);
+      } finally {
+        await models.FiscalHostBlockedAccount.destroy({
+          where: { HostCollectiveId: host.id, CollectiveId: organization.id },
+        });
+      }
+    });
+
+    it('does not list the private accounts under a blocked account', async () => {
+      const organization = await fakeOrganization();
+      const privateProject = await fakeProject({ ParentCollectiveId: organization.id, isPrivate: true });
+      await models.FiscalHostBlockedAccount.create({
+        HostCollectiveId: host.id,
+        CollectiveId: organization.id,
+        SourceCollectiveId: organization.id,
+        reason: 'Fraud',
+      });
+      try {
+        const ids = await getIds({ isBlocked: true });
+        expect(ids).to.include(organization.id);
+        expect(ids).to.not.include(privateProject.id);
+      } finally {
+        await models.FiscalHostBlockedAccount.destroy({
+          where: { HostCollectiveId: host.id, CollectiveId: organization.id },
+        });
+      }
+    });
+
+    it('ignores lifted blocks and blocks from other hosts', async () => {
+      const otherHost = await fakeActiveHost();
+      await models.FiscalHostBlockedAccount.create({
+        HostCollectiveId: otherHost.id,
+        CollectiveId: contributor2.CollectiveId,
+        SourceCollectiveId: contributor2.CollectiveId,
+        reason: 'Fraud',
+      });
+      await models.FiscalHostBlockedAccount.destroy({
+        where: { HostCollectiveId: host.id, CollectiveId: unrelatedUser.CollectiveId },
+      });
+      expect(await getIds({ isBlocked: true })).to.deep.equal([contributor1.CollectiveId]);
     });
   });
 

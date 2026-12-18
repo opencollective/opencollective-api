@@ -114,6 +114,7 @@ import { GraphQLActivitySubscription } from '../object/ActivitySubscription';
 import { GraphQLCommunityStats } from '../object/CommunityStats';
 import { GraphQLConnectedAccount } from '../object/ConnectedAccount';
 import { GraphQLFiscalHostNote } from '../object/FiscalHostNote';
+import { GraphQLHostBlock } from '../object/HostBlock';
 import { GraphQLLegalDocument } from '../object/LegalDocument';
 import { GraphQLLocation } from '../object/Location';
 import { GraphQLMemberInvitation } from '../object/MemberInvitation';
@@ -1389,6 +1390,41 @@ const accountFieldsDefinition = () => ({
         dateTo: args.dateTo,
         nodes,
       };
+    },
+  },
+  hostBlocks: {
+    type: new GraphQLList(new GraphQLNonNull(GraphQLHostBlock)),
+    description: 'The blocks of the given fiscal host that apply to this account, only visible to its admins',
+    args: {
+      host: {
+        type: new GraphQLNonNull(GraphQLAccountReferenceInput),
+        description: 'The fiscal host that set the blocks',
+      },
+    },
+    extensions: { cost: { weight: CostTier.Query, listSize: 5 } },
+    async resolve(account: Collective, args, req: express.Request) {
+      const host = await fetchAccountWithReference(args.host, { loaders: req.loaders, throwIfMissing: true });
+      if (!checkScope(req, 'host') || !req.remoteUser?.isAdminOfCollective(host)) {
+        return null;
+      }
+
+      // Incognito profiles are transparent to host admins: they report the blocks of the person behind them
+      let blockedAccount = account;
+      if (account.isIncognito) {
+        if (!checkScope(req, 'incognito')) {
+          return null;
+        }
+        blockedAccount = await req.loaders.Collective.mainProfileFromIncognito.load(account.id);
+        if (!blockedAccount) {
+          return [];
+        }
+      }
+
+      return req.loaders.HostBlock.byHostAndAccount.load({
+        hostId: host.id,
+        accountId: blockedAccount.id,
+        parentId: blockedAccount.ParentCollectiveId,
+      });
     },
   },
   fiscalHostNote: {

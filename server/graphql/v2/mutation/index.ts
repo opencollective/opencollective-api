@@ -19,6 +19,7 @@ import fiscalHostNoteMutations from './FiscalHostNoteMutations';
 import goCardlessMutations from './GoCardlessMutations';
 import guestMutations from './GuestMutations';
 import hostApplicationMutations from './HostApplicationMutations';
+import hostBlockedAccountMutations from './HostBlockedAccountMutations';
 import individualMutations from './IndividualMutations';
 import kycMutations from './KYCMutations';
 import { legalDocumentsMutations } from './LegalDocumentsMutations';
@@ -95,6 +96,7 @@ const mutation = {
   ...agreementMutations,
   ...contributorInfoMutations,
   ...fiscalHostNoteMutations,
+  ...hostBlockedAccountMutations,
   ...vendorMutations,
   ...platformSubscriptionMutations,
   ...kycMutations,

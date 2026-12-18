@@ -17,6 +17,7 @@ import roles from '../../../constants/roles';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { canUseSlug, defaultHostCollective } from '../../../lib/collectivelib';
 import * as github from '../../../lib/github';
+import { assertCanApplyToHost } from '../../../lib/moderation/blocked-accounts';
 import { OSCValidator } from '../../../lib/osc-validator';
 import { isBlockedForUnpaidPlatformBilling } from '../../../lib/platform-subscriptions';
 import { getPolicy } from '../../../lib/policies';
@@ -25,7 +26,7 @@ import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import { sanitizeHostApplicationData, sanitizeHostApplicationMessage, stripHTML } from '../../../lib/sanitize-html';
 import models, { Collective, sequelize } from '../../../models';
 import { MEMBER_INVITATION_SUPPORTED_ROLES } from '../../../models/MemberInvitation';
-import { processInviteMembersInput } from '../../common/members';
+import { fetchInvitedAdminAccounts, processInviteMembersInput } from '../../common/members';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
 import { Forbidden, RateLimitExceeded, ValidationFailed } from '../../errors';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
@@ -146,6 +147,12 @@ async function createCollective(
         throw new ValidationFailed('Host account is not activated as Host.');
       }
     }
+
+    // Checked here as Github validation changes the host
+    await assertCanApplyToHost(host?.id, {
+      user: remoteUser,
+      accounts: await fetchInvitedAdminAccounts(args.inviteMembers),
+    });
 
     let collective;
     try {

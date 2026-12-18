@@ -21,6 +21,7 @@ import { assertContributorInfoForOrder } from '../../../lib/contributor-info-ord
 import { roundCentsAmount } from '../../../lib/currency';
 import { getOrCreateGuestProfile } from '../../../lib/guest-accounts';
 import { mustUpdateLocation } from '../../../lib/location';
+import { assertNotBlockedByHost } from '../../../lib/moderation/blocked-accounts';
 import { applyPendingTierChangeAfterCharge } from '../../../lib/order-tier-change';
 import {
   executeOrder,
@@ -499,6 +500,11 @@ export async function createOrder(order, req) {
       guestToken = crypto.randomBytes(48).toString('hex');
     }
 
+    // Host admins can record contributions from blocked accounts
+    if (host && (isGuest || !remoteUser?.isAdminOfCollective(host))) {
+      await assertNotBlockedByHost(host.id, { user: remoteUser, accounts: [fromCollective] });
+    }
+
     // The host payment method ("Added Funds") bypasses balance checks and books funds on behalf of `fromCollective`.
     // Make sure we enforce the same permissions as `addFunds` to prevent host admins from using it to debit
     // accounts they don't own or host.
@@ -858,6 +864,11 @@ async function processOrderConfirmation(order, remoteUser) {
     // PENDING can be safely removed after a few days (it will be dedicated for "Manual" payments)
     throw new Error('Order can only be confirmed if its status is ERROR, PENDING or REQUIRE_CLIENT_CONFIRMATION.');
   }
+
+  await assertNotBlockedByHost(order.collective.HostCollectiveId, {
+    user: remoteUser,
+    accounts: [order.fromCollective],
+  });
 
   try {
     // If it's a first order -> executeOrder

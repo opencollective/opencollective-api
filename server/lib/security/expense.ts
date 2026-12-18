@@ -32,6 +32,7 @@ import { PayoutMethodTypes, PaypalPayoutMethodData } from '../../models/PayoutMe
 import { Location as LocationType } from '../../types/Location';
 import { RecipientAccount as BankAccountPayoutMethodData } from '../../types/transferwise';
 import { handleExpenseKycSecurityChecks } from '../kyc/expenses/kyc-expenses-check';
+import { findHostBlocks } from '../moderation/blocked-accounts';
 import { getNameMatchLevel, NameMatchLevel } from '../name-matching';
 import { expenseMightBeSubjectToTaxForm } from '../tax-forms';
 import {
@@ -713,6 +714,27 @@ const checkLegalDocumentIdentity = (
   }
 };
 
+/** Tells host admins that an expense involves an account they blocked */
+export const getHostBlockSecurityChecks = async (
+  hostId: number | null | undefined,
+  expense: Expense,
+): Promise<SecurityCheck[]> => {
+  const toCheck = (scope: Scope, subject: string, blocks: { reason: string }[]): SecurityCheck | false =>
+    blocks.length > 0 && {
+      scope,
+      level: Level.HIGH,
+      message: `${subject} is blocked by this fiscal host`,
+      details: uniq(blocks.map(block => block.reason)).join(' / '),
+    };
+
+  const fromCollective = expense.fromCollective || (await expense.getFromCollective());
+  const user = expense.User || (await expense.getSubmitterUser());
+  return compact([
+    toCheck(Scope.PAYEE, 'Payee', await findHostBlocks(hostId, { accounts: [fromCollective] })),
+    toCheck(Scope.USER, 'Submitter', await findHostBlocks(hostId, { user })),
+  ]);
+};
+
 export const checkExpensesBatch = async (
   req: Express.Request,
   expenses: Array<Expense>,
@@ -813,6 +835,9 @@ export const checkExpensesBatch = async (
       );
 
       await handleExpenseKycSecurityChecks(expense, checks, { loaders: req.loaders });
+
+      const blockHostId = expense.HostCollectiveId || expense.collective?.HostCollectiveId;
+      checks.push(...(await getHostBlockSecurityChecks(blockHostId, expense)));
 
       // Author Membership Check: Checks if the user is admin of the fiscal host or the collective paying for the expense
       // `Expenses.HostCollectiveId` is only set when the expense gets paid, fall back on the collective's approved host

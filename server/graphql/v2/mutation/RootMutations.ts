@@ -29,7 +29,7 @@ import {
   getBanSummary,
   stringifyBanResult,
   stringifyBanSummary,
-} from '../../../lib/moderation';
+} from '../../../lib/moderation/bans';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models, { Collective, sequelize } from '../../../models';
 import UserTwoFactorMethod from '../../../models/UserTwoFactorMethod';

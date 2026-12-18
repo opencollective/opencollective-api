@@ -117,6 +117,10 @@ export const sanitizeActivityData = async (
       toPick.push('note');
       toPick.push('noteType');
     }
+  } else if (activity.type === ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED) {
+    if (activity.HostCollectiveId && req.remoteUser?.isAdmin(activity.HostCollectiveId)) {
+      toPick.push('reason', 'message');
+    }
   } else if (activity.type === ActivityTypes.CONTRIBUTOR_INFO_REQUESTED) {
     // Manual requests from host admins: only their host sees what was requested
     if (activity.HostCollectiveId && req.remoteUser?.isAdmin(activity.HostCollectiveId)) {

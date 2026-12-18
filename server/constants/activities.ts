@@ -187,6 +187,11 @@ enum ActivityTypes {
   FISCAL_HOST_NOTE_SET = 'fiscal.host.note.set',
   FISCAL_HOST_NOTE_REMOVED = 'fiscal.host.note.removed',
 
+  // Fiscal host blocked accounts
+  FISCAL_HOST_ACCOUNT_BLOCKED = 'fiscal.host.account.blocked',
+  FISCAL_HOST_ACCOUNT_UNBLOCKED = 'fiscal.host.account.unblocked',
+  FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED = 'fiscal.host.blockedContribution.recorded',
+
   // Agreements
   AGREEMENT_CREATED = 'agreement.created',
   AGREEMENT_EDITED = 'agreement.edited',
@@ -231,6 +236,8 @@ export const TransactionalActivities = [
   ActivityTypes.ORDER_PROCESSED,
   ActivityTypes.CONTRIBUTION_REFUNDED,
   ActivityTypes.CONTRIBUTOR_INFO_REQUESTED,
+  ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+  ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
   ActivityTypes.PAYMENT_CREDITCARD_EXPIRING,
   ActivityTypes.PAYMENT_CREDITCARD_CONFIRMATION,
   ActivityTypes.PAYMENT_FAILED,
@@ -290,6 +297,9 @@ export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
     ActivityTypes.COLLECTIVE_DELETED,
     ActivityTypes.FISCAL_HOST_NOTE_SET,
     ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+    ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+    ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+    ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
   ],
   [ActivityClasses.EXPENSES]: [
     ActivityTypes.COLLECTIVE_EXPENSE_APPROVED,

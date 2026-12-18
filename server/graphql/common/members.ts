@@ -3,6 +3,7 @@ import { pick } from 'lodash';
 import type { Transaction } from 'sequelize';
 
 import FEATURE from '../../constants/feature';
+import roles from '../../constants/roles';
 import { isFeatureBlockedForAccount } from '../../lib/allowed-features';
 import { invalidateContributorsCache } from '../../lib/contributors';
 import twoFactorAuthLib from '../../lib/two-factor-authentication';
@@ -65,6 +66,35 @@ export async function editPublicMessage(
   return updatedMembers;
 }
 
+/** The existing accounts that the input invites as admins, without inviting them */
+const MAX_INVITATIONS = 30;
+
+const assertNotTooManyInvitations = (inviteMemberInputs: unknown[]) => {
+  if (inviteMemberInputs.length > MAX_INVITATIONS) {
+    throw new Error('You exceeded the maximum number of invitations allowed at Collective creation.');
+  }
+};
+
+export async function fetchInvitedAdminAccounts(
+  inviteMemberInputs: Parameters<typeof processInviteMembersInput>[1] | null | undefined,
+): Promise<Collective[]> {
+  assertNotTooManyInvitations(inviteMemberInputs ?? []);
+  const accounts: Collective[] = [];
+  for (const { role, memberAccount, memberInfo } of inviteMemberInputs ?? []) {
+    if (role !== roles.ADMIN) {
+      continue;
+    } else if (memberAccount) {
+      accounts.push(await fetchAccountWithReference(memberAccount, { throwIfMissing: true }));
+    } else if (memberInfo?.email) {
+      const user = await models.User.findOne({ where: { email: memberInfo.email.toLowerCase().trim() } });
+      if (user) {
+        accounts.push(await user.getCollective());
+      }
+    }
+  }
+  return accounts;
+}
+
 export async function processInviteMembersInput(
   collective: Collective,
   inviteMemberInputs: Array<{
@@ -83,9 +113,7 @@ export async function processInviteMembersInput(
     isPrivate?: boolean;
   } = {},
 ) {
-  if (inviteMemberInputs.length > 30) {
-    throw new Error('You exceeded the maximum number of invitations allowed at Collective creation.');
-  }
+  assertNotTooManyInvitations(inviteMemberInputs);
 
   const returnValue: MemberInvitation[] = [];
   for (const inviteMember of inviteMemberInputs) {

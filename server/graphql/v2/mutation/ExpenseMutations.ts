@@ -21,6 +21,7 @@ import ActivityTypes from '../../../constants/activities';
 import { Service } from '../../../constants/connected-account';
 import expenseStatus from '../../../constants/expense-status';
 import logger from '../../../lib/logger';
+import { assertNotBlockedByHostForRequester } from '../../../lib/moderation/blocked-accounts';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit from '../../../lib/rate-limit';
@@ -820,6 +821,13 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       if (payee?.organization?.slug) {
         await assertSlugIsAvailable(payee.organization.slug);
       }
+
+      const payeeUser = payee?.email ? await models.User.findOne({ where: { email: payee.email } }) : null;
+      await assertNotBlockedByHostForRequester(
+        collective.HostCollectiveId,
+        { user: remoteUser, accounts: [fromCollective, payeeAccount || (await payeeUser?.getCollective())] },
+        req,
+      );
 
       const amount = models.Expense.computeTotalAmountForExpense(items, expenseData.tax);
 

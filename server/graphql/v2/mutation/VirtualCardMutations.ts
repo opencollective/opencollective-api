@@ -7,6 +7,7 @@ import FEATURE_STATUS from '../../../constants/feature-status';
 import POLICIES from '../../../constants/policies';
 import { VirtualCardLimitIntervals } from '../../../constants/virtual-cards';
 import logger from '../../../lib/logger';
+import { assertNotBlockedByHost, assertNotBlockedByHostForRequester } from '../../../lib/moderation/blocked-accounts';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { getPolicy } from '../../../lib/policies';
 import { reportErrorToSentry } from '../../../lib/sentry';
@@ -113,6 +114,7 @@ const virtualCardMutations = {
       if (!user) {
         throw new BadRequest('Could not find the assigned user');
       }
+      await assertNotBlockedByHostForRequester(host.id, { user, accounts: [assignee, collective] }, req);
 
       const { cardNumber, expiryDate, cvv } = args.virtualCard.privateData;
 
@@ -227,6 +229,7 @@ const virtualCardMutations = {
       if (!user) {
         throw new BadRequest('Could not find the assigned user');
       }
+      await assertNotBlockedByHostForRequester(host.id, { user, accounts: [assignee, collective] }, req);
 
       let virtualCardRequest: VirtualCardRequest | null | undefined;
       if (args.virtualCardRequest) {
@@ -364,6 +367,15 @@ const virtualCardMutations = {
           throw new BadRequest('Could not find the assigned user');
         }
 
+        // Sending the current assignee along with another change is fine
+        if (user.id !== virtualCard.UserId) {
+          await assertNotBlockedByHostForRequester(
+            virtualCard.HostCollectiveId,
+            { user, accounts: [userCollective] },
+            req,
+          );
+        }
+
         updateAttributes['UserId'] = user.id;
       }
 
@@ -444,6 +456,8 @@ const virtualCardMutations = {
       if (!req.remoteUser.isAdminOfCollective(collective)) {
         throw new Unauthorized("You don't have permission to request a virtual card for this collective");
       }
+
+      await assertNotBlockedByHost(collective.HostCollectiveId, { user: req.remoteUser, accounts: [collective] });
 
       const requestVirtualCardsStatus = await checkCanRequestVirtualCards(req, collective);
       if (requestVirtualCardsStatus !== FEATURE_STATUS.AVAILABLE) {
