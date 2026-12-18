@@ -14,6 +14,7 @@ import { lockUntilOrThrow, MutexLockError } from '../mutex';
 import { runWithTimeout } from '../promises';
 import { HandlerType, reportErrorToSentry } from '../sentry';
 import sequelize, { Op } from '../sequelize';
+import { parseToBoolean } from '../utils';
 
 import { processHostedCollectivesRequest, processTransactionsRequest } from './export-csv';
 import type { ExportProcessor, NotificationEvent } from './types';
@@ -36,6 +37,12 @@ export const STUCK_THRESHOLD = 10 * 60_000;
  */
 export const EXPORT_REQUEST_LOCK_TTL_MS = 2 * STUCK_THRESHOLD;
 const TABLES = [{ tableName: 'ExportRequests', triggerPrefix: 'export_requests' }];
+/**
+ * Set `EXPORTS_POSTGRES_TRIGGERS=false` to remove the triggers and only rely on `tick` polling. When enabled, the
+ * triggers stay in place when the worker stops: notifications sent while no worker listens are dropped and `tick`
+ * polls for missed requests, so restarts never run DDL on the table.
+ */
+const arePostgresTriggersEnabled = (): boolean => parseToBoolean(config.exports?.postgresTriggers ?? true);
 
 /** `data.retryCount` is the number of retries granted so far: a request runs at most `1 + MAX_RETRIES` times. */
 const canRetry = (request: ExportRequest): boolean => (request.data?.retryCount || 0) < MAX_RETRIES;
@@ -341,8 +348,13 @@ class ExportWorker {
   /**
    * Fallback tick to ensure no requests are missed and to perform periodic maintenance.
    */
-  async tick(): Promise<void> {
+  async tick({ syncTriggers = true } = {}): Promise<void> {
     debug(`Exports Worker Tick: running ${this.queue.pending} tasks, ${this.queue.size} more tasks in the queue`);
+
+    // Cheap when nothing changed (a catalog read, no lock): repairs drift, e.g. a trigger dropped by another process
+    if (syncTriggers) {
+      await this.syncTriggers();
+    }
 
     await this.checkStuckTasks();
     await this.checkErroredTasks();
@@ -372,6 +384,31 @@ class ExportWorker {
           reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
         }
       }
+    }
+  }
+
+  /**
+   * Creates, updates or removes the triggers if they don't match the code (no DDL otherwise). Never throws: if the
+   * table is busy, the worker keeps running on `tick` polling and the next tick tries again.
+   * @returns whether the triggers now match the configuration
+   */
+  async syncTriggers(): Promise<boolean> {
+    const enabled = arePostgresTriggersEnabled();
+    try {
+      const changed = enabled
+        ? await setupPostgresTriggers(sequelize, CHANNEL_NAME, FUNCTION_NAME, TABLES, {
+            insertTriggersUpdate: false,
+            operations: ['INSERT'],
+          })
+        : await removePostgresTriggers(sequelize, FUNCTION_NAME, TABLES);
+      if (changed) {
+        logger.info(`Exports Worker: Postgres triggers ${enabled ? 'updated' : 'removed'}`);
+      }
+      return true;
+    } catch (error) {
+      logger.warn(`Exports Worker: could not sync Postgres triggers, will retry on next tick: ${error}`);
+      reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER, severity: 'warning' });
+      return false;
     }
   }
 
@@ -408,20 +445,11 @@ class ExportWorker {
     await this.subscriber.listenTo(CHANNEL_NAME);
 
     // Setup postgres triggers
-    try {
-      await setupPostgresTriggers(sequelize, CHANNEL_NAME, FUNCTION_NAME, TABLES, {
-        insertTriggersUpdate: false,
-        operations: ['INSERT'],
-      });
-    } catch (error) {
-      logger.error(`Error setting up Postgres triggers: ${JSON.stringify(error)}`);
-      reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER });
-      throw new Error('Failed to setup Postgres triggers');
-    }
+    await this.syncTriggers();
 
     this.interval = setInterval(() => this.tick(), TICK_INTERVAL);
     logger.info('Exports Worker Running');
-    this.tick();
+    this.tick({ syncTriggers: false }); // Just synced above
 
     return this.subscriber;
   }
@@ -431,12 +459,12 @@ class ExportWorker {
       logger.info('Shutting down Exports Worker <-> Postgres sync job');
       this.shutdownPromise = runWithTimeout(
         (async () => {
-          await removePostgresTriggers(sequelize, FUNCTION_NAME, TABLES);
+          // No DDL here (see `arePostgresTriggersEnabled`): it would lock the table during every restart
           if (this.interval) {
             clearInterval(this.interval);
           }
           this.controller?.abort();
-          this.subscriber?.close?.();
+          await this.subscriber?.close?.();
           await this.queue?.onPendingZero();
           logger.info('Exports Worker <-> Postgres sync job shutdown complete');
         })(),

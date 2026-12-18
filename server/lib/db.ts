@@ -4,20 +4,22 @@
  * ORM. There are functions for creating databases, loading databases
  * and things that have to be done before the database exists.
  */
+import assert from 'assert';
 import { exec } from 'child_process';
 import path from 'path';
 import { promisify } from 'util';
 
 import config from 'config';
-import { get, has } from 'lodash';
+import { get, has, isEqual } from 'lodash';
 import pg from 'pg';
 import pgConnectionString from 'pg-connection-string';
 import format from 'pg-format';
 import createSubscriber from 'pg-listen';
+import { QueryTypes, type Sequelize, type Transaction } from 'sequelize';
 
 import logger from './logger';
 import { reportErrorToSentry } from './sentry';
-import { ifStr, parseToBoolean } from './utils';
+import { parseToBoolean } from './utils';
 
 type PostgresTriggerTable = { tableName: string; triggerPrefix: string };
 
@@ -222,6 +224,149 @@ export const createPostgresListener = () => {
   });
 };
 
+const TRIGGER_OPERATIONS = ['INSERT', 'UPDATE', 'DELETE'];
+const DEFAULT_TRIGGERS_LOCK_TIMEOUT_MS = 5_000;
+/** `pg_trigger.tgtype` of `AFTER <operation> ... FOR EACH ROW` (bits from Postgres' `pg_trigger.h`) */
+const AFTER_ROW_TRIGGER_TYPES = { INSERT: 1 | 4, DELETE: 1 | 8, UPDATE: 1 | 16 };
+/** Function and trigger prefix names are not quoted in the DDL: Postgres would fold uppercase letters */
+const UNQUOTED_IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
+
+const assertValidTriggersOptions = (
+  functionName: string,
+  tables: PostgresTriggerTable[],
+  operations: string[],
+  lockTimeoutMs: number,
+) => {
+  assert(UNQUOTED_IDENTIFIER.test(functionName), `Invalid trigger function name: ${functionName}`);
+  tables.forEach(({ triggerPrefix }) =>
+    assert(UNQUOTED_IDENTIFIER.test(triggerPrefix), `Invalid trigger prefix: ${triggerPrefix}`),
+  );
+  operations.forEach(op => assert(TRIGGER_OPERATIONS.includes(op), `Invalid trigger operation: ${op}`));
+  assert(new Set(operations).size === operations.length, 'Duplicate trigger operations');
+  // Whole milliseconds: Postgres reads 0 as "wait forever"
+  assert(Number.isInteger(lockTimeoutMs) && lockTimeoutMs > 0, 'lockTimeoutMs must be an integer > 0');
+};
+
+/**
+ * Reads the trigger function and the triggers deployed on `tables` from the catalogs, without locking the tables.
+ * `functionSource` is null unless the function is a plain PL/pgSQL trigger function, like the ones we create.
+ * A trigger's `signature` is `<table>.<trigger>: <type> <enabled> <function>`, with a suffix when it has a `WHEN`
+ * condition, a column list or arguments, which the triggers we create never have.
+ */
+type DeployedPostgresTriggers = {
+  functionExists: boolean;
+  functionSource: string | null;
+  triggers: { tableName: string; signature: string }[];
+};
+
+async function getDeployedPostgresTriggers(
+  sequelize: Sequelize,
+  functionName: string,
+  tables: PostgresTriggerTable[],
+  transaction?: Transaction,
+): Promise<DeployedPostgresTriggers> {
+  const [deployedFunction] = await sequelize.query<{ source: string | null }>(
+    `
+    SELECT CASE WHEN l.lanname = 'plpgsql' AND p.prorettype = 'trigger'::regtype AND p.proconfig IS NULL
+      THEN p.prosrc END AS "source"
+    FROM pg_proc p INNER JOIN pg_language l ON l.oid = p.prolang
+    WHERE p.proname = :functionName AND p.pronargs = 0 AND pg_function_is_visible(p.oid)
+    `,
+    { type: QueryTypes.SELECT, replacements: { functionName }, transaction },
+  );
+  const triggers = await sequelize.query<{ tableName: string; signature: string }>(
+    `
+    SELECT
+      c.relname AS "tableName",
+      c.relname || '.' || t.tgname || ': ' || t.tgtype::text || ' ' || t.tgenabled::text || ' ' || p.proname
+        || CASE WHEN t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgnargs = 0 THEN '' ELSE ' (customized)' END
+        AS "signature"
+    FROM pg_trigger t
+    INNER JOIN pg_class c ON c.oid = t.tgrelid
+    INNER JOIN pg_proc p ON p.oid = t.tgfoid
+    WHERE NOT t.tgisinternal AND pg_table_is_visible(c.oid) AND c.relname IN (:tableNames) AND t.tgname IN (:triggerNames)
+    `,
+    {
+      type: QueryTypes.SELECT,
+      replacements: {
+        tableNames: tables.map(t => t.tableName),
+        triggerNames: tables.flatMap(t =>
+          TRIGGER_OPERATIONS.map(op => `${t.triggerPrefix}_${op.toLowerCase()}_trigger`),
+        ),
+      },
+      transaction,
+    },
+  );
+  return {
+    functionExists: Boolean(deployedFunction),
+    functionSource: deployedFunction?.source ?? null,
+    triggers,
+  };
+}
+
+/** The DDL to run, and the tables where it drops a trigger. `null` when the database already matches the code. */
+type PostgresTriggersPlan = { sql: string; tablesWithDrops: string[] } | null;
+
+/**
+ * Runs the DDL that `getPlan` returns for the deployed state, if any, in one transaction that gives up after
+ * `lockTimeoutMs` instead of waiting for its locks: while a DDL statement waits for its lock, every later query on the
+ * table (plain SELECTs included) queues behind it.
+ *
+ * The tables are locked first, in the strongest mode the DDL needs, so that the transaction never upgrades a lock
+ * (upgrading would deadlock with an app transaction that reads, then writes the table):
+ * - `ACCESS EXCLUSIVE` for tables where the DDL drops a trigger;
+ * - `SHARE ROW EXCLUSIVE` otherwise (enough for `CREATE OR REPLACE TRIGGER`, and doesn't block readers).
+ * Both modes conflict with themselves and with each other, so concurrent setups/removals (e.g. old and new dynos
+ * during a restart) take turns instead of deadlocking on the function and the table.
+ *
+ * The plan is computed again once the tables are locked, as another process may have changed the triggers since the
+ * first read. If it now drops a trigger on a table locked in the weaker mode, the transaction is retried with the
+ * stronger one.
+ *
+ * @returns whether DDL was run
+ */
+async function applyPostgresTriggersPlan(
+  sequelize: Sequelize,
+  functionName: string,
+  tables: PostgresTriggerTable[],
+  getPlan: (deployed: DeployedPostgresTriggers) => PostgresTriggersPlan,
+  lockTimeoutMs: number,
+): Promise<boolean> {
+  // Fast path, without any table lock: nothing to do
+  const initialPlan = getPlan(await getDeployedPostgresTriggers(sequelize, functionName, tables));
+  if (!initialPlan) {
+    return false;
+  }
+
+  const exclusiveTables = new Set(initialPlan.tablesWithDrops);
+  while (true) {
+    const result = await sequelize.transaction(async transaction => {
+      await sequelize.query(`SET LOCAL lock_timeout = '${lockTimeoutMs}ms'`, { transaction });
+      const lockTables = tables.map(
+        ({ tableName }) =>
+          `LOCK TABLE "${tableName}" IN ${exclusiveTables.has(tableName) ? 'ACCESS EXCLUSIVE' : 'SHARE ROW EXCLUSIVE'} MODE;`,
+      );
+      await sequelize.query(lockTables.join('\n'), { transaction });
+
+      // The triggers can't change anymore: a concurrent change needs the same locks
+      const plan = getPlan(await getDeployedPostgresTriggers(sequelize, functionName, tables, transaction));
+      if (!plan) {
+        return 'unchanged'; // Another process did it
+      } else if (plan.tablesWithDrops.some(tableName => !exclusiveTables.has(tableName))) {
+        plan.tablesWithDrops.forEach(tableName => exclusiveTables.add(tableName));
+        return 'retry'; // Nothing was changed: commits an empty transaction, releasing the locks
+      }
+
+      await sequelize.query(plan.sql, { transaction });
+      return 'changed';
+    });
+
+    if (result !== 'retry') {
+      return result === 'changed';
+    }
+  }
+}
+
 /**
  * Setup Postgres triggers for a given table and channel
  * @param {object} sequelize - Sequelize instance
@@ -231,23 +376,23 @@ export const createPostgresListener = () => {
  * @param {object} options - Options for trigger setup
  * @param {boolean} options.insertTriggersUpdate - If true, INSERT triggers will send 'UPDATE' notifications
  * @param {Array<string>} options.operations - Array of operations to create triggers for (INSERT, UPDATE, DELETE)
- * @return {Promise<void>}
+ * @param {number} options.lockTimeoutMs - Gives up (throws) if the tables can't be locked within this delay
+ * @return {Promise<boolean>} Whether the triggers changed. No DDL is run when they already match.
  */
 export async function setupPostgresTriggers(
-  sequelize: { query: (sql: string) => Promise<unknown> },
+  sequelize: Sequelize,
   channelName: string,
   functionName: string,
   tables: PostgresTriggerTable[],
-  { insertTriggersUpdate, operations = ['INSERT', 'UPDATE', 'DELETE'] } = {
-    insertTriggersUpdate: true,
-    operations: ['INSERT', 'UPDATE', 'DELETE'],
-  },
-) {
+  {
+    insertTriggersUpdate = true,
+    operations = TRIGGER_OPERATIONS,
+    lockTimeoutMs = DEFAULT_TRIGGERS_LOCK_TIMEOUT_MS,
+  }: { insertTriggersUpdate?: boolean; operations?: string[]; lockTimeoutMs?: number } = {},
+): Promise<boolean> {
   const normalizedOperations = operations.map(op => op.toUpperCase());
-  const triggerFunction = `
-    -- Create a trigger function to send notifications on table changes
-    CREATE OR REPLACE FUNCTION ${functionName}()
-    RETURNS TRIGGER AS $$
+  assertValidTriggersOptions(functionName, tables, normalizedOperations, lockTimeoutMs);
+  const functionBody = `
     DECLARE
         notification JSON;
     BEGIN
@@ -271,23 +416,53 @@ export async function setupPostgresTriggers(
 
         RETURN NULL;
     END;
-    $$ LANGUAGE plpgsql;
+    `;
+  const triggerFunction = `
+    -- Create a trigger function to send notifications on table changes
+    CREATE OR REPLACE FUNCTION ${functionName}()
+    RETURNS TRIGGER AS $$${functionBody}$$ LANGUAGE plpgsql;
   `;
 
   const triggers = tables
     .map(
       ({ tableName, triggerPrefix }) => `
-    -- Create the trigger for INSERT operations
-    ${ifStr(normalizedOperations.includes('INSERT'), `CREATE OR REPLACE TRIGGER ${triggerPrefix}_insert_trigger AFTER INSERT ON "${tableName}" FOR EACH ROW EXECUTE FUNCTION ${functionName}();`)}
-    -- Create the trigger for UPDATE operations
-    ${ifStr(normalizedOperations.includes('UPDATE'), `CREATE OR REPLACE TRIGGER ${triggerPrefix}_update_trigger AFTER UPDATE ON "${tableName}" FOR EACH ROW EXECUTE FUNCTION ${functionName}();`)}
-    -- Create the trigger for DELETE operations
-    ${ifStr(normalizedOperations.includes('DELETE'), `CREATE OR REPLACE TRIGGER ${triggerPrefix}_delete_trigger AFTER DELETE ON "${tableName}" FOR EACH ROW EXECUTE FUNCTION ${functionName}();`)}
+    -- Create (or drop, when not wanted) the trigger for INSERT operations
+    ${normalizedOperations.includes('INSERT') ? `CREATE OR REPLACE TRIGGER ${triggerPrefix}_insert_trigger AFTER INSERT ON "${tableName}" FOR EACH ROW EXECUTE FUNCTION ${functionName}();` : `DROP TRIGGER IF EXISTS ${triggerPrefix}_insert_trigger ON "${tableName}";`}
+    -- Create (or drop, when not wanted) the trigger for UPDATE operations
+    ${normalizedOperations.includes('UPDATE') ? `CREATE OR REPLACE TRIGGER ${triggerPrefix}_update_trigger AFTER UPDATE ON "${tableName}" FOR EACH ROW EXECUTE FUNCTION ${functionName}();` : `DROP TRIGGER IF EXISTS ${triggerPrefix}_update_trigger ON "${tableName}";`}
+    -- Create (or drop, when not wanted) the trigger for DELETE operations
+    ${normalizedOperations.includes('DELETE') ? `CREATE OR REPLACE TRIGGER ${triggerPrefix}_delete_trigger AFTER DELETE ON "${tableName}" FOR EACH ROW EXECUTE FUNCTION ${functionName}();` : `DROP TRIGGER IF EXISTS ${triggerPrefix}_delete_trigger ON "${tableName}";`}
     `,
     )
     .join('\n');
 
-  await sequelize.query(triggerFunction + triggers);
+  const expectedTriggers = tables
+    .flatMap(({ tableName, triggerPrefix }) =>
+      normalizedOperations.map(
+        op =>
+          `${tableName}.${triggerPrefix}_${op.toLowerCase()}_trigger: ${AFTER_ROW_TRIGGER_TYPES[op]} O ${functionName}`,
+      ),
+    )
+    .sort();
+  const expectedTriggerNames = new Set(expectedTriggers.map(t => t.split(':')[0]));
+
+  return applyPostgresTriggersPlan(
+    sequelize,
+    functionName,
+    tables,
+    deployed => {
+      // No DDL when the database already matches the code: that's every call, unless the triggers changed
+      const deployedTriggers = deployed.triggers.map(t => t.signature).sort();
+      if (deployed.functionSource === functionBody && isEqual(deployedTriggers, expectedTriggers)) {
+        return null;
+      }
+      // Drops happen only for triggers we don't want anymore: `DROP TRIGGER IF EXISTS` on a missing trigger takes no
+      // lock, and `CREATE OR REPLACE TRIGGER` replaces a trigger with `SHARE ROW EXCLUSIVE`
+      const unwantedTriggers = deployed.triggers.filter(t => !expectedTriggerNames.has(t.signature.split(':')[0]));
+      return { sql: triggerFunction + triggers, tablesWithDrops: unwantedTriggers.map(t => t.tableName) };
+    },
+    lockTimeoutMs,
+  );
 }
 
 /**
@@ -295,12 +470,16 @@ export async function setupPostgresTriggers(
  * @param {object} sequelize - Sequelize instance
  * @param {string} functionName - Name of the trigger function
  * @param {Array<{tableName: string, triggerPrefix: string}>} tables - Array of table configurations
+ * @param {number} options.lockTimeoutMs - Gives up (throws) if the tables can't be locked within this delay
+ * @return {Promise<boolean>} Whether anything was removed
  */
 export async function removePostgresTriggers(
-  sequelize: { query: (sql: string) => Promise<unknown> },
+  sequelize: Sequelize,
   functionName: string,
   tables: PostgresTriggerTable[],
-) {
+  { lockTimeoutMs = DEFAULT_TRIGGERS_LOCK_TIMEOUT_MS }: { lockTimeoutMs?: number } = {},
+): Promise<boolean> {
+  assertValidTriggersOptions(functionName, tables, [], lockTimeoutMs);
   const dropTriggers = tables
     .map(
       ({ tableName, triggerPrefix }) => `
@@ -311,9 +490,18 @@ export async function removePostgresTriggers(
     )
     .join('\n');
 
-  await sequelize.query(
-    `${dropTriggers}
+  const sql = `${dropTriggers}
     DROP FUNCTION IF EXISTS ${functionName}();
-  `,
+  `;
+
+  return applyPostgresTriggersPlan(
+    sequelize,
+    functionName,
+    tables,
+    deployed =>
+      deployed.functionExists || deployed.triggers.length > 0
+        ? { sql, tablesWithDrops: deployed.triggers.map(t => t.tableName) }
+        : null,
+    lockTimeoutMs,
   );
 }
