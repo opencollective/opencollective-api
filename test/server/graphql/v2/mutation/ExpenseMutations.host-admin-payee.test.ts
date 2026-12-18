@@ -416,6 +416,105 @@ describe('server/graphql/v2/mutation/ExpenseMutations (host admins submitting fo
       await expectStillDraft(draft);
     });
   });
+  describe('creating a draft invite with a payout method', () => {
+    it("lets a host admin invite a hosted collective with the host's bank account", async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHost } = await setupCrossHostGrant();
+      const hostBankAccount = await fakePayoutMethod({
+        CollectiveId: payeeHost.id,
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+        data: { accountHolderName: 'Payee Host', currency: 'USD', type: 'iban', details: { IBAN: 'BE123' } },
+      });
+      const result = await draftInvite(payeeHostAdmin, grantCollective, payeeCollective, {
+        id: idEncode(hostBankAccount.id, IDENTIFIER_TYPES.PAYOUT_METHOD),
+      });
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      const draft = await Expense.findByPk(result.data.draftExpenseAndInviteUser.legacyId);
+      expect(draft.status).to.equal(ExpenseStatus.DRAFT);
+      expect(draft.PayoutMethodId).to.equal(hostBankAccount.id);
+    });
+
+    it('does not let a host admin invite a hosted collective with a payout method they cannot use', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective } = await setupCrossHostGrant();
+      const otherBankAccount = await fakePayoutMethod({
+        CollectiveId: (await fakeActiveHost()).id,
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+        data: { accountHolderName: 'Other Host', currency: 'USD', type: 'iban', details: { IBAN: 'BE456' } },
+      });
+      const result = await draftInvite(payeeHostAdmin, grantCollective, payeeCollective, {
+        id: idEncode(otherBankAccount.id, IDENTIFIER_TYPES.PAYOUT_METHOD),
+      });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal("You don't have the permission to use this payout method.");
+    });
+
+    it("does not let a host admin invite a collective that only applied to the host with the host's bank account", async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHost } = await setupCrossHostGrant({
+        approved: false,
+      });
+      const hostBankAccount = await fakePayoutMethod({
+        CollectiveId: payeeHost.id,
+        type: PayoutMethodTypes.BANK_ACCOUNT,
+        data: { accountHolderName: 'Payee Host', currency: 'USD', type: 'iban', details: { IBAN: 'BE123' } },
+      });
+      const result = await draftInvite(payeeHostAdmin, grantCollective, payeeCollective, {
+        id: idEncode(hostBankAccount.id, IDENTIFIER_TYPES.PAYOUT_METHOD),
+      });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal("You don't have the permission to use this payout method.");
+    });
+  });
+
+  describe('submitting a draft for another payee', () => {
+    const REDIRECT_ERROR = 'As an admin of its fiscal host, you can only submit this expense for the invited payee';
+
+    it('does not let a host admin without the draft key submit it for their own profile', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective } = await setupCrossHostGrant();
+      const draft = await createDraftInvite(await fakeUser(), grantCollective, payeeCollective);
+      const ownPayoutMethod = await fakePayoutMethod({
+        CollectiveId: payeeHostAdmin.CollectiveId,
+        type: PayoutMethodTypes.PAYPAL,
+        data: { email: randEmail(), currency: 'USD' },
+      });
+
+      const result = await submitDraft(payeeHostAdmin, draft, payeeHostAdmin.collective, ownPayoutMethod);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(REDIRECT_ERROR);
+      await expectStillDraft(draft);
+    });
+
+    it('does not let a host admin without the draft key submit it for another hosted collective', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHost, payeeHostPayoutMethod } =
+        await setupCrossHostGrant();
+      const otherHostedCollective = await fakeCollective({ HostCollectiveId: payeeHost.id, currency: 'USD' });
+      const draft = await createDraftInvite(await fakeUser(), grantCollective, payeeCollective);
+
+      const result = await submitDraft(payeeHostAdmin, draft, otherHostedCollective, payeeHostPayoutMethod);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(REDIRECT_ERROR);
+      await expectStillDraft(draft);
+    });
+
+    it('still lets an admin of the invited collective submit it for their own profile', async () => {
+      const { payeeCollectiveAdmin, grantCollective, payeeCollective } = await setupCrossHostGrant();
+      const draft = await createDraftInvite(await fakeUser(), grantCollective, payeeCollective);
+      const ownPayoutMethod = await fakePayoutMethod({
+        CollectiveId: payeeCollectiveAdmin.CollectiveId,
+        type: PayoutMethodTypes.PAYPAL,
+        data: { email: randEmail(), currency: 'USD' },
+      });
+
+      const result = await submitDraft(payeeCollectiveAdmin, draft, payeeCollectiveAdmin.collective, ownPayoutMethod);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      await expectSubmitted(draft, {
+        payee: payeeCollectiveAdmin.collective,
+        payoutMethod: ownPayoutMethod,
+        submitter: payeeCollectiveAdmin,
+      });
+    });
+  });
+
   describe('new payout methods', () => {
     const newPayPal = () => ({ type: 'PAYPAL', isSaved: true, data: { email: randEmail(), currency: 'USD' } });
 

@@ -3503,6 +3503,14 @@ export async function submitExpenseDraft(
     throw new Unauthorized('You need to submit the right draft key to edit this expense');
   } else if (existingExpense.data?.draftKey && existingExpense.data.draftKey === args!.draftKey) {
     allowContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, existingExpense.id);
+  } else if (
+    !userIsAuthor &&
+    isActingThroughPayeeHost(req.remoteUser, originalPayee) &&
+    (!requestedPayee || requestedPayee.id !== originalPayee!.id)
+  ) {
+    // Without the draft key, admins of the invited payee's host can only submit the draft for that payee: they were
+    // not invited, so they can't redirect the expense to another account (e.g. their own profile)
+    throw new Forbidden('As an admin of its fiscal host, you can only submit this expense for the invited payee');
   }
 
   // Without a payee there is no one to submit the expense for: the payee of the draft is only a suggestion
