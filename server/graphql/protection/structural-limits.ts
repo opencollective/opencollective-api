@@ -18,8 +18,11 @@ import { GraphQLError, Kind, Lexer, Source, TokenKind } from 'graphql';
 const STRUCTURAL_LIMITS = {
   /** Number of nested selections. Currently identified max: 13 in the contribution flow. */
   maxDepth: 20,
-  /** Number of lexical tokens in the query document. Currently identified max: the ExpensePage query. */
-  maxTokens: 1500,
+  /**
+   * Number of lexical tokens in the query document. Currently identified max: 1572 on the ExpensePage query
+   * as sent by the frontend, with `__typename` added by Apollo Client (2026-12-18).
+   */
+  maxTokens: 2000,
   /** Number of aliased fields, `__typename` excluded. */
   maxAliases: 100,
   /** Number of directives. */

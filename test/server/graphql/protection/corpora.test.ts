@@ -95,7 +95,7 @@ const ABUSIVE: CorpusQuery[] = [
   {
     name: 'more tokens than the token limit',
     apiVersion: 'v2',
-    query: `{ account(slug: "test") { members(role: [${repeat(1600, () => 'ADMIN')}]) { totalCount } } }`,
+    query: `{ account(slug: "test") { members(role: [${repeat(2100, () => 'ADMIN')}]) { totalCount } } }`,
   },
   {
     name: 'more directives than the directive limit',
@@ -131,6 +131,13 @@ const SAFE: CorpusQuery[] = [
     name: 'frontend ExpensePage',
     apiVersion: 'v2',
     query: fs.readFileSync(path.join(__dirname, '../cost/fixtures/ExpensePage.graphql'), 'utf8'),
+    variables: { legacyExpenseId: 1 },
+  },
+  {
+    // The largest frontend query: 1,572 tokens as sent by Apollo Client, above the former token limit of 1,500
+    name: 'frontend ExpensePage as sent, with __typename',
+    apiVersion: 'v2',
+    query: readSafeQuery('frontend-ExpensePage.graphql'),
     variables: { legacyExpenseId: 1 },
   },
   {

@@ -6,8 +6,8 @@ import sinon from 'sinon';
 import { structuralLimitsTokenMiddleware } from '../../../../server/graphql/protection/structural-limits-plugin';
 import * as SentryLib from '../../../../server/lib/sentry';
 
-/** A valid query with more than 1,500 tokens */
-const QUERY_WITH_MANY_TOKENS = `query QueryWithManyTokens { account(slug: "test") { members(role: [${Array(1600)
+/** A valid query with more than 2,000 tokens */
+const QUERY_WITH_MANY_TOKENS = `query QueryWithManyTokens { account(slug: "test") { members(role: [${Array(2100)
   .fill('ADMIN')
   .join(' ')}]) { totalCount } } }`;
 
