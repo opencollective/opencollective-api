@@ -1,7 +1,7 @@
 import EXPENSE_STATUS from './expense-status';
 import EXPENSE_TYPE from './expense-type';
 
-export const US_TAX_FORM_THRESHOLD_PRE_2026 = 600e2; // $600
+const US_TAX_FORM_THRESHOLD_PRE_2026 = 600e2; // $600
 
 /**
  * Default US tax form (1099-NEC/1099-MISC) reporting thresholds, in cents, keyed by the calendar year
