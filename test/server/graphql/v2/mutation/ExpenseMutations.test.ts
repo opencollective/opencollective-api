@@ -16,10 +16,7 @@ import FEATURE from '../../../../../server/constants/feature';
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import PlatformConstants from '../../../../../server/constants/platform';
 import { UseVendorPolicyValue } from '../../../../../server/constants/policies';
-import {
-  US_TAX_FORM_THRESHOLD_POST_2026,
-  US_TAX_FORM_THRESHOLD_PRE_2026,
-} from '../../../../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold } from '../../../../../server/constants/tax-form';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import VirtualCardProviders from '../../../../../server/constants/virtual-card-providers';
 import { payExpense } from '../../../../../server/graphql/common/expenses';
@@ -108,7 +105,7 @@ const vatSettings = (vat: Record<string, unknown>): NonNullable<Parameters<typeo
   ({ VAT: vat }) as NonNullable<Parameters<typeof fakeCollective>[0]>['settings'];
 
 const YEAR = moment().year();
-const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
+const US_TAX_FORM_THRESHOLD = getDefaultUSTaxFormThreshold(YEAR);
 
 /** The `attachedFiles` association accessor is not declared on the model type. */
 const getAttachedFiles = (expense: Expense) =>

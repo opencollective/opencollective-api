@@ -8,10 +8,7 @@ import ActivityTypes from '../../../../../../server/constants/activities';
 import { CollectiveType } from '../../../../../../server/constants/collectives';
 import ExpenseStatuses from '../../../../../../server/constants/expense-status';
 import roles from '../../../../../../server/constants/roles';
-import {
-  US_TAX_FORM_THRESHOLD_POST_2026,
-  US_TAX_FORM_THRESHOLD_PRE_2026,
-} from '../../../../../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold } from '../../../../../../server/constants/tax-form';
 import * as libcurrency from '../../../../../../server/lib/currency';
 import { KYCProviderName } from '../../../../../../server/lib/kyc/providers';
 import * as SqlSearchLib from '../../../../../../server/lib/sql-search';
@@ -43,8 +40,7 @@ import {
 } from '../../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../../utils';
 
-const US_TAX_FORM_THRESHOLD =
-  moment().get('year') >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
+const US_TAX_FORM_THRESHOLD = getDefaultUSTaxFormThreshold(moment().get('year'));
 
 const expensesQuery = gql`
   query Expenses(

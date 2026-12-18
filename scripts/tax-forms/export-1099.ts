@@ -20,7 +20,7 @@ import { isEmpty, omitBy, truncate } from 'lodash';
 import { markdownTable } from 'markdown-table';
 import { QueryTypes } from 'sequelize';
 
-import { US_TAX_FORM_THRESHOLD_POST_2026, US_TAX_FORM_THRESHOLD_PRE_2026 } from '../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold } from '../../server/constants/tax-form';
 import logger from '../../server/lib/logger';
 import { getFormFieldsFromHelloWorksInstance } from '../../server/lib/tax-forms/helloworks';
 import { getStandardizedDataFromOCLegalDocumentData } from '../../server/lib/tax-forms/opencollective';
@@ -432,7 +432,7 @@ const main = async () => {
       throw new Error(`${hostSlug} is not connected to the tax form system`);
     }
 
-    const threshold = year >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
+    const threshold = getDefaultUSTaxFormThreshold(year);
     const allRecipients: Recipient[] = await sequelize.query(taxFormsQuery, {
       replacements: { hostSlug, year, threshold },
       type: QueryTypes.SELECT,

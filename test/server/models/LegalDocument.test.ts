@@ -5,7 +5,7 @@ import sinon, { SinonSandbox, SinonSpy } from 'sinon';
 
 import { CollectiveType } from '../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../server/constants/currencies';
-import { US_TAX_FORM_THRESHOLD_POST_2026, US_TAX_FORM_THRESHOLD_PRE_2026 } from '../../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold } from '../../../server/constants/tax-form';
 import { getS3URL } from '../../../server/lib/awsS3';
 import emailLib from '../../../server/lib/email';
 import {
@@ -29,7 +29,7 @@ import * as utils from '../../utils';
 const { LegalDocument, User, Collective } = models;
 
 const YEAR = moment().year();
-const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
+const US_TAX_FORM_THRESHOLD = getDefaultUSTaxFormThreshold(YEAR);
 
 const createExpenseSubjectToTaxForm = async (payee, host) => {
   const payoutMethod = await fakePayoutMethod({

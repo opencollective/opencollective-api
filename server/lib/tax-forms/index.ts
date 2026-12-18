@@ -2,11 +2,10 @@ import config from 'config';
 import { get } from 'lodash';
 
 import {
+  getDefaultUSTaxFormThreshold,
   TAX_FORM_IGNORED_EXPENSE_STATUSES,
   TAX_FORM_IGNORED_EXPENSE_TYPES,
   US_TAX_FORM_THRESHOLD_FOR_PAYPAL,
-  US_TAX_FORM_THRESHOLD_POST_2026,
-  US_TAX_FORM_THRESHOLD_PRE_2026,
 } from '../../constants/tax-form';
 import { Collective, Expense } from '../../models';
 import LegalDocument, { LEGAL_DOCUMENT_TYPE } from '../../models/LegalDocument';
@@ -40,10 +39,8 @@ export const amountsRequireTaxForm = (
 
   if (effectivePaypalTotal >= US_TAX_FORM_THRESHOLD_FOR_PAYPAL) {
     return true;
-  } else if (year >= 2026) {
-    return otherTotal >= US_TAX_FORM_THRESHOLD_POST_2026;
   } else {
-    return otherTotal >= US_TAX_FORM_THRESHOLD_PRE_2026;
+    return otherTotal >= getDefaultUSTaxFormThreshold(year);
   }
 };
 

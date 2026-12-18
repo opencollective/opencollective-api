@@ -4,7 +4,7 @@ import type { Request, Response } from 'express';
 import moment from 'moment';
 import sinon from 'sinon';
 
-import { US_TAX_FORM_THRESHOLD_POST_2026, US_TAX_FORM_THRESHOLD_PRE_2026 } from '../../../server/constants/tax-form';
+import { getDefaultUSTaxFormThreshold } from '../../../server/constants/tax-form';
 import LegalDocumentsController from '../../../server/controllers/legal-documents';
 import { idEncode } from '../../../server/graphql/v2/identifiers';
 import * as LibS3 from '../../../server/lib/awsS3';
@@ -27,7 +27,7 @@ import {
 import { makeRequest } from '../../utils';
 
 const YEAR = moment().get('year');
-const US_TAX_FORM_THRESHOLD = YEAR >= 2026 ? US_TAX_FORM_THRESHOLD_POST_2026 : US_TAX_FORM_THRESHOLD_PRE_2026;
+const US_TAX_FORM_THRESHOLD = getDefaultUSTaxFormThreshold(YEAR);
 
 const getResStub = () => {
   return {
