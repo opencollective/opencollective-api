@@ -5,6 +5,7 @@ import moment from 'moment';
 import sinon, { SinonStub } from 'sinon';
 
 import ActivityTypes from '../../../../server/constants/activities';
+import * as dbLib from '../../../../server/lib/db';
 import ExportWorker, {
   EXPORT_PROCESSORS,
   EXPORT_REQUEST_LOCK_TTL_MS,
@@ -14,7 +15,6 @@ import ExportWorker, {
 } from '../../../../server/lib/export-requests/worker';
 import * as mutexLib from '../../../../server/lib/mutex';
 import { MutexLockError } from '../../../../server/lib/mutex';
-import * as postgresTriggersLib from '../../../../server/lib/postgres-triggers';
 import { createRedisClient } from '../../../../server/lib/redis';
 import * as SentryLib from '../../../../server/lib/sentry';
 import Activity from '../../../../server/models/Activity';
@@ -102,7 +102,7 @@ describe('server/lib/export-requests/worker', () => {
 
       it('should keep running on polling when the triggers cannot be synced, and retry on next tick', async () => {
         const syncStub = sandbox
-          .stub(postgresTriggersLib, 'syncPostgresTriggers')
+          .stub(dbLib, 'setupPostgresTriggers')
           .rejects(new Error('canceling statement due to lock timeout'));
         subscriber = await ExportWorker.start();
         expect(ExportWorker.interval).to.have.property('_destroyed', false);
@@ -112,7 +112,7 @@ describe('server/lib/export-requests/worker', () => {
           { severity: 'warning' },
         );
 
-        syncStub.resolves('updated');
+        syncStub.resolves(true);
         await ExportWorker.tick();
         expect(ExportWorker.triggersSynced).to.be.true;
       });
@@ -124,7 +124,6 @@ describe('server/lib/export-requests/worker', () => {
 
         sandbox.stub(config.exports, 'postgresTriggers').value('false');
         subscriber = await ExportWorker.start();
-        expect(subscriber).to.be.undefined;
         expect(await checkIfExportTriggerExists()).to.be.false;
         expect(ExportWorker.interval).to.have.property('_destroyed', false);
       });

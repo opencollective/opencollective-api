@@ -13,6 +13,4 @@ export const POSTGRES_LOCK_NAMESPACES = {
   PLATFORM_TIPS_ACCOUNT_CREATION: 20260513,
   /** Serializes "check balance, then debit" operations on an account (id: collective id) */
   COLLECTIVE_BALANCE: 20261124,
-  /** Serializes the syncs of a set of notify triggers (id: `hashtext(functionName)`), see `lib/postgres-triggers` */
-  POSTGRES_TRIGGERS_SYNC: 20261218,
 } as const;
