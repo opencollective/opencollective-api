@@ -106,15 +106,24 @@ describe('server/lib/export-requests/worker', () => {
           .rejects(new Error('canceling statement due to lock timeout'));
         subscriber = await ExportWorker.start();
         expect(ExportWorker.interval).to.have.property('_destroyed', false);
-        expect(ExportWorker.triggersSynced).to.be.false;
-        expect(sentryReportErrorStub).to.have.been.calledWithMatch(
-          { message: 'canceling statement due to lock timeout' },
-          { severity: 'warning' },
+        expect(syncStub).to.have.been.calledOnce; // Not retried right away by the first tick
+        expect(sentryReportErrorStub).to.have.been.calledOnceWith(
+          sinon.match({ message: 'canceling statement due to lock timeout' }),
+          sinon.match({ severity: 'warning' }),
         );
 
         syncStub.resolves(true);
         await ExportWorker.tick();
-        expect(ExportWorker.triggersSynced).to.be.true;
+        expect(syncStub).to.have.been.calledTwice;
+      });
+
+      it('should repair the triggers on next tick when they are dropped by another process', async () => {
+        subscriber = await ExportWorker.start();
+        await sequelize.query(`DROP TRIGGER export_requests_insert_trigger ON "ExportRequests"`);
+        expect(await checkIfExportTriggerExists()).to.be.false;
+
+        await ExportWorker.tick();
+        expect(await checkIfExportTriggerExists()).to.be.true;
       });
 
       it('should remove the triggers and only poll when EXPORTS_POSTGRES_TRIGGERS is false', async () => {

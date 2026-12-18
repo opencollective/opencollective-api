@@ -21,11 +21,24 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const settleWithin = <T>(promise: Promise<T>, ms: number) =>
   Promise.race([promise.catch(error => error), sleep(ms).then(() => 'still waiting')]);
 
-const getTriggers = () =>
+const getTriggers = (prefix = 'test_notify') =>
   sequelize.query<{ name: string; enabled: string }>(
     `SELECT tgname AS "name", tgenabled AS "enabled" FROM pg_trigger
-     WHERE tgrelid = '"ExportRequests"'::regclass AND tgname LIKE 'test_notify_%' ORDER BY tgname`,
-    { type: QueryTypes.SELECT },
+     WHERE tgrelid = '"ExportRequests"'::regclass AND starts_with(tgname, :prefix) ORDER BY tgname`,
+    { type: QueryTypes.SELECT, replacements: { prefix: `${prefix}_` } },
+  );
+
+/** Waits until a session is blocked on a lock: the DDL under test is now queued */
+const waitForLockWait = () =>
+  waitForCondition(
+    async () => {
+      const [{ count }] = await sequelize.query<{ count: number }>(
+        `SELECT count(*)::int AS "count" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        { type: QueryTypes.SELECT },
+      );
+      return count > 0;
+    },
+    { timeout: 2_000, delay: 10 },
   );
 
 const getFunctionSource = async () => {
@@ -41,6 +54,8 @@ const dropEverything = () =>
     DROP TRIGGER IF EXISTS test_notify_insert_trigger ON "ExportRequests";
     DROP TRIGGER IF EXISTS test_notify_update_trigger ON "ExportRequests";
     DROP TRIGGER IF EXISTS test_notify_delete_trigger ON "ExportRequests";
+    DROP TRIGGER IF EXISTS test_ab_c_insert_trigger ON "ExportRequests";
+    DROP TRIGGER IF EXISTS test_a_bd_insert_trigger ON "ExportRequests";
     DROP FUNCTION IF EXISTS ${FUNCTION}();
   `);
 
@@ -136,8 +151,9 @@ describe('server/lib/db', () => {
         it(name, async () => {
           await setup();
           await holdLock('read'); // Any open transaction on the table blocks `DROP TRIGGER`
+          const ddlStart = Date.now();
           const ddlPromise = settleWithin(run(), 2_000);
-          await sleep(50); // The DDL is now waiting for its lock
+          await waitForLockWait();
 
           // A reader (e.g. the GraphQL `exportRequests` collection) arrives while the DDL waits: it queues behind it
           const reader = await connect('test-reader');
@@ -147,6 +163,8 @@ describe('server/lib/db', () => {
           const readDurationMs = Date.now() - readStart;
 
           expect(readResult).to.not.be.instanceOf(Error);
+          // Queued behind the DDL (so the test exercises the incident), then released when the DDL gave up
+          expect(readDurationMs).to.be.at.least(lockTimeoutMs - (readStart - ddlStart) - 50);
           expect(readDurationMs).to.be.lessThan(lockTimeoutMs + 500);
           const ddlResult = await ddlPromise;
           expect(ddlResult).to.be.instanceOf(Error);
@@ -162,6 +180,50 @@ describe('server/lib/db', () => {
       await Promise.all([setup(), setup(), remove(), setup()]);
       await setup(); // Whatever the order, a final setup converges
       expect(await getTriggers()).to.deep.eq([INSERT_TRIGGER]);
+    });
+
+    // Taking a weaker lock first, then upgrading it to drop a trigger, deadlocks with an app transaction that reads, then
+    // writes the table while the DDL waits: Postgres then aborts the app's transaction.
+    it('does not abort an app transaction that reads, then writes the table while a trigger drop waits', async () => {
+      await setup();
+      const app = await connect('test-app');
+      await app.query(`BEGIN; SELECT count(*) FROM "ExportRequests"`);
+      const ddlPromise = settleWithin(remove({ lockTimeoutMs: 2_000 }), 3_000);
+      await waitForLockWait();
+
+      const writeResult = await app
+        .query(`UPDATE "ExportRequests" SET "updatedAt" = NOW() WHERE FALSE`)
+        .catch(error => error);
+      expect(writeResult).to.not.be.instanceOf(Error);
+      await app.query('COMMIT');
+
+      expect(await ddlPromise).to.be.true;
+      expect(await getTriggers()).to.be.empty;
+    });
+
+    it('detects up-to-date triggers whatever their sort order', async () => {
+      // With a text collation like en_US, SQL and JS sort these two differently (underscores): the comparison must not
+      // depend on the order rows come back in
+      const tables = [
+        { tableName: 'ExportRequests', triggerPrefix: 'test_ab_c' },
+        { tableName: 'ExportRequests', triggerPrefix: 'test_a_bd' },
+      ];
+      expect(await setupPostgresTriggers(sequelize, CHANNEL, FUNCTION, tables, OPTIONS)).to.be.true;
+      expect(await setupPostgresTriggers(sequelize, CHANNEL, FUNCTION, tables, OPTIONS)).to.be.false;
+    });
+
+    it('rejects options it cannot apply reliably', async () => {
+      const call = (options, { functionName = FUNCTION, triggerPrefix = 'test_notify' } = {}) =>
+        setupPostgresTriggers(sequelize, CHANNEL, functionName, [{ tableName: 'ExportRequests', triggerPrefix }], {
+          ...OPTIONS,
+          ...options,
+        });
+      await expect(call({ lockTimeoutMs: 0 })).to.be.rejectedWith('lockTimeoutMs must be > 0');
+      await expect(call({ operations: ['INSERT', 'insert'] })).to.be.rejectedWith('Duplicate trigger operations');
+      await expect(call({ operations: ['TRUNCATE'] })).to.be.rejectedWith('Invalid trigger operation');
+      await expect(call({}, { functionName: 'Test_Fn' })).to.be.rejectedWith('Invalid trigger function name');
+      await expect(call({}, { triggerPrefix: 'Test' })).to.be.rejectedWith('Invalid trigger prefix');
+      await expect(remove({ lockTimeoutMs: 0 })).to.be.rejectedWith('lockTimeoutMs must be > 0');
     });
 
     describe('updates what differs from the code', () => {
@@ -185,6 +247,18 @@ describe('server/lib/db', () => {
         await sequelize.query(`DROP TRIGGER test_notify_insert_trigger ON "ExportRequests"`);
         expect(await setup()).to.be.true;
         expect(await getTriggers()).to.deep.eq([INSERT_TRIGGER]);
+      });
+
+      it('a trigger with a WHEN condition', async () => {
+        await sequelize.query(
+          `CREATE OR REPLACE TRIGGER test_notify_insert_trigger AFTER INSERT ON "ExportRequests" FOR EACH ROW WHEN (false) EXECUTE FUNCTION ${FUNCTION}()`,
+        );
+        expect(await setup()).to.be.true;
+        const [{ hasCondition }] = await sequelize.query<{ hasCondition: boolean }>(
+          `SELECT tgqual IS NOT NULL AS "hasCondition" FROM pg_trigger WHERE tgname = 'test_notify_insert_trigger'`,
+          { type: QueryTypes.SELECT },
+        );
+        expect(hasCondition).to.be.false;
       });
 
       it('a disabled trigger', async () => {

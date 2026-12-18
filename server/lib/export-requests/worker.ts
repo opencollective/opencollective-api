@@ -86,8 +86,6 @@ class ExportWorker {
   queue: PQueue;
   controller: AbortController;
   interval: NodeJS.Timeout | null = null;
-  /** False until the triggers match the code (or are removed when disabled): `tick` retries */
-  triggersSynced = false;
 
   constructor() {
     this.queue = new PQueue({ concurrency: config?.exports?.concurrency || 5 });
@@ -350,10 +348,11 @@ class ExportWorker {
   /**
    * Fallback tick to ensure no requests are missed and to perform periodic maintenance.
    */
-  async tick(): Promise<void> {
+  async tick({ syncTriggers = true } = {}): Promise<void> {
     debug(`Exports Worker Tick: running ${this.queue.pending} tasks, ${this.queue.size} more tasks in the queue`);
 
-    if (!this.triggersSynced) {
+    // Cheap when nothing changed (a catalog read, no lock): repairs drift, e.g. a trigger dropped by another process
+    if (syncTriggers) {
       await this.syncTriggers();
     }
 
@@ -391,8 +390,9 @@ class ExportWorker {
   /**
    * Creates, updates or removes the triggers if they don't match the code (no DDL otherwise). Never throws: if the
    * table is busy, the worker keeps running on `tick` polling and the next tick tries again.
+   * @returns whether the triggers now match the configuration
    */
-  async syncTriggers(): Promise<void> {
+  async syncTriggers(): Promise<boolean> {
     const enabled = arePostgresTriggersEnabled();
     try {
       const changed = enabled
@@ -401,14 +401,14 @@ class ExportWorker {
             operations: ['INSERT'],
           })
         : await removePostgresTriggers(sequelize, FUNCTION_NAME, TABLES);
-      this.triggersSynced = true;
       if (changed) {
         logger.info(`Exports Worker: Postgres triggers ${enabled ? 'updated' : 'removed'}`);
       }
+      return true;
     } catch (error) {
-      this.triggersSynced = false;
       logger.warn(`Exports Worker: could not sync Postgres triggers, will retry on next tick: ${error}`);
       reportErrorToSentry(error as Error, { handler: HandlerType.EXPORTS_WORKER, severity: 'warning' });
+      return false;
     }
   }
 
@@ -449,7 +449,7 @@ class ExportWorker {
 
     this.interval = setInterval(() => this.tick(), TICK_INTERVAL);
     logger.info('Exports Worker Running');
-    this.tick();
+    this.tick({ syncTriggers: false }); // Just synced above
 
     return this.subscriber;
   }
