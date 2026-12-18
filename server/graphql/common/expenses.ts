@@ -225,6 +225,30 @@ export const isAdminOfPayeeOrItsActiveHost = (user: User | null | undefined, pay
   }
 };
 
+/** Whether the user can act in the name of the payee only as an admin of its fiscal host */
+const isActingThroughPayeeHost = (user: User | null | undefined, payee: Collective | null | undefined): boolean =>
+  Boolean(user && payee) && !user!.isAdminOfCollective(payee) && isAdminOfPayeeOrItsActiveHost(user, payee);
+
+/**
+ * 2FA is enforced on the accounts the user is an admin of (payee, collective, host of the collective). A host admin
+ * acting in the name of a hosted payee is often an admin of none of them: enforce the 2FA policy of the payee's host,
+ * the account they act through, as if they had submitted in its name.
+ */
+export const enforce2FAForPayeeHosts = async (
+  req: express.Request,
+  payees: Array<Collective | null | undefined>,
+): Promise<void> => {
+  const hostIds = uniq(
+    payees.filter(payee => isActingThroughPayeeHost(req.remoteUser, payee)).map(payee => payee!.HostCollectiveId),
+  );
+  for (const hostId of hostIds) {
+    const host = await req.loaders.Collective.byId.load(hostId);
+    if (host) {
+      await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, [host]);
+    }
+  }
+};
+
 export const isDraftPayee = async (req: express.Request, expense: Expense): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
@@ -2472,21 +2496,18 @@ export const getPayoutMethodFromExpenseData = async (
       }
       return pm;
     } else {
-      // New payout method: created on the payee by default. For cross-host expenses, when the
-      // submitter is an admin of the payee's host (but not of the payee itself, e.g. a host admin
-      // completing an invited draft), create the payout method on the payee's host so they can
-      // add their own payment method.
-      const isCrossHostExpense = Boolean(
-        toCollective?.HostCollectiveId && fromCollective.HostCollectiveId !== toCollective.HostCollectiveId,
-      );
+      // New payout method: created on the payee by default. A host admin acting in the name of a hosted payee
+      // (e.g. completing an invited draft) can't add payout methods to the payee: they create it on the payee's
+      // host, where cross-host expenses must be paid (see `checkPayoutMethodForHostedPayee`). On the same host, the
+      // payee is paid on its balance.
       let payoutMethodCollective: Collective | null = fromCollective;
       if (
-        isCrossHostExpense &&
-        fromCollective.hasActiveHost() &&
-        fromCollective.HostCollectiveId !== fromCollective.id &&
-        !remoteUser.isAdmin(fromCollective.id) &&
-        remoteUser.isAdmin(fromCollective.HostCollectiveId)
+        isActingThroughPayeeHost(remoteUser, fromCollective) &&
+        expenseData.payoutMethod.type !== PayoutMethodTypes.ACCOUNT_BALANCE
       ) {
+        if (toCollective?.HostCollectiveId === fromCollective.HostCollectiveId) {
+          throw new ValidationFailed('This payee is on the same fiscal host: the expense must be paid on its balance.');
+        }
         payoutMethodCollective =
           fromCollective.host || (await models.Collective.findByPk(fromCollective.HostCollectiveId));
       }
@@ -3919,8 +3940,15 @@ export const getDraftExpenseValues = async (
     if (!expenseData.payoutMethod.id) {
       assertCanUsePayoutMethodType(expenseData.payoutMethod.type);
     }
+    if (isActingThroughPayeeHost(remoteUser, payeeAccount)) {
+      await enforce2FAForPayeeHosts(req, [payeeAccount]);
+    }
     const payoutMethod = await getPayoutMethodFromExpenseData(expenseData, remoteUser, payeeAccount, collective);
     assertCanUsePayoutMethodType(payoutMethod!.type);
+    if (isActingThroughPayeeHost(remoteUser, payeeAccount)) {
+      // Like when submitting: a hosted payee is paid on its balance, or to a payout method of its host
+      await checkPayoutMethodForHostedPayee(req, collective.host, payeeAccount, payoutMethod);
+    }
     values.PayoutMethodId = payoutMethod!.id;
     data.payoutMethod = null;
   } else if (expenseData.payoutMethod?.id) {
@@ -4463,6 +4491,7 @@ export async function editExpense(
       Boolean,
     ) as Collective[];
     await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
+    await enforce2FAForPayeeHosts(req, [expenseData.fromCollective]);
   }
 
   // Load the payee profile

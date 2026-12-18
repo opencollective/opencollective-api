@@ -50,6 +50,7 @@ import {
   DRAFT_EXPENSE_FIELDS,
   editExpense,
   editExpenseDraft,
+  enforce2FAForPayeeHosts,
   getDraftExpenseValues,
   holdExpense,
   isAdminOfPayeeOrItsActiveHost,
@@ -164,6 +165,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       const host = await collective.getHostCollective({ loaders: req.loaders });
       const accountsFor2FA = [fromCollective, collective, host].filter(Boolean) as Collective[];
       await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA as Collective[]);
+      await enforce2FAForPayeeHosts(req, [fromCollective]);
 
       const payoutMethod = args.expense.payoutMethod;
       await populatePayoutMethodId(payoutMethod, { loaders: req.loaders });

@@ -68,12 +68,21 @@ const items = [{ description: 'Grant', amount: 100e2 }];
  * A cross-host grant: `grantCollective` (on `grantHost`) pays `payeeCollective`, which is hosted by `payeeHost`.
  * `payeeHostAdmin` is only an admin of `payeeHost`.
  */
-const setupCrossHostGrant = async ({ approved = true }: { approved?: boolean } = {}) => {
+const setupCrossHostGrant = async ({
+  approved = true,
+  sameHost = false,
+  payeeHostData = {},
+}: {
+  approved?: boolean;
+  /** Puts the paying collective on the payee's host */
+  sameHost?: boolean;
+  payeeHostData?: Parameters<typeof fakeActiveHost>[0];
+} = {}) => {
   const payeeHostAdmin = await fakeUser();
   const payeeCollectiveAdmin = await fakeUser();
-  const grantHost = await fakeActiveHost({ currency: 'USD' });
+  const payeeHost = await fakeActiveHost({ currency: 'USD', admin: payeeHostAdmin, ...payeeHostData });
+  const grantHost = sameHost ? payeeHost : await fakeActiveHost({ currency: 'USD' });
   const grantCollective = await fakeCollective({ HostCollectiveId: grantHost.id, currency: 'USD' });
-  const payeeHost = await fakeActiveHost({ currency: 'USD', admin: payeeHostAdmin });
   const payeeCollective = await fakeCollective({
     HostCollectiveId: payeeHost.id,
     currency: 'USD',
@@ -99,7 +108,12 @@ const setupCrossHostGrant = async ({ approved = true }: { approved?: boolean } =
   };
 };
 
-const createExpense = (user: User, collective: Collective, payee: Collective, payoutMethod: PayoutMethod) =>
+const createExpense = (
+  user: User,
+  collective: Collective,
+  payee: Collective,
+  payoutMethod: PayoutMethod | Record<string, unknown>,
+) =>
   graphqlQueryV2(
     createExpenseMutation,
     {
@@ -108,7 +122,10 @@ const createExpense = (user: User, collective: Collective, payee: Collective, pa
         description: 'Cross-host grant',
         type: 'INVOICE',
         payee: { legacyId: payee.id },
-        payoutMethod: { id: idEncode(payoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) },
+        payoutMethod:
+          payoutMethod instanceof PayoutMethod
+            ? { id: idEncode(payoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD) }
+            : payoutMethod,
         payeeLocation: { address: '123 Grant street', country: 'BE' },
         items,
       },
@@ -117,8 +134,8 @@ const createExpense = (user: User, collective: Collective, payee: Collective, pa
   );
 
 /** Creates a draft invite through the API, as the website does */
-const createDraftInvite = async (author: User, collective: Collective, payee: Collective): Promise<Expense> => {
-  const result = await graphqlQueryV2(
+const draftInvite = (author: User, collective: Collective, payee: Collective, payoutMethod?: Record<string, unknown>) =>
+  graphqlQueryV2(
     draftExpenseAndInviteUserMutation,
     {
       account: { legacyId: collective.id },
@@ -129,10 +146,14 @@ const createDraftInvite = async (author: User, collective: Collective, payee: Co
         payeeLocation: { address: '123 Grant street', country: 'BE' },
         currency: 'USD',
         items: [{ ...items[0], incurredAt: '2026-12-01' }],
+        payoutMethod,
       },
     },
     author,
   );
+
+const createDraftInvite = async (author: User, collective: Collective, payee: Collective): Promise<Expense> => {
+  const result = await draftInvite(author, collective, payee);
   result.errors && console.error(result.errors);
   expect(result.errors).to.not.exist;
   return Expense.findByPk(result.data.draftExpenseAndInviteUser.legacyId);
@@ -392,6 +413,113 @@ describe('server/graphql/v2/mutation/ExpenseMutations (host admins submitting fo
       const result = await submitDraft(payeeHostAdmin, draft, invitee.collective, payeeHostPayoutMethod);
       expect(result.errors).to.exist;
       await expectStillDraft(draft);
+    });
+  });
+  describe('new payout methods', () => {
+    const newPayPal = () => ({ type: 'PAYPAL', isSaved: true, data: { email: randEmail(), currency: 'USD' } });
+
+    it('creates the payout method of a host admin on the payee host for a cross-host expense', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHost } = await setupCrossHostGrant();
+      const result = await createExpense(payeeHostAdmin, grantCollective, payeeCollective, newPayPal());
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      const expense = await Expense.findByPk(result.data.createExpense.legacyId);
+      const payoutMethod = await PayoutMethod.findByPk(expense.PayoutMethodId);
+      expect(payoutMethod.CollectiveId).to.equal(payeeHost.id);
+      expect(await PayoutMethod.count({ where: { CollectiveId: payeeCollective.id } })).to.equal(0);
+    });
+
+    it('does not let a host admin add a payout method to a payee on the same host', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective } = await setupCrossHostGrant({ sameHost: true });
+      const result = await createExpense(payeeHostAdmin, grantCollective, payeeCollective, newPayPal());
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(
+        'This payee is on the same fiscal host: the expense must be paid on its balance.',
+      );
+      expect(await PayoutMethod.count({ where: { CollectiveId: payeeCollective.id } })).to.equal(0);
+    });
+
+    it('does not let a host admin add a payout method to a payee on the same host with a draft', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective } = await setupCrossHostGrant({ sameHost: true });
+      const result = await draftInvite(payeeHostAdmin, grantCollective, payeeCollective, newPayPal());
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(
+        'This payee is on the same fiscal host: the expense must be paid on its balance.',
+      );
+      expect(await PayoutMethod.count({ where: { CollectiveId: payeeCollective.id } })).to.equal(0);
+    });
+
+    it("does not let a host admin set the host's payout method on a draft for a payee on the same host", async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod } = await setupCrossHostGrant({
+        sameHost: true,
+      });
+      const result = await draftInvite(payeeHostAdmin, grantCollective, payeeCollective, {
+        id: idEncode(payeeHostPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD),
+      });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal(
+        'This payee is on the same fiscal host: the expense must be paid on its balance.',
+      );
+    });
+
+    it('lets a host admin submit for a payee on the same host on its balance', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective } = await setupCrossHostGrant({ sameHost: true });
+      const result = await createExpense(payeeHostAdmin, grantCollective, payeeCollective, {
+        type: 'ACCOUNT_BALANCE',
+        data: {},
+      });
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      const expense = await Expense.findByPk(result.data.createExpense.legacyId);
+      const payoutMethod = await PayoutMethod.findByPk(expense.PayoutMethodId);
+      expect(payoutMethod.type).to.equal(PayoutMethodTypes.ACCOUNT_BALANCE);
+      expect(payoutMethod.CollectiveId).to.equal(payeeCollective.id);
+    });
+  });
+
+  describe('2FA', () => {
+    const REQUIRE_2FA = { data: { policies: { REQUIRE_2FA_FOR_ADMINS: true } } } as Parameters<
+      typeof fakeActiveHost
+    >[0];
+
+    it('is enforced by the payee host when a host admin creates an expense', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod } = await setupCrossHostGrant({
+        payeeHostData: REQUIRE_2FA,
+      });
+      const result = await createExpense(payeeHostAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+      expect(await Expense.count({ where: { FromCollectiveId: payeeCollective.id } })).to.equal(0);
+    });
+
+    it('is enforced by the payee host when a host admin submits a draft', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod } = await setupCrossHostGrant({
+        payeeHostData: REQUIRE_2FA,
+      });
+      const draft = await createDraftInvite(await fakeUser(), grantCollective, payeeCollective);
+      const result = await submitDraft(payeeHostAdmin, draft, payeeCollective, payeeHostPayoutMethod);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+      await expectStillDraft(draft);
+    });
+
+    it('is enforced by the payee host when a host admin sets a payout method on a draft', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod } = await setupCrossHostGrant({
+        payeeHostData: REQUIRE_2FA,
+      });
+      const result = await draftInvite(payeeHostAdmin, grantCollective, payeeCollective, {
+        id: idEncode(payeeHostPayoutMethod.id, IDENTIFIER_TYPES.PAYOUT_METHOD),
+      });
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+    });
+
+    it('is not enforced by the payee host for admins of the payee', async () => {
+      const { payeeCollectiveAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod } =
+        await setupCrossHostGrant({ payeeHostData: REQUIRE_2FA });
+      const result = await createExpense(payeeCollectiveAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
     });
   });
 });
