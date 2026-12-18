@@ -2320,7 +2320,9 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
               forceManual: true,
             },
           };
+          await host.update({ data: { ...host.data, isTrustedHost: true } });
           const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+          await host.update({ data: omit(host.data, ['isTrustedHost']) });
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
           expect(result.data.processExpense.status).to.eq('PAID');
@@ -2370,6 +2372,37 @@ describe('server/graphql/v2/mutation/ExpenseMutations-legacy', () => {
           // Email to collective
           expect(emailSendMessageSpy.args[1][0]).to.equal(hostAdmin.email);
           expect(emailSendMessageSpy.args[1][1]).to.contain(`Expense paid for ${collective.name}`);
+        });
+
+        it('Refuses a manual payment with an active account if the host is not trusted', async () => {
+          const payeeHost = await fakeHost({ currency: 'NZD', name: 'PayeeHost' });
+          const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER, CollectiveId: payeeHost.id });
+          const payee = await fakeCollective({ name: 'Payee', HostCollectiveId: payeeHost.id });
+          const expense = await fakeExpense({
+            amount: 100e2,
+            FromCollectiveId: payee.id,
+            CollectiveId: collective.id,
+            status: 'APPROVED',
+            PayoutMethodId: payoutMethod.id,
+            currency: 'BRL',
+          });
+          await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 1700 });
+          const mutationParams = {
+            expenseId: expense.id,
+            action: 'PAY',
+            paymentParams: {
+              paymentProcessorFeeInHostCurrency: 100,
+              totalAmountPaidInHostCurrency: 1700,
+              forceManual: true,
+            },
+          };
+          const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            'This payee is hosted by another fiscal host: pay it through Wise or PayPal, or contact support.',
+          );
+          expect(await expense.reload()).to.have.property('status', 'APPROVED');
+          expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
         });
       });
 
