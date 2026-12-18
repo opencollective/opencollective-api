@@ -329,7 +329,8 @@
   },
   "performance": {
     "hostsWithManyTransactions": [],
-    "collectivesWithManyTransactions": []
+    "collectivesWithManyTransactions": [],
+    "transactionsStatementTimeout": 25000
   },
   "settlement": {
     "minimumAmountInUSD": 1000,
