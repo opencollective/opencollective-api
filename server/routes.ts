@@ -253,7 +253,7 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
     maxTokens: {
       onReject: [getGraphQLComplexityRejectionLogger('maxTokens')],
       propagateOnRejection: parseToBoolean(config.graphql.rejectOnMaxComplexity),
-      n: 1500, // ExpensePage query
+      n: 2000, // ExpensePage query
       enabled: true,
     },
     maxAliases: {
