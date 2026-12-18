@@ -15,6 +15,7 @@ import {
   fakeExpenseItem,
   fakePaidExpense,
   fakeTransaction,
+  fakeUploadedFile,
   fakeUser,
 } from '../../test-helpers/fake-data';
 import { resetTestDB, seedDefaultVendors } from '../../utils';
@@ -49,6 +50,17 @@ describe('test/server/models/Expense', () => {
         await item.reload({ paranoid: false });
         expect(item.deletedAt).to.not.be.null;
       }
+    });
+
+    it('Deleting an expense keeps its invoice file, still linked', async () => {
+      const invoiceFile = await fakeUploadedFile({ kind: 'EXPENSE_INVOICE' });
+      const expense = await fakeExpense({ type: expenseTypes.INVOICE, InvoiceFileId: invoiceFile.id });
+      await expense.destroy();
+
+      await expense.reload({ paranoid: false });
+      expect(expense.deletedAt).to.not.be.null;
+      expect(expense.InvoiceFileId).to.eq(invoiceFile.id);
+      expect((await invoiceFile.reload({ paranoid: false })).deletedAt).to.be.null;
     });
   });
 
