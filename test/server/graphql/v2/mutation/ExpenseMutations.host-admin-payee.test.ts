@@ -13,6 +13,7 @@ import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeExpense,
   fakePayoutMethod,
   fakeUser,
   fakeVendor,
@@ -512,6 +513,35 @@ describe('server/graphql/v2/mutation/ExpenseMutations (host admins submitting fo
       });
       expect(result.errors).to.exist;
       expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+    });
+
+    it('is enforced by the payee host when a host admin edits the payout method of their expense', async () => {
+      const { payeeHostAdmin, grantCollective, payeeCollective, payeeHostPayoutMethod } = await setupCrossHostGrant({
+        payeeHostData: REQUIRE_2FA,
+      });
+      const expense = await fakeExpense({
+        status: ExpenseStatus.PENDING,
+        type: ExpenseType.INVOICE,
+        UserId: payeeHostAdmin.id,
+        FromCollectiveId: payeeCollective.id,
+        CollectiveId: grantCollective.id,
+        PayoutMethodId: payeeHostPayoutMethod.id,
+        currency: 'USD',
+      });
+      const result = await graphqlQueryV2(
+        editExpenseMutation,
+        {
+          expense: {
+            id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+            payoutMethod: { type: 'PAYPAL', isSaved: true, data: { email: randEmail(), currency: 'USD' } },
+          },
+        },
+        payeeHostAdmin,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Two factor authentication must be configured');
+      await expense.reload();
+      expect(expense.PayoutMethodId).to.equal(payeeHostPayoutMethod.id);
     });
 
     it('is not enforced by the payee host for admins of the payee', async () => {

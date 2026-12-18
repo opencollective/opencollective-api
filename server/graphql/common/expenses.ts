@@ -4491,7 +4491,8 @@ export async function editExpense(
       Boolean,
     ) as Collective[];
     await twoFactorAuthLib.enforceForAccountsUserIsAdminOf(req, accountsFor2FA);
-    await enforce2FAForPayeeHosts(req, [expenseData.fromCollective]);
+    // The payee is the current one when the input doesn't change it
+    await enforce2FAForPayeeHosts(req, [expenseData.fromCollective, expense.fromCollective]);
   }
 
   // Load the payee profile
