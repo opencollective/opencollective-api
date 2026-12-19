@@ -152,18 +152,22 @@ export function dimensionGraphQLInputType(d: Dimension, enumTypes?: Map<string, 
   }
 }
 
-export function dimensionGraphQLInputResolver(
-  d: Dimension,
-): (value: unknown, req: Express.Request) => Promise<FilterValue | undefined> | FilterValue | undefined {
+/** Resolves a GraphQL filter input; `value` is the input shape of the dimension kind */
+type DimensionGraphQLInputResolver = (
+  value: unknown,
+  req: Express.Request,
+) => Promise<FilterValue | undefined> | FilterValue | undefined;
+
+export function dimensionGraphQLInputResolver(d: Dimension): DimensionGraphQLInputResolver {
   switch (d.kind) {
     case 'account': {
-      return accountDimensionGraphQLInputResolver;
+      return accountDimensionGraphQLInputResolver as DimensionGraphQLInputResolver;
     }
     case 'boolean': {
       return booleanDimensionGraphQLInputResolver;
     }
     default:
-      return scalarDimensionGraphQLInputResolver;
+      return scalarDimensionGraphQLInputResolver as DimensionGraphQLInputResolver;
   }
 }
 

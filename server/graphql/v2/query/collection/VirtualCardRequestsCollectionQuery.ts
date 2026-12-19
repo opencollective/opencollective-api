@@ -9,7 +9,11 @@ import { checkRemoteUserCanUseVirtualCards } from '../../../common/scope-check';
 import { Forbidden } from '../../../errors';
 import { GraphQLVirtualCardRequestCollection } from '../../collection/VirtualCardRequestCollection';
 import { GraphQLVirtualCardRequestStatus } from '../../enum/VirtualCardRequestStatus';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../../input/AccountReferenceInput';
 import { CollectionArgs, CollectionReturnType } from '../../interface/Collection';
 
 const VirtualCardRequestsCollectionQuery = {
@@ -23,19 +27,29 @@ const VirtualCardRequestsCollectionQuery = {
     status: { type: new GraphQLList(GraphQLVirtualCardRequestStatus) },
     collective: { type: new GraphQLList(GraphQLAccountReferenceInput) },
   },
-  async resolve(_: void, args, req: express.Request): Promise<CollectionReturnType> {
+  async resolve(
+    _: void,
+    args: {
+      limit: number;
+      offset: number;
+      host: AccountReferenceInput;
+      status?: string[];
+      collective?: AccountReferenceInput[];
+    },
+    req: express.Request,
+  ): Promise<CollectionReturnType> {
     checkRemoteUserCanUseVirtualCards(req);
 
     const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
     await assertCanSeeAccount(req, host);
     const isHostAdmin = req.remoteUser.isAdminOfCollective(host);
-    const where = {
+    const where: { HostCollectiveId: number; CollectiveId?: number[]; status?: string[] } = {
       HostCollectiveId: host.id,
     };
 
     if (!isEmpty(args.collective)) {
       const collectives = await Promise.all(
-        args.collective.map(collectiveReference =>
+        args.collective!.map(collectiveReference =>
           fetchAccountWithReference(collectiveReference, { throwIfMissing: true, loaders: req.loaders }),
         ),
       );

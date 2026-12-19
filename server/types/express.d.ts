@@ -9,6 +9,7 @@ declare global {
       isGraphQL?: boolean;
       startAt: Date;
       endAt: Date;
+      finishedAt?: Date;
       cacheKey?: string;
       cacheSlug?: string;
       apiKey?: string;
@@ -33,12 +34,15 @@ declare global {
       };
       userToken?: UserToken;
       personalToken?: PersonalToken;
+      /** The one of our services making the request (frontend, images, rest…), see `identifyService` */
+      service?: { name: string; verified: boolean };
       loaders: Loaders;
       rawBody?: string;
       params: Record<string, string>;
       method: string;
       baseUrl: string;
-      ip: string;
+      /** Undefined when the socket is already closed (Express 5) */
+      ip?: string;
       mask?: string;
       middlewareTimingTracker?: MiddlewareTimingTracker;
     }

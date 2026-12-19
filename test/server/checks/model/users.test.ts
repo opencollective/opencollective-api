@@ -1,9 +1,9 @@
 import { expect } from 'chai';
 import { QueryTypes } from 'sequelize';
 
-import { checkAtMostOneIncognitoProfilePerUser } from '../../../../checks/model/users';
+import { checkAtMostOneIncognitoProfilePerUser, checkUsersLinkedToUserProfiles } from '../../../../checks/model/users';
 import { sequelize } from '../../../../server/models';
-import { fakeIncognitoProfile, fakeUser } from '../../../test-helpers/fake-data';
+import { fakeIncognitoProfile, fakeOrganization, fakeUser } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
 describe('checks/model/users: checkAtMostOneIncognitoProfilePerUser', () => {
@@ -70,5 +70,44 @@ describe('checks/model/users: checkAtMostOneIncognitoProfilePerUser', () => {
     expect(await countIncognitoProfilesForUserCollective(user.CollectiveId)).to.eq(1);
 
     await expect(checkAtMostOneIncognitoProfilePerUser({ fix: false })).to.be.fulfilled;
+  });
+});
+
+describe('checks/model/users: checkUsersLinkedToUserProfiles', () => {
+  beforeEach(async () => {
+    await resetTestDB();
+  });
+
+  // The User model rejects non-USER links, so we use raw SQL to reproduce legacy data
+  const linkUserToCollective = (userId: number, collectiveId: number, { deleteUser = false } = {}) =>
+    sequelize.query(
+      `UPDATE "Users" SET "CollectiveId" = :collectiveId ${deleteUser ? ', "deletedAt" = NOW()' : ''} WHERE id = :userId`,
+      { replacements: { userId, collectiveId } },
+    );
+
+  it('does not throw when all users are linked to a USER profile', async () => {
+    await fakeUser();
+    await fakeUser();
+
+    await expect(checkUsersLinkedToUserProfiles()).to.be.fulfilled;
+  });
+
+  it('throws when a user is linked to an organization', async () => {
+    await fakeUser();
+    const user = await fakeUser();
+    const org = await fakeOrganization();
+    await linkUserToCollective(user.id, org.id);
+
+    await expect(checkUsersLinkedToUserProfiles()).to.be.rejectedWith(
+      `Users must be linked to a USER profile (no auto fix): User #${user.id} -> ORGANIZATION #${org.id}`,
+    );
+  });
+
+  it('throws when a soft-deleted user is linked to an organization', async () => {
+    const user = await fakeUser();
+    const org = await fakeOrganization();
+    await linkUserToCollective(user.id, org.id, { deleteUser: true });
+
+    await expect(checkUsersLinkedToUserProfiles()).to.be.rejectedWith(/Users must be linked to a USER profile/);
   });
 });

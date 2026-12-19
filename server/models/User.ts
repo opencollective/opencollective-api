@@ -1,24 +1,32 @@
 import bcrypt from 'bcrypt';
 import config from 'config';
+import type DataLoader from 'dataloader';
 import debugLib from 'debug';
 import slugify from 'limax';
 import { defaults, get, intersection, isEmpty, pick, uniq } from 'lodash';
-import { CreationOptional, InferAttributes, InferCreationAttributes, NonAttribute, Transaction } from 'sequelize';
-import Temporal from 'sequelize-temporal';
+import {
+  CreationOptional,
+  FindOptions,
+  InferAttributes,
+  InferCreationAttributes,
+  NonAttribute,
+  Transaction,
+} from 'sequelize';
 
 import activities from '../constants/activities';
-import { CollectiveType } from '../constants/collectives';
+import { CollectiveType, PLACEHOLDER_USER_NAME } from '../constants/collectives';
 import { Service } from '../constants/connected-account';
 import FEATURE from '../constants/feature';
 import OrderStatuses from '../constants/order-status';
 import PlatformConstants from '../constants/platform';
 import MemberRoles from '../constants/roles';
+import { ValidationFailed } from '../graphql/errors';
 import * as auth from '../lib/auth';
 import emailLib from '../lib/email';
 import logger from '../lib/logger';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
-import twoFactorAuthLib from '../lib/two-factor-authentication';
+import Temporal from '../lib/sequelize-temporal';
 import { isValidEmail, parseToBoolean } from '../lib/utils';
 
 import Activity from './Activity';
@@ -31,8 +39,8 @@ import Order from './Order';
 const debug = debugLib('models:User');
 
 type UserData = {
-  creationRequest?: { ip: string; userAgent: string };
-  lastSignInRequest?: { ip: string; userAgent: string };
+  creationRequest?: { ip: string; userAgent: string; createdByUserId?: number };
+  lastSignInRequest?: { ip?: string; userAgent?: string };
   features?: Record<FEATURE, boolean>;
   limits?: {
     draftExpenses?: 'bypass';
@@ -46,28 +54,28 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
 
   declare public readonly id: CreationOptional<number>;
   declare public email: string;
-  declare public emailWaitingForValidation: CreationOptional<string>;
-  declare public emailConfirmationToken: CreationOptional<string>;
+  declare public emailWaitingForValidation: CreationOptional<string | null>;
+  declare public emailConfirmationToken: CreationOptional<string | null>;
   /**
    * @deprecated use `UserTwoFactorAuthMethod`
    */
-  declare public twoFactorAuthToken: CreationOptional<string>;
+  declare public twoFactorAuthToken: CreationOptional<string | null>;
   /**
    * @deprecated use `UserTwoFactorAuthMethod`
    */
-  declare public yubikeyDeviceId: CreationOptional<string>;
-  declare public twoFactorAuthRecoveryCodes: CreationOptional<string[]>;
-  declare public CollectiveId: number;
-  declare public newsletterOptIn: boolean;
-  declare public data: CreationOptional<Record<string, unknown> & UserData>;
+  declare public yubikeyDeviceId: CreationOptional<string | null>;
+  declare public twoFactorAuthRecoveryCodes: CreationOptional<string[] | null>;
+  declare public CollectiveId: CreationOptional<number | null>;
+  declare public newsletterOptIn: CreationOptional<boolean>;
+  declare public data: CreationOptional<(Record<string, unknown> & UserData) | null>;
   declare public createdAt: CreationOptional<Date>;
-  declare public changelogViewDate: CreationOptional<Date>;
+  declare public changelogViewDate: CreationOptional<Date | null>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public confirmedAt: CreationOptional<Date>;
-  declare public lastLoginAt: CreationOptional<Date>;
-  declare public passwordHash: CreationOptional<string>;
-  declare public passwordUpdatedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public confirmedAt: CreationOptional<Date | null>;
+  declare public lastLoginAt: CreationOptional<Date | null>;
+  declare public passwordHash: CreationOptional<string | null>;
+  declare public passwordUpdatedAt: CreationOptional<Date | null>;
 
   // TODO: We should ideally rely on this.changed(...)
   public _emailChanged?: NonAttribute<boolean>;
@@ -87,21 +95,35 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * @param {object} `payload` - data to attach to the token
    * @param {Number} `expiration` - expiration period in seconds
    */
-  jwt = function (payload = undefined, expiration = undefined) {
+  jwt = function (
+    this: User,
+    payload?: Record<string, unknown> & { scope?: string; sessionId?: string },
+    expiration?: number,
+  ) {
     expiration = expiration || auth.TOKEN_EXPIRATION_LOGIN;
     payload = payload || {};
     payload.email = this.email; // Include email to easily invalidate all token types when email change
     return auth.createJwt(this.id, payload, expiration);
   };
 
-  generateSessionToken = async function ({
-    sessionId = null,
-    createActivity = true,
-    updateLastLoginAt = false,
-    expiration = null,
-    req = null,
-    isPasswordLogin = false,
-  } = {}) {
+  generateSessionToken = async function (
+    this: User,
+    {
+      sessionId = null,
+      createActivity = true,
+      updateLastLoginAt = false,
+      expiration = null,
+      req = null,
+      isPasswordLogin = false,
+    }: {
+      sessionId?: string | null;
+      createActivity?: boolean;
+      updateLastLoginAt?: boolean;
+      expiration?: number | null;
+      req?: { ip?: string; header(name: string): string | undefined } | null;
+      isPasswordLogin?: boolean;
+    } = {},
+  ) {
     if (createActivity && !parseToBoolean(config.database.readOnly)) {
       await Activity.create({
         type: activities.USER_SIGNIN,
@@ -151,19 +173,33 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this.jwt({ scope: 'session', sessionId }, expiration || auth.TOKEN_EXPIRATION_SESSION);
   };
 
-  generateLoginLink = function (redirect = '/', websiteUrl) {
+  generateLoginLink = function (this: User, redirect: unknown = '/', websiteUrl?: string | null) {
     const lastLoginAt = this.lastLoginAt ? this.lastLoginAt.getTime() : null;
     const token = this.jwt({ scope: 'login', lastLoginAt }, auth.TOKEN_EXPIRATION_LOGIN);
+    // The redirect is carried as a single encoded `next` parameter. Clients usually send it already
+    // encoded (`encodeURIComponent(path)`), so we decode it once first to keep the same link for them.
+    let next = typeof redirect === 'string' && redirect ? redirect : '/';
+    try {
+      next = decodeURIComponent(next);
+    } catch {
+      // Not a valid encoded string, encode the raw value as is
+    }
+    let nextParam = encodeURIComponent('/');
+    try {
+      nextParam = encodeURIComponent(next);
+    } catch {
+      // Cannot be encoded (e.g. a lone surrogate), fall back to the home page
+    }
     // if a different websiteUrl is passed
     // we don't accept that in production or staging to avoid fishing related issues
-    if (websiteUrl && !['production', 'staging'].includes(config.env)) {
-      return `${websiteUrl}/signin/${token}?next=${redirect}`;
+    if (websiteUrl && !(['production', 'staging'] as Array<string | undefined>).includes(config.env)) {
+      return `${websiteUrl}/signin/${token}?next=${nextParam}`;
     } else {
-      return `${config.host.website}/signin/${token}?next=${redirect}`;
+      return `${config.host.website}/signin/${token}?next=${nextParam}`;
     }
   };
 
-  generateResetPasswordLink = function ({ websiteUrl = null } = {}) {
+  generateResetPasswordLink = function (this: User, { websiteUrl = null }: { websiteUrl?: string | null } = {}) {
     const passwordUpdatedAt = this.passwordUpdatedAt ? this.passwordUpdatedAt.getTime() : null;
     const token = this.jwt(
       { scope: 'reset-password', passwordUpdatedAt, email: this.email },
@@ -172,19 +208,19 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
 
     // if a different websiteUrl is passed
     // we don't accept that in production to avoid fishing related issues
-    if (websiteUrl && !['production', 'staging'].includes(config.env)) {
+    if (websiteUrl && !(['production', 'staging'] as Array<string | undefined>).includes(config.env)) {
       return `${websiteUrl}/reset-password/${token}`;
     } else {
       return `${config.host.website}/reset-password/${token}`;
     }
   };
 
-  setPassword = async function (password) {
+  setPassword = async function (this: User, password: string) {
     const passwordBuffer = Buffer.from(password);
     if (passwordBuffer.length > 72) {
-      throw new Error('Password is too long, should not be more than 72 bytes.');
+      throw new ValidationFailed('Password is too long, should not be more than 72 bytes.');
     } else if (passwordBuffer.length < 6) {
-      throw new Error('Password must be at least 6 characters long.');
+      throw new ValidationFailed('Password must be at least 6 characters long.');
     }
 
     const passwordHash = await bcrypt.hash(password, /* saltRounds */ 10);
@@ -201,7 +237,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this;
   };
 
-  generateConnectedAccountVerifiedToken = function (connectedAccountId, username) {
+  generateConnectedAccountVerifiedToken = function (this: User, connectedAccountId: number, username: string) {
     const payload = {
       scope: 'connected-account',
       connectedAccountId,
@@ -210,7 +246,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this.jwt(payload, auth.TOKEN_EXPIRATION_CONNECTED_ACCOUNT);
   };
 
-  getMemberships = function (options = {}) {
+  getMemberships = function (this: User, options = {}) {
     const query = {
       where: {
         MemberCollectiveId: this.CollectiveId,
@@ -220,19 +256,19 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return Member.findAll(query);
   };
 
-  getIncognitoProfile = async function () {
+  getIncognitoProfile = async function (this: User) {
     const collective = this.collective || (await this.getCollective());
     return collective.getIncognitoProfile();
   };
 
-  populateRoles = async function ({ force = false } = {}) {
+  populateRoles = async function (this: User, { force = false } = {}) {
     if (this.rolesByCollectiveId && !force) {
       debug('roles already populated');
       return Promise.resolve(this);
     }
-    const rolesByCollectiveId = {};
-    const adminOf = [];
-    const where = { MemberCollectiveId: this.CollectiveId };
+    const rolesByCollectiveId: Record<string, MemberRoles[]> = {};
+    const adminOf: number[] = [];
+    const where: { MemberCollectiveId: number | Record<symbol, number[]> } = { MemberCollectiveId: this.CollectiveId };
     const incognitoProfile = await this.getIncognitoProfile();
     if (incognitoProfile) {
       where.MemberCollectiveId = { [Op.in]: [this.CollectiveId, incognitoProfile.id] };
@@ -250,7 +286,11 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return this;
   };
 
-  hasRole = function (roles: MemberRoles | ReadonlySet<MemberRoles> | readonly MemberRoles[], CollectiveId: number) {
+  hasRole = function (
+    this: User,
+    roles: MemberRoles | ReadonlySet<MemberRoles> | readonly MemberRoles[],
+    CollectiveId: number,
+  ) {
     if (!CollectiveId) {
       return false;
     }
@@ -279,7 +319,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return result;
   };
 
-  hasRoleInCollectiveOrHost = function (roles, collective) {
+  hasRoleInCollectiveOrHost = function (this: User, roles, collective: Collective | null | undefined) {
     if (!collective) {
       return false;
     } else {
@@ -295,7 +335,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
   };
 
-  getAdministratedCollectiveIds = function (): Array<number> {
+  getAdministratedCollectiveIds = function (this: User): Array<number> {
     if (!this.rolesByCollectiveId) {
       logger.info("User.rolesByCollectiveId hasn't been populated.");
       logger.debug(new Error().stack);
@@ -304,7 +344,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
       return uniq([
         this.CollectiveId,
         ...Object.keys(this.rolesByCollectiveId)
-          .filter(CollectiveId => this.rolesByCollectiveId[CollectiveId].includes(MemberRoles.ADMIN))
+          .filter(CollectiveId => this.rolesByCollectiveId![CollectiveId].includes(MemberRoles.ADMIN))
           .map(Number),
       ]);
     }
@@ -321,7 +361,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
 
     Object.keys(this.rolesByCollectiveId).forEach(CollectiveId => {
-      if (this.rolesByCollectiveId[CollectiveId].some(r => rolesSet.has(r))) {
+      if (this.rolesByCollectiveId![CollectiveId].some(r => rolesSet.has(r))) {
         collectiveIds.add(Number(CollectiveId));
       }
     });
@@ -335,15 +375,16 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   }
 
   // Adding some sugars
-  isAdmin = function (CollectiveId: number | string) {
+  isAdmin = function (this: User, CollectiveId: number | string) {
     const result =
-      this.CollectiveId === Number(CollectiveId) || this.hasRole([MemberRoles.HOST, MemberRoles.ADMIN], CollectiveId);
+      this.CollectiveId === Number(CollectiveId) ||
+      this.hasRole([MemberRoles.HOST, MemberRoles.ADMIN], CollectiveId as number);
     debug('isAdmin of CollectiveId', CollectiveId, '?', result);
     return result;
   };
 
   // Slightly better API than the former
-  isAdminOfCollective = function (collective) {
+  isAdminOfCollective = function (this: User, collective) {
     if (!collective) {
       return false;
     } else if (collective.type === 'EVENT' || collective.type === 'PROJECT' || collective.type === 'VENDOR') {
@@ -356,7 +397,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   /**
    * Check if the user is an admin of the collective or its fiscal host
    */
-  isAdminOfCollectiveOrHost = function (collective) {
+  isAdminOfCollectiveOrHost = function (this: User, collective) {
     if (!collective) {
       return false;
     } else if (this.isAdminOfCollective(collective)) {
@@ -368,7 +409,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
   };
 
-  isCommunityManager = function (collective: Collective) {
+  isCommunityManager = function (this: User, collective: Collective) {
     if (!collective) {
       return false;
     } else if (collective.type === 'EVENT' || collective.type === 'PROJECT') {
@@ -381,7 +422,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
   };
 
-  isAdminOfPlatform = function (): boolean {
+  isAdminOfPlatform = function (this: User): boolean {
     if (config.env === 'production') {
       return this.hasRole([MemberRoles.ADMIN], PlatformConstants.PlatformCollectiveId);
     } else {
@@ -393,15 +434,15 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
   };
 
-  isAdminOfAnyPlatformAccount = function (): boolean {
+  isAdminOfAnyPlatformAccount = function (this: User): boolean {
     return PlatformConstants.AllPlatformCollectiveIds.some(id => this.hasRole([MemberRoles.ADMIN], id));
   };
 
-  isRoot = function (): boolean {
+  isRoot = function (this: User): boolean {
     return Boolean(this.isAdminOfPlatform() && this.data?.isRoot);
   };
 
-  isMember = function (CollectiveId) {
+  isMember = function (this: User, CollectiveId: number) {
     const result =
       this.CollectiveId === CollectiveId ||
       this.hasRole([MemberRoles.HOST, MemberRoles.ADMIN, MemberRoles.MEMBER], CollectiveId);
@@ -410,7 +451,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   };
 
   // Slightly better API than the former
-  isMemberOfCollective = function (collective) {
+  isMemberOfCollective = function (this: User, collective: Collective) {
     if (collective.type === 'EVENT' || collective.type === 'PROJECT') {
       return this.isMember(collective.id) || this.isMember(collective.ParentCollectiveId);
     } else {
@@ -418,7 +459,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     }
   };
 
-  isLimited = function (): boolean {
+  isLimited = function (this: User): boolean {
     return get(this.data, 'features')?.ALL === false;
   };
 
@@ -426,10 +467,10 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * Limit the user account, preventing most actions on the platform
    * @param spamReport: an optional spam report to attach to the account limitation. See `server/lib/spam.ts`.
    */
-  limitAccount = async function (spamReport = null) {
-    const newData = { ...this.data, features: { ...get(this.data, 'features'), ALL: false } };
+  limitAccount = async function (this: User, spamReport = null) {
+    const newData: Record<string, unknown> = { ...this.data, features: { ...get(this.data, 'features'), ALL: false } };
     if (spamReport) {
-      newData.spamReports = [...get(this.data, 'spamReports', []), spamReport];
+      newData.spamReports = [...(get(this.data, 'spamReports', []) as unknown[]), spamReport];
     }
 
     logger.info(`Limiting user account for ${this.id}`);
@@ -440,9 +481,9 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * Limit the user account, preventing a specific feature
    * @param feature:the feature to limit. See `server/constants/feature.ts`.
    */
-  limitFeature = async function (feature, reason) {
-    const features = get(this.data, 'features', {});
-    const limitReasons = get(this.data, 'limitReasons') || [];
+  limitFeature = async function (this: User, feature: FEATURE, reason: string) {
+    const features = get(this.data, 'features', {}) as NonNullable<UserData['features']>;
+    const limitReasons = (get(this.data, 'limitReasons') || []) as Array<Record<string, unknown>>;
 
     features[feature] = false;
     limitReasons.push({ date: new Date().toISOString(), feature, reason });
@@ -458,8 +499,8 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
    * Remove limit from the user account, allowing a specific feature
    * @param feature:the feature to unlimit. See `server/constants/feature.ts`.
    */
-  unlimitFeature = async function (feature) {
-    const features = get(this.data, 'features', {});
+  unlimitFeature = async function (this: User, feature: FEATURE) {
+    const features = get(this.data, 'features', {}) as NonNullable<UserData['features']>;
     features[feature] = true;
 
     logger.info(`Unlimiting feature ${feature} for user account ${this.id}`);
@@ -472,18 +513,24 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   /**
    * Returns whether the User has any Orders with status of DISPUTED
    */
-  hasDisputedOrders = async function () {
+  hasDisputedOrders = async function (this: User) {
     const count = await Order.count({
       where: { CreatedByUserId: this.id, status: OrderStatuses.DISPUTED },
     });
     return count > 0;
   };
 
-  getLastKnownIp = function (): string {
+  getLastKnownIp = function (this: User): string | undefined {
     return this.data?.lastSignInRequest?.ip || this.data?.creationRequest?.ip;
   };
 
-  findRelatedUsersByIp = async function ({ include = undefined, where = null } = {}) {
+  findRelatedUsersByIp = async function (
+    this: User,
+    {
+      include = undefined,
+      where = null,
+    }: { include?: FindOptions<User>['include']; where?: Record<string, unknown> | null } = {},
+  ) {
     const ip = this.getLastKnownIp();
     return User.findAll({
       where: {
@@ -495,7 +542,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     });
   };
 
-  findRelatedUsersByConnectedAccounts = async function () {
+  findRelatedUsersByConnectedAccounts = async function (this: User) {
     const connectedAccounts = await ConnectedAccount.findAll({
       where: {
         CollectiveId: this.CollectiveId,
@@ -529,7 +576,13 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     });
   };
 
-  getCollective = async function ({ loaders = null, transaction = undefined } = {}): Promise<Collective> {
+  getCollective = async function (
+    this: User,
+    {
+      loaders = null,
+      transaction = undefined,
+    }: { loaders?: { Collective: { byId: DataLoader<number, Collective> } } | null; transaction?: Transaction } = {},
+  ): Promise<Collective> {
     if (this.CollectiveId) {
       const collective =
         loaders && !transaction
@@ -548,15 +601,21 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   async safeDestroy({ transaction }: { transaction?: Transaction } = {}) {
     // Update user email in order to free up for future reuse
     // Split the email, username from host domain
-    const splitedEmail = this.email.split('@');
-    // Add the current timestamp to email username
-    const newEmail = `${splitedEmail[0]}-${Date.now()}@${splitedEmail[1]}`;
+    const [localPart, domain] = this.email.split('@');
+    // Add the current timestamp to email username. Truncate the local part so the new address still
+    // passes the email validators (64 characters max for the local part, 128 for the whole address).
+    const suffix = `-${Date.now()}`;
+    const maxLocalPartLength = Math.min(64, 128 - domain.length - 1) - suffix.length;
+    const newEmail = `${localPart.slice(0, Math.max(0, maxLocalPartLength))}${suffix}@${domain}`;
 
-    const destroyInTransaction = async transaction => {
+    const destroyInTransaction = async (transaction: Transaction) => {
       await this.update({ email: newEmail }, { transaction });
       const collective = await Collective.findByPk(this.CollectiveId, { transaction });
-      if (collective) {
+      // Only the individual profile belongs to the user: never delete another account (e.g. an organization)
+      if (collective?.type === CollectiveType.USER) {
         await collective.destroy({ transaction });
+      } else if (collective) {
+        logger.warn(`User #${this.id} is linked to a non-USER account (#${collective.id}), not deleting it`);
       }
       return this.destroy({ transaction });
     };
@@ -571,7 +630,7 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     return Promise.all(users.map(u => User.create(defaults({}, u, defaultValues))));
   };
 
-  static findOrCreateByEmail = (email, otherAttributes) => {
+  static findOrCreateByEmail = (email: string, otherAttributes?: Record<string, unknown>) => {
     if (!isValidEmail(email)) {
       return Promise.reject(new Error('Please provide a valid email address'));
     }
@@ -581,25 +640,27 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
     );
   };
 
-  static findByEmail = (email, transaction = undefined) => {
+  static findByEmail = (email: string, transaction: Transaction | undefined = undefined) => {
     return User.findOne({ where: { email: email.toLowerCase() }, transaction });
   };
 
-  createCollective = async function (userData, transaction?: Transaction) {
+  createCollective = async function (this: User, userData, transaction?: Transaction) {
     if (this.CollectiveId) {
       return Promise.reject(new Error('User already has a collective'));
     }
     const sequelizeParams = transaction ? { transaction } : undefined;
     let collectiveName = userData.name;
-    if (!collectiveName || collectiveName.trim().length === 0) {
-      collectiveName = 'incognito';
-    } else if (slugify(collectiveName).length === 0) {
-      collectiveName = 'user';
+    let slug: string | undefined;
+    if (!collectiveName || collectiveName.trim().length === 0 || slugify(collectiveName).length === 0) {
+      // No usable name: a neutral placeholder with a `user-…` slug. `editAccount` derives the slug from the name once set
+      collectiveName = PLACEHOLDER_USER_NAME;
+      slug = await Collective.generateSlug(null);
     }
 
     const userCollectiveData = {
       type: CollectiveType.USER,
       name: collectiveName,
+      slug,
       legalName: userData.legalName,
       image: userData.image,
       description: userData.description,
@@ -639,17 +700,22 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
 
     // It's difficult to predict when the image will be updated by findImageForUser
     // So we skip that in test environment to make it more predictable
-    if (!['ci', 'test'].includes(config.env)) {
-      user.collective.findImageForUser(user);
+    if (!(['ci', 'test'] as Array<string | undefined>).includes(config.env)) {
+      // The image update runs outside of the transaction, so wait for the profile to be committed
+      if (transaction) {
+        transaction.afterCommit(() => void user.collective!.findImageForUser(user));
+      } else {
+        user.collective!.findImageForUser(user);
+      }
     }
     user.CollectiveId = user.collective.id;
     await user.save(sequelizeParams);
     return user;
   };
 
-  static splitName = name => {
-    let firstName = null,
-      lastName = null;
+  static splitName = (name: string | null | undefined) => {
+    let firstName: string | null = null,
+      lastName: string | null = null;
     if (name) {
       const tokens = name.split(' ');
       firstName = tokens[0];
@@ -659,10 +725,6 @@ class User extends ModelWithPublicId<EntityShortIdPrefix.User, InferAttributes<U
   };
 
   // Getters
-
-  hasTwoFactorAuthentication(): NonAttribute<Promise<boolean>> {
-    return twoFactorAuthLib.userHasTwoFactorAuthEnabled(this);
-  }
 
   // @deprecated
   get name(): NonAttribute<Promise<string>> {
@@ -875,6 +937,28 @@ User.init(
   {
     sequelize,
     paranoid: true,
+    hooks: {
+      beforeSave: async (user, options) => {
+        // A user must be linked to their individual profile: `hasRole`, `isAdmin`, `isMember` give admin access to
+        // `CollectiveId` and `safeDestroy` deletes it, so it can't be another type of account (e.g. an organization)
+        if (user.CollectiveId && user.changed('CollectiveId')) {
+          const collective = await Collective.findByPk(user.CollectiveId, {
+            attributes: ['id', 'type'],
+            paranoid: false,
+            transaction: options.transaction,
+          });
+          if (collective && collective.type !== CollectiveType.USER) {
+            throw new ValidationFailed('A user can only be linked to an individual profile');
+          }
+        }
+      },
+      beforeBulkUpdate: options => {
+        // Run `beforeSave` for each updated user when the link to the profile changes
+        if (options.fields?.includes('CollectiveId')) {
+          options.individualHooks = true;
+        }
+      },
+    },
   },
 );
 

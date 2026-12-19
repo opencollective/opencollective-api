@@ -11,10 +11,10 @@ import { fakeOrganization, fakeUser } from '../../test-helpers/fake-data';
 
 describe('server/lib/url-utils', () => {
   describe('getEditRecurringContributionsUrl', () => {
-    it('generates link for user', async () => {
+    it('generates a slug-independent link for user (guest slugs change when the account is confirmed)', async () => {
       const user = await fakeUser();
       expect(getEditRecurringContributionsUrl(user.collective)).to.equal(
-        `${config.host.website}/dashboard/${user.collective.slug}/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
+        `${config.host.website}/dashboard/me/outgoing-contributions?status=ACTIVE&status=ERROR&type=RECURRING`,
       );
     });
 

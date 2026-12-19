@@ -16,13 +16,13 @@ class EmojiReaction extends Model<InferAttributes<EmojiReaction>, InferCreationA
   declare public readonly id: CreationOptional<number>;
   declare public UserId: ForeignKey<User['id']>;
   declare public FromCollectiveId: number;
-  declare public CommentId: number;
-  declare public UpdateId: number;
+  declare public CommentId: number | null;
+  declare public UpdateId: number | null;
   declare public emoji: ReactionEmoji;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
 
-  static async addReactionOnComment(user, commentId: number, emoji: ReactionEmoji) {
+  static async addReactionOnComment(user: User, commentId: number, emoji: ReactionEmoji) {
     try {
       return await EmojiReaction.create({
         UserId: user.id,
@@ -32,7 +32,7 @@ class EmojiReaction extends Model<InferAttributes<EmojiReaction>, InferCreationA
       });
     } catch (e) {
       // Don't scream if the reaction already exists
-      if (e.name === 'SequelizeUniqueConstraintError') {
+      if ((e as Error).name === 'SequelizeUniqueConstraintError') {
         return EmojiReaction.findOne({
           where: {
             UserId: user.id,
@@ -47,7 +47,7 @@ class EmojiReaction extends Model<InferAttributes<EmojiReaction>, InferCreationA
     }
   }
 
-  static async addReactionOnUpdate(user, updateId, emoji: ReactionEmoji) {
+  static async addReactionOnUpdate(user: User, updateId: number, emoji: ReactionEmoji) {
     try {
       return await EmojiReaction.create({
         UserId: user.id,
@@ -57,7 +57,7 @@ class EmojiReaction extends Model<InferAttributes<EmojiReaction>, InferCreationA
       });
     } catch (e) {
       // Don't scream if the reaction already exists
-      if (e.name === 'SequelizeUniqueConstraintError') {
+      if ((e as Error).name === 'SequelizeUniqueConstraintError') {
         return EmojiReaction.findOne({
           where: {
             UserId: user.id,

@@ -20,7 +20,23 @@ const stripe = new Stripe(config.stripe.secret, { apiVersion: '2015-04-07', maxN
 
 export default stripe;
 
-export const StripeCustomToken = token => {
+/**
+ * PaymentIntent statuses from which the intent can still be confirmed, and that `paymentIntents.cancel` accepts.
+ *
+ * Our client is pinned to API version 2015-04-07 (above), which returns the legacy names `requires_source`
+ * and `requires_source_action` (renamed `requires_payment_method` and `requires_action` in 2019-02-11).
+ * The current names are kept for objects rendered with a newer API version.
+ */
+export const CANCELLABLE_PAYMENT_INTENT_STATUSES: readonly string[] = [
+  'requires_payment_method',
+  'requires_source', // legacy name of `requires_payment_method`
+  'requires_confirmation',
+  'requires_action',
+  'requires_source_action', // legacy name of `requires_action`
+  'requires_capture',
+];
+
+export const StripeCustomToken = (token: string) => {
   // Starting on stripe@v12, the default API version is set by the stripe package.
   // We need to hardcode the API version that we are compatible with.
   // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -29,7 +45,10 @@ export const StripeCustomToken = token => {
   return stripe;
 };
 
-export const extractFees = (balance, currency) => {
+export const extractFees = (
+  balance: { fee: number; fee_details: Array<{ type: string; amount: number }> },
+  currency: string,
+) => {
   const fees = {
     total: convertFromStripeAmount(currency, balance.fee),
     stripeFee: 0,
@@ -53,7 +72,7 @@ export const extractFees = (balance, currency) => {
  * Returns true if token is a valid stripe test token.
  * See https://stripe.com/docs/testing#cards
  */
-export const isTestToken = token => {
+export const isTestToken = (token: string) => {
   return (
     [
       'tok_visa',
@@ -90,7 +109,7 @@ export const convertFromStripeAmount = (currency: string, amount: number) => {
   }
 };
 
-export const retrieveChargeWithRefund = async (chargeId, stripeAccount) => {
+export const retrieveChargeWithRefund = async (chargeId, stripeAccount: { username: string }) => {
   const charge = await stripe.charges.retrieve(
     chargeId,
     {
@@ -122,7 +141,7 @@ export const retrieveChargeWithRefund = async (chargeId, stripeAccount) => {
 };
 
 export const getSpendingLimitIntervalDates = (spendingLimitInterval: VirtualCardLimitIntervals) => {
-  const now = moment().utc(true);
+  const now = moment.utc();
 
   // Stripe spending limit intervals start on UTC midnight for daily, Sunday at midnight UTC for weekly and 1st of the month or year
   // https://stripe.com/docs/api/issuing/cards/object#issuing_card_object-spending_controls-spending_limits-interval
@@ -132,11 +151,14 @@ export const getSpendingLimitIntervalDates = (spendingLimitInterval: VirtualCard
         renewedOn: now.startOf('day').toISOString(),
         renewsOn: now.add(1, 'day').startOf('day').toISOString(),
       };
-    case VirtualCardLimitIntervals.WEEKLY:
+    case VirtualCardLimitIntervals.WEEKLY: {
+      // `.day(0)` is Sunday whatever the locale (`startOf('isoWeek')` would be Monday)
+      const startOfWeek = now.startOf('day').day(0);
       return {
-        renewedOn: now.startOf('isoWeek').toISOString(),
-        renewsOn: now.add(1, 'week').startOf('isoWeek').toISOString(),
+        renewedOn: startOfWeek.toISOString(),
+        renewsOn: startOfWeek.clone().add(1, 'week').toISOString(),
       };
+    }
     case VirtualCardLimitIntervals.MONTHLY:
       return {
         renewedOn: now.startOf('month').toISOString(),
@@ -173,7 +195,7 @@ function getDashboardUrl(path: string, accountId?: string) {
 /**
  * Sanitizes a Stripe error before sending it to the client.
  */
-export function sanitizeStripeError(stripeError) {
+export function sanitizeStripeError(stripeError: object | null | undefined) {
   if (!stripeError) {
     return null;
   }

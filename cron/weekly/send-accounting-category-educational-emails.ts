@@ -29,7 +29,7 @@ if (!process.env.MANUAL) {
  * Check if the expense was misclassified by the given role.
  * Doesn't return expenses where `role` wasn't given a chance to pick the category (data.valuesByRole.{role}.accountingCategory is null).
  */
-const shouldSendEmailForRole = (expense: Expense, role: ExpenseRoles | `${ExpenseRoles}`): boolean => {
+const shouldSendEmailForRole = (expense: Expense, role: ExpenseRoles | `${ExpenseRoles}`): boolean | undefined => {
   const selectedCategory = get(expense, `data.valuesByRole.${role}.accountingCategory`);
   return selectedCategory && selectedCategory.id !== expense.AccountingCategoryId;
 };
@@ -96,26 +96,27 @@ export const getRecentMisclassifiedExpenses = async () => {
 
   return expenses.filter(expense => {
     // Check the submitter/admins were allowed to pick the category
-    return expense.accountingCategory.isCompatibleWithExpenseType(expense.type);
+    return expense.accountingCategory!.isCompatibleWithExpenseType(expense.type);
   });
 };
 
 /**
  * Filters `collectiveIds` to return only the ones that got the accounting category wrong in the last expense.
  */
-const getLastAccountingCategoryPick = (userId: number, expense: Expense): number => {
+const getLastAccountingCategoryPick = (userId: number, expense: Expense): number | undefined => {
   if (!userId) {
     return undefined;
   }
 
-  const userActivities = expense.activities.filter(a => a.UserId === userId);
+  // System activities (e.g. payout method or tax form fan-out) carry the expense's current category but are not picks
+  const userActivities = expense.activities!.filter(a => a.UserId === userId && !a.data?.isSystem);
   const orderedUserActivities = orderBy(userActivities, 'id', 'desc');
   const lastCategoryPick = orderedUserActivities.find(a => has(a.data, 'expense.AccountingCategoryId'));
   return lastCategoryPick?.data.expense.AccountingCategoryId;
 };
 
-const getCollectiveIdToUserMap = async (collectiveIds: number[]): Promise<Record<number, User>> => {
-  const collectiveIdToUserIds: Record<number, User> = {};
+const getCollectiveIdToUserMap = async (collectiveIds: number[]): Promise<Record<string, User>> => {
+  const collectiveIdToUserIds: Record<string, User> = {};
   const allUsers = await User.findAll({
     where: { CollectiveId: uniq(collectiveIds) },
     include: [{ association: 'collective', required: true, attributes: ['id', 'name', 'legalName'] }],
@@ -134,7 +135,7 @@ type ClassificationMistake = {
 
 type GroupedMisclassifiedExpenses = Map<User, ClassificationMistake[]>;
 
-const adminsCache = {};
+const adminsCache: Record<number, number[]> = {};
 
 const getAdminIds = async (collective: Collective): Promise<number[]> => {
   if (adminsCache[collective.id]) {
@@ -162,25 +163,25 @@ export const groupMisclassifiedExpensesByAccount = async (
 
     // For collective admins
     if (shouldSendEmailForRole(expense, 'collectiveAdmin')) {
-      const collectiveAdmins = await getAdminIds(expense.collective);
+      const collectiveAdmins = await getAdminIds(expense.collective!);
       collectiveAdmins.forEach(id => addCollectiveIdToCheck(id, ExpenseRoles.collectiveAdmin));
     }
     // For submitters & payee
     if (shouldSendEmailForRole(expense, 'submitter')) {
       // Check the submitter
-      addCollectiveIdToCheck(expense.User.CollectiveId, ExpenseRoles.submitter);
+      addCollectiveIdToCheck(expense.User!.CollectiveId, ExpenseRoles.submitter);
 
       // If the payee is a collective/org, check if the admins picked the wrong category
-      if (expense.fromCollective.type === 'USER') {
+      if (expense.fromCollective!.type === 'USER') {
         addCollectiveIdToCheck(expense.FromCollectiveId, ExpenseRoles.submitter);
       } else {
-        const fromCollectiveAdmins = await getAdminIds(expense.fromCollective);
+        const fromCollectiveAdmins = await getAdminIds(expense.fromCollective!);
         fromCollectiveAdmins.map(id => addCollectiveIdToCheck(id, ExpenseRoles.submitter));
       }
     }
 
     // Filter out host admins
-    const hostAdmins = await getAdminIds(expense.host);
+    const hostAdmins = await getAdminIds(expense.host!);
     hostAdmins.forEach(id => delete collectiveIdsToCheck[id]);
 
     // Add to the list of expenses to check
@@ -198,10 +199,14 @@ export const groupMisclassifiedExpensesByAccount = async (
   );
 
   // Check all users
-  const result: Record<number, ClassificationMistake[]> = {};
+  const result: Record<string, ClassificationMistake[]> = {};
   for (const { expense, collectiveIdsToCheck } of toCheck) {
     for (const [collectiveId, role] of Object.entries(collectiveIdsToCheck)) {
       const user = collectiveIdToUser[collectiveId];
+      if (!user) {
+        continue; // The profile can be an admin or a payee without having a user anymore
+      }
+
       const selectedCategoryId = getLastAccountingCategoryPick(user.id, expense);
       if (selectedCategoryId && selectedCategoryId !== expense.AccountingCategoryId) {
         result[collectiveId] = uniqBy(
@@ -231,7 +236,7 @@ const buildAccountingCategoriesCache = async (
 
   // Build base cache from the accounting categories of the expenses
   const result: Record<number, AccountingCategory> = {};
-  allExpenses.forEach(expense => (result[expense.AccountingCategoryId] = expense.accountingCategory));
+  allExpenses.forEach(expense => (result[expense.AccountingCategoryId] = expense.accountingCategory!));
 
   // Load additional accounting categories
   const categoryIdsToLoad = difference(additionalAccountingCategoryIds, Object.keys(result));
@@ -258,9 +263,9 @@ const prepareEmailData = (
   if (!mistakesWithCategories.length) {
     return null;
   } else {
-    const allHostsInfo = mistakesWithCategories.map(({ expense }) => expense.host.info);
+    const allHostsInfo = mistakesWithCategories.map(({ expense }) => expense.host!.info);
     return {
-      recipientName: user.collective.name || user.collective.legalName,
+      recipientName: user.collective!.name || user.collective!.legalName,
       user: user.info,
       allRoles: uniq(mistakes.map(({ role }) => role)).sort(),
       allHosts: uniqBy(allHostsInfo, 'id'),
@@ -269,8 +274,8 @@ const prepareEmailData = (
         selectedCategory: mistake.selectedCategory.publicInfo,
         expense: {
           ...mistake.expense.info,
-          accountingCategory: mistake.expense.accountingCategory.publicInfo,
-          collective: mistake.expense.collective.info,
+          accountingCategory: mistake.expense.accountingCategory!.publicInfo,
+          collective: mistake.expense.collective!.info,
         },
       })),
     };
@@ -290,7 +295,7 @@ const sendAllEmails = async (groupedMistakes: GroupedMisclassifiedExpenses): Pro
       mistakes.forEach(({ expense }) => sentForExpenseIds.add(expense.id));
     } catch (e) {
       logger.error(`Error sending accounting category educational email to user ${user.id}:`, e);
-      failures.push({ user: pick(user, ['id', 'CollectiveId', 'email']), error: e?.message || e });
+      failures.push({ user: pick(user, ['id', 'CollectiveId', 'email']), error: (e as Error)?.message || e });
     }
   }
 

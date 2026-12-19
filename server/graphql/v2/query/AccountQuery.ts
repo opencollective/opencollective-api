@@ -1,16 +1,16 @@
 import type Express from 'express';
-import { GraphQLBoolean, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLInterfaceType, GraphQLObjectType, GraphQLString } from 'graphql';
 
 import { getGithubHandleFromUrl, getGithubUrlFromHandle } from '../../../lib/github';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import models from '../../../models';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
-import { NotFound } from '../../errors';
+import { BadRequest, NotFound } from '../../errors';
 import { idDecode } from '../identifiers';
 import { GraphQLAccount } from '../interface/Account';
 
-export const buildAccountQuery = ({ objectType }) => ({
+export const buildAccountQuery = ({ objectType }: { objectType: GraphQLObjectType | GraphQLInterfaceType }) => ({
   type: objectType,
   args: {
     id: {
@@ -31,7 +31,11 @@ export const buildAccountQuery = ({ objectType }) => ({
       description: `If false, will return null instead of an error if the ${objectType.name} is not found`,
     },
   },
-  async resolve(_, args, req: Express.Request) {
+  async resolve(
+    _: void,
+    args: { id?: string; slug?: string; githubHandle?: string; throwIfMissing?: boolean },
+    req: Express.Request,
+  ) {
     let collective;
     if (args.slug) {
       const slug = args.slug.toLowerCase();
@@ -52,16 +56,20 @@ export const buildAccountQuery = ({ objectType }) => ({
       if (!collective) {
         // If it's a repository, try again with organization/user
         const githubHandle = getGithubHandleFromUrl(repositoryUrl);
-        if (githubHandle.includes('/')) {
-          const [githubOrg] = githubHandle.split('/');
+        if (githubHandle!.includes('/')) {
+          const [githubOrg] = githubHandle!.split('/');
           collective = await models.Collective.findOne({ where: { githubHandle: githubOrg } });
         }
       }
     } else {
-      return new Error('Please provide a slug or an id');
+      throw new BadRequest('Please provide a slug or an id');
     }
 
-    if (!collective || (objectType.isTypeOf && !objectType.isTypeOf(collective))) {
+    if (
+      !collective ||
+      ((objectType as { isTypeOf?: (value: unknown) => unknown }).isTypeOf &&
+        !(objectType as unknown as { isTypeOf: (value: unknown) => unknown }).isTypeOf(collective))
+    ) {
       if (args.throwIfMissing) {
         throw new NotFound(`${objectType.name} Not Found`);
       } else {

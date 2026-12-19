@@ -62,6 +62,7 @@ import { roundCentsAmount } from '../../server/lib/currency';
 import logger from '../../server/lib/logger';
 import { getHostPlatformTipsAccount, getOrCreateHostPlatformTipsAccount } from '../../server/lib/transactions';
 import models, { sequelize } from '../../server/models';
+import type Transaction from '../../server/models/Transaction';
 import { TransactionSettlementStatus } from '../../server/models/TransactionSettlement';
 
 const PLATFORM_TIP = TransactionKind.PLATFORM_TIP;
@@ -84,9 +85,9 @@ export const convertPlatformTipsToNewLedger = async ({
   dryRun = true,
   limit = null,
 }: {
-  hostSlug: string;
-  from: string;
-  to: string;
+  hostSlug?: string;
+  from?: string;
+  to?: string;
   dryRun?: boolean;
   limit?: number | null;
 }) => {
@@ -123,7 +124,7 @@ export const convertPlatformTipsToNewLedger = async ({
   }
   if (!host.hasNewPlatformTipsLedger()) {
     logger.warn(
-      `Host "${HOST_SLUG}" does not have settings.newPlatformTipsLedger enabled. ` +
+      `Host "${HOST_SLUG}" does not have data.newPlatformTipsLedger enabled. ` +
         `This script will still convert historical tips, but new tips will keep using the legacy flow until the flag is set.`,
     );
   }
@@ -139,7 +140,7 @@ export const convertPlatformTipsToNewLedger = async ({
 
   // Builds the `data` block stamped on a converted row: the queryable `migration` marker plus a
   // detail object explaining what happened and (for re-pointed rows) the values to restore on rollback.
-  const conversionMeta = (existingData, detail) => ({
+  const conversionMeta = (existingData: Transaction['data'] | null, detail: Record<string, unknown>) => ({
     ...(existingData || {}),
     migration: MIGRATION,
     platformTipsLedgerConversion: { convertedAt, host: host.slug, ...detail },
@@ -302,7 +303,7 @@ export const convertPlatformTipsToNewLedger = async ({
       //    and re-denominate it to the host currency, stashing the pre-conversion account ids and
       //    host-currency fields under data.platformTipsLedgerConversion.previous for rollback.
       creditRow.set({
-        CollectiveId: platformTipsAccount.id,
+        CollectiveId: platformTipsAccount!.id,
         HostCollectiveId: host.id,
         hostCurrency: newHostCurrency,
         hostCurrencyFxRate: newHostCurrencyFxRate,
@@ -331,7 +332,7 @@ export const convertPlatformTipsToNewLedger = async ({
       });
       if (debitRow) {
         debitRow.set({
-          FromCollectiveId: platformTipsAccount.id,
+          FromCollectiveId: platformTipsAccount!.id,
           data: conversionMeta(debitRow.data, {
             path,
             action: 're-pointed-platform-tip-debit',
@@ -344,9 +345,9 @@ export const convertPlatformTipsToNewLedger = async ({
       if (isApplicationFee) {
         // New flow: application-fee tips carry an APPLICATION_FEE pair (platform-tips -> OFiTech)
         // instead of a debt/settlement. Reload the re-pointed credit so the pair derives the right accounts.
-        const platformTipTransaction = await models.Transaction.findByPk(creditRow.id, {
+        const platformTipTransaction = (await models.Transaction.findByPk(creditRow.id, {
           transaction: sequelizeTransaction,
-        });
+        }))!;
         await models.Transaction.createApplicationFeeTransactions({ platformTipTransaction }, { sequelizeTransaction });
         // Stamp the freshly-created APPLICATION_FEE pair so a rollback can find and delete it.
         await sequelize.query(

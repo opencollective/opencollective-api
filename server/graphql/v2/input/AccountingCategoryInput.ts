@@ -97,7 +97,7 @@ export const GraphQLAccountingCategoryReferenceInput = new GraphQLInputObjectTyp
 
 export const fetchAccountingCategoryWithReference = async (
   input: GraphQLAccountingCategoryReferenceInputFields,
-  { loaders = null, throwIfMissing = false }: { loaders?: Loaders; throwIfMissing?: boolean } = {},
+  { loaders = null, throwIfMissing = false }: { loaders?: Loaders | null; throwIfMissing?: boolean } = {},
 ) => {
   let category;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.AccountingCategory)) {

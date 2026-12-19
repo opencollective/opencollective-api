@@ -34,7 +34,7 @@ type UserCreationRequest = {
  */
 export const getOrCreateGuestProfile = async (
   { email, name, legalName, location, currency }: UserInfoInput,
-  creationRequest: UserCreationRequest = null,
+  creationRequest: UserCreationRequest | null = null,
   { throwIfAVerifiedAccountExists = true } = {},
 ): Promise<GuestProfileDetails> => {
   const emailConfirmationToken = crypto.randomBytes(48).toString('hex');

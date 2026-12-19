@@ -6,6 +6,7 @@ import OrderStatuses from '../../constants/order-status';
 import models from '../../models';
 import { getPaymentIntentCharge } from '../../paymentProviders/stripe/common';
 import { stripePaymentIntentFailed, stripePaymentIntentSucceeded } from '../../paymentProviders/stripe/webhook';
+import { reportMessageToSentry } from '../sentry';
 import stripe from '../stripe';
 
 /** Builds the minimal `Stripe.Event` wrapper needed to re-run a payment intent webhook handler locally */
@@ -27,7 +28,10 @@ const buildPaymentIntentEvent = <T extends Stripe.PaymentIntentSucceededEvent | 
     type,
   }) as unknown as T;
 
-export const syncOrder = async (order, { IS_DRY, logging }: { IS_DRY?; logging? } = {}) => {
+export const syncOrder = async (
+  order,
+  { IS_DRY, logging }: { IS_DRY?: unknown; logging?: (message: string) => unknown } = {},
+) => {
   logging?.(`Processing order ${order.id}...`);
   const storedStripePaymentIntent = order.data.stripePaymentIntent;
   if (!storedStripePaymentIntent?.id) {
@@ -50,9 +54,49 @@ export const syncOrder = async (order, { IS_DRY, logging }: { IS_DRY?; logging? 
     if (transaction) {
       logging?.(`Order ${transaction.OrderId} already processed charge ${charge.id}`);
       if (transaction.OrderId !== order.id) {
+        if (!IS_DRY) {
+          await order.update({
+            status: OrderStatuses.CANCELLED,
+            data: omit(order.data, ['stripePaymentIntent']),
+          });
+        }
+        return;
+      }
+
+      // The order was loaded at the start of the cron page: a webhook may have settled it since
+      await order.reload();
+      if (order.status !== OrderStatuses.NEW || order.data.stripePaymentIntent?.id !== stripePaymentIntent.id) {
+        // Already settled, or now on a newer payment intent than the one whose charge was recorded: leave it alone
+        return;
+      } else if (order.interval || order.SubscriptionId) {
+        // Settling a recurring contribution also needs its subscription created or advanced, which this repair
+        // does not do. Marking it as paid would end the recurring contribution silently, so leave it for a human:
+        // `createSubscription(order, { lastChargedAt })` from the charge transaction (or advance the existing
+        // subscription), then `order.getOrCreateMembers()` and the accounting category rules, like the webhook.
+        logging?.(`Order ${order.id} is a recurring contribution stuck in NEW, skipping`);
+        if (!IS_DRY && !order.data.staleNewReportedAt) {
+          reportMessageToSentry(`Stripe sync: recurring contribution stuck in NEW with a recorded charge`, {
+            severity: 'warning',
+            extra: {
+              orderId: order.id,
+              subscriptionId: order.SubscriptionId,
+              transactionId: transaction.id,
+              chargeId: charge.id,
+              paymentIntentId: stripePaymentIntent.id,
+            },
+          });
+          // The cron runs hourly: report each order only once
+          await order.update({ data: { ...order.data, staleNewReportedAt: new Date() } });
+        }
+      } else if (!IS_DRY) {
+        // The webhook recorded the charge, but a side effect failed before the order was marked as paid
         await order.update({
-          status: OrderStatuses.CANCELLED,
-          data: omit(order.data, ['stripePaymentIntent']),
+          status: OrderStatuses.PAID,
+          processedAt: transaction.createdAt,
+          data: {
+            ...omit(order.data, ['stripePaymentIntent']),
+            previousStripePaymentIntents: [...(order.data.previousStripePaymentIntents ?? []), stripePaymentIntent],
+          },
         });
       }
       return;

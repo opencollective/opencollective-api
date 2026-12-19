@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface, Sequelize) {
+  async up(queryInterface: import('sequelize').QueryInterface, Sequelize: typeof import('sequelize')) {
     await queryInterface.addColumn('TransactionsImportsRows', 'status', {
       type: Sequelize.ENUM('LINKED', 'IGNORED', 'ON_HOLD', 'PENDING'),
       defaultValue: 'PENDING',
@@ -27,7 +27,7 @@ module.exports = {
     await queryInterface.addIndex('TransactionsImportsRows', ['TransactionsImportId', 'status']);
   },
 
-  async down(queryInterface, Sequelize) {
+  async down(queryInterface: import('sequelize').QueryInterface, Sequelize: typeof import('sequelize')) {
     await queryInterface.removeColumn('TransactionsImportsRows', 'status');
     await queryInterface.addColumn('TransactionsImportsRows', 'isDismissed', {
       type: Sequelize.BOOLEAN,

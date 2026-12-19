@@ -6,6 +6,8 @@ import { GraphQLOffPlatformTransactionsInstitution } from '../object/OffPlatform
 
 const OffPlatformTransactionsInstitutionsQuery = {
   type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLOffPlatformTransactionsInstitution))),
+  // Banks of a country
+  extensions: { cost: { listSize: 500 } },
   description: 'Get financial institutions for off-platform transactions',
   args: {
     country: {
@@ -17,7 +19,7 @@ const OffPlatformTransactionsInstitutionsQuery = {
       description: 'The provider to use for fetching institutions',
     },
   },
-  async resolve(_, args) {
+  async resolve(_: void, args: { country: string; provider: string }) {
     const { country, provider } = args;
 
     if (provider === 'GOCARDLESS') {

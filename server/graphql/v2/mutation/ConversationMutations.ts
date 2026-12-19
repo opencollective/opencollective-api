@@ -1,4 +1,5 @@
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import type express from 'express';
+import { GraphQLBoolean, GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import models from '../../../models';
@@ -8,7 +9,10 @@ import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import GraphQLConversation from '../object/Conversation';
 
-const conversationMutations = {
+// No private-account visibility check here: conversations are only available on public accounts
+// (FEATURE.CONVERSATIONS is `onlyPublicAccounts` in server/lib/allowed-features.ts). If that ever
+// changes, `assertCanSeeAccount(req, conversation.collective)` must be added before following.
+const conversationMutations: GraphQLFieldConfigMap<void, express.Request> = {
   createConversation: {
     type: GraphQLConversation,
     description: 'Create a conversation. Scope: "conversations".',
@@ -104,10 +108,10 @@ const conversationMutations = {
       }
 
       if (isActive) {
-        await models.ConversationFollower.follow(req.remoteUser.id, conversationId);
+        await models.ConversationFollower.follow(req.remoteUser.id, conversationId!);
         return true;
       } else {
-        await models.ConversationFollower.unfollow(req.remoteUser.id, conversationId);
+        await models.ConversationFollower.unfollow(req.remoteUser.id, conversationId!);
         return false;
       }
     },

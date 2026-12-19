@@ -1,6 +1,10 @@
+/* eslint-disable camelcase */
 import { expect } from 'chai';
+import config from 'config';
+import nock from 'nock';
 
-import { getGithubHandleFromUrl, getGithubUrlFromHandle } from '../../../server/lib/github';
+import { checkGithubStars, getGithubHandleFromUrl, getGithubUrlFromHandle } from '../../../server/lib/github';
+import { randStr } from '../../test-helpers/fake-data';
 
 const VALID_GITHUB_PROFILES = {
   'https://github.com/opencollective': 'opencollective',
@@ -26,6 +30,33 @@ const INVALID_GITHUB_HANDLES = [
 ];
 
 describe('server/lib/github', () => {
+  describe('checkGithubStars', () => {
+    afterEach(() => {
+      nock.cleanAll();
+    });
+
+    it('rejects an organization without a repository with enough stars', async () => {
+      const org = randStr('org-');
+      nock('https://api.github.com')
+        .get(`/orgs/${org}/repos`)
+        .query(true)
+        .reply(200, [{ name: 'repo', full_name: `${org}/repo`, owner: { login: org }, stargazers_count: 1 }]);
+
+      await expect(checkGithubStars(org)).to.be.rejectedWith(
+        `The organization need at least one repository with ${config.githubFlow.minNbStars} GitHub stars.`,
+      );
+    });
+
+    it('rejects with the same error when the organization repositories cannot be fetched', async () => {
+      const org = randStr('org-');
+      nock('https://api.github.com').get(`/orgs/${org}/repos`).query(true).reply(500, { message: 'Server Error' });
+
+      await expect(checkGithubStars(org)).to.be.rejectedWith(
+        `The organization need at least one repository with ${config.githubFlow.minNbStars} GitHub stars.`,
+      );
+    });
+  });
+
   describe('getGithubHandleFromUrl', () => {
     it('should return the github handle from a url', () => {
       Object.entries(VALID_GITHUB_PROFILES).forEach(([url, handle]) => {

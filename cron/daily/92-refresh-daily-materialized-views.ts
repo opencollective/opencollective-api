@@ -30,10 +30,10 @@ async function run() {
       const [runSeconds, runMilliSeconds] = process.hrtime(startTime);
       logger.info(`${view} materialized view refreshed in ${runSeconds}.${runMilliSeconds} seconds`);
     } catch (e) {
-      reportErrorToSentry(e, { handler: HandlerType.CRON, severity: 'error', extra: { view } });
+      reportErrorToSentry(e as Error, { handler: HandlerType.CRON, severity: 'error', extra: { view } });
       const [runSeconds, runMilliSeconds] = process.hrtime(startTime);
       logger.error(
-        `Error while refreshing ${view} materialized view after ${runSeconds}.${runMilliSeconds} seconds: ${e.message}`,
+        `Error while refreshing ${view} materialized view after ${runSeconds}.${runMilliSeconds} seconds: ${(e as Error).message}`,
         e,
       );
     }

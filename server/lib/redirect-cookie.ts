@@ -1,8 +1,9 @@
 import config from 'config';
+import type { Response } from 'express';
 
 const cookieName = 'rootRedirectDashboard';
 
-export const setRedirectCookie = res => {
+export const setRedirectCookie = (res: Response) => {
   res.cookie(cookieName, 'true', {
     secure: true,
     httpOnly: true,
@@ -11,6 +12,6 @@ export const setRedirectCookie = res => {
   });
 };
 
-export const clearRedirectCookie = res => {
+export const clearRedirectCookie = (res: Response) => {
   res.clearCookie(cookieName);
 };

@@ -1,10 +1,13 @@
 import { expect } from 'chai';
+import config from 'config';
 import sinon from 'sinon';
 
+import PlatformConstants from '../../../../server/constants/platform';
 import * as LibCurrency from '../../../../server/lib/currency';
-import { runOCRForExpenseFile } from '../../../../server/lib/ocr';
+import { runOCRForExpenseFile, userCanUseOCR } from '../../../../server/lib/ocr';
 import { ExpenseOCRParseResult, ExpenseOCRService } from '../../../../server/lib/ocr/ExpenseOCRService';
-import { fakeUploadedFile } from '../../../test-helpers/fake-data';
+import { fakeOrganization, fakeUploadedFile, fakeUser, randStr } from '../../../test-helpers/fake-data';
+import { resetTestDB } from '../../../utils';
 
 describe('server/lib/ocr/index.ts', () => {
   let sandbox;
@@ -15,6 +18,34 @@ describe('server/lib/ocr/index.ts', () => {
 
   afterEach(() => {
     sandbox.restore();
+  });
+
+  describe('userCanUseOCR', () => {
+    before(resetTestDB);
+
+    beforeEach(() => {
+      sandbox.stub(config, 'env').value('production');
+    });
+
+    it('returns false without a user', async () => {
+      expect(await userCanUseOCR(null)).to.be.false;
+    });
+
+    it('returns false for users that are not admins of an internal host', async () => {
+      const user = await fakeUser();
+      expect(await userCanUseOCR(user)).to.be.false;
+    });
+
+    it('returns true for admins of an internal host', async () => {
+      const platform = await fakeOrganization({
+        id: PlatformConstants.PlatformCollectiveId,
+        slug: randStr('platform-'),
+      });
+      const user = await fakeUser();
+      await platform.addUserWithRole(user, 'ADMIN');
+      await user.populateRoles();
+      expect(await userCanUseOCR(user)).to.be.true;
+    });
   });
 
   describe('runOCRForExpenseFile', () => {

@@ -136,18 +136,20 @@ const stringifyWiseIds = <T>(value: T): T => {
   return value;
 };
 
+type TransferBody = { customerTransactionId?: unknown; details?: { reference?: unknown } };
+
 describe('/test/stories/transferwise.test.ts', () => {
   useIntegrationTestRecorder(
     config.transferwise.apiUrl,
     __filename,
     nock => {
       // Ignore our randomly generated customerTransactionId
-      if (nock.body?.customerTransactionId) {
-        nock.body.customerTransactionId = /.+/i;
+      if ((nock.body as TransferBody)?.customerTransactionId) {
+        (nock.body as TransferBody).customerTransactionId = /.+/i;
       }
       // The transfer `reference` is the auto-incremented expense id, which shifts when tests are added
-      if (nock.body?.details?.reference) {
-        nock.body.details.reference = /.+/i;
+      if ((nock.body as TransferBody)?.details?.reference) {
+        (nock.body as TransferBody).details!.reference = /.+/i;
       }
       return nock;
     },

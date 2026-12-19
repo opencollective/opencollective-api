@@ -10,7 +10,11 @@ import { Forbidden } from '../../../errors';
 import { GraphQLExportRequestCollection } from '../../collection/ExportRequestCollection';
 import { GraphQLExportRequestStatus } from '../../enum/ExportRequestStatus';
 import { GraphQLExportRequestType } from '../../enum/ExportRequestType';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../../input/AccountReferenceInput';
 import { CollectionArgs, CollectionReturnType } from '../../interface/Collection';
 
 const ExportRequestsCollectionQuery = {
@@ -30,7 +34,11 @@ const ExportRequestsCollectionQuery = {
       description: 'Filter by export request status',
     },
   },
-  async resolve(_: void, args, req: Express.Request): Promise<CollectionReturnType> {
+  async resolve(
+    _: void,
+    args: { limit: number; offset: number; account: AccountReferenceInput; type?: string; status?: string },
+    req: Express.Request,
+  ): Promise<CollectionReturnType> {
     checkRemoteUserCanUseExportRequests(req);
 
     // Fetch account and check permissions

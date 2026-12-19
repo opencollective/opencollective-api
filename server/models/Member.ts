@@ -20,9 +20,8 @@ import { ModelWithPublicId } from './ModelWithPublicId';
 import Tier from './Tier';
 import User from './User';
 
-const invalidateContributorsCacheUsingInstance = instance => {
+const invalidateContributorsCacheUsingInstance = (instance: Member): void => {
   invalidateContributorsCache(instance.CollectiveId);
-  return null;
 };
 
 class Member extends ModelWithPublicId<
@@ -37,13 +36,13 @@ class Member extends ModelWithPublicId<
   declare public CreatedByUserId: ForeignKey<User['id']>;
   declare public MemberCollectiveId: ForeignKey<Collective['id']>;
   declare public CollectiveId: ForeignKey<Collective['id']>;
-  declare public TierId: ForeignKey<Tier['id']>;
+  declare public TierId: ForeignKey<Tier['id']> | null;
   declare public role: roles;
-  declare public description: string;
-  declare public publicMessage: string;
-  declare public since: Date;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
+  declare public description: string | null;
+  declare public publicMessage: string | null;
+  declare public since: CreationOptional<Date>;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
   declare public deletedAt?: Date;
 
   declare public tier?: NonAttribute<Tier>;
@@ -90,7 +89,7 @@ class Member extends ModelWithPublicId<
     childCollective: Collective,
     parentCollective: Collective,
     user: User,
-    memberInfo,
+    memberInfo: { description?: string; since?: Date },
     options: { transaction?: Transaction } = {},
   ) {
     const CONNECTED_ACCOUNT_ACCEPTED_TYPES = [
@@ -116,7 +115,7 @@ class Member extends ModelWithPublicId<
       CollectiveId: parentCollective.id,
     };
 
-    const createMembership = async transaction => {
+    const createMembership = async (transaction: Transaction) => {
       const existingMember = await Member.findOne({ where: uniqueMemberAttributes, transaction });
       if (existingMember) {
         return existingMember;

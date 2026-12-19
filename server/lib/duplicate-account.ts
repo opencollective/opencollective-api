@@ -15,7 +15,10 @@ export type DuplicateAccountDataType = {
 /**
  * Returns a slug that is not already taken
  */
-const getNewAccountSlug = async (originalAccount: Collective, userProvidedSlug: string): Promise<string> => {
+const getNewAccountSlug = async (
+  originalAccount: Collective,
+  userProvidedSlug: string | undefined,
+): Promise<string> => {
   if (originalAccount.type === CollectiveType.EVENT && originalAccount.slug.match(/-[0-9a-zA-Z]+$/)) {
     // Events normally have a random string at the end. We replace it by another random string
     const baseSlug = userProvidedSlug || originalAccount.slug.replace(/-[0-9a-zA-Z]+$/, '');
@@ -61,7 +64,7 @@ const duplicateCollectiveProfile = async (
       },
     );
   } catch (e) {
-    if (e.name === 'SequelizeUniqueConstraintError') {
+    if ((e as Error).name === 'SequelizeUniqueConstraintError') {
       throw new Error('This slug is already taken');
     } else {
       throw e;
@@ -117,7 +120,7 @@ export const duplicateAccount = async (
     transaction?: Transaction;
   } = {},
 ): Promise<Collective> => {
-  const duplicateAccountInTransaction = async transaction => {
+  const duplicateAccountInTransaction = async (transaction: Transaction) => {
     const oldProfileAttributes = omitBy({ name: options.oldName }, isEmpty);
     const newProfileAttributes = {
       slug: options.newSlug,
@@ -144,9 +147,9 @@ export const duplicateAccount = async (
     // Admins
     if (options.include?.admins) {
       const admins = await account.getAdminUsers({ transaction });
-      await Promise.all(admins.map(admin => newAccount.addUserWithRole(admin, 'ADMIN', null, null, transaction)));
+      await Promise.all(admins.map(admin => newAccount.addUserWithRole(admin, 'ADMIN', {}, {}, transaction)));
     } else if (user) {
-      await newAccount.addUserWithRole(user, 'ADMIN', null, null, transaction);
+      await newAccount.addUserWithRole(user, 'ADMIN', {}, {}, transaction);
     }
 
     // Duplicate tiers

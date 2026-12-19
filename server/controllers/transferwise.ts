@@ -2,17 +2,22 @@ import config from 'config';
 import type Express from 'express';
 
 import { Service } from '../constants/connected-account';
+import type { SupportedCurrency } from '../constants/currencies';
 import expenseStatus from '../constants/expense-status';
-import { getExpenseFees, setTransferWiseExpenseAsProcessing } from '../graphql/common/expenses';
+import { enforcePayout2FA, getExpenseFees, setTransferWiseExpenseAsProcessing } from '../graphql/common/expenses';
 import { checkRemoteUserCanUseExpenses } from '../graphql/common/scope-check';
 import { fetchAccountWithReference } from '../graphql/v2/input/AccountReferenceInput';
 import { fetchExpenseWithReference } from '../graphql/v2/input/ExpenseReferenceInput';
+import { convertToCurrency, floatAmountToCents } from '../lib/currency';
 import errors from '../lib/errors';
 import logger from '../lib/logger';
 import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import { simulateTransferSuccess } from '../lib/transferwise';
+import twoFactorAuthLib from '../lib/two-factor-authentication';
 import { wiseIdsEqual } from '../lib/wise-id';
-import models, { Op } from '../models';
+import models, { Collective, Op } from '../models';
+import Expense from '../models/Expense';
+import User from '../models/User';
 import transferwise from '../paymentProviders/transferwise';
 import { handleTransferStateChange } from '../paymentProviders/transferwise/webhook';
 import { BatchGroup, TransferStateChangeEvent } from '../types/transferwise';
@@ -26,6 +31,9 @@ const getErrorStatusCode = (e: unknown): number => {
       ? (e.extensions as { code?: unknown } | undefined)?.code
       : undefined;
   switch (extensionsCode) {
+    case 'BadRequest':
+    case 'ValidationFailed':
+      return 400;
     case 'Unauthorized':
       return 401;
     case 'Forbidden':
@@ -33,12 +41,60 @@ const getErrorStatusCode = (e: unknown): number => {
       return 403;
     case 'NotFound':
       return 404;
+    case 'RateLimitExceeded':
+      return 429;
+    // Wise refused the request for a reason on the host's side (e.g. not enough funds in the Wise balance)
+    case 'transferwise.error.validation':
+      return 422;
     default:
       return 500;
   }
 };
 
-const processPaidExpense = (host, remoteUser, batchGroup: BatchGroup) => async expense => {
+/** 2FA errors are sent as JSON, in the format the frontend expects to prompt for a code and retry */
+const send2FAError = (e: unknown, res: Express.Response): boolean => {
+  const extensions =
+    typeof e === 'object' && e !== null && 'extensions' in e
+      ? (e.extensions as { code?: string; supportedMethods?: unknown; authenticationOptions?: unknown })
+      : undefined;
+  if (extensions?.code === '2FA_REQUIRED') {
+    res.status(401).send({
+      message: (e as Error).message,
+      supportedMethods: extensions.supportedMethods,
+      authenticationOptions: extensions.authenticationOptions,
+    });
+    return true;
+  } else if (extensions?.code === 'INVALID_2FA_CODE') {
+    res.status(401).send({ message: (e as Error).message });
+    return true;
+  }
+
+  return false;
+};
+
+/**
+ * The amount the batch takes out of the host's account, for the payout 2FA rolling limit. Wise debits the source
+ * amount of the quote stored on each expense when it was scheduled, fees included, so that is what is counted. An
+ * expense without a quote falls back to its own amount.
+ */
+const getBatchTotalInHostCurrency = async (host: Collective, expenses: Expense[]): Promise<number> => {
+  const amounts = await Promise.all(
+    expenses.map(e => {
+      const quote = e.data?.quote;
+      if (quote?.sourceCurrency && quote.paymentOption?.sourceAmount) {
+        return convertToCurrency(
+          floatAmountToCents(quote.paymentOption.sourceAmount),
+          quote.sourceCurrency as SupportedCurrency,
+          host.currency,
+        );
+      }
+      return convertToCurrency(e.amount, e.currency, host.currency);
+    }),
+  );
+  return amounts.reduce((total, amount) => total + Number(amount), 0);
+};
+
+const processPaidExpense = (host: Collective, remoteUser: User, batchGroup: BatchGroup) => async (expense: Expense) => {
   try {
     await expense.reload();
     if (expense.data?.transfer) {
@@ -82,15 +138,14 @@ export async function payBatch(
       body.expenseIds?.map(id => fetchExpenseWithReference({ id }).then(expense => expense?.id)),
     );
     const expenses = await models.Expense.findAll({
-      where: { id: { [Op.in]: expenseIds } },
+      where: { id: { [Op.in]: expenseIds as number[] } },
       include: [
         { model: models.PayoutMethod, as: 'PayoutMethod', required: true },
         {
           model: models.Collective,
           as: 'collective',
           attributes: [],
-          // TODO: We should ideally use the host attached to the expense. See https://github.com/opencollective/opencollective/issues/4271
-          where: { HostCollectiveId: host.id },
+          where: { HostCollectiveId: host.id, approvedAt: { [Op.not]: null } },
           required: true,
         },
       ],
@@ -110,11 +165,25 @@ export async function payBatch(
     }
     const x2faApproval = headers['x-2fa-approval'] as string;
 
-    const fundResponse = x2faApproval
-      ? // Forward OTT response if included
-        await transferwise.approveExpenseBatchGroupPayment({ host, x2faApproval, remoteUser })
-      : // Otherwise, send the list of Expenses to pay the batch
-        await transferwise.payExpensesBatchGroup({ host, expenses, remoteUser });
+    let fundResponse: Awaited<ReturnType<typeof transferwise.payExpensesBatchGroup>>;
+    if (x2faApproval) {
+      // The payout 2FA check ran when the batch was sent to Wise, and the approval code it got back can only be used
+      // by the same admin. The host's 2FA policy still applies.
+      await twoFactorAuthLib.enforceForAccount(req, host, { onlyAskOnLogin: true });
+      fundResponse = await transferwise.approveExpenseBatchGroupPayment({ host, expenses, x2faApproval, remoteUser });
+    } else {
+      // Paying the batch is what moves the money, so it goes through the payout 2FA check for its total. Once the batch
+      // is sent to Wise, its amount stays counted even if the call fails: a timeout or a 5xx does not tell whether Wise
+      // funded it, so the count errs on the side of asking for a code sooner.
+      const totalInHostCurrency = await getBatchTotalInHostCurrency(host, expenses);
+      await enforcePayout2FA(
+        req,
+        host,
+        { amount: totalInHostCurrency, currency: host.currency },
+        { isAutomatedPayout: true },
+      );
+      fundResponse = await transferwise.payExpensesBatchGroup({ host, expenses, remoteUser });
+    }
 
     // If OTT response, proxy it to the frontend and return early
     if ('status' in fundResponse && 'headers' in fundResponse) {
@@ -126,11 +195,11 @@ export async function payBatch(
       // Send 200 to the frontend
       res.sendStatus(200);
       // Simulate transfer success in other environments so transactions don't get stuck.
-      if (['development', 'staging'].includes(config.env)) {
+      if (['development', 'staging'].includes(config.env as string)) {
         const connectedAccount = await host.getAccountForPaymentProvider(Service.TRANSFERWISE);
         logger.debug(`Wise: Simulating transfer success for batch group ${fundResponse.id}`);
         for (const transferId of fundResponse.transferIds) {
-          const response = await simulateTransferSuccess(connectedAccount, transferId);
+          const response = await simulateTransferSuccess(connectedAccount!, transferId);
           logger.debug(`Wise: Simulated transfer success for transfer ${transferId}`);
           const expense = expenses.find(e => wiseIdsEqual(e.data.transfer.id, transferId));
           await expense.update({ data: { ...expense.data, transfer: response } });
@@ -147,9 +216,18 @@ export async function payBatch(
       throw new Error(`Could not pay for batch group #${fundResponse.id}, please contact support.`);
     }
   } catch (e) {
+    if (send2FAError(e, res)) {
+      return;
+    }
+
     logger.error('Error paying Wise batch group', e);
-    reportErrorToSentry(e);
-    const message = e.message || 'An error occurred while processing the Wise batch payment.';
-    res.status(getErrorStatusCode(e)).send(message).end();
+    const statusCode = getErrorStatusCode(e);
+    // Refused requests are expected, like too many 2FA attempts or an admin without 2FA on a host that requires it
+    if (statusCode >= 500) {
+      reportErrorToSentry(e as Error);
+    }
+    const message = (e as Error).message || 'An error occurred while processing the Wise batch payment.';
+    // Sent as plain text: the message can hold text that comes from the request or from Wise
+    res.status(statusCode).setHeader('Content-Type', 'text/plain').send(message).end();
   }
 }

@@ -25,7 +25,7 @@ export async function getFile(req: Request, res: Response) {
   const { uploadedFileId } = req.params;
   const { expenseId, draftKey } = req.query;
 
-  let resolvedExpenseId: number | null = null;
+  let resolvedExpenseId: number | null | undefined = null;
   if (expenseId && typeof expenseId !== 'string') {
     return res.status(400).send({ message: 'Invalid id' });
   } else if (isEntityPublicId(expenseId, EntityShortIdPrefix.Expense)) {
@@ -38,7 +38,7 @@ export async function getFile(req: Request, res: Response) {
     return res.status(400).send({ message: 'Invalid id' });
   }
 
-  let uploadedFile: UploadedFile;
+  let uploadedFile: UploadedFile | null;
 
   if (isEntityPublicId(uploadedFileId, EntityShortIdPrefix.UploadedFile)) {
     uploadedFile = await UploadedFile.findOne({ where: { publicId: uploadedFileId } });

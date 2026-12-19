@@ -1,9 +1,9 @@
-import { trim, truncate, uniq } from 'lodash';
+import { isNil, omitBy, pick, trim, truncate, uniq } from 'lodash';
 import moment from 'moment';
 import NordigenClient from 'nordigen-node';
 
 import { Service } from '../../constants/connected-account';
-import { ConnectedAccount, TransactionsImport } from '../../models';
+import { ConnectedAccount, sequelize, TransactionsImport } from '../../models';
 import { floatAmountToCents } from '../currency';
 import logger from '../logger';
 import { sleep } from '../utils';
@@ -31,7 +31,7 @@ export const getDescriptionForTransaction = (
       //   "CustRef: John Doe",
       //   "BankRef: Something" -- Sometimes equals to AddrInfo
       // ]
-      const getValueFromUnstructured = prefix =>
+      const getValueFromUnstructured = (prefix: string) =>
         transaction.remittanceInformationUnstructuredArray
           ?.find(item => item.startsWith(prefix))
           ?.split(`${prefix}: `)[1];
@@ -97,6 +97,8 @@ const syncIndividualAccount = async (
     full?: boolean;
     log?: boolean;
     retryFor?: number;
+    /** Last successful sync date for this account. Used to compute `dateFrom` when not provided. */
+    lastSyncAt?: Date | null;
   },
 ) => {
   let retryCount = 0;
@@ -104,8 +106,8 @@ const syncIndividualAccount = async (
 
   const dateTo = options.full ? undefined : options.dateTo;
   let dateFrom = options.full ? undefined : options.dateFrom;
-  if (!dateFrom && transactionsImport.lastSyncAt && !options.full) {
-    dateFrom = moment(transactionsImport.lastSyncAt).subtract(1, 'day').toDate();
+  if (!dateFrom && options.lastSyncAt && !options.full) {
+    dateFrom = moment(options.lastSyncAt).subtract(1, 'day').toDate();
   }
 
   if (options.log) {
@@ -123,7 +125,7 @@ const syncIndividualAccount = async (
     const syncedTransactionIds = await transactionsImport.getAllSourceIds();
 
     let timeSpent = 0;
-    let transactions: AccountTransactions;
+    let transactions: AccountTransactions | undefined;
     while (!transactions && (!options.retryFor || timeSpent < options.retryFor)) {
       try {
         transactions = await client.account(account).getTransactions({
@@ -133,7 +135,7 @@ const syncIndividualAccount = async (
 
         break;
       } catch (e) {
-        if (e.response?.status === 409 && options.retryFor) {
+        if ((e as { response?: { status?: number } }).response?.status === 409 && options.retryFor) {
           await sleep(1000);
           timeSpent += 1000;
         } else {
@@ -175,13 +177,15 @@ const syncIndividualAccount = async (
           accountId: account,
         })),
       );
+
+      return;
     } catch (e) {
       // This is not supposed to happen, but this check provides
       // an extra layer of protection in case another process tries to insert the same
       // transaction at the same time.
-      if (e.name === 'SequelizeUniqueConstraintError') {
+      if ((e as Error).name === 'SequelizeUniqueConstraintError') {
         ++retryCount;
-        lastError = e;
+        lastError = e as Error;
         continue;
       } else {
         throw e;
@@ -191,6 +195,79 @@ const syncIndividualAccount = async (
 
   throw new Error('Failed to sync transactions due to duplicate source IDs', { cause: lastError });
 };
+
+/** Fallback delay when GoCardless returns a 429 without telling us when the limit resets */
+const DEFAULT_RATE_LIMIT_DELAY_SECONDS = 6 * 60 * 60;
+
+/**
+ * Thrown when no account could be synced because they are all rate limited by GoCardless.
+ */
+export class GoCardlessRateLimitError extends Error {
+  retryAt: Date;
+  constructor(retryAt: Date) {
+    super(
+      `The bank data provider only allows a few syncs per day for each bank account. Please try again ${moment(retryAt).fromNow()}.`,
+    );
+    this.name = 'GoCardlessRateLimitError';
+    this.retryAt = retryAt;
+  }
+}
+
+/** Whether the error is a raw HTTP 429 response from the GoCardless API (not to be confused with `GoCardlessRateLimitError`) */
+const is429Response = (error: unknown): boolean =>
+  (error as { response?: { status?: number } })?.response?.status === 429;
+
+/**
+ * Returns the number of seconds to wait before the rate limit resets, based on the 429 response.
+ * GoCardless can return two families of headers: the general `http_x_ratelimit_{limit,remaining,reset}` and the
+ * per-account `http_x_ratelimit_account_success_{limit,remaining,reset}`. We use the reset of the exhausted
+ * family (`remaining` = 0), or the longest one if both are. Falls back on the `detail` message
+ * ("... Please try again in 2531 seconds"), then on a default delay.
+ */
+export const getRateLimitResetSeconds = (error: unknown): number => {
+  const response = (error as { response?: { headers?: Record<string, unknown>; data?: { detail?: unknown } } })
+    ?.response;
+  const headers = response?.headers || {};
+  const getHeader = (name: string): number | null => {
+    const value =
+      typeof (headers as { get?: unknown }).get === 'function'
+        ? (headers as { get: (n: string) => unknown }).get(name)
+        : headers[name];
+    const parsed = parseInt(value as string, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  };
+
+  const getFamily = (prefixes: string[]) => {
+    const find = (suffix: string) =>
+      prefixes.map(prefix => getHeader(`${prefix}${suffix}`)).find(value => value !== null) ?? null;
+    return { remaining: find('remaining'), reset: find('reset') };
+  };
+
+  const families = [
+    getFamily(['http_x_ratelimit_account_success_', 'x-ratelimit-account-success-']),
+    getFamily(['http_x_ratelimit_', 'x-ratelimit-']),
+  ].filter(family => family.reset !== null);
+
+  const exhaustedResets = families.filter(family => family.remaining === 0).map(family => family.reset);
+  if (exhaustedResets.length) {
+    return Math.max(...exhaustedResets);
+  } else if (families.length) {
+    // We don't know which limit was hit: wait for the first one to reset (account-specific first)
+    return families[0].reset;
+  }
+
+  const detail = response?.data?.detail;
+  if (typeof detail === 'string') {
+    const match = detail.match(/(\d+)\s*seconds?/i);
+    if (match) {
+      return parseInt(match[1], 10);
+    }
+  }
+
+  return DEFAULT_RATE_LIMIT_DELAY_SECONDS;
+};
+
+type AccountSyncState = NonNullable<TransactionsImport['data']['gocardless']['accountsSyncState']>[string];
 
 /**
  * Sync transactions for a GoCardless connected account.
@@ -218,22 +295,127 @@ export const syncGoCardlessAccount = async (
 
   const allAccounts = options.accounts || connectedAccount.data.gocardless.requisition.accounts;
   const filteredAccounts = options.accounts
-    ? allAccounts.filter(account => options.accounts?.includes(account))
+    ? allAccounts.filter((account: string) => options.accounts?.includes(account))
     : allAccounts;
 
   if (!filteredAccounts?.length) {
     throw new Error('No accounts to sync');
   }
 
+  const getAccountState = (account: string): AccountSyncState =>
+    transactionsImport.data?.gocardless?.accountsSyncState?.[account] || {};
+
+  // Skip accounts that are rate limited (before making any API call)
+  const now = new Date();
+  const accountsToSync = filteredAccounts.filter(account => {
+    const { rateLimitedUntil } = getAccountState(account);
+    return !rateLimitedUntil || new Date(rateLimitedUntil) <= now;
+  });
+
+  if (!accountsToSync.length) {
+    throw new GoCardlessRateLimitError(getEarliestRetryDate(filteredAccounts, getAccountState));
+  }
+
   const client = getGoCardlessClient();
   await getOrRefreshGoCardlessToken(client);
   await transactionsImport.lock(async () => {
-    for (const account of filteredAccounts) {
-      await syncIndividualAccount(client, account, transactionsImport, options);
+    const errors: Error[] = [];
+    let hasSyncedAnyAccount = false;
+
+    // Accounts are synced independently: a failure on one of them must not prevent the others from syncing
+    for (const account of accountsToSync) {
+      const previousState = getAccountState(account);
+      const hasAccountState = Boolean(transactionsImport.data?.gocardless?.accountsSyncState?.[account]);
+      // The import-level `lastSyncAt` is only a valid watermark for accounts that predate per-account tracking (no state
+      // at all). Once an account has a state, a missing `lastSyncAt` means it was never synced successfully: fetch everything.
+      const lastSyncAt = previousState.lastSyncAt
+        ? new Date(previousState.lastSyncAt)
+        : hasAccountState
+          ? null
+          : transactionsImport.lastSyncAt;
+      // On failure, persist the watermark used for this attempt so that it is not lost when other accounts advance the import's `lastSyncAt`
+      const failedSyncWatermark = lastSyncAt?.toISOString();
+      let newState: AccountSyncState;
+      try {
+        await syncIndividualAccount(client, account, transactionsImport, { ...options, lastSyncAt });
+        newState = { lastSyncAt: new Date().toISOString() };
+        hasSyncedAnyAccount = true;
+      } catch (e) {
+        if (is429Response(e)) {
+          const rateLimitedUntil = moment().add(getRateLimitResetSeconds(e), 'seconds').toDate();
+          logger.info(`GoCardless account ${account} is rate limited until ${rateLimitedUntil.toISOString()}`);
+          newState = {
+            ...previousState,
+            lastSyncAt: failedSyncWatermark,
+            rateLimitedUntil: rateLimitedUntil.toISOString(),
+            lastErrorMessage: undefined,
+          };
+        } else {
+          const error = e instanceof Error ? e : new Error(String(e));
+          errors.push(error);
+          newState = {
+            ...previousState,
+            lastSyncAt: failedSyncWatermark,
+            rateLimitedUntil: undefined,
+            lastErrorMessage: truncate(error.message, { length: 255 }),
+          };
+        }
+      }
+
+      await saveAccountSyncState(transactionsImport, account, newState);
     }
 
-    await transactionsImport.update({
-      lastSyncAt: new Date(),
-    });
+    if (hasSyncedAnyAccount) {
+      await transactionsImport.update({ lastSyncAt: new Date() });
+    }
+
+    if (errors.length) {
+      throw errors[0];
+    } else if (!hasSyncedAnyAccount) {
+      throw new GoCardlessRateLimitError(getEarliestRetryDate(filteredAccounts, getAccountState));
+    }
+  });
+};
+
+const getEarliestRetryDate = (accounts: string[], getAccountState: (account: string) => AccountSyncState): Date => {
+  const dates = accounts
+    .map(account => getAccountState(account).rateLimitedUntil)
+    .filter(Boolean)
+    .map(date => new Date(date));
+  return dates.length ? new Date(Math.min(...dates.map(date => date.getTime()))) : new Date();
+};
+
+const saveAccountSyncState = async (
+  transactionsImport: TransactionsImport,
+  account: string,
+  state: AccountSyncState,
+) => {
+  // Reload with a row lock before writing, to not revert changes made to `data` by other processes during the sync
+  // (e.g. `accountsMetadata` updated by a reconnect)
+  await sequelize.transaction(async sqlTransaction => {
+    await transactionsImport.reload({ transaction: sqlTransaction, lock: true });
+    const gocardlessData = transactionsImport.data?.gocardless;
+    if (!gocardlessData) {
+      return; // Should never happen for GoCardless imports, but the schema requires the `gocardless` object to be complete
+    }
+
+    // Drop the state of accounts that are not part of the requisition anymore (e.g. after a reconnect)
+    const currentAccounts = gocardlessData.requisition?.accounts;
+    const previousStates = currentAccounts
+      ? pick(gocardlessData.accountsSyncState || {}, currentAccounts)
+      : gocardlessData.accountsSyncState;
+
+    await transactionsImport.update(
+      {
+        data: {
+          ...transactionsImport.data,
+          gocardless: {
+            ...gocardlessData,
+            accountsSyncState: { ...previousStates, [account]: omitBy(state, isNil) as AccountSyncState },
+          },
+        },
+      },
+      { transaction: sqlTransaction },
+    );
   });
 };

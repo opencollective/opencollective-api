@@ -27,14 +27,14 @@ export async function run(): Promise<void> {
         await sendAdditionalChargesNotification(orgData);
       } catch (error) {
         logger.error(
-          `Error sending additional charges notification to ${orgData.collective.name} (#${orgData.collective.id}): ${error.message}`,
+          `Error sending additional charges notification to ${orgData.collective.name} (#${orgData.collective.id}): ${(error as Error).message}`,
         );
       }
     }
 
     logger.info('Platform billing additional charges notifications completed');
   } catch (error) {
-    logger.error(`Error in platform billing additional charges notifications: ${error.message}`);
+    logger.error(`Error in platform billing additional charges notifications: ${(error as Error).message}`);
     throw error;
   }
 }
@@ -77,7 +77,7 @@ async function getOrganizationsWithFirstTimeAdditionalCharges(): Promise<
 
   // Check each subscription to see if it has additional charges for the first time
   for (const subscription of subscriptions) {
-    const collective = subscription.collective;
+    const collective = subscription.collective!;
 
     try {
       const currentBilling = await PlatformSubscription.calculateBilling(collective.id, currentBillingPeriod);
@@ -108,7 +108,7 @@ async function getOrganizationsWithFirstTimeAdditionalCharges(): Promise<
         logger.debug(`Organization ${collective.name} (#${collective.id}) has been notified before, skipping`);
       }
     } catch (error) {
-      logger.error(`Error calculating billing for ${collective.name} (#${collective.id}): ${error.message}`);
+      logger.error(`Error calculating billing for ${collective.name} (#${collective.id}): ${(error as Error).message}`);
       continue;
     }
   }

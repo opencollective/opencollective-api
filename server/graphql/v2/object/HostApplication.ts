@@ -15,7 +15,7 @@ import { GraphQLAccount } from '../interface/Account';
 import { CollectionArgs } from '../interface/Collection';
 import { GraphQLHost } from '../object/Host';
 
-export const GraphQLHostApplication = new GraphQLObjectType({
+export const GraphQLHostApplication: GraphQLObjectType = new GraphQLObjectType({
   name: 'HostApplication',
   fields: () => ({
     id: {

@@ -47,7 +47,7 @@ const buildKey = (permissionType: PERMISSION_TYPE, entityId: string | number): s
   return `permissions.${permissionType}.${entityId}`;
 };
 
-const checkPermissionType = (permissionType): void => {
+const checkPermissionType = (permissionType: PERMISSION_TYPE): void => {
   if (!has(PERMISSION_TYPE, permissionType)) {
     throw new Error(`Unknown permission type ${permissionType}`);
   }

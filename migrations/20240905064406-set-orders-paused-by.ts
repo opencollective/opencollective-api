@@ -2,8 +2,12 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
-    const [impactedOrders] = await queryInterface.sequelize.query(
+  async up(
+    queryInterface: import('sequelize').QueryInterface & {
+      sequelize: { QueryTypes: typeof import('sequelize').QueryTypes };
+    },
+  ) {
+    const [impactedOrders] = (await queryInterface.sequelize.query(
       `
       UPDATE "Orders"
       SET "data" = JSONB_SET("data", '{pausedBy}', "data" -> 'messageSource')
@@ -15,7 +19,7 @@ module.exports = {
       {
         type: queryInterface.sequelize.QueryTypes.UPDATE,
       },
-    );
+    )) as unknown as [{ id: number }[]];
 
     if (impactedOrders.length > 0) {
       await queryInterface.sequelize.query(

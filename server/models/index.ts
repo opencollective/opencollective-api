@@ -12,12 +12,13 @@ import Comment from './Comment';
 import ConnectedAccount from './ConnectedAccount';
 import Conversation from './Conversation';
 import ConversationFollower from './ConversationFollower';
-import CurrencyExchangeRate from './CurrencyExchangeRate';
 import EmojiReaction from './EmojiReaction';
 import Expense from './Expense';
 import ExpenseAttachedFile from './ExpenseAttachedFile';
 import ExpenseItem from './ExpenseItem';
 import ExportRequest from './ExportRequest';
+import FiscalHostBlockedAccount from './FiscalHostBlockedAccount';
+import FiscalHostNote from './FiscalHostNote';
 import HostApplication from './HostApplication';
 import { KYCVerification } from './KYCVerification';
 import LegalDocument from './LegalDocument';
@@ -29,7 +30,6 @@ import MigrationLog from './MigrationLog';
 import Notification from './Notification';
 import OAuthAuthorizationCode from './OAuthAuthorizationCode';
 import Order from './Order';
-import PaymentIntent from './PaymentIntent';
 import PaymentMethod from './PaymentMethod';
 import PayoutMethod from './PayoutMethod';
 import PaypalPlan from './PaypalPlan';
@@ -48,6 +48,7 @@ import TransactionsImport from './TransactionsImport';
 import TransactionsImportRow from './TransactionsImportRow';
 import Update from './Update';
 import UploadedFile from './UploadedFile';
+import UsdExchangeRate from './UsdExchangeRate';
 import User from './User';
 import UserToken from './UserToken';
 import UserTwoFactorMethod from './UserTwoFactorMethod';
@@ -67,12 +68,13 @@ const models = {
   ConnectedAccount,
   Conversation,
   ConversationFollower,
-  CurrencyExchangeRate,
   EmojiReaction,
   Expense,
   ExpenseAttachedFile,
   ExpenseItem,
   ExportRequest,
+  FiscalHostNote,
+  FiscalHostBlockedAccount,
   HostApplication,
   LegalDocument,
   Location,
@@ -83,7 +85,6 @@ const models = {
   Notification,
   OAuthAuthorizationCode,
   Order,
-  PaymentIntent,
   PaymentMethod,
   PayoutMethod,
   PaypalPlan,
@@ -100,6 +101,7 @@ const models = {
   TransactionsImport,
   TransactionsImportRow,
   Update,
+  UsdExchangeRate,
   UploadedFile,
   User,
   UserToken,
@@ -137,6 +139,14 @@ Application.hasMany(UserToken, { foreignKey: 'ApplicationId', as: 'userTokens' }
 Agreement.belongsTo(Collective, { foreignKey: 'CollectiveId', as: 'Collective' });
 Agreement.belongsTo(Collective, { foreignKey: 'HostCollectiveId', as: 'Host' });
 Agreement.belongsTo(User, { foreignKey: 'UserId', as: 'User' });
+
+// FiscalHostNote
+FiscalHostNote.belongsTo(Collective, { foreignKey: 'HostCollectiveId', as: 'host' });
+FiscalHostNote.belongsTo(Collective, { foreignKey: 'CollectiveId', as: 'account' });
+FiscalHostNote.belongsTo(User, { foreignKey: 'CreatedByUserId', as: 'createdByUser' });
+FiscalHostNote.belongsTo(User, { foreignKey: 'UpdatedByUserId', as: 'updatedByUser' });
+Collective.hasMany(FiscalHostNote, { foreignKey: 'HostCollectiveId', as: 'givenFiscalHostNotes' });
+Collective.hasMany(FiscalHostNote, { foreignKey: 'CollectiveId', as: 'receivedFiscalHostNotes' });
 
 // Collective
 Collective.belongsTo(Collective, { as: 'HostCollective' });
@@ -224,7 +234,6 @@ Expense.hasMany(ExpenseAttachedFile, { as: 'attachedFiles' });
 Expense.belongsTo(UploadedFile, { foreignKey: 'InvoiceFileId', as: 'invoiceFile' });
 Expense.hasMany(ExpenseItem, { as: 'items' });
 Expense.hasMany(Transaction);
-Expense.hasOne(PaymentIntent);
 
 // ExpenseAttachedFile
 ExpenseAttachedFile.belongsTo(Expense);
@@ -278,7 +287,6 @@ Order.belongsTo(Subscription); // adds SubscriptionId to the Orders table
 Order.belongsTo(Tier);
 Order.belongsTo(User, { foreignKey: 'CreatedByUserId', as: 'createdByUser' });
 Order.hasMany(Transaction);
-Order.hasOne(PaymentIntent);
 
 // PaymentMethod
 PaymentMethod.belongsTo(Collective);
@@ -318,16 +326,6 @@ Subscription.hasOne(Order);
 Tier.belongsTo(Collective);
 Tier.hasMany(Order);
 
-// PaymentIntent
-PaymentIntent.belongsTo(Collective, { foreignKey: 'PayerCollectiveId', as: 'payerCollective' });
-PaymentIntent.belongsTo(Collective, { foreignKey: 'PayeeCollectiveId', as: 'payeeCollective' });
-PaymentIntent.belongsTo(Collective, { foreignKey: 'HostCollectiveId', as: 'hostCollective' });
-PaymentIntent.belongsTo(Collective, { foreignKey: 'InitiatedByCollectiveId', as: 'initiatedByCollective' });
-PaymentIntent.belongsTo(User, { foreignKey: 'CreatedByUserId', as: 'createdByUser' });
-PaymentIntent.belongsTo(Order, { foreignKey: 'OrderId', as: 'order' });
-PaymentIntent.belongsTo(Expense, { foreignKey: 'ExpenseId', as: 'expense' });
-PaymentIntent.hasMany(Transaction, { foreignKey: 'PaymentIntentId', as: 'transactions' });
-
 // Transaction
 Transaction.belongsTo(Collective, { foreignKey: 'CollectiveId', as: 'collective' });
 Transaction.belongsTo(Collective, { foreignKey: 'FromCollectiveId', as: 'fromCollective' });
@@ -335,7 +333,6 @@ Transaction.belongsTo(Collective, { foreignKey: 'HostCollectiveId', as: 'host' }
 Transaction.belongsTo(Collective, { foreignKey: 'UsingGiftCardFromCollectiveId', as: 'usingGiftCardFromCollective' });
 Transaction.belongsTo(Expense);
 Transaction.belongsTo(Order);
-Transaction.belongsTo(PaymentIntent);
 Transaction.belongsTo(PaymentMethod);
 Transaction.belongsTo(PayoutMethod);
 Transaction.belongsTo(User, { foreignKey: 'CreatedByUserId', as: 'createdByUser' });
@@ -415,7 +412,6 @@ export { sequelize, Op };
 
 export type Models = typeof models;
 export type ModelNames = keyof Models;
-export type ModelType = Models[ModelNames];
 export type ModelInstance<T extends ModelNames> = InstanceType<Models[T]>;
 
 // ts-unused-exports:disable-next-line
@@ -429,10 +425,11 @@ export {
   ConnectedAccount,
   Conversation,
   ConversationFollower,
-  CurrencyExchangeRate,
   EmojiReaction,
   ExportRequest as ExportRequests,
   Expense,
+  FiscalHostBlockedAccount,
+  FiscalHostNote,
   ExpenseAttachedFile,
   ExpenseItem,
   HostApplication,
@@ -462,6 +459,7 @@ export {
   TransactionsImportRow,
   TransactionSettlement,
   Update,
+  UsdExchangeRate,
   UploadedFile,
   User,
   UserToken,

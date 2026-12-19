@@ -8,16 +8,18 @@ import { Command } from 'commander';
 import { groupBy, pick } from 'lodash';
 
 import models, { Op } from '../../server/models';
+import type Collective from '../../server/models/Collective';
+import type Transaction from '../../server/models/Transaction';
 import { confirm } from '../common/helpers';
 
 // Some local caches to optimize the process
-let accountsCache = {};
+let accountsCache: Record<string, Collective | Collective[] | null> = {};
 
 // Define modifiers as a map of option<>settings
 const MODIFIERS = {
   hostFeePercent: {
     description: 'Update transactions with this host fee percent',
-    parseArgs: value => {
+    parseArgs: (value: string) => {
       const result = parseFloat(value);
       if (isNaN(result)) {
         throw new Error(`Invalid host fee percent: ${value}`);
@@ -27,13 +29,13 @@ const MODIFIERS = {
 
       return result;
     },
-    shouldUpdate: transaction => {
+    shouldUpdate: (transaction: Transaction) => {
       return transaction.type === 'CREDIT';
     },
-    summarize: (transactions, percentage) => {
+    summarize: (transactions: Transaction[], percentage: number) => {
       return `Update ${transactions.length} transactions with ${percentage}% host fee`;
     },
-    update: async (transaction, percentage) => {
+    update: async (transaction: Transaction, percentage: number) => {
       const existingHostFee = await transaction.getHostFeeTransaction();
       if (existingHostFee) {
         throw new Error("This script doesn't support updating existing host fee transactions yet"); // TODO: update existing host fee
@@ -48,11 +50,11 @@ const MODIFIERS = {
 };
 
 /** Parse command-line arguments */
-const getProgram = argv => {
+const getProgram = (argv: string[]) => {
   const program = new Command();
   program.exitOverride();
   program.showSuggestionAfterError();
-  const commaSeparatedArgs = list => list.split(',');
+  const commaSeparatedArgs = (list: string) => list.split(',');
 
   // Misc options
   program.option('--yes', 'Will not prompt for confirmation');
@@ -97,7 +99,9 @@ export const main = async (argv = process.argv) => {
   }
 
   // Fetch transactions
-  const where = { [Op.or]: [{ CollectiveId: accountsIds }, { FromCollectiveId: accountsIds }] };
+  const where: Record<symbol, unknown> & { kind?: string[] } = {
+    [Op.or]: [{ CollectiveId: accountsIds }, { FromCollectiveId: accountsIds }],
+  };
   if (options.kind) {
     where['kind'] = options.kind;
   }

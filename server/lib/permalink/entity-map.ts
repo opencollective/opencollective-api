@@ -24,7 +24,6 @@ export enum EntityShortIdPrefix {
   OAuthAuthorizationCode = 'oac',
   Order = 'or',
   PayoutMethod = 'po',
-  PaymentIntent = 'pi',
   PaymentMethod = 'pm',
   PersonalToken = 'pt',
   RecurringExpense = 're',
@@ -47,16 +46,14 @@ export function isEntityPublicId<E extends EntityShortIdPrefix>(
   publicId: unknown | null | undefined,
   EntityShortIdPrefix: E,
 ): publicId is EntityPublicId<E> {
-  return publicId && typeof publicId === 'string' && publicId.startsWith(`${EntityShortIdPrefix}_`);
+  return typeof publicId === 'string' && publicId.startsWith(`${EntityShortIdPrefix}_`);
 }
 
 export function isAnyEntityPublicId(
   publicId: unknown | null | undefined,
 ): publicId is EntityPublicId<EntityShortIdPrefix> {
   return (
-    publicId &&
-    typeof publicId === 'string' &&
-    Object.values(EntityShortIdPrefix).some(prefix => publicId.startsWith(`${prefix}_`))
+    typeof publicId === 'string' && Object.values(EntityShortIdPrefix).some(prefix => publicId.startsWith(`${prefix}_`))
   );
 }
 

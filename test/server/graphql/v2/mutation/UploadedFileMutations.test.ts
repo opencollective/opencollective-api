@@ -4,7 +4,8 @@ import config from 'config';
 import gql from 'fake-tag';
 import { times } from 'lodash';
 import moment from 'moment';
-import sinon from 'sinon';
+import sharp from 'sharp';
+import sinon, { SinonFakeTimers } from 'sinon';
 import { v4 as uuid } from 'uuid';
 
 import { SUPPORTED_FILE_KINDS } from '../../../../../server/constants/file-kind';
@@ -12,6 +13,7 @@ import * as awsS3Lib from '../../../../../server/lib/awsS3';
 import cache from '../../../../../server/lib/cache';
 import * as ExpenseOCRLib from '../../../../../server/lib/ocr/index';
 import { klippaSuccessInvoice } from '../../../../../server/lib/ocr/klippa/mocks';
+import * as SentryLib from '../../../../../server/lib/sentry';
 import { fakeUser } from '../../../../test-helpers/fake-data';
 import { getMockFileUpload, graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -52,7 +54,7 @@ const uploadFileMutation = gql`
 `;
 
 describe('server/graphql/v2/mutation/UploadedFileMutations', () => {
-  let sandbox, uploadToS3Stub, clock;
+  let sandbox, uploadToS3Stub, clock: null | SinonFakeTimers;
 
   before(async () => {
     await resetTestDB();
@@ -81,7 +83,33 @@ describe('server/graphql/v2/mutation/UploadedFileMutations', () => {
       const args = { files: [{ kind: 'EXPENSE_ITEM', file: getMockFileUpload() }] };
       const result = await graphqlQueryV2(uploadFileMutation, args);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.eq('You need to be logged in to upload files');
+      expect(result.errors![0].message).to.eq('You need to be logged in to upload files');
+      expect(result.errors![0].extensions.code).to.eq('Unauthorized');
+    });
+
+    it('rejects corrupted images with a user-facing error, without reporting them to Sentry', async () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      const user = await fakeUser();
+      const args = { files: [{ kind: 'EXPENSE_ITEM', file: getMockFileUpload('images/corrupt.jpg') }] };
+      const result = await graphqlQueryV2(uploadFileMutation, args, user);
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.eq('The image is corrupted');
+      expect(result.errors![0].extensions.code).to.eq('ValidationFailed');
+      expect(uploadToS3Stub.callCount).to.eq(0);
+      expect(reportErrorToSentryStub.called).to.be.false;
+    });
+
+    it('still reports unexpected image processing errors to Sentry', async () => {
+      const reportErrorToSentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+      sandbox.stub(sharp.prototype, 'toBuffer').rejects(new RangeError('Unexpected failure'));
+      const user = await fakeUser();
+      const args = { files: [{ kind: 'EXPENSE_ITEM', file: getMockFileUpload() }] };
+      const result = await graphqlQueryV2(uploadFileMutation, args, user);
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.eq('There was a problem while processing the image');
+      expect(uploadToS3Stub.callCount).to.eq(0);
+      expect(reportErrorToSentryStub.calledOnce).to.be.true;
+      expect(reportErrorToSentryStub.firstCall.args[0]).to.be.instanceOf(RangeError);
     });
 
     it('simply uploads a file', async () => {
@@ -112,7 +140,8 @@ describe('server/graphql/v2/mutation/UploadedFileMutations', () => {
           const args = { files: [{ file: getMockFileUpload(), kind, parseDocument: true }] };
           const result = await graphqlQueryV2(uploadFileMutation, args, user);
           expect(result.errors).to.exist;
-          expect(result.errors[0].message).to.eq(`This mutation does not support the kinds ${kind}`);
+          expect(result.errors![0].message).to.eq(`This mutation does not support the kinds ${kind}`);
+          expect(result.errors![0].extensions.code).to.eq('BadRequest');
         }
       });
 

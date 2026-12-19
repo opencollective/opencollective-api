@@ -1,12 +1,12 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 import moment from 'moment';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { sessionCache } from '../../../../../server/lib/cache';
 import * as transferwiseLib from '../../../../../server/lib/transferwise';
 import twoFactorAuthLib from '../../../../../server/lib/two-factor-authentication';
-import models from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { hashObject } from '../../../../../server/paymentProviders/utils';
 import { fakeCollective, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
@@ -36,10 +36,10 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
   const personalProfile = { id: 217896, type: 'PERSONAL', userId: 9999 };
   const businessProfile = { id: 220192, type: 'BUSINESS', companyRole: 'OWNER', userId: 9999 };
 
-  let user, host, otherUser;
-  let getOrRefreshTokenStub;
-  let getProfilesStub;
-  let enforceForAccountStub;
+  let user: User, host: Collective, otherUser: User;
+  let getOrRefreshTokenStub: SinonStub;
+  let getProfilesStub: SinonStub;
+  let enforceForAccountStub: SinonStub;
 
   before(async () => {
     await resetTestDB();
@@ -71,7 +71,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
     const FAKE_OAUTH_URL =
       'https://wise-sandbox.com/oauth/authorize/?client_id=opencollective&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fservices%2Ftransferwise%2Foauth%2Fcallback&state=abc123';
 
-    let getOAuthUrlStub;
+    let getOAuthUrlStub: SinonStub;
 
     beforeEach(() => {
       getOAuthUrlStub = sandbox.stub(transferwiseLib, 'getOAuthUrl').returns(FAKE_OAUTH_URL);
@@ -80,7 +80,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
     it('throws if the user is not logged in', async () => {
       const result = await graphqlQueryV2(GET_TRANSFERWISE_OAUTH_URL_MUTATION, { account: { slug: host.slug } });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage connected accounts.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage connected accounts.');
     });
 
     it('throws if the account does not exist', async () => {
@@ -90,7 +90,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Account Not Found');
+      expect(result.errors![0].message).to.include('Account Not Found');
     });
 
     it('throws if the user is not an admin of the account', async () => {
@@ -100,7 +100,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         otherUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('must be an admin');
+      expect(result.errors![0].message).to.include('must be an admin');
     });
 
     it('throws if the redirect URL has an invalid origin', async () => {
@@ -110,7 +110,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Invalid redirect url');
+      expect(result.errors![0].message).to.include('Invalid redirect url');
     });
 
     it('returns the Wise OAuth URL without a redirect', async () => {
@@ -170,7 +170,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         state: 'unknown-state',
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage connected accounts.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage connected accounts.');
     });
 
     it('throws if the OAuth state cannot be found or has expired', async () => {
@@ -180,7 +180,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('could not be found or has expired');
+      expect(result.errors![0].message).to.include('could not be found or has expired');
     });
 
     it('throws if the user did not initiate the OAuth request', async () => {
@@ -196,7 +196,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         otherUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You do not have permission to complete this Wise connection');
+      expect(result.errors![0].message).to.equal('You do not have permission to complete this Wise connection');
     });
 
     it('throws if the user is not an admin of the Collective', async () => {
@@ -212,7 +212,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         otherUser,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You do not have permission to complete this Wise connection');
+      expect(result.errors![0].message).to.equal('You do not have permission to complete this Wise connection');
     });
 
     it('connects a Wise account and returns the redirect URL', async () => {
@@ -234,9 +234,9 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
       expect(getOrRefreshTokenStub.calledOnceWith({ code: 'oauth-code' })).to.be.true;
 
       // A connected account must have been persisted for the host with the Wise profile id
-      const connectedAccount = await models.ConnectedAccount.findOne({
+      const connectedAccount = (await models.ConnectedAccount.findOne({
         where: { service: 'transferwise', CollectiveId: host.id },
-      });
+      }))!;
       expect(connectedAccount).to.exist;
       expect(connectedAccount.token).to.equal('new-access-token');
       expect(connectedAccount.refreshToken).to.equal('new-refresh-token');
@@ -302,7 +302,7 @@ describe('server/graphql/v2/mutation/TransferwiseMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Could not find Wise profile with id 404404');
+      expect(result.errors![0].message).to.include('Could not find Wise profile with id 404404');
     });
   });
 });

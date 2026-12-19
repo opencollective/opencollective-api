@@ -1,12 +1,12 @@
 /* eslint-disable camelcase */
 import { expect } from 'chai';
 import gql from 'fake-tag';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonStub } from 'sinon';
 
 import { sessionCache } from '../../../../../server/lib/cache';
 import stripeLib from '../../../../../server/lib/stripe';
 import twoFactorAuthLib from '../../../../../server/lib/two-factor-authentication';
-import models from '../../../../../server/models';
+import models, { Collective, User } from '../../../../../server/models';
 import { fakeActiveHost, fakeConnectedAccount, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -58,10 +58,10 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
     },
   };
 
-  let user, host, otherUser;
-  let stripeOAuthTokenStub;
-  let stripeAccountsRetrieveStub;
-  let enforceForAccountStub;
+  let user: User, host: Collective, otherUser: User;
+  let stripeOAuthTokenStub: SinonStub;
+  let stripeAccountsRetrieveStub: SinonStub;
+  let enforceForAccountStub: SinonStub;
 
   before(async () => {
     await resetTestDB();
@@ -85,7 +85,7 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
     it('throws if the user is not logged in', async () => {
       const result = await graphqlQueryV2(GET_STRIPE_OAUTH_URL_MUTATION, { account: { slug: host.slug } });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage connected accounts.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage connected accounts.');
     });
 
     it('throws if the account does not exist', async () => {
@@ -95,13 +95,13 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Account Not Found');
+      expect(result.errors![0].message).to.include('Account Not Found');
     });
 
     it('throws if the user is not an admin of the account', async () => {
       const result = await graphqlQueryV2(GET_STRIPE_OAUTH_URL_MUTATION, { account: { slug: host.slug } }, otherUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('must be an admin');
+      expect(result.errors![0].message).to.include('must be an admin');
     });
 
     it('throws if the redirect URL has an invalid origin', async () => {
@@ -111,7 +111,7 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('Invalid redirect url');
+      expect(result.errors![0].message).to.include('Invalid redirect url');
     });
 
     it('returns the Stripe OAuth URL without a redirect and caches the state', async () => {
@@ -177,7 +177,7 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
         state: 'unknown-state',
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage connected accounts.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage connected accounts.');
     });
 
     it('throws if the OAuth state cannot be found or has expired', async () => {
@@ -187,7 +187,7 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.include('could not be found or has expired');
+      expect(result.errors![0].message).to.include('could not be found or has expired');
     });
 
     it('throws if the user did not initiate the OAuth request', async () => {
@@ -199,7 +199,7 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
       });
       const result = await graphqlQueryV2(CONNECT_STRIPE_ACCOUNT_MUTATION, { code: 'oauth-code', state }, otherUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You do not have permission to complete this Stripe connection');
+      expect(result.errors![0].message).to.equal('You do not have permission to complete this Stripe connection');
     });
 
     it('throws if the user is not an admin of the Collective', async () => {
@@ -211,7 +211,7 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
       });
       const result = await graphqlQueryV2(CONNECT_STRIPE_ACCOUNT_MUTATION, { code: 'oauth-code', state }, otherUser);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You do not have permission to complete this Stripe connection');
+      expect(result.errors![0].message).to.equal('You do not have permission to complete this Stripe connection');
     });
 
     it('connects a Stripe account and returns the redirect URL', async () => {
@@ -234,9 +234,9 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
       expect(stripeAccountsRetrieveStub.calledOnceWith('acct_new_123')).to.be.true;
 
       // A connected account must have been persisted for the host
-      const connectedAccount = await models.ConnectedAccount.findOne({
+      const connectedAccount = (await models.ConnectedAccount.findOne({
         where: { service: 'stripe', CollectiveId: host.id },
-      });
+      }))!;
       expect(connectedAccount).to.exist;
       expect(connectedAccount.username).to.equal('acct_new_123');
       expect(connectedAccount.token).to.equal('sk_test_new');
@@ -253,6 +253,16 @@ describe('server/graphql/v2/mutation/StripeMutations', () => {
       await host.reload();
       expect(host.currency).to.equal('EUR');
       expect(host.timezone).to.equal('Europe/Madrid');
+
+      // The currency change should be recorded in the activity log
+      const activity = (await models.Activity.findOne({
+        where: { type: 'collective.edited', CollectiveId: host.id },
+        order: [['id', 'DESC']],
+      }))!;
+      expect(activity).to.exist;
+      expect(activity.UserId).to.equal(user.id);
+      expect(activity.data.previousData).to.deep.equal({ currency: 'USD' });
+      expect(activity.data.newData).to.deep.equal({ currency: 'EUR' });
     });
 
     it('replaces an existing Stripe connected account when reconnecting', async () => {

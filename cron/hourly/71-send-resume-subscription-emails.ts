@@ -16,7 +16,7 @@ const NB_REMINDERS = 3;
  * Will send the 1st reminder 5 days after the 1st email, then 12 days after the 2nd email, then 19 days after the 3rd email,
  * for a total of 3 reminders over 36 days.
  */
-const getNextReminderDate = (reminder: number): Date => {
+const getNextReminderDate = (reminder: number): Date | null => {
   if (reminder >= NB_REMINDERS) {
     return null;
   } else {
@@ -82,12 +82,12 @@ export async function run() {
       FromCollectiveId: order.FromCollectiveId,
       CollectiveId: order.CollectiveId,
       OrderId: order.id,
-      HostCollectiveId: order.collective.HostCollectiveId,
+      HostCollectiveId: order.collective!.HostCollectiveId,
       data: {
         order: order.info,
         subscription: order.Subscription,
-        fromCollective: order.fromCollective.minimal,
-        collective: order.collective.minimal,
+        fromCollective: order.fromCollective!.minimal,
+        collective: order.collective!.minimal,
         messageForContributors: get(order.collective, 'data.resumeContributionsMessage'),
         messageSource: 'COLLECTIVE',
         reminder,

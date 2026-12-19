@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface, Sequelize) {
+  async up(queryInterface: import('sequelize').QueryInterface, Sequelize: typeof import('sequelize')) {
     await queryInterface.addColumn('ExpenseItems', 'order', {
       type: Sequelize.INTEGER,
       allowNull: false,
@@ -22,7 +22,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.removeColumn('ExpenseItems', 'order');
   },
 };

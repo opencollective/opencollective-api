@@ -1,13 +1,16 @@
 import * as LibTaxes from '@opencollective/taxes';
 import config from 'config';
-import { compact, get, pick } from 'lodash';
+import { compact, get, isEqual, isNil, isPlainObject, pick } from 'lodash';
 import isURL from 'validator/lib/isURL';
 
 import activities from '../constants/activities';
+import { collectiveSlugReservedList, isCollectiveSlugReserved } from '../constants/collective-slugs';
 import { CollectiveType } from '../constants/collectives';
+import ExpenseType from '../constants/expense-type';
 import { MODERATION_CATEGORIES } from '../constants/moderation-categories';
 import PlatformConstants from '../constants/platform';
 import { VAT_OPTIONS } from '../constants/vat';
+import { VirtualCardLimitIntervals } from '../constants/virtual-cards';
 import models, { Collective, Member, Op, sequelize, User } from '../models';
 import { AllTierTypes } from '../models/Tier';
 
@@ -114,7 +117,7 @@ export const getCollectiveBackgroundImageUrl = (
   let format = args.format;
   if (!format) {
     format = backgroundImage.split('.').pop();
-    if (!['jpg', 'png'].includes(format)) {
+    if (!(['jpg', 'png'] as Array<string | undefined>).includes(format)) {
       format = 'png';
     }
   }
@@ -129,7 +132,6 @@ export const COLLECTIVE_SETTINGS_KEYS_LIST = [
   'disablePaypalPayouts',
   'disablePaypalDonations',
   'bitcoin',
-  'budget',
   'categories',
   'collectivePage',
   'disableCustomContributions',
@@ -148,6 +150,7 @@ export const COLLECTIVE_SETTINGS_KEYS_LIST = [
   'goals',
   'goalsInterpolation',
   'hideCreditCardPostalCode',
+  'hostApplication',
   'hostCollective',
   'hostFeePercent',
   'HostId',
@@ -167,6 +170,7 @@ export const COLLECTIVE_SETTINGS_KEYS_LIST = [
   'twitter',
   'VAT',
   'GST',
+  'EIN',
   'virtualcards',
   'transferwise',
   'customEmailMessage',
@@ -182,15 +186,54 @@ export const COLLECTIVE_SETTINGS_KEYS_LIST = [
 ];
 
 /**
- * Whitelist the collective settings that can be updated.
- * TODO: Filter all settings fields
+ * Settings keys that the platform sets for an account (in the database, or with a migration) and that the code reads,
+ * but that no user can change: `filterCollectiveSettings` always keeps the stored value and ignores the one being
+ * written. New internal flags belong in `data` instead.
  */
-export function filterCollectiveSettings(settings: Record<string, unknown> | null): Record<string, unknown> {
+export const PLATFORM_MANAGED_SETTINGS_KEYS = [
+  'autoAssignExpenseCategoryPredictions',
+  'contributionFlow',
+  'disableCustomPayoutMethod',
+  // TODO: move to `data` like the other internal flags; `checkHostActive` (checks/model/hosts.ts) reads it from `settings`
+  // and will need to change when it does.
+  'forceHostAccountInactive',
+  'ignoreExpenseMissingReceiptAlerts',
+  'oauthBeta',
+  'payouts',
+  'whitelabelDomain',
+];
+
+/**
+ * Restricts the collective settings to the known keys (oficonsortium/opencollective-security#457):
+ * - keys in `COLLECTIVE_SETTINGS_KEYS_LIST` are kept, some of them reduced to their known sub-keys;
+ * - keys in `PLATFORM_MANAGED_SETTINGS_KEYS` keep their value from `previousSettings`, whatever is written;
+ * - any other key is dropped. Internal flags live in `data`, which no user mutation writes.
+ *
+ * Runs on every write of `Collective.settings` (model setter), so it covers every mutation that writes settings.
+ */
+export function filterCollectiveSettings(
+  settings: Record<string, unknown> | null,
+  previousSettings: Record<string, unknown> | null = null,
+): Record<string, unknown> {
   if (!settings) {
-    return null;
+    // Clearing the settings must not clear the keys that users cannot change
+    const preserved = pick(previousSettings ?? {}, PLATFORM_MANAGED_SETTINGS_KEYS);
+    return Object.keys(preserved).length ? preserved : null;
   }
 
-  const preparedSettings = { ...settings };
+  const preparedSettings = pick(settings, COLLECTIVE_SETTINGS_KEYS_LIST);
+  const droppedKeys = Object.keys(settings).filter(
+    key => !COLLECTIVE_SETTINGS_KEYS_LIST.includes(key) && !PLATFORM_MANAGED_SETTINGS_KEYS.includes(key),
+  );
+  if (droppedKeys.length) {
+    logger.warn(`Dropped invalid collective setting keys: ${droppedKeys.join(', ')}`);
+  }
+
+  for (const key of PLATFORM_MANAGED_SETTINGS_KEYS) {
+    if (previousSettings && Object.prototype.hasOwnProperty.call(previousSettings, key)) {
+      preparedSettings[key] = previousSettings[key];
+    }
+  }
 
   if (preparedSettings.VAT) {
     preparedSettings.VAT = pick(preparedSettings.VAT, ['number', 'type', 'disabled']);
@@ -198,6 +241,10 @@ export function filterCollectiveSettings(settings: Record<string, unknown> | nul
 
   if (preparedSettings.GST) {
     preparedSettings.GST = pick(preparedSettings.GST, ['number', 'disabled']);
+  }
+
+  if (preparedSettings.EIN) {
+    preparedSettings.EIN = pick(preparedSettings.EIN, ['number', 'type', 'disabled']);
   }
 
   if (preparedSettings.disabledTierTypes !== undefined) {
@@ -208,23 +255,49 @@ export function filterCollectiveSettings(settings: Record<string, unknown> | nul
       : [];
   }
 
-  // Generate warnings for invalid settings
-  Object.keys(settings).forEach(key => {
-    if (!COLLECTIVE_SETTINGS_KEYS_LIST.includes(key)) {
-      logger.warn(`Invalid collective setting key detected: ${key}`);
-    }
-  });
-
   return preparedSettings;
 }
 
 /**
- * Returns false if settings are valid or an error as string otherwise
- * @param {object|null} settings
+ * Returns an error message if `expenseTypes` is not a map of `ExpenseType` to boolean (or null to reset), false otherwise.
  */
-export function validateSettings(settings: Record<string, unknown>): string | boolean {
+function validateExpenseTypesSettings(expenseTypes: unknown): string | false {
+  if (isNil(expenseTypes)) {
+    return false;
+  } else if (!isPlainObject(expenseTypes)) {
+    return 'Invalid type for expense types settings';
+  }
+
+  for (const [expenseType, isEnabled] of Object.entries(expenseTypes)) {
+    if (!Object.values(ExpenseType).includes(expenseType as ExpenseType)) {
+      return `Invalid expense type: ${expenseType}`;
+    } else if (!isNil(isEnabled) && typeof isEnabled !== 'boolean') {
+      return `Invalid value for expense type ${expenseType}: must be a boolean`;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Returns false if settings are valid or an error as string otherwise
+ * @param settings the new settings
+ * @param previousSettings the settings currently stored, if any. Used to skip the validation of values that did not
+ * change, so that legacy invalid data does not prevent editing other settings.
+ */
+export function validateSettings(
+  settings: Record<string, unknown>,
+  previousSettings?: Record<string, unknown> | null,
+): string | boolean {
   if (!settings) {
     return false;
+  }
+
+  if (!isEqual(settings.expenseTypes, previousSettings?.expenseTypes)) {
+    const expenseTypesError = validateExpenseTypesSettings(settings.expenseTypes);
+    if (expenseTypesError) {
+      return expenseTypesError;
+    }
   }
 
   // Validate VAT
@@ -256,120 +329,38 @@ export function validateSettings(settings: Record<string, unknown>): string | bo
     }
   }
 
+  /*
+   * Validate the spending limit intervals allowed for virtual card requests.
+   */
+  const allowedSpendingLimitIntervals = get(settings, 'virtualcards.allowedSpendingLimitIntervals') as
+    Record<string, unknown> | undefined;
+  if (allowedSpendingLimitIntervals) {
+    if (typeof allowedSpendingLimitIntervals !== 'object' || Array.isArray(allowedSpendingLimitIntervals)) {
+      return 'Invalid type for virtual cards allowed spending limit intervals';
+    }
+
+    for (const [interval, isAllowed] of Object.entries(allowedSpendingLimitIntervals)) {
+      if (!Object.values(VirtualCardLimitIntervals).includes(interval as VirtualCardLimitIntervals)) {
+        return `Invalid virtual card spending limit interval: ${interval}`;
+      } else if (typeof isAllowed !== 'boolean') {
+        return `Invalid value for virtual card spending limit interval ${interval}: must be a boolean`;
+      }
+    }
+
+    const hasAllowedInterval = Object.values(VirtualCardLimitIntervals).some(
+      interval => allowedSpendingLimitIntervals[interval] !== false,
+    );
+    if (!hasAllowedInterval) {
+      return 'At least one virtual card spending limit interval must be allowed';
+    }
+  }
+
   const tos = settings.tos as string;
   if (tos && !isURL(tos)) {
     return 'Enter a valid URL. The URL should have the format https://example.com/…';
   }
 
   return false;
-}
-
-export const collectiveSlugReservedList = [
-  'about',
-  'accept-financial-contributions',
-  'admin',
-  'admin-panel',
-  'agreement',
-  'agreements',
-  'api',
-  'applications',
-  'apply',
-  'become-a-fiscal-host',
-  'become-a-host',
-  'become-a-sponsor',
-  'callback',
-  'chapters',
-  'collective',
-  'collectives',
-  'confirm',
-  'contact',
-  'contribute',
-  'conversations',
-  'create',
-  'create-account',
-  'dashboard',
-  'delete',
-  'deleteCollective',
-  'discover',
-  'donate',
-  'edit',
-  'email',
-  'embed',
-  'event',
-  'events',
-  'expense',
-  'expenses',
-  'submitted-expenses',
-  'faq',
-  'fund',
-  'fiscal-host',
-  'fiscal-hosts',
-  'gift-card',
-  'gift-cards',
-  'gift-cards-next',
-  'gift-of-giving',
-  'graphql',
-  'help',
-  'hiring',
-  'home',
-  'host',
-  'hosts',
-  'how-it-works',
-  'index',
-  'join',
-  'join-free',
-  'learn-more',
-  'login',
-  'me',
-  'my-account',
-  'member',
-  'member-invitations',
-  'members',
-  'oauth',
-  'onboarding',
-  'order',
-  'orders',
-  'organizations',
-  'paymentmethod',
-  'pledge',
-  'pledges',
-  'pricing',
-  'privacypolicy',
-  'project',
-  'projects',
-  'recurring-contributions',
-  'redeem',
-  'redeemed',
-  'redirect',
-  'register',
-  'root-actions',
-  'search',
-  'services',
-  'signin',
-  'signup',
-  'subscriptions',
-  'support',
-  'tiers',
-  'tos',
-  'transactions',
-  'updates',
-  'virtualcards',
-  'virtual-cards',
-  'website',
-  'widgets',
-];
-
-/**
- * Check if given `slug` could conflict with existing routes or
- * if it's a reserved keyword.
- *
- * The list is mostly based on frontend `src/server/pages.js` file and
- * `src/pages/static` content.
- *
- * @param {String} slug
- */
-export function isCollectiveSlugReserved(slug: string): boolean {
-  return collectiveSlugReservedList.includes(slug);
 }
 
 export function canUseSlug(slug: string, user: User | null): boolean {
@@ -402,7 +393,7 @@ export async function isCollectiveDeletable(collective) {
 
   let user;
   if (collective.type === USER) {
-    const { isLastAdminOfAnyCollective } = await sequelize.query(
+    const { isLastAdminOfAnyCollective } = (await sequelize.query(
       `
       SELECT EXISTS (
         SELECT 1
@@ -422,7 +413,7 @@ export async function isCollectiveDeletable(collective) {
       ) AS "isLastAdminOfAnyCollective"
     `,
       { plain: true, replacements: { CollectiveId: collective.id } },
-    );
+    )) as { isLastAdminOfAnyCollective: boolean };
 
     if (isLastAdminOfAnyCollective) {
       return false;
@@ -431,7 +422,7 @@ export async function isCollectiveDeletable(collective) {
     user = await models.User.findOne({ where: { CollectiveId: collective.id } });
   }
 
-  const { hasUndeletableData } = await sequelize.query(
+  const { hasUndeletableData } = (await sequelize.query(
     `
     SELECT (
       -- Children
@@ -473,13 +464,13 @@ export async function isCollectiveDeletable(collective) {
       plain: true,
       replacements: { CollectiveId: collective.id, UserId: user?.id },
     },
-  );
+  )) as { hasUndeletableData: boolean };
 
   return !hasUndeletableData;
 }
 
 export async function deleteCollective(collective: Collective, remoteUser: User) {
-  let user: User;
+  let user: User | null | undefined;
   if (collective.type === USER) {
     user = await models.User.findOne({ where: { CollectiveId: collective.id } });
   }
@@ -692,10 +683,12 @@ export const defaultHostCollective = async (
  * @returns {Array<Number>} the ids of the internal hosts
  */
 export const getInternalHostsIds = async (): Promise<number[]> => {
-  const hostNames = ['opencollective', 'opensource', 'foundation', 'europe'];
+  const hostNames = ['opencollective', 'opensource', 'foundation', 'europe'] as const;
   const hostCollectives = await Promise.all(hostNames.map(defaultHostCollective));
   return [
     ...PlatformConstants.AllPlatformCollectiveIds,
     ...hostCollectives.map(result => result?.id).filter(Boolean),
   ] as number[];
 };
+
+export { collectiveSlugReservedList, isCollectiveSlugReserved };

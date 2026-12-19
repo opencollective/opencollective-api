@@ -1,11 +1,14 @@
 import { GraphQLList, GraphQLNonNull } from 'graphql';
 
 import { loadFxRatesMap } from '../../../lib/currency';
+import { getListArgumentSize } from '../../cost/argument-costs';
 import { GraphQLCurrencyExchangeRateRequest } from '../input/CurrencyExchangeRateRequest';
 import GraphQLCurrencyExchangeRate, { GraphQLCurrencyExchangeRateFields } from '../object/CurrencyExchangeRate';
 
 const CurrencyExchangeRateQuery = {
   type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLCurrencyExchangeRate))),
+  // One per request. 50 when the requests are unknown (in the CI report, without variables).
+  extensions: { cost: { listSize: getListArgumentSize('requests', { sizeWhenUnknown: 50 }) } },
   description: 'Get exchange rates from Open Collective',
   args: {
     requests: {
@@ -13,14 +16,17 @@ const CurrencyExchangeRateQuery = {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLCurrencyExchangeRateRequest))),
     },
   },
-  resolve: async (_, args): Promise<GraphQLCurrencyExchangeRateFields[]> => {
+  resolve: async (
+    _: void,
+    args: { requests: Parameters<typeof loadFxRatesMap>[0] },
+  ): Promise<GraphQLCurrencyExchangeRateFields[]> => {
     if (!args.requests.length) {
       return [];
     }
 
     // `loadFxRatesMap` deduplicates requests and returns a map of fx rates
     const fxRates = await loadFxRatesMap(args.requests);
-    const ratesList = [];
+    const ratesList: GraphQLCurrencyExchangeRateFields[] = [];
     const now = new Date();
     for (const [date, allRatesForDate] of Object.entries(fxRates)) {
       for (const [fromCurrency, allRatesForFromCurrency] of Object.entries(allRatesForDate)) {

@@ -46,8 +46,8 @@ export async function applyBalanceAccountingCategory(order: Order): Promise<void
       await order.update({ BalanceAccountingCategoryId: balanceAccountingCategoryId });
     }
   } catch (e) {
-    logger.error(`Failed to apply balance accounting category to order #${order.id}: ${e.message}`);
-    reportErrorToSentry(e, { extra: { OrderId: order.id } });
+    logger.error(`Failed to apply balance accounting category to order #${order.id}: ${(e as Error).message}`);
+    reportErrorToSentry(e as Error, { extra: { OrderId: order.id } });
   }
 }
 
@@ -62,8 +62,8 @@ export async function applyBalanceAccountingCategoryFromConnectedAccount(
       await expense.update({ BalanceAccountingCategoryId: balanceAccountingCategoryId });
     }
   } catch (e) {
-    logger.error(`Failed to apply balance accounting category to expense #${expense.id}: ${e.message}`);
-    reportErrorToSentry(e, { extra: { ExpenseId: expense.id } });
+    logger.error(`Failed to apply balance accounting category to expense #${expense.id}: ${(e as Error).message}`);
+    reportErrorToSentry(e as Error, { extra: { ExpenseId: expense.id } });
   }
 }
 
@@ -127,8 +127,8 @@ export async function getSuggestedBalanceAccountingCategoryIds({
       }
     }
   } catch (e) {
-    logger.error(`Failed to suggest balance accounting categories for host #${host?.id}: ${e.message}`);
-    reportErrorToSentry(e, { extra: { HostCollectiveId: host?.id } });
+    logger.error(`Failed to suggest balance accounting categories for host #${host?.id}: ${(e as Error).message}`);
+    reportErrorToSentry(e as Error, { extra: { HostCollectiveId: host?.id } });
   }
 
   return uniq(suggestions.filter(Boolean));
@@ -165,7 +165,7 @@ export async function applyBalanceAccountingCategoryFromImportRow(
       }
     }
   } catch (e) {
-    logger.error(`Failed to apply balance accounting category from import row #${row.id}: ${e.message}`);
-    reportErrorToSentry(e, { extra: { TransactionsImportRowId: row.id } });
+    logger.error(`Failed to apply balance accounting category from import row #${row.id}: ${(e as Error).message}`);
+    reportErrorToSentry(e as Error, { extra: { TransactionsImportRowId: row.id } });
   }
 }

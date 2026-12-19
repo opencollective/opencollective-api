@@ -10,7 +10,7 @@ import { PaymentProviderService } from '../../server/paymentProviders/types';
 const DRY_RUN = process.env.DRY_RUN !== 'false';
 
 /** Parse command-line arguments */
-const getProgram = argv => {
+const getProgram = (argv: string[]) => {
   const program = new Command();
   program.argument('<transactionId>', 'Transaction ID to refund');
   program.option('--onlyInDatabase', 'Only refund the transaction in the database, do not call the payment provider');

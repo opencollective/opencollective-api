@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     // Delete all MigrationLog entries with type MOVE_EXPENSES created after August 4, 2022
     await queryInterface.sequelize.query(`
       DELETE FROM "MigrationLogs"

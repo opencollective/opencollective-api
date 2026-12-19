@@ -1,4 +1,6 @@
 import { expect } from 'chai';
+import config from 'config';
+import sinon from 'sinon';
 
 import { ValidationFailed } from '../../../server/graphql/errors';
 import { assertOAuthRedirectUri, parseNavigableHttpUrl } from '../../../server/lib/url-validation';
@@ -82,6 +84,96 @@ describe('server/lib/url-validation', () => {
           .to.throw(ValidationFailed)
           .with.property('message', `URL must use HTTPS: ${value}`);
       }
+    });
+
+    describe('platform hosts', () => {
+      let sandbox: sinon.SinonSandbox;
+
+      const expectRefused = (value: string) => {
+        expect(() => assertOAuthRedirectUri(value))
+          .to.throw(ValidationFailed)
+          .with.property('message', `OAuth redirect URIs cannot point to the platform's own hosts: ${value}`);
+      };
+
+      describe('with production hosts', () => {
+        beforeEach(() => {
+          sandbox = sinon.createSandbox();
+          sandbox.stub(config, 'host').value({
+            ...config.host,
+            website: 'https://opencollective.com',
+            frontend: 'https://frontend.opencollective.com',
+            api: 'https://api.opencollective.com',
+          });
+        });
+
+        afterEach(() => {
+          sandbox.restore();
+        });
+
+        it('refuses redirect URIs on the website host', () => {
+          expectRefused('https://opencollective.com/some-page?x=1');
+          expectRefused('https://opencollective.com:8443/callback');
+        });
+
+        it('refuses redirect URIs on the www variant of the website host', () => {
+          expectRefused('https://www.opencollective.com/callback');
+        });
+
+        it('refuses redirect URIs on the frontend and API hosts', () => {
+          expectRefused('https://frontend.opencollective.com/callback');
+          expectRefused('https://api.opencollective.com/oauth/callback');
+        });
+
+        it('compares hosts case-insensitively and ignores a trailing dot', () => {
+          expectRefused('https://OpenCollective.COM/callback');
+          expectRefused('https://API.opencollective.com/callback');
+          expectRefused('https://opencollective.com./callback');
+          expectRefused('https://opencollective.com../callback');
+        });
+
+        it('refuses redirect URIs on whitelabel domains', () => {
+          expectRefused('https://oficollective.com/callback');
+          expectRefused('https://www.oficollective.com/callback');
+        });
+
+        it('accepts redirect URIs on other hosts', () => {
+          expect(assertOAuthRedirectUri('https://example.com/callback')).to.equal('https://example.com/callback');
+          expect(assertOAuthRedirectUri('https://opencollective.com.example.com/callback')).to.equal(
+            'https://opencollective.com.example.com/callback',
+          );
+          expect(assertOAuthRedirectUri('https://example.com/opencollective.com')).to.equal(
+            'https://example.com/opencollective.com',
+          );
+          expect(assertOAuthRedirectUri('http://localhost:8080/cb')).to.equal('http://localhost:8080/cb');
+          expect(assertOAuthRedirectUri('http://127.0.0.1/cb')).to.equal('http://127.0.0.1/cb');
+        });
+      });
+
+      describe('with local development hosts', () => {
+        beforeEach(() => {
+          sandbox = sinon.createSandbox();
+          sandbox.stub(config, 'host').value({
+            ...config.host,
+            website: 'http://localhost:3000',
+            frontend: undefined,
+            api: 'http://localhost:3060',
+          });
+        });
+
+        afterEach(() => {
+          sandbox.restore();
+        });
+
+        it('accepts loopback redirect URIs, including on the website and API ports', () => {
+          expect(assertOAuthRedirectUri('http://localhost:3000/callback')).to.equal('http://localhost:3000/callback');
+          expect(assertOAuthRedirectUri('http://[::1]:3060/callback')).to.equal('http://[::1]:3060/callback');
+          expect(assertOAuthRedirectUri('http://localhost:8080/cb')).to.equal('http://localhost:8080/cb');
+          expect(assertOAuthRedirectUri('http://127.0.0.1/cb')).to.equal('http://127.0.0.1/cb');
+          expect(assertOAuthRedirectUri('http://localhost:5173/auth/callback')).to.equal(
+            'http://localhost:5173/auth/callback',
+          );
+        });
+      });
     });
   });
 });

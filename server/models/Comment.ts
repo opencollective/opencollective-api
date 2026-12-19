@@ -1,9 +1,9 @@
 import { CreationOptional, ForeignKey, InferAttributes, InferCreationAttributes, NonAttribute, Op } from 'sequelize';
-import Temporal from 'sequelize-temporal';
 
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { buildSanitizerOptions, sanitizeHTML } from '../lib/sanitize-html';
 import sequelize, { DataTypes } from '../lib/sequelize';
+import Temporal from '../lib/sequelize-temporal';
 
 import Collective from './Collective';
 import Conversation from './Conversation';
@@ -14,12 +14,12 @@ import Order from './Order';
 import Update from './Update';
 import User from './User';
 
-// Options for sanitizing comment's body
+// Options for sanitizing comment's body. Only images uploaded to Open Collective are kept.
 const sanitizeOptions = buildSanitizerOptions({
   basicTextFormatting: true,
   multilineTextFormatting: true,
   links: true,
-  images: true,
+  imagesInternal: true,
 });
 
 export enum CommentType {
@@ -47,18 +47,18 @@ class Comment extends ModelWithPublicId<
   declare public readonly id: CreationOptional<number>;
   declare public CollectiveId: number;
   declare public FromCollectiveId: number;
-  declare public CreatedByUserId: ForeignKey<User['id']>;
-  declare public ExpenseId: ForeignKey<Expense['id']>;
-  declare public HostApplicationId: ForeignKey<HostApplication['id']>;
-  declare public OrderId: number;
-  declare public UpdateId: number;
-  declare public ConversationId: number;
-  declare public html: string;
-  declare public type: CommentType;
-  declare public mainCommenterRole: CommentMainRole;
+  declare public CreatedByUserId: ForeignKey<User['id']> | null;
+  declare public ExpenseId: ForeignKey<Expense['id']> | null;
+  declare public HostApplicationId: ForeignKey<HostApplication['id']> | null;
+  declare public OrderId: number | null;
+  declare public UpdateId: number | null;
+  declare public ConversationId: number | null;
+  declare public html: string | null;
+  declare public type: CreationOptional<CommentType>;
+  declare public mainCommenterRole: CreationOptional<CommentMainRole>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
 
   declare public fromCollective?: NonAttribute<Collective>;
   declare public collective?: NonAttribute<Collective>;
@@ -69,7 +69,7 @@ class Comment extends ModelWithPublicId<
   declare public commentUpdate?: NonAttribute<Update>;
 
   // Returns the User model of the User that created this Comment
-  getUser = function () {
+  getUser = function (this: Comment) {
     return User.findByPk(this.CreatedByUserId);
   };
 
@@ -203,6 +203,9 @@ Comment.init(
 
     html: {
       type: DataTypes.TEXT,
+      validate: {
+        notEmpty: { msg: 'Comment is empty' }, // e.g. when it only contained content removed by the sanitizer
+      },
       set(value: string) {
         if (value) {
           const cleanHtml = sanitizeHTML(value, sanitizeOptions).trim();

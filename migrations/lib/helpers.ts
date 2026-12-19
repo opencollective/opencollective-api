@@ -1,6 +1,12 @@
 import { cloneDeep, merge, omit, remove } from 'lodash';
 import { QueryInterface } from 'sequelize';
 
+type Section = { type?: string; name?: string; sections?: Section[] };
+
+type CollectivePageSettings = { sections?: Section[] };
+
+type NestedData = { [key: string]: unknown; data?: NestedData };
+
 /**
  * Moves a section inside a category
  */
@@ -9,12 +15,12 @@ export const moveSection = (
   sectionName: string,
   newCategoryName: string,
 ): Record<string, unknown> => {
-  if (!existingSettings?.collectivePage?.['sections']) {
+  if (!(existingSettings?.collectivePage as CollectivePageSettings | undefined)?.['sections']) {
     return existingSettings;
   }
 
   const settings = cloneDeep(existingSettings);
-  const sections = settings.collectivePage['sections'];
+  const sections = (settings.collectivePage as CollectivePageSettings)['sections']!;
   const [section] = remove(sections, s => s['name'] === sectionName);
 
   if (!section) {
@@ -45,16 +51,16 @@ export const moveSection = (
 export const removeSection = (
   existingSettings: Record<string, unknown>,
   sectionName: string,
-  categoryName: string = null,
+  categoryName: string | null = null,
 ): Record<string, unknown> => {
-  if (!existingSettings?.collectivePage?.['sections']) {
+  if (!(existingSettings?.collectivePage as CollectivePageSettings | undefined)?.['sections']) {
     return existingSettings;
   }
 
   const settings = cloneDeep(existingSettings);
-  const allSections = settings.collectivePage['sections'];
+  const allSections = (settings.collectivePage as CollectivePageSettings)['sections']!;
   const category = categoryName && allSections.find(s => s.type === 'CATEGORY' && s.name === categoryName);
-  const sections = categoryName ? category?.sections : allSections;
+  const sections = categoryName ? (category as Section | undefined)?.sections : allSections;
   const [section] = remove(sections, s => s['name'] === sectionName);
   if (!section) {
     return existingSettings;
@@ -110,12 +116,19 @@ const executeQuery = async (
 /*
  * Convert an array into a SQL formatted list
  */
-const formatEnum = values => values.map(value => `'${value}'`).join(', ');
+const formatEnum = (values: string[]) => values.map(value => `'${value}'`).join(', ');
 
 /*
  * Update an enum list on a given table, column
  */
-export const updateEnum = async (queryInterface, table, column, enumName, values, { isArray = true } = {}) => {
+export const updateEnum = async (
+  queryInterface: QueryInterface,
+  table: string,
+  column: string,
+  enumName: string,
+  values: string[],
+  { isArray = true } = {},
+) => {
   // See https://blog.yo1.dog/updating-enum-values-in-postgresql-the-safe-and-easy-way/
   return queryInterface.sequelize.transaction(async transaction => {
     // Rename old enum
@@ -146,7 +159,7 @@ export const updateEnum = async (queryInterface, table, column, enumName, values
  * Helper to check whether a column exists. Useful for migrations that need to be idempotent.
  * Would be nice to have this in Sequelize: https://github.com/sequelize/sequelize/issues/14928
  */
-export const doesColumnExist = async (queryInterface, table, column) => {
+export const doesColumnExist = async (queryInterface: QueryInterface, table: string, column: string) => {
   const tableDescription = await queryInterface.describeTable(table);
   return Boolean(tableDescription[column]);
 };
@@ -171,7 +184,7 @@ export const renameInJSONB = (
  * Takes an object like { data: { data: {data: { key: 1 }}, key: 2, keyAlt: 3 }} and merges it into { data: { key: 2, keyAlt: 3 } }.
  * Top level properties have priority over nested properties.
  */
-export const mergeDataDeep = data => {
+export const mergeDataDeep = (data: NestedData): NestedData => {
   if (!data.data) {
     return data;
   } else {

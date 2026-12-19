@@ -1,4 +1,5 @@
 import { GraphQLInputObjectType, GraphQLInt, GraphQLString } from 'graphql';
+import { Includeable } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { TwoFactorMethod } from '../../../lib/two-factor-authentication';
@@ -20,14 +21,23 @@ export const GraphQLUserTwoFactorMethodReferenceInput = new GraphQLInputObjectTy
   }),
 });
 
-export async function fetchUserTwoFactorMethodWithReference(input, { include = null, throwIfMissing = false } = {}) {
-  const loadUserTwoFactorMethodById = id => {
-    return UserTwoFactorMethod.findByPk(id, { include });
+export async function fetchUserTwoFactorMethodWithReference(
+  input: { id?: string; legacyId?: number },
+  {
+    include = null,
+    throwIfMissing = false,
+  }: { include?: Includeable | Includeable[] | null; throwIfMissing?: boolean } = {},
+) {
+  const loadUserTwoFactorMethodById = (id: number) => {
+    return UserTwoFactorMethod.findByPk(id, { include } as { include?: Includeable | Includeable[] });
   };
 
-  let userTwoFactorMethod: UserTwoFactorMethod<Exclude<TwoFactorMethod, TwoFactorMethod.RECOVERY_CODE>>;
+  let userTwoFactorMethod: UserTwoFactorMethod<Exclude<TwoFactorMethod, TwoFactorMethod.RECOVERY_CODE>> | null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.UserTwoFactorMethod)) {
-    userTwoFactorMethod = await UserTwoFactorMethod.findOne({ where: { publicId: input.id }, include });
+    userTwoFactorMethod = await UserTwoFactorMethod.findOne({ where: { publicId: input.id }, include } as {
+      where: { publicId: string };
+      include?: Includeable | Includeable[];
+    });
   } else if (input.id) {
     const id = idDecode(input.id, IDENTIFIER_TYPES.USER_TWO_FACTOR_METHOD);
     userTwoFactorMethod = await loadUserTwoFactorMethodById(id);

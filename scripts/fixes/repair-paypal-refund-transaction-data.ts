@@ -159,7 +159,7 @@ const getCachedPaypalRefund = (refundId: string, host: Collective): Promise<Payp
       paypalRequestV2(`payments/refunds/${refundId}`, host, 'GET') as Promise<PaypalRefund>,
     );
   }
-  return paypalRefundCache.get(refundId);
+  return paypalRefundCache.get(refundId)!;
 };
 
 const getCachedPaypalCapture = (captureId: string, host: Collective): Promise<PaypalCapture> => {
@@ -169,7 +169,7 @@ const getCachedPaypalCapture = (captureId: string, host: Collective): Promise<Pa
       paypalRequestV2(`payments/captures/${captureId}`, host, 'GET') as Promise<PaypalCapture>,
     );
   }
-  return paypalCaptureCache.get(captureId);
+  return paypalCaptureCache.get(captureId)!;
 };
 
 const repairTransactionGroup = async (transactions: Transaction[], stats: Record<string, number>): Promise<void> => {
@@ -195,16 +195,17 @@ const repairTransactionGroup = async (transactions: Transaction[], stats: Record
 
   // All rows in the group were corrupted identically by the same bug, so every transaction that
   // still carries a `paypalResponse` payload must resolve to the same refund/capture ids.
-  const otherIds = transactions
-    .map(t => get(t.data, 'paypalResponse') as { id: string; links?: PaypalLink[] } | undefined)
-    .filter(Boolean)
-    .map(response => ({ refundId: response.id, captureId: getPaypalIdFromLink(response.links, 'captures') }));
+  const otherIds = (
+    transactions
+      .map(t => get(t.data, 'paypalResponse') as { id: string; links?: PaypalLink[] } | undefined)
+      .filter(Boolean) as Array<{ id: string; links?: PaypalLink[] }>
+  ).map(response => ({ refundId: response.id, captureId: getPaypalIdFromLink(response.links, 'captures') }));
   assert(
     otherIds.every(ids => ids.refundId === refundId && ids.captureId === captureId),
     `TransactionGroup ${transactions[0]?.TransactionGroup}: mismatched refund/capture ids across grouped transactions`,
   );
 
-  const host = await transactionWithPaypalResponse.getHostCollective();
+  const host = await transactionWithPaypalResponse!.getHostCollective();
   if (!host) {
     logger.warn(`TransactionGroup ${transactions[0]?.TransactionGroup}: could not find host, skipping`);
     stats.skipped += transactions.length;
@@ -284,7 +285,9 @@ const main = async () => {
         await repairTransactionGroup(transactions, stats);
       } catch (e) {
         stats.errored += transactions.length;
-        logger.error(`TransactionGroup ${transactions[0]?.TransactionGroup}: failed to repair - ${e.message}`);
+        logger.error(
+          `TransactionGroup ${transactions[0]?.TransactionGroup}: failed to repair - ${(e as Error).message}`,
+        );
       }
     }
 

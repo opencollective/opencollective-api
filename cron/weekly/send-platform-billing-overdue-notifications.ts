@@ -162,7 +162,7 @@ export async function run(): Promise<void> {
       await sendOverdueNotification(organizationData);
       notificationsSent++;
     } catch (error) {
-      reportErrorToSentry(error, {
+      reportErrorToSentry(error as Error, {
         severity: 'error',
         extra: { collectiveId: collective.id, collectiveName: collective.name },
       });

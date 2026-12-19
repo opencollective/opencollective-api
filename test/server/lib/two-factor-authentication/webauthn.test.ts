@@ -9,6 +9,7 @@ import {
   authenticationOptions,
   generateRegistrationOptions,
   validateToken,
+  verifyRegistrationResponse,
 } from '../../../../server/lib/two-factor-authentication/webauthn';
 import { UserTwoFactorMethodWebAuthnData } from '../../../../server/models/UserTwoFactorMethod';
 import { fakeUser, fakeUserTwoFactorMethod } from '../../../test-helpers/fake-data';
@@ -116,6 +117,44 @@ describe('lib/two-factor-authentication', () => {
           id: 'existing-credential-id',
           type: 'public-key',
         });
+      });
+    });
+
+    describe('verifyRegistrationResponse', () => {
+      const buildRegistrationResponse = (challenge: string) => {
+        const credentialId = isoBase64URL.fromBuffer(crypto.randomBytes(16));
+        const clientDataJSON = Buffer.from(
+          JSON.stringify({ type: 'webauthn.create', challenge, origin: config.webauthn.expectedOrigins[0] }),
+        );
+        return {
+          id: credentialId,
+          rawId: credentialId,
+          type: 'public-key' as const,
+          clientExtensionResults: {},
+          response: { clientDataJSON: isoBase64URL.fromBuffer(clientDataJSON), attestationObject: '' },
+        };
+      };
+
+      it('rejects with a typed error when there is no pending registration', async () => {
+        const user = await fakeUser();
+        const req = { jwtPayload: { sessionId: 'no-registration-session' } };
+        const response = buildRegistrationResponse(isoBase64URL.fromBuffer(crypto.randomBytes(32)));
+        await expect(verifyRegistrationResponse(user, req, response)).to.be.rejected.and.eventually.satisfy(
+          (e: Error & { extensions?: { code?: string } }) =>
+            e.extensions?.code === 'WEBAUTHN_REGISTRATION_CHALLENGE_EXPIRED',
+        );
+      });
+
+      it('rejects with a typed error when the response is for replaced registration options', async () => {
+        const user = await fakeUser();
+        const req = { jwtPayload: { sessionId: 'double-click-session' } };
+        const firstOptions = await generateRegistrationOptions(user, req);
+        await generateRegistrationOptions(user, req); // e.g. "Add device" clicked twice
+        const response = buildRegistrationResponse(firstOptions.challenge);
+        await expect(verifyRegistrationResponse(user, req, response)).to.be.rejected.and.eventually.satisfy(
+          (e: Error & { extensions?: { code?: string } }) =>
+            e.extensions?.code === 'WEBAUTHN_REGISTRATION_CHALLENGE_MISMATCH',
+        );
       });
     });
 

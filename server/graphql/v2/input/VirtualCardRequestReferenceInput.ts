@@ -1,4 +1,5 @@
 import { GraphQLInputObjectType, GraphQLInt, GraphQLString } from 'graphql';
+import { Includeable } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import VirtualCardRequest from '../../../models/VirtualCardRequest';
@@ -19,14 +20,23 @@ export const GraphQLVirtualCardRequestReferenceInput = new GraphQLInputObjectTyp
   }),
 });
 
-export async function fetchVirtualCardRequestWithReference(input, { include = null, throwIfMissing = false } = {}) {
-  const loadVirtualCardRequestById = id => {
-    return VirtualCardRequest.findByPk(id, { include });
+export async function fetchVirtualCardRequestWithReference(
+  input: { id?: string; legacyId?: number },
+  {
+    include = null,
+    throwIfMissing = false,
+  }: { include?: Includeable | Includeable[] | null; throwIfMissing?: boolean } = {},
+) {
+  const loadVirtualCardRequestById = (id: number) => {
+    return VirtualCardRequest.findByPk(id, { include } as { include?: Includeable | Includeable[] });
   };
 
-  let virtualCardRequest: VirtualCardRequest;
+  let virtualCardRequest: VirtualCardRequest | null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.VirtualCardRequest)) {
-    virtualCardRequest = await VirtualCardRequest.findOne({ where: { publicId: input.id }, include });
+    virtualCardRequest = await VirtualCardRequest.findOne({ where: { publicId: input.id }, include } as {
+      where: { publicId: string };
+      include?: Includeable | Includeable[];
+    });
   } else if (input.id) {
     const id = idDecode(input.id, IDENTIFIER_TYPES.VIRTUAL_CARD_REQUEST);
     virtualCardRequest = await loadVirtualCardRequestById(id);

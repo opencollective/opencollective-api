@@ -9,7 +9,7 @@ export const redirect = (res: express.Response, url: string) => res.redirect(302
 export const accessDenied = (res: express.Response) => res.redirect(302, '/access-denied');
 
 export const getDashboardRoute = (
-  account,
+  account: { slug?: string | null } | null | undefined,
   section: string | null = null,
   params: Record<string, string | number | null | undefined> = {},
 ) => {
@@ -41,7 +41,7 @@ export const getCollectivePageRoute = async (
     const parentCollective =
       collective.parentCollective ||
       collective.parent ||
-      (collective.getParentCollective ? await collective.getParentCollective() : null);
+      (collective.getParentCollective ? await collective.getParentCollective({ attributes: ['id', 'slug'] }) : null);
     const parentSlug = parentCollective?.slug || 'collective';
     return `/${parentSlug}/${collective.type === 'EVENT' ? 'events' : 'projects'}/${collective.slug}`;
   }

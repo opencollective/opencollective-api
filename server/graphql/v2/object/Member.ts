@@ -1,5 +1,12 @@
 import type express from 'express';
-import { GraphQLBoolean, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfigMap,
+  GraphQLInt,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLString,
+} from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
 
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
@@ -12,7 +19,13 @@ import { GraphQLAccount } from '../interface/Account';
 import { GraphQLAmount, GraphQLAmountFields } from '../object/Amount';
 import { GraphQLTier } from '../object/Tier';
 
-const getMemberFields = () => ({
+type MemberSource = Member & {
+  /** Set by the queries that compute it */
+  totalDonations?: number;
+  dataValues: { inherited?: boolean };
+};
+
+const getMemberFields = (): GraphQLFieldConfigMap<MemberSource, express.Request> => ({
   id: {
     type: new GraphQLNonNull(GraphQLString),
     resolve(member) {
@@ -26,6 +39,14 @@ const getMemberFields = () => ({
   publicId: {
     type: new GraphQLNonNull(GraphQLString),
     description: `The resource public id (ie: ${EntityShortIdPrefix.Member}_xxxxxxxx)`,
+  },
+  legacyId: {
+    type: new GraphQLNonNull(GraphQLInt),
+    description: 'Legacy ID as returned by API V1. Avoid relying on this field as it may be removed in the future.',
+    deprecationReason: '2026-11-30: use publicId',
+    resolve(member) {
+      return member.id;
+    },
   },
   role: {
     type: new GraphQLNonNull(GraphQLMemberRole),
@@ -105,13 +126,17 @@ const getMemberFields = () => ({
   isActive: {
     type: new GraphQLNonNull(GraphQLBoolean),
     description: 'Whether the membership is active. Warning: this definition is subject to change.',
-    async resolve(member: Member, _, req: express.Request) {
+    async resolve(member, _, req) {
       return req.loaders.Member.isActive.load(member.id);
     },
   },
 });
 
-const canSeeIncognitoMember = (req: express.Request, account: Collective, memberAccount: Collective): boolean => {
+const canSeeIncognitoMember = (
+  req: express.Request,
+  account: Collective,
+  memberAccount: Collective,
+): boolean | undefined => {
   return (
     req.remoteUser &&
     checkScope(req, 'incognito') &&
@@ -119,20 +144,22 @@ const canSeeIncognitoMember = (req: express.Request, account: Collective, member
   );
 };
 
-const getMemberAccountResolver = field => async (member: Member, args, req: express.Request) => {
-  const memberAccount = member.memberCollective || (await req.loaders.Collective.byId.load(member.MemberCollectiveId));
-  const account = member.collective || (await req.loaders.Collective.byId.load(member.CollectiveId));
-  const resolvedAccount = field === 'collective' ? account : memberAccount;
-  if (!resolvedAccount) {
-    return null;
-  } else if (resolvedAccount.isIncognito && !canSeeIncognitoMember(req, account, memberAccount)) {
-    return null;
-  } else if (!(await canSeeAllPrivateAccounts(req, [memberAccount, account]))) {
-    return null;
-  }
+const getMemberAccountResolver =
+  (field: 'collective' | 'memberCollective') => async (member: Member, args: unknown, req: express.Request) => {
+    const memberAccount =
+      member.memberCollective || (await req.loaders.Collective.byId.load(member.MemberCollectiveId));
+    const account = member.collective || (await req.loaders.Collective.byId.load(member.CollectiveId));
+    const resolvedAccount = field === 'collective' ? account : memberAccount;
+    if (!resolvedAccount) {
+      return null;
+    } else if (resolvedAccount.isIncognito && !canSeeIncognitoMember(req, account, memberAccount)) {
+      return null;
+    } else if (!(await canSeeAllPrivateAccounts(req, [memberAccount, account]))) {
+      return null;
+    }
 
-  return resolvedAccount;
-};
+    return resolvedAccount;
+  };
 
 export const GraphQLMember = new GraphQLObjectType({
   name: 'Member',

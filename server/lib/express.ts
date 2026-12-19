@@ -92,7 +92,12 @@ export default function setupExpress(app: express.Application, redisClient?: Red
   // Cors.
   app.use(cors());
 
-  const verify = (accessToken, tokenSecret, profile, done) => done(null, accessToken, { tokenSecret, profile });
+  const verify = (
+    accessToken: string,
+    tokenSecret: string,
+    profile: unknown,
+    done: (err: null, user: string, info: { tokenSecret: string; profile: unknown }) => void,
+  ) => done(null, accessToken, { tokenSecret, profile });
 
   // Github
   if (has(config, 'github.clientID') && has(config, 'github.clientSecret')) {
@@ -116,6 +121,7 @@ export default function setupExpress(app: express.Application, redisClient?: Red
         cookie: {
           maxAge: 24 * 60 * 60 * 1000, // 1 day
           httpOnly: true,
+          sameSite: 'lax',
           secure: config.env === 'production' || config.env === 'staging',
         },
       }),

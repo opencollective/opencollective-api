@@ -1,4 +1,4 @@
-import type { InferAttributes } from 'sequelize';
+import type { CreationOptional, InferAttributes } from 'sequelize';
 
 import { SupportedCurrency } from '../constants/currencies';
 import sequelize, { DataTypes, Model } from '../lib/sequelize';
@@ -30,9 +30,9 @@ class PaypalPlan extends Model<InferAttributes<PaypalPlan>, PaypalPlanCreateAttr
   declare public currency: SupportedCurrency;
   declare public interval: string;
   declare public amount: number;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
 }
 
 PaypalPlan.init(

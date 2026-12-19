@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       UPDATE "Collectives" c
       SET data = c.data || '{"isGuest": false, "wasGuest": true, "updatedByMigration20260324135424": true}'
@@ -16,7 +16,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       UPDATE "Collectives" c
       SET data = data || '{"isGuest": true, "wasGuest": false}'

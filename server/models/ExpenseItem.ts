@@ -4,6 +4,7 @@ import { DataTypes, Transaction } from 'sequelize';
 
 import { SUPPORTED_CURRENCIES, SupportedCurrency } from '../constants/currencies';
 import ExpenseType from '../constants/expense-type';
+import { FX_RATE_SOURCE } from '../constants/fx-rate-source';
 import { diffDBEntries } from '../lib/data';
 import { isValidUploadedImage } from '../lib/images';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
@@ -11,7 +12,6 @@ import { buildSanitizerOptions, sanitizeHTML, stripHTML } from '../lib/sanitize-
 import sequelize from '../lib/sequelize';
 import { isValidURL } from '../lib/url-utils';
 
-import { FX_RATE_SOURCE } from './CurrencyExchangeRate';
 import Expense from './Expense';
 import { ModelWithPublicId } from './ModelWithPublicId';
 import { MAX_UPLOADED_FILE_URL_LENGTH } from './UploadedFile';
@@ -36,15 +36,15 @@ class ExpenseItem extends ModelWithPublicId<
   declare public CreatedByUserId: ForeignKey<User['id']>;
   declare public amount: number;
   declare public currency: SupportedCurrency;
-  declare public expenseCurrencyFxRate: number;
-  declare public expenseCurrencyFxRateSource: FX_RATE_SOURCE | `${FX_RATE_SOURCE}`;
-  declare public url: string;
+  declare public expenseCurrencyFxRate: CreationOptional<number>;
+  declare public expenseCurrencyFxRateSource: FX_RATE_SOURCE | `${FX_RATE_SOURCE}` | null;
+  declare public url: string | null;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public incurredAt: Date;
-  declare public description: CreationOptional<string>;
-  declare public order: number;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public incurredAt: CreationOptional<Date>;
+  declare public description: CreationOptional<string | null>;
+  declare public order: CreationOptional<number>;
 
   declare public Expense: NonAttribute<Expense>;
 
@@ -92,7 +92,7 @@ class ExpenseItem extends ModelWithPublicId<
    * @param itemData: The (potentially unsafe) user data. Fields will be whitelisted.
    */
   static async updateFromData(itemData: Record<string, unknown>, dbTransaction: Transaction | null): Promise<void> {
-    const id = itemData['id'];
+    const id = itemData['id'] as number;
     const cleanData = ExpenseItem.cleanData(itemData);
     await ExpenseItem.update(cleanData, { where: { id }, transaction: dbTransaction });
   }

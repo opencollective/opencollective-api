@@ -26,22 +26,22 @@ class ConnectedAccount extends ModelWithPublicId<
   public static readonly tableName = 'ConnectedAccounts' as const;
 
   declare public readonly id: CreationOptional<number>;
-  declare public service: string;
-  declare public username: string;
-  declare public clientId: string;
-  declare public token: string;
-  declare public refreshToken: string;
-  declare public hash: string;
+  declare public service: string | null;
+  declare public username: string | null;
+  declare public clientId: string | null;
+  declare public token: string | null;
+  declare public refreshToken: string | null;
+  declare public hash: string | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ConnectedAccount.data holds provider-specific OAuth/token payloads (Wise, Stripe, GoCardless) deep-read across payment providers; narrowing it would cascade errors without per-provider schemas
-  declare public data: CreationOptional<Record<string, any>>;
+  declare public data: CreationOptional<Record<string, any> | null>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- ConnectedAccount.settings holds provider-specific settings deep-read across payment providers; narrowing it would cascade errors without per-provider schemas
-  declare public settings: CreationOptional<Record<string, any>>;
+  declare public settings: CreationOptional<Record<string, any> | null>;
 
-  declare public CollectiveId: CreationOptional<number>;
-  declare public CreatedByUserId: CreationOptional<number>;
+  declare public CollectiveId: CreationOptional<number | null>;
+  declare public CreatedByUserId: CreationOptional<number | null>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
   declare public authorizationExpiresAt: CreationOptional<Date | null>;
 
   declare public collective?: NonAttribute<Collective>;
@@ -171,6 +171,10 @@ ConnectedAccount.init(
             { transaction: options.transaction },
           );
         }
+      },
+      // Bulk `ConnectedAccount.destroy({ where })` skips `afterDestroy` unless individual hooks are enabled
+      beforeBulkDestroy(options) {
+        options.individualHooks = true;
       },
       async afterDestroy(connectedAccount, options) {
         if (connectedAccount.service === 'stripe') {

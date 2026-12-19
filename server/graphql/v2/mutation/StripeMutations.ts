@@ -1,5 +1,5 @@
 import express from 'express';
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { GraphQLNonEmptyString } from 'graphql-scalars';
 import assert from 'node:assert';
 
@@ -37,7 +37,7 @@ const GraphQLStripeConnectAccountResponse = new GraphQLObjectType({
   },
 });
 
-export const stripeMutations = {
+export const stripeMutations: GraphQLFieldConfigMap<void, express.Request> = {
   getStripeOAuthUrl: {
     type: new GraphQLNonNull(GraphQLURL),
     description:
@@ -120,7 +120,7 @@ export const stripeMutations = {
         await sessionCache.delete(cacheKey);
         return { connectedAccount, redirectUrl: redirect };
       } catch (e) {
-        logger.error(`Error with Stripe OAuth callback: ${e.message}`, { state: args.state });
+        logger.error(`Error with Stripe OAuth callback: ${(e as Error).message}`, { state: args.state });
         await sessionCache.delete(cacheKey);
         throw e;
       }

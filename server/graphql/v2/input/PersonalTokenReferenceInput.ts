@@ -28,8 +28,8 @@ export const GraphQLPersonalTokenReferenceInput = new GraphQLInputObjectType({
  * Retrieves a personal token
  */
 export const fetchPersonalTokenWithReference = async (
-  input,
-  { loaders = null, ...sequelizeOps }: { loaders?: Loaders } & FindOptions<InferAttributes<PersonalToken>> = {},
+  input: { id?: string; legacyId?: number },
+  { loaders = null, ...sequelizeOps }: { loaders?: Loaders | null } & FindOptions<InferAttributes<PersonalToken>> = {},
 ) => {
   let personalToken;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.PersonalToken)) {

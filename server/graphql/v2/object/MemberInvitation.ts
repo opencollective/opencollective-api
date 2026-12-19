@@ -11,7 +11,7 @@ import { GraphQLAccount } from '../interface/Account';
 import { GraphQLIndividual } from './Individual';
 import { GraphQLTier } from './Tier';
 
-export const GraphQLMemberInvitation = new GraphQLObjectType({
+export const GraphQLMemberInvitation: GraphQLObjectType = new GraphQLObjectType({
   name: 'MemberInvitation',
   description: 'An invitation to join the members of a collective',
   fields: () => {
@@ -33,7 +33,7 @@ export const GraphQLMemberInvitation = new GraphQLObjectType({
       inviter: {
         type: GraphQLIndividual,
         description: 'The person who invited the member, if any',
-        resolve: async (member, _, req: express.Request): Promise<Collective> => {
+        resolve: async (member, _, req: express.Request): Promise<Collective | undefined> => {
           const collective = await req.loaders.Collective.byUserId.load(member.CreatedByUserId);
           if (!collective?.isIncognito) {
             return collective;

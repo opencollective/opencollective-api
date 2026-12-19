@@ -1,0 +1,92 @@
+# opencollective-rest: src/server/controllers/account-contributors.ts (contributors export)
+query Contributors($slug: String, $limit: Int, $offset: Int) {
+  account(slug: $slug) {
+    id
+    slug
+    members(role: [BACKER, ATTENDEE], limit: $limit, offset: $offset) {
+      limit
+      offset
+      totalCount
+      nodes {
+        account {
+          name
+          slug
+          type
+          website
+          location {
+            address
+            country
+          }
+          ... on Individual {
+            email
+          }
+          activeRecurringContributions: orders(
+            oppositeAccount: { slug: $slug }
+            onlyActiveSubscriptions: true
+            orderBy: { field: CREATED_AT, direction: DESC }
+          ) {
+            totalCount
+            nodes {
+              status
+              frequency
+              amount {
+                value
+                currency
+              }
+              tier {
+                slug
+                name
+              }
+              createdAt
+            }
+          }
+          inactiveRecurringContributions: orders(
+            oppositeAccount: { slug: $slug }
+            status: [PAUSED, CANCELLED]
+            orderBy: { field: CREATED_AT, direction: DESC }
+          ) {
+            totalCount
+            nodes {
+              status
+              frequency
+              amount {
+                value
+                currency
+              }
+              tier {
+                slug
+                name
+              }
+              createdAt
+            }
+          }
+          latestContributions: transactions(
+            limit: 1
+            kind: CONTRIBUTION
+            fromAccount: { slug: $slug }
+            orderBy: { field: CREATED_AT, direction: DESC }
+          ) {
+            nodes {
+              createdAt
+            }
+          }
+          firstContributions: transactions(
+            limit: 1
+            kind: CONTRIBUTION
+            fromAccount: { slug: $slug }
+            orderBy: { field: CREATED_AT, direction: ASC }
+          ) {
+            nodes {
+              createdAt
+            }
+          }
+        }
+        isActive
+        totalDonations {
+          value
+          currency
+        }
+      }
+    }
+  }
+}

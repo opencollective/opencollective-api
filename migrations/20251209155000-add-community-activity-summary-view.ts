@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(
       `
         CREATE INDEX CONCURRENTLY IF NOT EXISTS "activities__host_type_from_collective_id"
@@ -91,7 +91,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP INDEX IF EXISTS "activities__host_type_from_collective_id";`);
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CommunityActivitySummary";`);
   },

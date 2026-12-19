@@ -41,41 +41,45 @@ describe('cron/daily/96-apply-data-retention-policy', () => {
     const getModelNameFromRecordKey = (key: string) => last(key.split('.'));
 
     beforeEach(async () => {
-      // Create test data for all retention periods
-      records = {
+      // Create test data for all retention periods. Records are independent, so they are created in parallel
+      const factories: Record<string, () => Promise<ModelInstance<any>>> = {
         // FINANCIAL (10 years)
-        'Expense.Comment': await fakeComment({ ExpenseId: (await fakeExpense()).id }),
-        Expense: await fakeExpense(),
-        ExpenseItem: await fakeExpenseItem(),
-        LegalDocument: await fakeLegalDocument(),
-        Location: await fakeLocation(),
-        Order: await fakeOrder(),
-        'Order.Comment': await fakeComment({ OrderId: (await fakeOrder()).id }),
-        PaymentMethod: await fakePaymentMethod(),
-        PayoutMethod: await fakePayoutMethod(),
-        Subscription: await fakeSubscription(),
-        Transaction: await fakeTransaction(),
-        TransactionsImport: await fakeTransactionsImport(),
-        User: await fakeUser(),
-        VirtualCard: await fakeVirtualCard(),
+        'Expense.Comment': async () => fakeComment({ ExpenseId: (await fakeExpense()).id }),
+        Expense: () => fakeExpense(),
+        ExpenseItem: () => fakeExpenseItem(),
+        LegalDocument: () => fakeLegalDocument(),
+        Location: () => fakeLocation(),
+        Order: () => fakeOrder(),
+        'Order.Comment': async () => fakeComment({ OrderId: (await fakeOrder()).id }),
+        PaymentMethod: () => fakePaymentMethod(),
+        PayoutMethod: () => fakePayoutMethod(),
+        Subscription: () => fakeSubscription(),
+        Transaction: () => fakeTransaction(),
+        TransactionsImport: () => fakeTransactionsImport(),
+        User: () => fakeUser(),
+        VirtualCard: () => fakeVirtualCard(),
 
         // SENSITIVE (1 year)
-        ConnectedAccount: await fakeConnectedAccount(),
+        ConnectedAccount: () => fakeConnectedAccount(),
 
         // DEFAULT (6 months)
-        Conversation: await fakeConversation(),
-        'Conversation.Comment': await fakeComment({ ConversationId: (await fakeConversation()).id }),
-        PaypalPlan: await fakePaypalPlan(),
-        PaypalProduct: await fakePaypalProduct(),
-        RecurringExpense: await fakeRecurringExpense(),
-        Update: await fakeUpdate(),
-        'Update.Comment': await fakeComment({ UpdateId: (await fakeUpdate()).id }),
+        Conversation: () => fakeConversation(),
+        'Conversation.Comment': async () => fakeComment({ ConversationId: (await fakeConversation()).id }),
+        PaypalPlan: () => fakePaypalPlan(),
+        PaypalProduct: () => fakePaypalProduct(),
+        RecurringExpense: () => fakeRecurringExpense(),
+        Update: () => fakeUpdate(),
+        'Update.Comment': async () => fakeComment({ UpdateId: (await fakeUpdate()).id }),
 
         // REDUCED (1 month)
-        OAuthAuthorizationCode: await fakeOAuthAuthorizationCode(),
-        PersonalToken: await fakePersonalToken(),
-        UserToken: await fakeUserToken(),
-      } as const;
+        OAuthAuthorizationCode: () => fakeOAuthAuthorizationCode(),
+        PersonalToken: () => fakePersonalToken(),
+        UserToken: () => fakeUserToken(),
+      };
+
+      records = Object.fromEntries(
+        await Promise.all(Object.entries(factories).map(async ([key, factory]) => [key, await factory()])),
+      );
 
       // Soft delete all records
       for (const record of Object.values(records)) {

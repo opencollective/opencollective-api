@@ -40,7 +40,7 @@ export default {
       });
     }),
   commentsCount: (): DataLoader<number, number> =>
-    new DataLoader(async (conversationsIds: number[]) => {
+    new DataLoader(async (conversationsIds: readonly number[]) => {
       const counts: Array<{ ConversationId: number; count: number }> = await sequelize.query(
         `
         SELECT "ConversationId", COUNT(id) as count

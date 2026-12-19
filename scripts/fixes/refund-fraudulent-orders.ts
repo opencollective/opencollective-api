@@ -5,8 +5,9 @@ import { QueryTypes } from 'sequelize';
 
 import { refundTransaction } from '../../server/lib/payments';
 import models, { sequelize } from '../../server/models';
+import type Order from '../../server/models/Order';
 
-const refundOrder = async (order, { dryRun }) => {
+const refundOrder = async (order: Order, { dryRun }: { dryRun: boolean }) => {
   const transactions = await order.getTransactions();
   const alreadyRefunded = transactions.some(t => t.isRefund === true);
   if (alreadyRefunded) {
@@ -25,7 +26,19 @@ const refundOrder = async (order, { dryRun }) => {
   }
 };
 
-async function main({ dryRun, totalAmount, reqMask, isGuest, fromCollectiveId }) {
+async function main({
+  dryRun,
+  totalAmount,
+  reqMask,
+  isGuest,
+  fromCollectiveId,
+}: {
+  dryRun: boolean;
+  totalAmount?: string;
+  reqMask?: string;
+  isGuest?: string;
+  fromCollectiveId?: string;
+}) {
   if (dryRun) {
     console.info('RUNNING IN DRY MODE!');
   }

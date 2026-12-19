@@ -1,4 +1,4 @@
-import { GraphQLEnumType } from 'graphql';
+import { GraphQLEnumType, GraphQLEnumValueConfigMap } from 'graphql';
 
 export const COUNTRY_CODES = {
   AD: 'Andorra',
@@ -253,7 +253,7 @@ export const COUNTRY_CODES = {
 };
 
 // Build GraphQL values map
-const values = {};
+const values: GraphQLEnumValueConfigMap = {};
 Object.entries(COUNTRY_CODES).forEach(([code, name]) => {
   values[code] = {
     value: code,

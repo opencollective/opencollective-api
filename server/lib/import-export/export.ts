@@ -43,9 +43,10 @@ export const buildForeignKeyTree = (models: Models) => {
 
     Object.values(columns).forEach(column => {
       if (column.references) {
-        const referencedModel = modelsArray.find(model => model.tableName === column.references.model);
+        // Every `references.model` points to one of our tables
+        const referencedModel = modelsArray.find(model => model.tableName === column.references!.model)!;
         if (tree[referencedModel.name]?.[modelName]) {
-          tree[referencedModel.name][modelName].push(column.fieldName);
+          tree[referencedModel.name]![modelName]!.push(column.fieldName!);
         } else {
           set(tree, `${referencedModel.name}.${modelName}`, [column.fieldName]);
         }
@@ -75,7 +76,7 @@ const serialize = async (model: ModelNames, req: Express.Request, document: Sequ
 
 const PAGINATION_LIMIT = 10000;
 
-async function* paginate(model: ModelNames, where: WhereOptions, order: Order, limit?: number) {
+async function* paginate(model: ModelNames, where: WhereOptions, order?: Order, limit?: number) {
   let offset = 0;
   let totalCount;
   const modelStatic = models[model] as ModelStatic<SequelizeModel>;
@@ -111,10 +112,13 @@ const compactQueries = (queries: Query[], maxBatchSize = 500): Query[] => {
       const value = values(query.where)[0];
 
       const hasExistingQuery = acc.findLast(
-        q => q.model === query.model && key === keys(q.where)[0] && q.where[key].length < maxBatchSize,
+        q =>
+          q.model === query.model &&
+          key === keys(q.where)[0] &&
+          (q.where as Record<string, unknown[]>)[key].length < maxBatchSize,
       );
       if (hasExistingQuery) {
-        hasExistingQuery.where[key].push(value);
+        (hasExistingQuery.where as Record<string, unknown[]>)[key].push(value);
       } else {
         acc.push({ ...query, where: { [key]: [value] } });
       }
@@ -135,7 +139,7 @@ export const traverse = async (
   // A `where` function is only supported for dependencies; the top-level item always has a static where clause
   if (model && where && typeof where !== 'function') {
     debug('traverse', { model, where });
-    const hasIdField = models[model]['tableAttributes'].id;
+    const hasIdField = (models[model] as unknown as { tableAttributes: Record<string, unknown> })['tableAttributes'].id;
     if (hasIdField) {
       if (!parsed[model]) {
         parsed[model] = new Set();

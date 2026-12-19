@@ -53,6 +53,7 @@ export type Policies = Partial<{
     applies: 'ALL_COLLECTIVES' | 'NEW_COLLECTIVES';
     freeze: boolean;
   }>;
+  /** Maximum card limit for each interval, in cents of the host currency */
   [POLICIES.MAXIMUM_VIRTUAL_CARD_LIMIT_AMOUNT_FOR_INTERVAL]: Partial<{
     [interval in VirtualCardLimitIntervals]: number;
   }>;
@@ -116,6 +117,15 @@ export const DEFAULT_POLICIES: { [T in POLICIES]: Policies[T] } = {
   [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: false,
   [POLICIES.CONTRIBUTOR_INFO_THRESHOLDS]: undefined,
   [POLICIES.TAX_FORM_THRESHOLDS]: undefined,
+};
+
+/**
+ * Contributor info thresholds applied to USD hosts that never stored a `CONTRIBUTOR_INFO_THRESHOLDS` policy, in cents.
+ * Any stored value (even `{}`) disables them.
+ */
+export const DEFAULT_CONTRIBUTOR_INFO_USD_THRESHOLDS: Required<Policies[POLICIES.CONTRIBUTOR_INFO_THRESHOLDS]> = {
+  address: 5000e2,
+  legalName: 250e2,
 };
 
 export default POLICIES;

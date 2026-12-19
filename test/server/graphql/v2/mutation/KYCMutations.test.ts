@@ -7,7 +7,7 @@ import FEATURE from '../../../../../server/constants/feature';
 import { KYCProviderName } from '../../../../../server/lib/kyc/providers';
 import { manualKycProvider } from '../../../../../server/lib/kyc/providers/manual';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
+import { KYCVerification, KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
 import { fakeKYCVerification, fakeOrganization, fakeUser } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -243,7 +243,7 @@ describe('server/graphql/v2/mutation/KYCMutations', () => {
       expect(result.errors).to.not.exist;
       expect(result.data.requestKYCVerification).to.exist;
       expect(result.data.requestKYCVerification.createdByUser).to.exist;
-      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.id);
+      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.CollectiveId);
     });
 
     it('accepts publicId for requestedByAccount and verifyAccount', async () => {
@@ -274,7 +274,7 @@ describe('server/graphql/v2/mutation/KYCMutations', () => {
       result.errors && console.error(result.errors);
       expect(result.errors).to.not.exist;
       expect(result.data.requestKYCVerification).to.exist;
-      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.id);
+      expect(result.data.requestKYCVerification.createdByUser.legacyId).to.equal(orgAdmin.CollectiveId);
     });
 
     it('allows manual KYC request without legal address', async () => {
@@ -318,8 +318,112 @@ describe('server/graphql/v2/mutation/KYCMutations', () => {
       expect(result.data.requestKYCVerification).to.exist;
     });
   });
+
+  describe('account to verify', () => {
+    const requestMutation = gql`
+      mutation RequestKYCVerification(
+        $requestedByAccount: AccountReferenceInput!
+        $verifyAccount: AccountReferenceInput!
+        $request: RequestKYCVerificationInput!
+      ) {
+        kycVerification: requestKYCVerification(
+          requestedByAccount: $requestedByAccount
+          verifyAccount: $verifyAccount
+          provider: MANUAL
+          request: $request
+        ) {
+          status
+          account {
+            slug
+            name
+          }
+        }
+      }
+    `;
+
+    const submitMutation = gql`
+      mutation SubmitKYCVerification(
+        $requestedByAccount: AccountReferenceInput!
+        $verifyAccount: AccountReferenceInput!
+        $request: SubmitKYCVerificationInput!
+      ) {
+        kycVerification: submitKYCVerification(
+          requestedByAccount: $requestedByAccount
+          verifyAccount: $verifyAccount
+          provider: MANUAL
+          request: $request
+        ) {
+          status
+          account {
+            slug
+            name
+          }
+        }
+      }
+    `;
+
+    let orgAdmin, org;
+
+    before(async () => {
+      await resetTestDB();
+      orgAdmin = await fakeUser();
+      org = await fakeOrganization({
+        admin: orgAdmin,
+        hasMoneyManagement: true,
+        data: { isFirstPartyHost: true, features: { [FEATURE.KYC]: true } },
+      });
+    });
+
+    for (const [mutationName, mutation] of [
+      ['requestKYCVerification', requestMutation],
+      ['submitKYCVerification', submitMutation],
+    ]) {
+      describe(mutationName, () => {
+        const callMutation = verifyAccount =>
+          graphqlQueryV2(
+            mutation,
+            {
+              requestedByAccount: { slug: org.slug },
+              verifyAccount: { legacyId: verifyAccount.id },
+              request: { manual: { legalName: 'legal name', notes: 'notes' } },
+            },
+            orgAdmin,
+          );
+
+        it('must be an account that the user can see', async () => {
+          const privateOrganization = await fakeOrganization({ isPrivate: true });
+          const result = await callMutation(privateOrganization);
+
+          expect(result.errors).to.exist;
+          expect(result.errors[0].message).to.equal('This account is private. You must be a member to view it.');
+          expect(result.data).to.be.null;
+          expect(await KYCVerification.count({ where: { CollectiveId: privateOrganization.id } })).to.equal(0);
+        });
+
+        it('can be a private account that the user can see', async () => {
+          const privateOrganization = await fakeOrganization({ isPrivate: true, admin: orgAdmin });
+          const result = await callMutation(privateOrganization);
+
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.kycVerification.account.slug).to.equal(privateOrganization.slug);
+        });
+
+        it('can be a public account', async () => {
+          const user = await fakeUser();
+          const result = await callMutation(user.collective);
+
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.kycVerification.account.slug).to.equal(user.collective.slug);
+        });
+      });
+    }
+  });
+
   describe('revokeKYCVerification', () => {
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
     const sandbox = sinon.createSandbox();

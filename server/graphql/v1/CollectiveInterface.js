@@ -1,6 +1,5 @@
 import {
   GraphQLBoolean,
-  GraphQLEnumType,
   GraphQLFloat,
   GraphQLInt,
   GraphQLInterfaceType,
@@ -10,24 +9,24 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
-import { get, has, isNil, isNull, merge, omitBy } from 'lodash';
+import { get, has, isNil } from 'lodash';
 
 import { CollectiveType as CollectiveTypeEnum } from '../../constants/collectives';
 import FEATURE from '../../constants/feature';
-import FEATURE_STATUS from '../../constants/feature-status';
 import MemberRoles, { MemberRolesForPrivateAccounts } from '../../constants/roles';
 import { hasFeature } from '../../lib/allowed-features';
 import { isCollectiveDeletable } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
+import { getSupportedExpenseTypes } from '../../lib/expenses';
 import logger from '../../lib/logger';
+import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { canSeeLegalName } from '../../lib/user-permissions';
 import models, { Op } from '../../models';
 import Tier, { AllTierTypes } from '../../models/Tier';
 import { hostResolver } from '../common/collective';
 import { GraphQLCollectiveFeatures } from '../common/CollectiveFeatures';
 import { getContextPermission, PERMISSION_TYPE } from '../common/context-permissions';
-import { getFeatureStatusResolver } from '../common/features';
-import { checkScope } from '../common/scope-check';
+import { checkScope, isRemoteUserRoot } from '../common/scope-check';
 import { idEncode, IDENTIFIER_TYPES } from '../v2/identifiers';
 import { GraphQLPolicies } from '../v2/object/Policies';
 import { GraphQLSocialLink } from '../v2/object/SocialLink';
@@ -39,26 +38,11 @@ import {
   DateString,
   LocationType,
   MemberType,
-  NotificationType,
   OrderStatusType,
   OrderType,
   PaymentMethodType,
   TierType,
 } from './types';
-
-export const TypeOfCollectiveType = new GraphQLEnumType({
-  name: 'TypeOfCollective',
-  values: {
-    COLLECTIVE: {},
-    EVENT: {},
-    ORGANIZATION: {},
-    USER: {},
-    BOT: {},
-    PROJECT: {},
-    FUND: {},
-    VENDOR: {},
-  },
-});
 
 const BackersStatsType = new GraphQLObjectType({
   name: 'BackersStatsType',
@@ -91,13 +75,6 @@ const BackersStatsType = new GraphQLObjectType({
         type: GraphQLInt,
         resolve(stats) {
           return stats.ORGANIZATION || 0;
-        },
-      },
-      collectives: {
-        description: 'Number of collectives that have given money to this collective',
-        type: GraphQLInt,
-        resolve(stats) {
-          return stats.COLLECTIVE || 0;
         },
       },
     };
@@ -146,13 +123,6 @@ export const CollectiveStatsType = new GraphQLObjectType({
         type: GraphQLInt,
         resolve(collective) {
           return collective.id;
-        },
-      },
-      balanceWithBlockedFunds: {
-        description: 'Amount of money in cents in the currency of the collective currently available to spend',
-        type: GraphQLFloat,
-        resolve(collective, args, req) {
-          return collective.getBalanceWithBlockedFunds({ loaders: req.loaders });
         },
       },
       balance: {
@@ -256,10 +226,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
         },
       },
       settings: { type: new GraphQLNonNull(GraphQLJSON) },
-      data: {
-        type: GraphQLJSON,
-        deprecationReason: '2020-10-08: This field is not provided anymore and will return an empty object',
-      },
       privateInstructions: {
         type: GraphQLString,
         description: 'Private instructions related to an event',
@@ -274,10 +240,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
       isPrivate: { type: new GraphQLNonNull(GraphQLBoolean) },
       isFrozen: { type: new GraphQLNonNull(GraphQLBoolean), description: 'Whether this account is frozen' },
       isSuspended: { type: new GraphQLNonNull(GraphQLBoolean), description: 'Whether this account is suspended' },
-      hasPublicProfile: {
-        type: new GraphQLNonNull(GraphQLBoolean),
-        description: 'Whether this account has a public profile that can be linked to',
-      },
       isGuest: { type: GraphQLBoolean },
       canApply: { type: GraphQLBoolean },
       canContact: { type: new GraphQLNonNull(GraphQLBoolean) },
@@ -292,13 +254,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
           'List of all collectives that are related to this collective with their membership relationship. Can filter by role (BACKER/MEMBER/ADMIN/HOST)',
         args: {
           limit: { type: GraphQLInt, defaultValue: 100 },
-          offset: { type: GraphQLInt, defaultValue: 0 },
-          type: {
-            type: GraphQLString,
-            description: 'Type of User: USER/ORGANIZATION',
-          },
-          TierId: { type: GraphQLInt },
-          tierSlug: { type: GraphQLString },
           role: { type: GraphQLString },
           roles: { type: new GraphQLList(GraphQLString) },
         },
@@ -309,23 +264,11 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
           'List of all collectives that this collective is a member of with their membership relationship. Can filter by role (BACKER/MEMBER/ADMIN/HOST)',
         args: {
           limit: { type: GraphQLInt },
-          offset: { type: GraphQLInt },
-          type: {
-            type: GraphQLString,
-            description: 'Type of collective (COLLECTIVE, EVENT, ORGANIZATION)',
-          },
           role: { type: GraphQLString },
-          roles: { type: new GraphQLList(GraphQLString) },
           onlyActiveCollectives: {
             type: GraphQLBoolean,
             description: 'Only return memberships for active collectives (that have been approved by the host)',
             defaultValue: false,
-          },
-          includeIncognito: {
-            type: GraphQLBoolean,
-            defaultValue: true,
-            description:
-              'Whether incognito profiles should be included in the result. Only works if requesting user is an admin of the account.',
           },
         },
       },
@@ -337,17 +280,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
           roles: { type: new GraphQLList(ContributorRoleEnum) },
         },
       },
-      notifications: {
-        type: new GraphQLList(NotificationType),
-        description: 'List of all notifications for this collective',
-        args: {
-          limit: { type: GraphQLInt },
-          offset: { type: GraphQLInt },
-          channel: { type: GraphQLString },
-          type: { type: GraphQLString },
-          active: { type: GraphQLBoolean },
-        },
-      },
       platformContributionAvailable: {
         type: new GraphQLNonNull(GraphQLBoolean),
         description:
@@ -356,17 +288,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
       tiers: {
         type: new GraphQLList(TierType),
         deprecationReason: '2025-12-05: Will be deleted soon. Use GraphQL v2',
-        args: {
-          id: { type: GraphQLInt },
-          slug: { type: GraphQLString },
-          slugs: { type: new GraphQLList(GraphQLString) },
-          onlyValid: {
-            type: GraphQLBoolean,
-            defaultValue: true,
-            description:
-              'When true (default), exclude tiers with types that are no longer supported. Use false for edit pages to show all tiers.',
-          },
-        },
       },
       orders: {
         type: new GraphQLList(OrderType),
@@ -383,7 +304,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
         description: 'The list of expense types supported by this account',
       },
       twitterHandle: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
-      githubHandle: { type: GraphQLString, deprecationReason: '2022-06-03: Please use repositoryUrl' },
       repositoryUrl: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
       website: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
       socialLinks: {
@@ -393,7 +313,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
         type: new GraphQLList(EventCollectiveType),
         args: {
           limit: { type: GraphQLInt },
-          offset: { type: GraphQLInt },
           includePastEvents: {
             type: GraphQLBoolean,
             defaultValue: false,
@@ -410,28 +329,16 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
         type: new GraphQLList(ProjectCollectiveType),
         args: {
           limit: { type: GraphQLInt },
-          offset: { type: GraphQLInt },
         },
       },
       paymentMethods: {
         type: new GraphQLList(PaymentMethodType),
         args: {
-          service: { type: GraphQLString },
           limit: { type: GraphQLInt },
           hasBalanceAboveZero: { type: GraphQLBoolean },
-          isConfirmed: {
-            type: GraphQLBoolean,
-            description: 'Only return confirmed payment methods',
-            defaultValue: true,
-          },
           type: {
             type: new GraphQLList(GraphQLString),
             description: 'Filter on given types  (creditcard, giftcard, etc.)',
-          },
-          includeHostCollectivePaymentMethod: {
-            type: GraphQLBoolean,
-            defaultValue: false,
-            description: 'Defines if the host "collective" payment method should be returned',
           },
         },
       },
@@ -461,13 +368,13 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
 /**
  * Builds a fresh set of Sequelize conditions restricting the visibility of private accounts for
  * the requesting user. This mirrors the logic used by the GraphQL V2 `HasMembers` interface and by
- * the V1 `allMembers` query: root users see everything, users with an ADMIN/ACCOUNTANT role see the
+ * the V1 members queries: root users see everything, users with an ADMIN/ACCOUNTANT role see the
  * related private accounts, everyone else only sees public accounts.
  */
 const getPrivateAccountsVisibilityConditions = req => {
   if (!req.remoteUser) {
     return { isPrivate: false };
-  } else if (req.remoteUser.isRoot()) {
+  } else if (isRemoteUserRoot(req)) {
     return {};
   } else {
     let conditions = { isPrivate: false };
@@ -702,13 +609,6 @@ const CollectiveFields = () => {
         return collective.settings;
       },
     },
-    data: {
-      type: GraphQLJSON,
-      deprecationReason: '2020-10-08: This field is not provided anymore and will return an empty object',
-      resolve() {
-        return {};
-      },
-    },
     privateInstructions: {
       type: GraphQLString,
       description: 'Private instructions related to an event',
@@ -758,23 +658,6 @@ const CollectiveFields = () => {
         return get(collective, 'data.isVerified') || false;
       },
     },
-    isTwoFactorAuthEnabled: {
-      type: GraphQLBoolean,
-      description: 'Returns whether this user has two factor authentication enabled',
-      async resolve(collective, _, req) {
-        if (req.remoteUser?.isAdmin(collective.id) || req.remoteUser?.isRoot()) {
-          if (collective.type === CollectiveTypeEnum.USER) {
-            const user = await models.User.findOne({
-              where: { CollectiveId: collective.id },
-            });
-            return await user.hasTwoFactorAuthentication();
-          }
-          return false;
-        } else {
-          return null;
-        }
-      },
-    },
     canApply: {
       description: 'Returns whether this host accepts applications for new collectives',
       type: GraphQLBoolean,
@@ -821,14 +704,6 @@ const CollectiveFields = () => {
         return get(collective, `data.isSuspended`) === true;
       },
     },
-    hasPublicProfile: {
-      type: new GraphQLNonNull(GraphQLBoolean),
-      description: 'Whether this account has a public profile that can be linked to',
-      async resolve(collective, _, req) {
-        const status = await getFeatureStatusResolver(FEATURE.PUBLIC_PROFILE)(collective, _, req);
-        return status === FEATURE_STATUS.ACTIVE;
-      },
-    },
     isArchived: {
       description: 'Returns whether this collective is archived',
       type: GraphQLBoolean,
@@ -858,9 +733,10 @@ const CollectiveFields = () => {
     hostCollective: {
       description: 'A host might have a collective attached to it',
       type: CollectiveInterfaceType,
-      resolve(collective, args, req) {
+      async resolve(collective, args, req) {
         if (has(collective.settings, 'hostCollective.id')) {
-          return req.loaders.Collective.byId.load(get(collective.settings, 'hostCollective.id'));
+          const account = await req.loaders.Collective.byId.load(get(collective.settings, 'hostCollective.id'));
+          return (await canSeePrivateAccount(req, account)) ? account : null;
         }
         if (collective.id === collective.HostCollectiveId) {
           return collective;
@@ -873,11 +749,7 @@ const CollectiveFields = () => {
       type: new GraphQLList(MemberType),
       args: {
         limit: { type: GraphQLInt, defaultValue: 100 },
-        offset: { type: GraphQLInt, defaultValue: 0 },
-        type: { type: GraphQLString },
         role: { type: GraphQLString },
-        TierId: { type: GraphQLInt },
-        tierSlug: { type: GraphQLString },
         roles: { type: new GraphQLList(GraphQLString) },
       },
       resolve(collective, args, req) {
@@ -889,10 +761,7 @@ const CollectiveFields = () => {
         if (isNil(args.limit) || args.limit < 0) {
           args.limit = 100;
         }
-        if (isNil(args.offset) || args.offset < 0) {
-          args.offset = 0;
-        }
-        if (args.limit > 1000 && !req.remoteUser?.isRoot()) {
+        if (args.limit > 1000 && !isRemoteUserRoot(req)) {
           logger.warn('GraphQL v1: members limit over 1,000, using 1,000 as maximum limit');
           args.limit = 1000;
           // throw new Error('Cannot fetch more than 1,000 members at the same time, please adjust the limit');
@@ -900,14 +769,10 @@ const CollectiveFields = () => {
 
         const query = {
           limit: args.limit,
-          offset: args.offset,
           order: [['id', 'ASC']],
         };
 
         query.where = { CollectiveId: collective.id };
-        if (args.TierId) {
-          query.where.TierId = args.TierId;
-        }
         const roles = args.roles || (args.role && [args.role]);
 
         if (roles && roles.length > 0) {
@@ -918,10 +783,6 @@ const CollectiveFields = () => {
         // see them. Without this, the `slug`/`name` of private organizations backing a public
         // collective would be returned to anyone, including unauthenticated users.
         const conditionOnMemberCollective = getPrivateAccountsVisibilityConditions(req);
-        if (args.type) {
-          const types = args.type.split(',');
-          conditionOnMemberCollective.type = { [Op.in]: types };
-        }
 
         query.include = [
           {
@@ -932,13 +793,6 @@ const CollectiveFields = () => {
           },
         ];
 
-        if (args.tierSlug) {
-          query.include.push({
-            model: models.Tier,
-            where: { slug: args.tierSlug },
-          });
-        }
-
         return models.Member.findAll(query);
       },
     },
@@ -947,45 +801,29 @@ const CollectiveFields = () => {
       type: new GraphQLList(MemberType),
       args: {
         limit: { type: GraphQLInt },
-        offset: { type: GraphQLInt },
-        type: {
-          type: GraphQLString,
-          description: 'Type of collective (COLLECTIVE, EVENT, ORGANIZATION)',
-        },
         role: { type: GraphQLString },
-        roles: { type: new GraphQLList(GraphQLString) },
         onlyActiveCollectives: {
           type: GraphQLBoolean,
           description: 'Only return memberships for active collectives (that have been approved by the host)',
           defaultValue: false,
         },
-        includeIncognito: {
-          type: GraphQLBoolean,
-          defaultValue: true,
-          description:
-            'Whether incognito profiles should be included in the result. Only works if requesting user is an admin of the account.',
-        },
       },
       async resolve(collective, args, req) {
         const where = { MemberCollectiveId: collective.id };
-        const roles = args.roles || (args.role && [args.role]);
-        if (roles && roles.length > 0) {
-          where.role = { [Op.in]: roles };
+        if (args.role) {
+          where.role = args.role;
         }
         const collectiveConditions = { isPrivate: false };
-        if (args.type) {
-          collectiveConditions.type = args.type;
-        }
         if (args.onlyActiveCollectives) {
           collectiveConditions.isActive = true;
         }
-        if (!args.includeIncognito || !(req.remoteUser?.isAdmin(collective.id) || req.remoteUser?.isRoot())) {
+        if (!req.remoteUser?.isAdmin(collective.id) && !isRemoteUserRoot(req)) {
           collectiveConditions.isIncognito = false; // only admins can see incognito profiles
         }
 
         // Handle private accounts
         if (req.remoteUser) {
-          if (req.remoteUser.isRoot()) {
+          if (isRemoteUserRoot(req)) {
             // Allow all private accounts to be seen by root admins
             delete collectiveConditions.isPrivate;
           } else {
@@ -1006,7 +844,6 @@ const CollectiveFields = () => {
         return models.Member.findAll({
           where,
           limit: args.limit,
-          offset: args.offset,
           include: [
             {
               model: models.Collective,
@@ -1034,42 +871,6 @@ const CollectiveFields = () => {
         return filterContributors(req, contributors.all, args);
       },
     },
-    notifications: {
-      type: new GraphQLList(NotificationType),
-      args: {
-        limit: { type: GraphQLInt },
-        offset: { type: GraphQLInt },
-        channel: { type: GraphQLString },
-        type: { type: GraphQLString },
-        active: { type: GraphQLBoolean },
-      },
-      resolve(collective, args, req) {
-        // There's no reason for other people than admins to know about this.
-        // Also the webhooks URL are supposed to be private (can contain tokens).
-        if (!req.remoteUser || !req.remoteUser.isAdminOfCollective(collective)) {
-          return [];
-        }
-
-        const where = { CollectiveId: collective.id };
-
-        if (args.channel) {
-          where.channel = args.channel;
-        }
-        if (args.type) {
-          where.type = args.type;
-        }
-        if (args.active) {
-          where.active = args.active;
-        }
-
-        return models.Notification.findAll({
-          where: where,
-          limit: args.limit,
-          offset: args.offset,
-          order: [['createdAt', 'ASC']],
-        });
-      },
-    },
     platformContributionAvailable: {
       type: new GraphQLNonNull(GraphQLBoolean),
       description:
@@ -1081,35 +882,14 @@ const CollectiveFields = () => {
     tiers: {
       type: new GraphQLList(TierType),
       deprecationReason: '2025-12-05: Will be deleted soon. Use GraphQL v2',
-      args: {
-        id: { type: GraphQLInt },
-        slug: { type: GraphQLString },
-        slugs: { type: new GraphQLList(GraphQLString) },
-        onlyValid: {
-          type: GraphQLBoolean,
-          defaultValue: true,
-          description:
-            'When true (default), exclude tiers with types that are no longer supported. Use false for edit pages to show all tiers.',
-        },
-      },
       async resolve(collective, args, req) {
         const where = {};
 
-        if (args.id) {
-          where.id = args.id;
-        } else if (args.slug) {
-          where.slug = args.slug;
-        } else if (args.slugs && args.slugs.length > 0) {
-          where.slug = { [Op.in]: args.slugs };
-        }
-
         // Filter out forbidden tier types
-        if (args.onlyValid !== false) {
-          const host = await req.loaders.Collective.host.load(collective);
-          const allowedTierTypes = Tier.getAllowedTierTypes(collective, host);
-          if (allowedTierTypes.length !== AllTierTypes.length) {
-            where.type = allowedTierTypes;
-          }
+        const host = await req.loaders.Collective.host.load(collective);
+        const allowedTierTypes = Tier.getAllowedTierTypes(collective, host);
+        if (allowedTierTypes.length !== AllTierTypes.length) {
+          where.type = allowedTierTypes;
         }
 
         return collective.getTiers({
@@ -1149,28 +929,8 @@ const CollectiveFields = () => {
     supportedExpenseTypes: {
       type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLString))),
       description: 'The list of expense types supported by this account',
-      async resolve(collective, _, req) {
-        const host = collective.hasMoneyManagement
-          ? collective
-          : collective.HostCollectiveId && (await req.loaders.Collective.byId.load(collective.HostCollectiveId));
-        const parent =
-          collective.ParentCollectiveId && (await req.loaders.Collective.byId.load(collective.ParentCollectiveId));
-
-        // Aggregate all configs, using the order of priority collective > parent > host
-        const getExpenseTypes = account => omitBy(account?.settings?.expenseTypes, isNull);
-        const defaultExpenseTypes = { GRANT: false, INVOICE: true, RECEIPT: true };
-        const aggregatedConfig = merge(defaultExpenseTypes, ...[host, parent, collective].map(getExpenseTypes));
-        const supportedFromConfig = Object.keys(aggregatedConfig).filter(key => aggregatedConfig[key]); // Return only the truthy ones
-        if (supportedFromConfig.includes('GRANT')) {
-          const hasGrantsFeature = await hasFeature(host, FEATURE.FUNDS_GRANTS_MANAGEMENT, {
-            loaders: req.loaders,
-          });
-          if (!hasGrantsFeature) {
-            return supportedFromConfig.filter(type => type !== 'GRANT');
-          }
-        }
-
-        return supportedFromConfig;
+      resolve(collective, _, req) {
+        return getSupportedExpenseTypes(collective, { loaders: req.loaders });
       },
     },
     twitterHandle: {
@@ -1179,10 +939,6 @@ const CollectiveFields = () => {
       resolve(collective) {
         return collective.twitterHandle;
       },
-    },
-    githubHandle: {
-      type: GraphQLString,
-      deprecationReason: '2022-06-03: Please use repositoryUrl',
     },
     repositoryUrl: {
       type: GraphQLString,
@@ -1206,7 +962,6 @@ const CollectiveFields = () => {
       type: new GraphQLList(EventCollectiveType),
       args: {
         limit: { type: GraphQLInt },
-        offset: { type: GraphQLInt },
         includePastEvents: {
           type: GraphQLBoolean,
           defaultValue: false,
@@ -1223,9 +978,6 @@ const CollectiveFields = () => {
 
         if (args.limit) {
           query.limit = args.limit;
-        }
-        if (args.offset) {
-          query.offset = args.offset;
         }
         if (!args.includeInactive) {
           query.where.isActive = true;
@@ -1258,7 +1010,6 @@ const CollectiveFields = () => {
       type: new GraphQLList(ProjectCollectiveType),
       args: {
         limit: { type: GraphQLInt },
-        offset: { type: GraphQLInt },
       },
       resolve(collective, args) {
         return collective.getProjects({
@@ -1270,16 +1021,9 @@ const CollectiveFields = () => {
     paymentMethods: {
       type: new GraphQLList(PaymentMethodType),
       args: {
-        service: { type: GraphQLString },
         limit: { type: GraphQLInt },
         hasBalanceAboveZero: { type: GraphQLBoolean },
-        isConfirmed: { type: GraphQLBoolean, defaultValue: true },
         type: { type: new GraphQLList(GraphQLString) },
-        includeHostCollectivePaymentMethod: {
-          type: GraphQLBoolean,
-          defaultValue: false,
-          description: 'Defines if the host "collective" payment method should be returned',
-        },
       },
       async resolve(collective, args, req) {
         if (!req.remoteUser || !req.remoteUser.isAdminOfCollective(collective)) {
@@ -1287,10 +1031,7 @@ const CollectiveFields = () => {
         }
         let paymentMethods = await req.loaders.PaymentMethod.findByCollectiveId.load(collective.id);
         // Filter Payment Methods used by Hosts for "Add Funds"
-        if (
-          !args.includeHostCollectivePaymentMethod &&
-          (collective.type === 'ORGANIZATION' || collective.type === 'USER')
-        ) {
+        if (collective.type === 'ORGANIZATION' || collective.type === 'USER') {
           paymentMethods = paymentMethods.filter(pm => !(pm.service === 'opencollective' && pm.type === 'host'));
         }
         // Filter only "saved" stripe Payment Methods
@@ -1299,15 +1040,10 @@ const CollectiveFields = () => {
 
         paymentMethods = paymentMethods.filter(pm => !(pm.data && pm.data.hidden));
 
-        if (args.service) {
-          paymentMethods = paymentMethods.filter(pm => pm.service === args.service.toLowerCase());
-        }
         if (args.type) {
           paymentMethods = paymentMethods.filter(pm => args.type.map(t => t.toLowerCase()).includes(pm.type));
         }
-        if (args.isConfirmed !== undefined) {
-          paymentMethods = paymentMethods.filter(pm => pm.isConfirmed() === args.isConfirmed);
-        }
+        paymentMethods = paymentMethods.filter(pm => pm.isConfirmed());
         if (args.hasBalanceAboveZero) {
           const filteredArray = [];
           for (const paymentMethod of paymentMethods) {
@@ -1408,19 +1144,6 @@ export const UserCollectiveType = new GraphQLObjectType({
           }
         },
       },
-      newsletterOptIn: {
-        type: GraphQLBoolean,
-        async resolve(userCollective, args, req) {
-          if (!req.remoteUser || userCollective.isIncognito) {
-            return null;
-          } else {
-            if (await req.loaders.Collective.canSeePrivateProfileInfo.load(userCollective.id)) {
-              const user = await req.loaders.User.byCollectiveId.load(userCollective.id);
-              return user?.newsletterOptIn;
-            }
-          }
-        },
-      },
     };
   },
 });
@@ -1464,52 +1187,5 @@ export const VendorCollectiveType = new GraphQLObjectType({
   name: 'Vendor',
   description: 'This represents a Vendor',
   interfaces: [CollectiveInterfaceType],
-  fields: () => ({
-    ...CollectiveFields(),
-    hasPayoutMethod: {
-      type: GraphQLBoolean,
-      description: 'Returns whether this account has any payout methods saved',
-      async resolve(collective, _, req) {
-        const payoutMethods = await req.loaders.PayoutMethod.byCollectiveId.load(collective.id);
-        return payoutMethods.length > 0;
-      },
-    },
-    visibleToAccounts: {
-      type: new GraphQLList(CollectiveInterfaceType),
-      description:
-        'The accounts where this vendor is visible, if empty or null applies to all collectives under the vendor host',
-      async resolve(vendor, _, req) {
-        const canBeUsedWithAccountIds = vendor.data?.canBeUsedWithAccountIds || [];
-
-        if (canBeUsedWithAccountIds.length === 0) {
-          return [];
-        }
-
-        return req.loaders.Collective.byId.loadMany(canBeUsedWithAccountIds);
-      },
-    },
-  }),
-});
-
-export const CollectiveSearchResultsType = new GraphQLObjectType({
-  name: 'CollectiveSearchResults',
-  description: 'The results from searching for collectives with pagination info',
-  fields: () => ({
-    id: {
-      type: GraphQLString,
-      description: 'A unique identifier for this search (for caching)',
-    },
-    collectives: {
-      type: new GraphQLList(CollectiveInterfaceType),
-    },
-    limit: {
-      type: GraphQLInt,
-    },
-    offset: {
-      type: GraphQLInt,
-    },
-    total: {
-      type: GraphQLInt,
-    },
-  }),
+  fields: CollectiveFields,
 });

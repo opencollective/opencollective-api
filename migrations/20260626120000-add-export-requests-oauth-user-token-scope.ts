@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       ALTER TYPE "enum_UserTokens_scope"
       ADD VALUE IF NOT EXISTS 'exportRequests'

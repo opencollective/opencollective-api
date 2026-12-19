@@ -3,7 +3,7 @@ import gql from 'fake-tag';
 import { describe, it } from 'mocha';
 
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
-import models from '../../../../../server/models';
+import models, { Collective, Conversation, User } from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -47,10 +47,10 @@ const editConversationMutation = gql`
 
 describe('test/server/graphql/v2/mutation/ConversationMutations', () => {
   describe('private account visibility', () => {
-    let outsider;
-    let privateOrg;
-    let privateOrgAdmin;
-    let existingConversation;
+    let outsider: User;
+    let privateOrg: Collective;
+    let privateOrgAdmin: User;
+    let existingConversation: Conversation;
 
     before(async function () {
       this.timeout(60_000);
@@ -87,7 +87,7 @@ describe('test/server/graphql/v2/mutation/ConversationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions?.code).to.eq('Forbidden');
+      expect(result.errors![0].extensions?.code).to.eq('Forbidden');
     });
 
     it('forbids editConversation for conversation authors who cannot see the private account', async () => {
@@ -101,7 +101,7 @@ describe('test/server/graphql/v2/mutation/ConversationMutations', () => {
       );
 
       expect(result.errors).to.exist;
-      expect(result.errors[0].extensions?.code).to.eq('Forbidden');
+      expect(result.errors![0].extensions?.code).to.eq('Forbidden');
     });
 
     it('allows editConversation for private account admins', async () => {
@@ -152,7 +152,7 @@ describe('test/server/graphql/v2/mutation/ConversationMutations', () => {
       );
 
       expect(editResult.errors).to.exist;
-      expect(editResult.errors[0].extensions?.code).to.eq('Forbidden');
+      expect(editResult.errors![0].extensions?.code).to.eq('Forbidden');
     });
   });
 });

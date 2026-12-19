@@ -25,11 +25,14 @@ export async function expenseKycStatus(
     return null;
   }
 
-  const payee = expense.fromCollective?.type
-    ? expense.fromCollective
-    : await (loaders
-        ? loaders.Collective.byId.load(expense.FromCollectiveId)
-        : Collective.findByPk(expense.FromCollectiveId));
+  // The payee always exists: expenses have a non-null FromCollectiveId
+  const payee = (
+    expense.fromCollective?.type
+      ? expense.fromCollective
+      : await (loaders
+          ? loaders.Collective.byId.load(expense.FromCollectiveId)
+          : Collective.findByPk(expense.FromCollectiveId))
+  )!;
 
   let host =
     expense.host ||
@@ -115,10 +118,11 @@ export async function expenseKycStatus(
 
 export async function handleExpensePayoutMethodChange(
   expense: Expense,
-  oldPayoutMethod: PayoutMethod,
-  newPayoutMethod: PayoutMethod,
+  oldPayoutMethod: PayoutMethod | null,
+  newPayoutMethod: PayoutMethod | null,
 ) {
-  if (oldPayoutMethod?.id === newPayoutMethod.id) {
+  // Removing the payout method (e.g. submitting a draft for another payee) is not a change to record
+  if (!newPayoutMethod || oldPayoutMethod?.id === newPayoutMethod.id) {
     return;
   }
 

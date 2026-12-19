@@ -6,7 +6,7 @@ import { sequelize } from '../../models';
 import { sortResultsSimple } from './helpers';
 
 export const generateTotalAccountHostAgreementsLoader = () =>
-  new DataLoader<number, number>(async (collectiveIds: number[]) => {
+  new DataLoader<number, number>(async (collectiveIds: readonly number[]) => {
     const results: { id?: number; totalCount: number }[] = await sequelize.query(
       `
     SELECT c."id", count(a.id) as "totalCount"

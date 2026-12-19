@@ -1,6 +1,6 @@
 import { TaxType } from '@opencollective/taxes';
 import debugLib from 'debug';
-import { get } from 'lodash';
+import { get, omit } from 'lodash';
 import {
   BelongsToCreateAssociationMixin,
   BelongsToGetAssociationMixin,
@@ -20,7 +20,6 @@ import {
   InferAttributes,
   InferCreationAttributes,
 } from 'sequelize';
-import Temporal from 'sequelize-temporal';
 import Stripe from 'stripe';
 
 import { roles } from '../constants';
@@ -31,11 +30,12 @@ import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../constants/paymen
 import PlatformConstants from '../constants/platform';
 import TierType from '../constants/tiers';
 import { TransactionTypes } from '../constants/transactions';
-import { deletePaymentIntentForSource, syncPaymentIntentFromOrder } from '../lib/payment-intents/sync';
+import { ApolloError } from '../graphql/errors';
 import { executeOrder } from '../lib/payments';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../lib/sanitize-html';
 import sequelize, { DataTypes, Op, QueryTypes, Transaction as SequelizeTransaction } from '../lib/sequelize';
+import Temporal from '../lib/sequelize-temporal';
 import { sanitizeTags, validateTags } from '../lib/tags';
 import { capitalize, sleep } from '../lib/utils';
 
@@ -56,6 +56,17 @@ const { models } = sequelize;
 
 const debug = debugLib('models:Order');
 
+/**
+ * Thrown when an order is already locked by another process (see `Order.prototype.lock`).
+ * Usually transient: callers like webhooks can retry later. Returned to GraphQL clients as an `OrderLocked` error.
+ */
+export class OrderLockedError extends ApolloError {
+  constructor() {
+    super('This order is already been processed, please try again later', 'OrderLocked');
+    this.name = 'OrderLockedError';
+  }
+}
+
 export type OrderTax = {
   id: TaxType | `${TaxType}`;
   percentage: number;
@@ -74,6 +85,144 @@ type OrderDataValuesByRole = {
   accountingRules?: OrderDataValuesRoleDetails;
 };
 
+type SubscriptionStatusChangeOptions = {
+  messageForContributors?: string;
+  messageSource?: 'PLATFORM' | 'COLLECTIVE' | 'HOST';
+  paymentProviderAction?: 'CANCEL' | 'PAUSE';
+  transaction?: SequelizeTransaction;
+  createActivity?: boolean;
+  /** Set when pausing for a host freeze: only these orders are resumed by `resumePausedSubscriptions` */
+  pausedByFreezeOfHostId?: number;
+};
+
+type SubscriptionStatusChangeTarget =
+  | { axis: 'toAccount'; collectiveId: number; includeChildren: boolean }
+  | { axis: 'tier'; tierId: number }
+  | { axis: 'fromAccounts'; fromAccountIds: number[] };
+
+/**
+ * SQL fragments selecting the orders to update. The axes answer different questions:
+ * - `toAccount`: which contributions are *received by* this account (archive/unhost/freeze)
+ * - `tier`: which contributions go to this tier (tier deletion)
+ * - `fromAccounts`: which contributions are *made by* these accounts (archived or deleted contributor)
+ *
+ * The `approvedAt` guard only makes sense for the `toAccount` axis: it exists to avoid touching contributions of
+ * collectives that were never approved to receive money. A contribution to a deleted tier must be stopped even when
+ * the tier's collective is not approved, and a contribution is stopped on the `fromAccounts` axis because its
+ * contributor is gone, regardless of the state of the receiving account.
+ */
+const SUBSCRIPTION_STATUS_CHANGE_TARGET_SQL = {
+  toAccount: {
+    joins: `INNER JOIN "Collectives" c ON c.id = "Orders"."CollectiveId"`,
+    conditions: `(c.id = :collectiveId OR (:includeChildren AND c."ParentCollectiveId" = :collectiveId))
+        AND c."approvedAt" IS NOT NULL`,
+  },
+  tier: {
+    joins: '',
+    conditions: `"Orders"."TierId" = :tierId`,
+  },
+  fromAccounts: {
+    joins: '',
+    conditions: `"Orders"."FromCollectiveId" IN (:fromAccountIds)`,
+  },
+} as const;
+
+/**
+ * Sets the status of all recurring orders matching `target`, and flags the ones whose subscription is still active
+ * for the asynchronous deactivation/pause in `cron/10mn/00-handle-batch-subscriptions-update.ts` (which also calls
+ * the payment provider for externally managed subscriptions, e.g. PayPal).
+ *
+ * With `includePausedOrders`, `PAUSED` orders whose subscription is already inactive are also moved to the new
+ * status - a paused contribution to a deleted tier or from an archived account must not stay resumable - but they
+ * are **not** flagged: there is nothing to deactivate, and a flag that the 10-minute job can never clear would block
+ * `updateOrder` and `OrderPermissions.canResume` forever.
+ *
+ * `CANCELLED` orders are never selected: a cancellation is final, and pausing one that is still waiting for its
+ * asynchronous deactivation would let `resumePausedSubscriptions` bring it back to life.
+ */
+async function updateOrdersSubscriptionStatus(
+  target: SubscriptionStatusChangeTarget,
+  newStatus: OrderStatus.CANCELLED | OrderStatus.PAUSED,
+  {
+    messageForContributors = '',
+    messageSource = 'PLATFORM',
+    paymentProviderAction = 'CANCEL',
+    transaction = undefined,
+    createActivity = true,
+    includePausedOrders = false,
+    pausedByFreezeOfHostId = null,
+  }: SubscriptionStatusChangeOptions & {
+    /**
+     * Also move `PAUSED` orders (whose subscription is already inactive) to the new status. Used when the
+     * contribution can never be resumed (deleted tier, archived contributor). Off for the `toAccount` axis so that
+     * unhosting or changing host keeps paused contributions resumable.
+     */
+    includePausedOrders?: boolean;
+  } = {},
+): Promise<void> {
+  const isDeactivation = paymentProviderAction === 'CANCEL';
+  const { joins, conditions } = SUBSCRIPTION_STATUS_CHANGE_TARGET_SQL[target.axis];
+  // Raw SQL bulk update: this intentionally bypasses the `Order` model hooks (and `sequelize-temporal`), which are
+  // not meant to be triggered by this status change.
+  await sequelize.query(
+    `
+      UPDATE "Orders"
+      SET
+        status = :newStatus,
+        "updatedAt" = NOW(),
+        "data" = COALESCE("Orders"."data", '{}'::JSONB) || JSONB_BUILD_OBJECT(
+          'messageForContributors', :messageForContributors,
+          'messageSource', :messageSource,
+          'pausedBy', :pausedBy,
+          'pausedByFreezeOfHostId', :pausedByFreezeOfHostId,
+          'needsAsyncDeactivation', (:isDeactivation AND "target"."subscriptionIsActive"),
+          'needsAsyncPause', (:isPause AND "target"."subscriptionIsActive"),
+          'needsAsyncReactivation', FALSE,
+          'createStatusChangeActivity', :createActivity
+        )
+      FROM (
+        SELECT "Orders".id AS id, "Subscriptions"."isActive" AS "subscriptionIsActive"
+        FROM "Orders"
+        INNER JOIN "Subscriptions" ON "Subscriptions".id = "Orders"."SubscriptionId"
+        ${joins}
+        WHERE ${conditions}
+          AND "Orders"."status" NOT IN ('PAID', 'EXPIRED', 'REJECTED', 'CANCELLED')
+          AND "Orders"."status" != :newStatus
+          AND (
+            "Subscriptions"."isActive" IS TRUE
+            OR (:includePausedOrders AND "Orders"."status" = 'PAUSED')
+          )
+          AND "Orders"."deletedAt" IS NULL
+          AND "Subscriptions"."deletedAt" IS NULL
+      ) AS "target"
+      WHERE "Orders".id = "target".id
+    `,
+    {
+      type: QueryTypes.UPDATE,
+      raw: true,
+      transaction,
+      replacements: {
+        newStatus,
+        messageSource: messageSource || '',
+        pausedBy: newStatus === OrderStatus.PAUSED ? messageSource : null,
+        pausedByFreezeOfHostId: newStatus === OrderStatus.PAUSED ? pausedByFreezeOfHostId : null,
+        isDeactivation,
+        isPause: paymentProviderAction === 'PAUSE',
+        createActivity,
+        includePausedOrders,
+        messageForContributors: messageForContributors
+          ? sanitizeHTML(messageForContributors, optsSanitizeHtmlForSimplified)
+          : '',
+        // Only used by one of the two target axes, the rest is ignored by Sequelize
+        collectiveId: target.axis === 'toAccount' ? target.collectiveId : null,
+        includeChildren: target.axis === 'toAccount' ? target.includeChildren : false,
+        tierId: target.axis === 'tier' ? target.tierId : null,
+        fromAccountIds: target.axis === 'fromAccounts' ? target.fromAccountIds : [0],
+      },
+    },
+  );
+}
+
 class Order extends ModelWithPublicId<
   EntityShortIdPrefix.Order,
   InferAttributes<Order>,
@@ -83,10 +232,10 @@ class Order extends ModelWithPublicId<
   public static readonly tableName = 'Orders' as const;
 
   declare public readonly id: CreationOptional<number>;
-  declare CreatedByUserId: ForeignKey<User['id']>;
+  declare CreatedByUserId: ForeignKey<User['id']> | null;
   declare CollectiveId: ForeignKey<Collective['id']>;
-  declare currency: SupportedCurrency;
-  declare totalAmount: number;
+  declare currency: SupportedCurrency | null;
+  declare totalAmount: number | null;
   declare description?: string;
   declare SubscriptionId?: number;
   declare createdAt: CreationOptional<Date>;
@@ -98,17 +247,20 @@ class Order extends ModelWithPublicId<
   declare FromCollectiveId: ForeignKey<Collective['id']>;
   declare publicMessage?: string;
   declare quantity?: number;
-  declare status: OrderStatus;
+  declare status: CreationOptional<OrderStatus>;
   declare data: {
     hostFeePercent?: number;
     paymentProcessorFee?: number;
     paymentProcessorFeeInHostCurrency?: number;
     expectedAt?: Date;
     ponumber?: string;
+    /** Payment reference the contributor was asked to use for a manual payment, resolved from the provider's template */
+    paymentReference?: string;
     paymentMethod?: PaymentMethod;
     memo?: string;
     resumeReason?: string;
     pausedBy?: 'HOST' | 'PLATFORM' | 'USER' | 'COLLECTIVE';
+    pausedByFreezeOfHostId?: number;
     tax?: OrderTax;
     // Partial payment-intent snapshots (`{ id, status }`, see `payment-intent.ts`) are deliberately stored here,
     // so this cannot be typed as a full `Stripe.PaymentIntent` without touching the writers. Narrowing it would
@@ -116,6 +268,8 @@ class Order extends ModelWithPublicId<
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     stripePaymentIntent?: any;
     previousStripePaymentIntents?: Stripe.PaymentIntent[];
+    /** Set by the stale-NEW Stripe cron once it has reported a stuck recurring contribution, to report it only once */
+    staleNewReportedAt?: Date;
     customData?: Record<string, unknown>;
     needsConfirmation?: boolean;
     paypalStatusChangeNote?: string;
@@ -129,6 +283,8 @@ class Order extends ModelWithPublicId<
     isPendingContribution?: boolean;
     isManualContribution?: boolean;
     closedReason?: string;
+    /** Set while the Order is DISPUTED, so the dispute webhook can restore it when the dispute closes */
+    statusBeforeDispute?: OrderStatus;
     taxRemovedFromMigration?: OrderTax;
     taxAmountRemovedFromMigration?: number;
     messageForContributors?: string;
@@ -138,25 +294,46 @@ class Order extends ModelWithPublicId<
     needsAsyncReactivation?: boolean;
     createStatusChangeActivity?: boolean;
     isOCFShutdown?: boolean;
+    /** Set when the PayPal host of the subscription was not connected, so it could not be cancelled on PayPal */
+    paypalNotCancelledHostDisconnected?: boolean;
+    /** Set by `scripts/paypal/disconnect-host.ts` */
+    paypalHostDisconnection?: {
+      HostCollectiveId: number;
+      at: string;
+      reason: string;
+      previousStatus: string;
+      paypalOutcome: string;
+      paypalStatus?: string;
+      error?: string;
+    };
     resumeContribution?: {
       reminder: number;
       nextReminderDate: Date;
     };
     platformTip?: number;
-    fromAccountInfo?: Record<string, unknown>; // TODO: type me
+    fromAccountInfo?: { name?: string; email?: string };
     reqIp?: string;
     reqMask?: string;
     ordersLimitKeys?: string[];
     lockedAt?: Date;
     valuesByRole?: OrderDataValuesByRole;
     previousStatus?: OrderStatus;
+    /** Tier change requested through `updateOrder`, applied once a charge pays for it. See `server/lib/order-tier-change.ts` */
+    pendingTierChange?: {
+      TierId: number;
+      previousTierId: number | null;
+      requestedAt: string;
+      requestedByUserId?: number | null;
+      /** Set when the change wasn't requested by the contributor, e.g. by a data migration */
+      source?: string;
+    };
   };
 
   declare taxAmount?: number;
   declare interval?: 'month' | 'year' | null;
   declare tags?: string[];
-  declare platformTipAmount: number;
-  declare platformTipEligible: boolean;
+  declare platformTipAmount: number | null;
+  declare platformTipEligible: boolean | null;
   declare AccountingCategoryId?: number;
   declare BalanceAccountingCategoryId?: number;
   declare ManualPaymentProviderId?: number;
@@ -247,7 +424,7 @@ class Order extends ModelWithPublicId<
   // Class methods
   declare getOrCreateMembers: () => Promise<[Member, Member]>;
   declare getUser: () => Promise<User | undefined>;
-  declare getSubscriptionForUser: (user: User) => Promise<Subscription | null>;
+  declare getSubscriptionForUser: (user: User) => Promise<Subscription | null> | null;
   declare markAsPaid: (user: User) => Promise<Order>;
   declare getTotalTransactions: () => Promise<number> | number;
   declare getUserForActivity: () => Promise<User | undefined>;
@@ -326,44 +503,8 @@ class Order extends ModelWithPublicId<
     }
   }
 
-  static isValidPausedBy(pausedBy: string): pausedBy is Order['data']['pausedBy'] {
+  static isValidPausedBy(pausedBy: string): pausedBy is NonNullable<Order['data']['pausedBy']> {
     return ['HOST', 'PLATFORM', 'USER', 'COLLECTIVE'].includes(pausedBy);
-  }
-
-  /**
-   * Cancels all subscription orders in the given tier
-   */
-  static async cancelActiveOrdersByTierId(tierId: number): Promise<void> {
-    await Order.update(
-      { status: OrderStatus.CANCELLED },
-      {
-        where: {
-          TierId: tierId,
-          SubscriptionId: { [Op.not]: null },
-          status: {
-            [Op.not]: [OrderStatus.PAID, OrderStatus.CANCELLED, OrderStatus.REJECTED, OrderStatus.EXPIRED],
-          },
-        },
-      },
-    );
-  }
-
-  /**
-   * Cancels all subscription orders for the given collective
-   */
-  static async cancelActiveOrdersByCollective(collectiveIds: number | number[]): Promise<void> {
-    await Order.update(
-      { status: OrderStatus.CANCELLED },
-      {
-        where: {
-          FromCollectiveId: collectiveIds,
-          SubscriptionId: { [Op.not]: null },
-          status: {
-            [Op.not]: [OrderStatus.PAID, OrderStatus.CANCELLED, OrderStatus.REJECTED, OrderStatus.EXPIRED],
-          },
-        },
-      },
-    );
   }
 
   static countActiveRecurringForPaymentService({
@@ -374,8 +515,12 @@ class Order extends ModelWithPublicId<
     HostCollectiveId: number;
   }) {
     return models.Order.count({
-      where: { status: { [Op.or]: [OrderStatus.ACTIVE, OrderStatus.ERROR] } },
+      where: {
+        status: { [Op.or]: [OrderStatus.ACTIVE, OrderStatus.ERROR] },
+        SubscriptionId: { [Op.not]: null },
+      },
       include: [
+        { model: models.Subscription, where: { isActive: true }, required: true },
         { where: { service }, association: 'paymentMethod', required: true },
         {
           where: { HostCollectiveId, isActive: true, approvedAt: { [Op.not]: null } },
@@ -408,7 +553,8 @@ class Order extends ModelWithPublicId<
   }
 
   /**
-   * Update the status of all non-transferable active orders for the given collective.
+   * Update the status of all non-transferable active orders **to** the given collective (and, optionally, its
+   * children). `PAUSED` orders are left untouched so that they stay resumable (e.g. under a new host).
    *
    * The only type of contributions that can be transferred are non-Stripe Connect credit card subscriptions.
    * In the future, we could add support for recurring contributions between children and parent collectives.
@@ -425,65 +571,88 @@ class Order extends ModelWithPublicId<
       transaction = undefined,
       createActivity = true,
       includeChildren = true,
-    }: {
-      messageForContributors?: string;
-      messageSource?: 'PLATFORM' | 'COLLECTIVE' | 'HOST';
-      paymentProviderAction?: 'CANCEL' | 'PAUSE';
-      transaction?: SequelizeTransaction;
-      createActivity?: boolean;
-      includeChildren?: boolean;
-    } = {},
+      pausedByFreezeOfHostId = undefined,
+    }: SubscriptionStatusChangeOptions & { includeChildren?: boolean } = {},
   ): Promise<void> {
-    await sequelize.query(
-      `
-      UPDATE "Orders"
-      SET
-        status = :newStatus,
-        "updatedAt" = NOW(),
-        "data" = COALESCE("data", '{}'::JSONB) || JSONB_BUILD_OBJECT(
-          'messageForContributors', :messageForContributors,
-          'messageSource', :messageSource,
-          'pausedBy', :pausedBy,
-          'needsAsyncDeactivation', :needsAsyncDeactivation,
-          'needsAsyncPause', :needsAsyncPause,
-          'needsAsyncReactivation', FALSE,
-          'createStatusChangeActivity', :createActivity
-        )
-      WHERE id IN (
-        SELECT "Orders".id FROM "Orders"
-        INNER JOIN "Subscriptions" ON "Subscriptions".id = "Orders"."SubscriptionId"
-        INNER JOIN "Collectives" c ON c.id = "Orders"."CollectiveId"
-        WHERE (c.id = :collectiveId OR (:includeChildren AND c."ParentCollectiveId" = :collectiveId))
-        AND c."approvedAt" IS NOT NULL
-        AND "Subscriptions"."isActive" IS TRUE
-        AND "Orders"."status" != :newStatus
-        AND "Orders"."deletedAt" IS NULL
-        AND "Subscriptions"."deletedAt" IS NULL
-      )
-    `,
-      {
-        type: QueryTypes.UPDATE,
-        raw: true,
-        transaction,
-        replacements: {
-          collectiveId,
-          newStatus,
-          messageSource: messageSource || '',
-          pausedBy: newStatus === OrderStatus.PAUSED ? messageSource : null,
-          needsAsyncDeactivation: paymentProviderAction === 'CANCEL',
-          needsAsyncPause: paymentProviderAction === 'PAUSE',
-          createActivity,
-          includeChildren,
-          messageForContributors: messageForContributors
-            ? sanitizeHTML(messageForContributors, optsSanitizeHtmlForSimplified)
-            : '',
-        },
-      },
-    );
+    await updateOrdersSubscriptionStatus({ axis: 'toAccount', collectiveId, includeChildren }, newStatus, {
+      messageForContributors,
+      messageSource,
+      paymentProviderAction,
+      transaction,
+      createActivity,
+      pausedByFreezeOfHostId,
+    });
   }
 
+  /**
+   * Cancel all recurring orders to the given tier, typically before deleting it. Unlike
+   * {@link stopActiveSubscriptions}, `PAUSED` orders are cancelled too (a paused contribution to a deleted tier must
+   * not stay resumable) and the approval status of the tier's collective is ignored.
+   *
+   * Note: the linked subscriptions will be cancelled in `cron/10mn/00-handle-batch-subscriptions-update.ts`.
+   */
+  static async stopActiveSubscriptionsForTier(
+    tierId: number,
+    {
+      messageForContributors = '',
+      messageSource = 'PLATFORM',
+      transaction = undefined,
+      createActivity = true,
+    }: Omit<SubscriptionStatusChangeOptions, 'paymentProviderAction'> = {},
+  ): Promise<void> {
+    await updateOrdersSubscriptionStatus({ axis: 'tier', tierId }, OrderStatus.CANCELLED, {
+      messageForContributors,
+      messageSource,
+      transaction,
+      createActivity,
+      includePausedOrders: true,
+    });
+  }
+
+  /**
+   * Update the status of all non-transferable recurring orders **made by** the given accounts. Used when an account
+   * is archived or deleted: its outgoing contributions must stop too.
+   *
+   * Unlike {@link stopActiveSubscriptions}, this does not look at the receiving account at all: a contribution is
+   * stopped because the contributor is gone, not because of the state of the collective it goes to. For the same
+   * reason, `PAUSED` orders are stopped too: they must not stay resumable.
+   *
+   * Note: the linked subscriptions will be cancelled in `cron/10mn/00-handle-batch-subscriptions-update.ts`.
+   */
+  static async stopActiveSubscriptionsFromAccounts(
+    fromAccountIds: number | number[],
+    newStatus: OrderStatus.CANCELLED | OrderStatus.PAUSED,
+    {
+      messageForContributors = '',
+      messageSource = 'PLATFORM',
+      paymentProviderAction = 'CANCEL',
+      transaction = undefined,
+      createActivity = true,
+    }: SubscriptionStatusChangeOptions = {},
+  ): Promise<void> {
+    const ids = Array.isArray(fromAccountIds) ? fromAccountIds : [fromAccountIds];
+    if (!ids.length) {
+      return;
+    }
+
+    await updateOrdersSubscriptionStatus({ axis: 'fromAccounts', fromAccountIds: ids }, newStatus, {
+      messageForContributors,
+      messageSource,
+      paymentProviderAction,
+      transaction,
+      createActivity,
+      includePausedOrders: true,
+    });
+  }
+
+  /**
+   * Schedule the reactivation of the orders paused by a freeze of `collectiveId` (and its children) by
+   * `hostCollectiveId`. Orders paused for any other reason (by the contributor, by unhosting, by another host...)
+   * are left untouched: only the contributor can resume them.
+   */
   static async resumePausedSubscriptions(
     collectiveId: number,
+    hostCollectiveId: number,
     {
       messageForContributors = '',
       messageSource = 'PLATFORM',
@@ -503,7 +672,7 @@ class Order extends ModelWithPublicId<
       UPDATE "Orders"
       SET
         "updatedAt" = NOW(),
-        "data" = COALESCE("data", '{}'::JSONB) - 'needsAsyncDeactivation' || JSONB_BUILD_OBJECT(
+        "data" = COALESCE("data", '{}'::JSONB) - 'needsAsyncDeactivation' - 'pausedByFreezeOfHostId' || JSONB_BUILD_OBJECT(
           'messageForContributors', :messageForContributors,
           'messageSource', :messageSource,
           'createStatusChangeActivity', :createActivity,
@@ -516,6 +685,8 @@ class Order extends ModelWithPublicId<
         WHERE (c.id = :collectiveId OR (:includeChildren AND c."ParentCollectiveId" = :collectiveId))
         AND c."approvedAt" IS NOT NULL
         AND "Orders"."status" = 'PAUSED'
+        AND "Orders"."data" ->> 'pausedBy' = 'HOST'
+        AND ("Orders"."data" ->> 'pausedByFreezeOfHostId')::integer = :hostCollectiveId
         AND "Orders"."deletedAt" IS NULL
         AND ("Orders"."data" ->> 'needsAsyncReactivation')::boolean IS NOT TRUE
         AND "Subscriptions"."deletedAt" IS NULL
@@ -527,6 +698,7 @@ class Order extends ModelWithPublicId<
         transaction,
         replacements: {
           collectiveId,
+          hostCollectiveId,
           createActivity,
           messageSource: messageSource || '',
           includeChildren,
@@ -610,7 +782,7 @@ Order.init(
       validate: {
         validateTags,
       },
-      set(tags: string[] | undefined) {
+      set(tags: string[] | null) {
         this.setDataValue('tags', sanitizeTags(tags));
       },
     },
@@ -774,21 +946,6 @@ Order.init(
           throw new Error('Invalid contribution amount: Taxes and platform tip cannot exceed the total amount');
         }
       },
-      async afterCreate(order: Order, options) {
-        await syncPaymentIntentFromOrder(order, options.transaction);
-      },
-      async afterUpdate(order: Order, options) {
-        if (order.changed('status')) {
-          // PAID/ACTIVE are finalized by the ledger hook in Transaction.createDoubleEntry
-          if ([OrderStatus.PAID, OrderStatus.ACTIVE].includes(order.status)) {
-            return;
-          }
-          await syncPaymentIntentFromOrder(order, options.transaction);
-        }
-      },
-      async afterDestroy(order: Order, options) {
-        await deletePaymentIntentForSource({ order }, options.transaction);
-      },
     },
   },
 );
@@ -869,11 +1026,14 @@ Order.prototype.getOrCreateMembers = async function () {
     { order: this },
   );
 
-  // Register user as backer of Open Collective
+  // Register user as backer of Open Collective, unless the tip is recorded on the host's own platform-tips account
   let platformTipMember;
-  if (this.platformTipAmount) {
+  const host = this.platformTipAmount
+    ? await this.collective.getHostCollective({ returnEvenIfNotApproved: true })
+    : null;
+  if (this.platformTipAmount && !host?.hasNewPlatformTipsLedger()) {
     const platform = await Collective.findByPk(PlatformConstants.PlatformCollectiveId);
-    platformTipMember = await platform.findOrAddUserWithRole(
+    platformTipMember = await platform!.findOrAddUserWithRole(
       { id: this.CreatedByUserId, CollectiveId: this.FromCollectiveId },
       roles.BACKER,
       {},
@@ -881,7 +1041,7 @@ Order.prototype.getOrCreateMembers = async function () {
     );
   }
 
-  return [member, platformTipMember];
+  return [member as Member, platformTipMember as Member];
 };
 
 Order.prototype.markAsPaid = async function (user) {
@@ -889,7 +1049,7 @@ Order.prototype.markAsPaid = async function (user) {
     service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
     type: PAYMENT_METHOD_TYPE.MANUAL,
     paid: true,
-  };
+  } as unknown as PaymentMethod;
 
   await executeOrder(user, this);
   return this;
@@ -901,8 +1061,8 @@ Order.prototype.getUser = function () {
   }
   return User.findByPk(this.CreatedByUserId).then(user => {
     this.createdByUser = user;
-    debug('getUser', user.dataValues);
-    return user.populateRoles();
+    debug('getUser', user!.dataValues);
+    return user!.populateRoles();
   });
 };
 
@@ -964,19 +1124,20 @@ Order.prototype.populate = function (
 ) {
   return Promise.all(
     foreignKeys.map(fk => {
+      const self = this as unknown as Record<string, unknown>;
       const attribute = (fk.substr(0, 1).toLowerCase() + fk.substr(1)).replace(/Id$/, '');
       const model = fk.replace(/(from|to|createdby)/i, '').replace(/Id$/, '');
       const promise = () => {
-        if (this[attribute]) {
-          return Promise.resolve(this[attribute]);
+        if (self[attribute]) {
+          return Promise.resolve(self[attribute]);
         }
-        if (!this[fk]) {
+        if (!self[fk]) {
           return Promise.resolve(null);
         }
-        return models[model].findByPk(this[fk]);
+        return models[model].findByPk(self[fk] as number);
       };
       return promise().then(obj => {
-        this[attribute] = obj;
+        self[attribute] = obj;
       });
     }),
   ).then(() => this);
@@ -1016,7 +1177,7 @@ Order.prototype.lock = async function (callback, { retries = 0, retryDelay = 500
   // If the order is already locked, we retry
   if (!success) {
     if (retries <= 0) {
-      throw new Error('This order is already been processed, please try again later');
+      throw new OrderLockedError();
     } else {
       await sleep(retryDelay);
       return this.lock(callback, { retries: retries - 1, retryDelay });
@@ -1031,6 +1192,14 @@ Order.prototype.lock = async function (callback, { retries = 0, retryDelay = 500
     await sequelize.query(`UPDATE "Orders" SET data = data - 'lockedAt' WHERE id = :orderId`, {
       replacements: { orderId: this.id },
     });
+
+    // Drop the lock flag from this instance too (the callback may have reloaded it), so that saving it later does not
+    // lock the order again. Previous values are updated as well, to leave the changed fields as they are.
+    for (const values of [this.dataValues, this['_previousDataValues']]) {
+      if (values?.data?.lockedAt) {
+        values.data = omit(values.data, ['lockedAt']);
+      }
+    }
   }
 };
 

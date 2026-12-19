@@ -10,7 +10,7 @@ import User from '../models/User';
  * Returns true if the given user can use the passed feature. Will always return false
  * if user is not set.
  */
-export const canUseFeature = (account: User | Collective, feature: FEATURE): boolean => {
+export const canUseFeature = (account: User | Collective | null | undefined, feature: FEATURE): boolean => {
   // Must be provided
   if (!account) {
     return false;

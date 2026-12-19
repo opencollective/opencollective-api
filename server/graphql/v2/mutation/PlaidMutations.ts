@@ -6,7 +6,6 @@ import { isEmpty, pick } from 'lodash';
 import { Service } from '../../../constants/connected-account';
 import { hasFeature } from '../../../lib/allowed-features';
 import { connectPlaidAccount, generatePlaidLinkToken, refreshPlaidSubAccounts } from '../../../lib/plaid/connect';
-import { requestPlaidAccountSync } from '../../../lib/plaid/sync';
 import RateLimit from '../../../lib/rate-limit';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import { ConnectedAccount, TransactionsImport } from '../../../models';
@@ -93,7 +92,17 @@ export const plaidMutations = {
         description: 'If true, the account selection flow will be enabled. Requires a `transactionImport`.',
       },
     },
-    resolve: async (_, args, req: express.Request) => {
+    resolve: async (
+      _: void,
+      args: {
+        host: AccountReferenceInput;
+        transactionImport?: GraphQLTransactionsImportReferenceInputFields;
+        countries?: NonNullable<Parameters<typeof generatePlaidLinkToken>[2]['countries']>[number][];
+        locale?: string;
+        accountSelectionEnabled?: boolean;
+      },
+      req: express.Request,
+    ) => {
       checkRemoteUserCanUseTransactions(req);
 
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -114,15 +123,15 @@ export const plaidMutations = {
 
       const params: Parameters<typeof generatePlaidLinkToken>[2] = {
         products: ['auth', 'transactions'],
-        countries: isEmpty(args.countries) ? ['US'] : args.countries,
+        countries: isEmpty(args.countries) ? ['US'] : args.countries!,
         locale: args.locale || 'en',
         accountSelectionEnabled: args.accountSelectionEnabled,
       };
 
       if (args.transactionImport) {
-        const transactionImport = await fetchTransactionsImportWithReference(args.transactionImport, {
+        const transactionImport = (await fetchTransactionsImportWithReference(args.transactionImport, {
           throwIfMissing: true,
-        });
+        }))!;
         if (transactionImport.CollectiveId !== host.id) {
           throw new Forbidden('You do not have permission to update this import');
         }
@@ -173,7 +182,7 @@ export const plaidMutations = {
       },
     },
     resolve: async (
-      _,
+      _: void,
       args: {
         host: AccountReferenceInput;
         transactionImport: GraphQLTransactionsImportReferenceInputFields;
@@ -182,7 +191,7 @@ export const plaidMutations = {
         sourceName?: string;
         name?: string;
       },
-      req,
+      req: express.Request,
     ) => {
       checkRemoteUserCanUseTransactions(req);
       const host = await fetchAccountWithReference(args.host, { throwIfMissing: true });
@@ -205,36 +214,6 @@ export const plaidMutations = {
       return connectPlaidAccount(req.remoteUser, host, args.publicToken, args.linkToken, accountInfo);
     },
   },
-  syncPlaidAccount: {
-    type: new GraphQLNonNull(GraphQLTransactionsImport),
-    description: 'Manually request a sync for Plaid account',
-    deprecationReason: '2025-07-23: Use `syncTransactionsImport` instead',
-    args: {
-      connectedAccount: {
-        type: new GraphQLNonNull(GraphQLConnectedAccountReferenceInput),
-        description: 'The connected account to refresh',
-      },
-    },
-    resolve: async (_, args, req) => {
-      checkRemoteUserCanUseTransactions(req);
-      const connectedAccount = await fetchConnectedAccountWithReference(args.connectedAccount, {
-        throwIfMissing: true,
-      });
-      if (!req.remoteUser.isAdmin(connectedAccount.CollectiveId)) {
-        throw new Forbidden('You do not have permission to sync this account');
-      }
-
-      const rateLimiter = new RateLimit(`syncPlaidAccount:${connectedAccount.id}`, 2, 5 * 60);
-      if (!(await rateLimiter.registerCall())) {
-        throw new RateLimitExceeded(
-          'A sync was already requested for this account recently. Please wait a few minutes before trying again.',
-        );
-      }
-
-      await requestPlaidAccountSync(connectedAccount);
-      return connectedAccount;
-    },
-  },
   refreshPlaidAccount: {
     type: new GraphQLNonNull(GraphQLPlaidConnectAccountResponse),
     description: 'Refresh the list of sub-accounts & other metadata by re-fetching the account info',
@@ -248,7 +227,14 @@ export const plaidMutations = {
         description: 'The transactions import to refresh',
       },
     },
-    resolve: async (_, args, req) => {
+    resolve: async (
+      _: void,
+      args: {
+        connectedAccount?: Parameters<typeof fetchConnectedAccountWithReference>[0];
+        transactionImport?: GraphQLTransactionsImportReferenceInputFields;
+      },
+      req: express.Request,
+    ) => {
       checkRemoteUserCanUseTransactions(req);
 
       let transactionsImport: TransactionsImport | null;
@@ -262,9 +248,9 @@ export const plaidMutations = {
           connectedAccount = await transactionsImport.getConnectedAccount();
         }
       } else if (args.connectedAccount) {
-        connectedAccount = await fetchConnectedAccountWithReference(args.connectedAccount, {
+        connectedAccount = (await fetchConnectedAccountWithReference(args.connectedAccount, {
           throwIfMissing: true,
-        });
+        }))!;
 
         transactionsImport = await TransactionsImport.findOne({
           where: { ConnectedAccountId: connectedAccount.id },

@@ -1,7 +1,8 @@
 import assert from 'assert';
 
 import debugLib from 'debug';
-import { GraphQLNonNull, GraphQLString } from 'graphql';
+import type express from 'express';
+import { GraphQLFieldConfigMap, GraphQLNonNull, GraphQLString } from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
 import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
 import type { FileUpload } from 'graphql-upload/processRequest.mjs';
@@ -10,19 +11,13 @@ import { cast, col, fn, literal } from 'sequelize';
 import ActivityTypes from '../../../constants/activities';
 import FEATURE from '../../../constants/feature';
 import { checkFeatureAccess } from '../../../lib/allowed-features';
+import { trackActivityDispatch } from '../../../lib/notifications/activity-dispatch-tracker';
 import { notify } from '../../../lib/notifications/email';
 import { getUSTaxFormPdf } from '../../../lib/pdf';
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import { reportErrorToSentry } from '../../../lib/sentry';
 import { encryptAndUploadTaxFormToS3 } from '../../../lib/tax-forms';
-import {
-  isW8BenData,
-  isW8BenEData,
-  isW9Data,
-  W8BenETaxFormValues,
-  W8BenTaxFormValues,
-  W9TaxFormValues,
-} from '../../../lib/tax-forms/opencollective';
+import { getIsUSEntityFromFormData, getTaxableCountryFromFormData } from '../../../lib/tax-forms/opencollective';
 import { Activity, LegalDocument, UploadedFile } from '../../../models';
 import {
   LEGAL_DOCUMENT_REQUEST_STATUS,
@@ -44,52 +39,7 @@ import { GraphQLLegalDocument } from '../object/LegalDocument';
 
 const debug = debugLib('legalDocuments');
 
-/**
- * Extract the taxable country from a tax form's form data.
- * The field used depends on the form type:
- *  - W9: `location.country` (the US person/entity's address)
- *  - W8_BEN: `residenceAddress.country` (the beneficial owner's tax residency)
- *  - W8_BEN_E: `businessCountryOfIncorporationOrOrganization` (the entity's country of incorporation)
- */
-const getTaxableCountryFromFormData = (
-  formData: W9TaxFormValues | W8BenTaxFormValues | W8BenETaxFormValues,
-): string | null => {
-  if (isW9Data(formData)) {
-    return formData.location?.country || null;
-  } else if (isW8BenData(formData)) {
-    return formData.residenceAddress?.country || null;
-  } else if (isW8BenEData(formData)) {
-    return formData.businessCountryOfIncorporationOrOrganization || formData.businessAddress?.country || null;
-  }
-
-  return null;
-};
-
-/**
- * Extract the US-entity status from a tax form's form data.
- * The explicit `isUSPersonOrEntity` answer from the tax information form
- * is authoritative when present (the user can override the value the form
- * type implies). Otherwise the form type itself is used: the W-9 is the US
- * tax form (the filer is a US person or entity), while the W-8BEN /
- * W-8BEN-E are for non-US individuals / entities.
- */
-const getIsUSEntityFromFormData = (
-  formData: W9TaxFormValues | W8BenTaxFormValues | W8BenETaxFormValues,
-): boolean | null => {
-  if (typeof formData?.isUSPersonOrEntity === 'boolean') {
-    return formData.isUSPersonOrEntity;
-  }
-
-  if (isW9Data(formData)) {
-    return true;
-  } else if (isW8BenData(formData) || isW8BenEData(formData)) {
-    return false;
-  }
-
-  return null;
-};
-
-export const legalDocumentsMutations = {
+export const legalDocumentsMutations: GraphQLFieldConfigMap<void, express.Request> = {
   submitLegalDocument: {
     type: new GraphQLNonNull(GraphQLLegalDocument),
     description: 'Submit a legal document',
@@ -233,7 +183,7 @@ export const legalDocumentsMutations = {
           UserId: req.remoteUser.id,
           CollectiveId: account.id,
           FromCollectiveId: req.remoteUser.CollectiveId,
-          UserTokenId: req.useToken?.id,
+          UserTokenId: req.userToken?.id,
           data: {
             service: LEGAL_DOCUMENT_SERVICE.OPENCOLLECTIVE,
             type: formType,
@@ -249,8 +199,17 @@ export const legalDocumentsMutations = {
           attachments: [{ filename: url.split('/').pop(), content: pdfFile }],
         });
       } catch (e) {
-        reportErrorToSentry(e, { req });
+        reportErrorToSentry(e as Error, { req });
       }
+
+      // Surface the submission in related expense threads (best-effort, no email, after the response)
+      trackActivityDispatch(
+        LegalDocument.createExpenseActivitiesForTaxFormChange(account, legalDocument, {
+          previousStatus: LEGAL_DOCUMENT_REQUEST_STATUS.REQUESTED,
+          newStatus: LEGAL_DOCUMENT_REQUEST_STATUS.RECEIVED,
+          user: req.remoteUser,
+        }),
+      );
 
       return legalDocument;
     },
@@ -324,11 +283,12 @@ export const legalDocumentsMutations = {
 
         const { url } = await encryptAndUploadTaxFormToS3(
           fileUpload.buffer,
-          legalDocument.collective,
+          legalDocument.collective!,
           legalDocument.year,
         );
 
-        return legalDocument.update({
+        const previousStatus = legalDocument.requestStatus;
+        const updatedDocument = await legalDocument.update({
           service: LEGAL_DOCUMENT_SERVICE.OPENCOLLECTIVE,
           requestStatus: LEGAL_DOCUMENT_REQUEST_STATUS.RECEIVED,
           documentLink: url,
@@ -337,6 +297,17 @@ export const legalDocumentsMutations = {
             isManual: true,
           },
         });
+
+        // Surface the change in related expense threads (best-effort, no email, after the response)
+        trackActivityDispatch(
+          LegalDocument.createExpenseActivitiesForTaxFormChange(legalDocument.collective!, updatedDocument, {
+            previousStatus,
+            newStatus: LEGAL_DOCUMENT_REQUEST_STATUS.RECEIVED,
+            user: req.remoteUser,
+          }),
+        );
+
+        return updatedDocument;
       } else if (args.status === LEGAL_DOCUMENT_REQUEST_STATUS.INVALID) {
         assert(args.message, new ValidationFailed('A message is required when setting the status to error'));
         assert(

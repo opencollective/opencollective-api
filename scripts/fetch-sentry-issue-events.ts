@@ -20,7 +20,7 @@ const fetchIssueEvents = (issueId: string, cursor: number) => {
   }).then(response => (response.status === 200 ? response.json() : 'ERROR'));
 };
 
-const main = async (issueId: string, options) => {
+const main = async (issueId: string, options: { limit: string | number; resume?: boolean }) => {
   const allIssues = [];
 
   // Load existing file
@@ -35,7 +35,7 @@ const main = async (issueId: string, options) => {
   }
 
   try {
-    for (let i = allIssues.length; i < parseInt(options.limit); i += 100) {
+    for (let i = allIssues.length; i < parseInt(options.limit as string); i += 100) {
       console.log(`Fetching ${i} to ${i + 100} events...`);
       const result = await fetchIssueEvents(issueId, i);
       if (!result.length) {

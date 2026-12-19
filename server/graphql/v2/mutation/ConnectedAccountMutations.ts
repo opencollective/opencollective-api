@@ -12,20 +12,39 @@ import { disconnectPlaidAccount } from '../../../lib/plaid/connect';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import type { ConnectedAccount as ConnectedAccountModel } from '../../../models';
 import models from '../../../models';
+import { findOrderIdsWithActivePaypalSubscriptionForHost } from '../../../paymentProviders/paypal/subscription-host';
 import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
 import { checkRemoteUserCanUseConnectedAccounts } from '../../common/scope-check';
 import { Forbidden, Unauthorized, ValidationFailed } from '../../errors';
 import {
   fetchAccountingCategoryWithReference,
   GraphQLAccountingCategoryReferenceInput,
+  type GraphQLAccountingCategoryReferenceInputFields,
 } from '../input/AccountingCategoryInput';
-import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountWithReference,
+  GraphQLAccountReferenceInput,
+} from '../input/AccountReferenceInput';
 import { GraphQLConnectedAccountCreateInput } from '../input/ConnectedAccountCreateInput';
 import {
   fetchConnectedAccountWithReference,
   GraphQLConnectedAccountReferenceInput,
 } from '../input/ConnectedAccountReferenceInput';
 import { GraphQLConnectedAccount } from '../object/ConnectedAccount';
+
+type ConnectedAccountReference = Parameters<typeof fetchConnectedAccountWithReference>[0];
+
+type CreateConnectedAccountArgs = {
+  connectedAccount: { clientId?: string; token?: string; service: Service };
+  account: AccountReferenceInput;
+};
+
+type ConnectedAccountArgs = { connectedAccount: ConnectedAccountReference };
+
+type SetBalanceCategoryArgs = ConnectedAccountArgs & {
+  accountingCategory?: GraphQLAccountingCategoryReferenceInputFields | null;
+};
 
 const connectedAccountMutations = {
   createConnectedAccount: {
@@ -41,7 +60,7 @@ const connectedAccountMutations = {
         description: 'Account where the external account will be connected',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ConnectedAccountModel> {
+    async resolve(_: void, args: CreateConnectedAccountArgs, req: express.Request): Promise<ConnectedAccountModel> {
       checkRemoteUserCanUseConnectedAccounts(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -66,6 +85,14 @@ const connectedAccountMutations = {
         });
         if (sameTokenCount > 0) {
           throw new ValidationFailed('This token is already being used');
+        }
+
+        // Webhooks and API calls assume a single PayPal payments account per host
+        const existingPaypalAccount = await paypal.getHostPaypalAccount(collective);
+        if (existingPaypalAccount) {
+          throw new ValidationFailed(
+            'This host already has a PayPal account connected. Disconnect it before connecting a new one.',
+          );
         }
 
         if (args.connectedAccount.service === Service.PAYPAL) {
@@ -102,12 +129,12 @@ const connectedAccountMutations = {
         description: 'ConnectedAccount reference containing either id or legacyId',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ConnectedAccountModel> {
+    async resolve(_: void, args: ConnectedAccountArgs, req: express.Request): Promise<ConnectedAccountModel> {
       checkRemoteUserCanUseConnectedAccounts(req);
 
-      const connectedAccount = await fetchConnectedAccountWithReference(args.connectedAccount, {
+      const connectedAccount = (await fetchConnectedAccountWithReference(args.connectedAccount, {
         throwIfMissing: true,
-      });
+      }))!;
 
       const collective = await req.loaders.Collective.byId.load(connectedAccount.CollectiveId);
       if (!req.remoteUser.isAdminOfCollective(collective)) {
@@ -121,10 +148,17 @@ const connectedAccountMutations = {
       } else if (connectedAccount.service === Service.GOCARDLESS) {
         await disconnectGoCardlessAccount(connectedAccount);
       } else if (([Service.STRIPE, Service.PAYPAL] as string[]).includes(connectedAccount.service)) {
-        const nbActiveOrders = await models.Order.countActiveRecurringForPaymentService({
+        let nbActiveOrders = await models.Order.countActiveRecurringForPaymentService({
           service: connectedAccount.service as Service.STRIPE | Service.PAYPAL,
           HostCollectiveId: connectedAccount.CollectiveId,
         });
+
+        // PayPal subscriptions live on the PayPal account of the host that charges them, which can be a previous
+        // host of the collective (e.g. collectives that moved or got archived): they must be counted too.
+        if (!nbActiveOrders && connectedAccount.service === Service.PAYPAL) {
+          const paypalOrderIds = await findOrderIdsWithActivePaypalSubscriptionForHost(connectedAccount.CollectiveId);
+          nbActiveOrders = paypalOrderIds.length;
+        }
 
         if (nbActiveOrders > 0) {
           throw new ValidationFailed(
@@ -165,12 +199,12 @@ const connectedAccountMutations = {
         description: 'The balance/clearing accounting category to set. Pass null to unset.',
       },
     },
-    async resolve(_: void, args, req: express.Request): Promise<ConnectedAccountModel> {
+    async resolve(_: void, args: SetBalanceCategoryArgs, req: express.Request): Promise<ConnectedAccountModel> {
       checkRemoteUserCanUseConnectedAccounts(req);
 
-      const connectedAccount = await fetchConnectedAccountWithReference(args.connectedAccount, {
+      const connectedAccount = (await fetchConnectedAccountWithReference(args.connectedAccount, {
         throwIfMissing: true,
-      });
+      }))!;
 
       const collective = await req.loaders.Collective.byId.load(connectedAccount.CollectiveId);
       if (!req.remoteUser.isAdminOfCollective(collective)) {
@@ -184,14 +218,14 @@ const connectedAccountMutations = {
         );
       }
 
-      let accountingCategoryId = null;
+      let accountingCategoryId: number | null = null;
       if (args.accountingCategory) {
         const accountingCategory = await fetchAccountingCategoryWithReference(args.accountingCategory, {
           throwIfMissing: true,
           loaders: req.loaders,
         });
         checkIsValidBalanceAccountingCategory(accountingCategory, collective);
-        accountingCategoryId = accountingCategory.id;
+        accountingCategoryId = accountingCategory!.id;
       }
 
       if (connectedAccount.service === Service.TRANSFERWISE) {

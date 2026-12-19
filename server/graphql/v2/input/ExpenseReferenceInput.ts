@@ -31,7 +31,7 @@ const GraphQLExpenseReferenceInput = new GraphQLInputObjectType({
 
 const getDatabaseIdFromExpenseReference = async (
   input: ExpenseReferenceInputFields,
-  { loaders = null } = {},
+  { loaders = null }: { loaders?: Loaders | null } = {},
 ): Promise<number | null> => {
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Expense)) {
     return (
@@ -58,8 +58,8 @@ const getDatabaseIdFromExpenseReference = async (
  */
 const fetchExpenseWithReference = async (
   input: ExpenseReferenceInputFields,
-  { loaders = null, throwIfMissing = false }: { loaders?: Loaders; throwIfMissing?: boolean } = {},
-): Promise<Expense> => {
+  { loaders = null, throwIfMissing = false }: { loaders?: Loaders | null; throwIfMissing?: boolean } = {},
+): Promise<Expense | null> => {
   let expense: Expense | null = null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Expense)) {
     expense = await (loaders

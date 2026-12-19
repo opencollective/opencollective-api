@@ -46,28 +46,30 @@ export abstract class KYCProvider<
     providerParams: ProviderKYCSubmit,
   ): Promise<ProviderKYCVerification>;
 
-  protected async handleKycRequested(kycVerification: ProviderKYCVerification, providerParams: ProviderKYCRequest) {
-    await this.createRequestedActivity(kycVerification, providerParams.UserTokenId);
+  protected async handleKycRequested(kycVerification: ProviderKYCVerification, params: KYCRequest) {
+    await this.createRequestedActivity(kycVerification, params.UserTokenId);
     try {
       await handleExpenseKycRequested(kycVerification);
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
   }
 
-  protected async handleKycVerified(kycVerification: ProviderKYCVerification) {
+  protected async handleKycVerified(kycVerification: ProviderKYCVerification, params: KYCRequest) {
     await Activity.create({
       type: ActivityTypes.KYC_VERIFIED,
       CollectiveId: kycVerification.CollectiveId,
       FromCollectiveId: kycVerification.RequestedByCollectiveId,
       HostCollectiveId: kycVerification.RequestedByCollectiveId,
+      UserId: params.CreatedByUserId,
+      UserTokenId: params.UserTokenId,
       data: this.activityData(kycVerification),
     });
 
     try {
       await handleExpenseKycVerified(kycVerification);
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
   }
 
@@ -89,7 +91,7 @@ export abstract class KYCProvider<
     try {
       await handleExpenseKycRevoked(kycVerification);
     } catch (error) {
-      reportErrorToSentry(error);
+      reportErrorToSentry(error as Error);
     }
   }
 

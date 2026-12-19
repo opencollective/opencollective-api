@@ -14,7 +14,7 @@ import {
   reconnectGoCardlessAccount,
 } from '../../../../server/lib/gocardless/connect';
 import { GoCardlessRequisitionStatus } from '../../../../server/lib/gocardless/types';
-import { Collective, ConnectedAccount, User } from '../../../../server/models';
+import { Collective, ConnectedAccount, TransactionsImport, User } from '../../../../server/models';
 import {
   fakeActiveHost,
   fakeConnectedAccount,
@@ -266,6 +266,48 @@ describe('server/lib/gocardless/connect', () => {
       expect(updatedConnectedAccount.authorizationExpiresAt).to.deep.equal(
         moment('2026-06-01T10:00:00.000Z').add(180, 'days').toDate(),
       );
+    });
+
+    it('preserves the sync state saved by a concurrent sync', async () => {
+      const remoteUser = await fakeUser();
+      const host = await fakeActiveHost({ admin: remoteUser });
+      const connectedAccount = await fakeConnectedAccount({
+        CollectiveId: host.id,
+        service: Service.GOCARDLESS,
+        clientId: 'old-requisition-id',
+        data: {
+          gocardless: {
+            institution,
+            requisition: { ...requisition, id: 'old-requisition-id' },
+            accountsMetadata,
+          },
+        },
+      });
+      const transactionsImport = await fakeTransactionsImport({
+        CollectiveId: host.id,
+        ConnectedAccountId: connectedAccount.id,
+        type: 'GOCARDLESS',
+        data: connectedAccount.data as Record<string, unknown>,
+      });
+
+      const newRequisition = { ...requisition, id: 'new-requisition-id' };
+      const accountsSyncState = { [requisition.accounts[0]]: { lastSyncAt: '2026-11-10T12:00:00.000Z' } };
+      const client = GoCardlessClient.getGoCardlessClient() as {
+        requisition: { getRequisitionById: SinonStub };
+      };
+      client.requisition.getRequisitionById.callsFake(async () => {
+        // A sync saves its state while the reconnect is waiting on GoCardless
+        const other = await TransactionsImport.findByPk(transactionsImport.id);
+        await other.update({ data: { ...other.data, gocardless: { ...other.data.gocardless, accountsSyncState } } });
+        return newRequisition;
+      });
+      await recordLinkSession(newRequisition.id, remoteUser, host);
+
+      await reconnectGoCardlessAccount(remoteUser, connectedAccount, transactionsImport, newRequisition.id);
+
+      await transactionsImport.reload();
+      expect(transactionsImport.data.gocardless.accountsSyncState).to.deep.equal(accountsSyncState);
+      expect(transactionsImport.data.gocardless.requisition.id).to.equal('new-requisition-id');
     });
 
     it('nullifies authorizationExpiresAt when it cannot be recomputed', async () => {

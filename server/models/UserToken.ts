@@ -25,24 +25,24 @@ class UserToken extends ModelWithPublicId<
   declare public type: 'OAUTH';
   declare public accessToken: string;
   declare public accessTokenExpiresAt: Date;
-  declare public refreshToken: string;
+  declare public refreshToken: string | null;
   declare public refreshTokenExpiresAt?: Date;
   declare public ApplicationId: number;
   declare public UserId: ForeignKey<User['id']>;
-  declare public data: Record<string, unknown>;
-  declare public scope: string[];
-  declare public preAuthorize2FA: boolean;
+  declare public data: Record<string, unknown> | null;
+  declare public scope: string[] | null;
+  declare public preAuthorize2FA: CreationOptional<boolean>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public lastUsedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public lastUsedAt: CreationOptional<Date | null>;
 
   declare public user?: NonAttribute<User>;
   declare public application?: NonAttribute<Application>;
 
   declare public client?: NonAttribute<OAuth2Server.Client>;
 
-  hasScope(scope): boolean {
+  hasScope(scope: string): boolean {
     return Boolean(this.scope && this.scope.includes(scope));
   }
 }

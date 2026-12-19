@@ -1,7 +1,7 @@
 import { GraphQLBoolean, GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 import { get, isNil, mapValues } from 'lodash';
 
-import POLICIES, { Policies } from '../../../constants/policies';
+import POLICIES, { DEFAULT_CONTRIBUTOR_INFO_USD_THRESHOLDS } from '../../../constants/policies';
 import { VirtualCardLimitIntervals } from '../../../constants/virtual-cards';
 import { getFxRate } from '../../../lib/currency';
 import { EntityShortIdPrefix, isEntityMigratedToPublicId } from '../../../lib/permalink/entity-map';
@@ -13,11 +13,6 @@ import { GraphQLUseVendorPolicy } from '../enum/UseVendorPolicy';
 import { idEncode, IDENTIFIER_TYPES } from '../identifiers';
 
 import { GraphQLAmount } from './Amount';
-
-const DEFAULT_CONTRIBUTION_INFO_USD_THRESHOLDS: Policies[POLICIES.CONTRIBUTOR_INFO_THRESHOLDS] = {
-  address: 5000e2,
-  legalName: 250e2,
-};
 
 export const GraphQLPolicies = new GraphQLObjectType({
   name: 'Policies',
@@ -111,11 +106,13 @@ export const GraphQLPolicies = new GraphQLObjectType({
       async resolve(account) {
         if (get(account.settings, 'features.virtualCards')) {
           const policy = await getPolicy(account, POLICIES.MAXIMUM_VIRTUAL_CARD_LIMIT_AMOUNT_FOR_INTERVAL);
-          return Object.keys(policy).reduce(
+          // Has a default in `DEFAULT_POLICIES`
+          return Object.keys(policy!).reduce(
             (acc, policyKey: string) => ({
               ...acc,
               [policyKey]: {
-                value: policy[policyKey],
+                // Policy limits are stored in cents
+                value: policy![policyKey as keyof NonNullable<typeof policy>],
                 currency: account.currency,
               },
             }),
@@ -168,16 +165,15 @@ export const GraphQLPolicies = new GraphQLObjectType({
             ? await req.loaders.Collective.byId.load(account.HostCollectiveId)
             : account;
         let thresholds = await getPolicy(host, POLICIES.CONTRIBUTOR_INFO_THRESHOLDS, req);
-        let fxRate = 1;
         if (!thresholds) {
           if (host?.currency === 'USD') {
-            thresholds = DEFAULT_CONTRIBUTION_INFO_USD_THRESHOLDS;
+            thresholds = DEFAULT_CONTRIBUTOR_INFO_USD_THRESHOLDS;
           } else {
             return null;
           }
-        } else if (host.currency !== account.currency) {
-          fxRate = await getFxRate(host.currency, account.currency);
         }
+
+        const fxRate = host.currency !== account.currency ? await getFxRate(host.currency, account.currency) : 1;
         return mapValues(thresholds, threshold => (isNil(threshold) ? null : Math.round(threshold * fxRate)));
       },
     },

@@ -8,11 +8,13 @@ import os from 'os';
 import path from 'path';
 
 import { expect } from 'chai';
+import config from 'config';
 import { parse } from 'csv-parse/sync';
 
-import { generateExport } from '../../../scripts/tax-forms/export-1099';
+import { generateExport, resolvePathInside } from '../../../scripts/tax-forms/export-1099';
 import { TaxFormCSVColumns } from '../../../server/lib/tax-forms/types';
 import LegalDocument, { LEGAL_DOCUMENT_SERVICE } from '../../../server/models/LegalDocument';
+import { fakeCollective, fakeLegalDocument, fakeOpenCollectiveS3URL } from '../../test-helpers/fake-data';
 
 describe('scripts/tax-forms/export-1099', () => {
   describe('generateExport', () => {
@@ -187,6 +189,79 @@ describe('scripts/tax-forms/export-1099', () => {
       expect(row2[TaxFormCSVColumns.FILE]).to.equal('US_TAX_FORM/2026/some-file.pdf');
       expect(row2[TaxFormCSVColumns.DROPBOX_FORM_INSTANCE]).to.equal('xxxxxxxxxxx');
       expect(row2[TaxFormCSVColumns.PLATFORM_ID]).to.equal('1002');
+    });
+  });
+
+  describe('resolvePathInside', () => {
+    it('only resolves paths inside the base directory', () => {
+      expect(resolvePathInside('/files', 'US_TAX_FORM/2024/Name-1.pdf')).to.eq('/files/US_TAX_FORM/2024/Name-1.pdf');
+      expect(resolvePathInside('/files', 'US_TAX_FORM/2024/../../../etc/passwd')).to.be.null;
+      expect(resolvePathInside('/files', '/etc/passwd')).to.be.null;
+      expect(resolvePathInside('/files', '../files-other/x.pdf')).to.be.null;
+      expect(resolvePathInside('/files', '')).to.be.null;
+    });
+  });
+
+  describe('generateExport files', () => {
+    let outputDir: string, filesDir: string;
+
+    beforeEach(() => {
+      const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'export-1099-files-'));
+      outputDir = path.join(baseDir, 'output');
+      filesDir = path.join(baseDir, 'files');
+      fs.mkdirSync(outputDir, { recursive: true });
+      fs.mkdirSync(path.join(filesDir, 'US_TAX_FORM', '2024'), { recursive: true });
+    });
+
+    it('only copies files that belong to the document owner', async () => {
+      const owner = await fakeCollective();
+      const victim = await fakeCollective();
+      const ownKey = `US_TAX_FORM/2024/Owner-${owner.id}.pdf`;
+      const victimKey = `US_TAX_FORM/2024/Victim-${victim.id}.pdf`;
+      fs.writeFileSync(path.join(filesDir, ownKey), 'own');
+      fs.writeFileSync(path.join(filesDir, victimKey), 'victim');
+      const taxFormUrl = (key: string) => fakeOpenCollectiveS3URL({ bucket: config.taxForms.aws.s3.bucket, key });
+      const ownDocument = await fakeLegalDocument({
+        CollectiveId: owner.id,
+        year: 2024,
+        documentLink: taxFormUrl(ownKey),
+      });
+      const foreignDocument = await fakeLegalDocument({
+        CollectiveId: owner.id,
+        year: 2025,
+        documentLink: taxFormUrl(victimKey),
+      });
+
+      const recipient = (documentId: number, documentPath: string) => ({
+        name: 'Owner',
+        legalName: 'Owner',
+        service: LEGAL_DOCUMENT_SERVICE.OPENCOLLECTIVE,
+        profileUrl: `https://opencollective.com/${owner.slug}`,
+        type: 'USER',
+        country: 'US',
+        adminEmails: 'test@opencollective.com',
+        documentPath,
+        paid: 100000,
+        document_id: documentId, // eslint-disable-line camelcase
+        data: JSON.stringify({}),
+      });
+
+      await generateExport(
+        'test-host',
+        2024,
+        [recipient(ownDocument.id, ownKey), recipient(foreignDocument.id, victimKey)],
+        {
+          outputDir,
+          filesDir,
+        },
+      );
+
+      const exportDir = path.join(outputDir, 'test-host-2024');
+      expect(fs.readFileSync(path.join(exportDir, ownKey), 'utf-8')).to.eq('own');
+      expect(fs.existsSync(path.join(exportDir, victimKey))).to.be.false;
+      expect(fs.readFileSync(path.join(exportDir, 'warnings.log'), 'utf-8')).to.include(
+        `Skipping file for document #${foreignDocument.id}`,
+      );
     });
   });
 });

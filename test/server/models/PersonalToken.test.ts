@@ -32,14 +32,14 @@ describe('server/models/PersonalToken', () => {
         await fakePersonalToken({ data: { allowGraphQLV1: 'true' } } as unknown);
         throw new Error('Should have failed validation');
       } catch (error) {
-        expect(error.name).to.equal('SequelizeValidationError');
+        expect((error as Error).name).to.equal('SequelizeValidationError');
       }
 
       try {
         await fakePersonalToken({ data: { allowGraphQLV1: 1 } } as unknown);
         throw new Error('Should have failed validation');
       } catch (error) {
-        expect(error.name).to.equal('SequelizeValidationError');
+        expect((error as Error).name).to.equal('SequelizeValidationError');
       }
     });
   });

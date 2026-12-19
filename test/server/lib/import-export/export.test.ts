@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 
 import { buildForeignKeyTree, traverse } from '../../../../server/lib/import-export/export';
-import models from '../../../../server/models';
+import models, { User } from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import {
   fakeCollective,
@@ -24,7 +24,7 @@ describe('export', () => {
   });
 
   describe('traverse', () => {
-    let user;
+    let user: User;
     before(async () => {
       await resetTestDB();
       await multiple(fakeUser, 3);

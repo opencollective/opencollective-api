@@ -3,7 +3,7 @@ export default {
    * Extract username from github image url
    * Needed to get usernames for github signups
    */
-  getUsernameFromGithubURL(url) {
+  getUsernameFromGithubURL(url: string) {
     try {
       const parsedUrl = new URL(url);
       if (parsedUrl.hostname === 'avatars.githubusercontent.com') {

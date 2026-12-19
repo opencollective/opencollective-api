@@ -24,7 +24,7 @@ const TIER_FREQUENCY_TO_INTERVAL: Record<TierFrequencyKey, INTERVALS | null> = {
   ONETIME: null,
 };
 
-const TIER_INTERVAL_TO_FREQUENCY = <Record<INTERVALS | null, TierFrequencyKey>>invert(TIER_FREQUENCY_TO_INTERVAL);
+const TIER_INTERVAL_TO_FREQUENCY = <Record<string, TierFrequencyKey>>invert(TIER_FREQUENCY_TO_INTERVAL);
 
 /**
  * From a tier frequency provided as `TierFrequency` GQLV2 enum, returns an interval

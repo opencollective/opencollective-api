@@ -10,7 +10,7 @@ module.exports = {
     });
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: QueryInterface) {
     await queryInterface.removeIndex('Collectives', ['HostCollectiveId']);
   },
 };

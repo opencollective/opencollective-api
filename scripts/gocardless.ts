@@ -54,7 +54,7 @@ program
       syncOptions.dateTo = new Date(options.dateTo);
     }
     if (options.accounts) {
-      syncOptions.accounts = options.accounts.split(',').map(account => account.trim());
+      syncOptions.accounts = options.accounts.split(',').map((account: string) => account.trim());
     }
     if (options.full) {
       syncOptions.full = true;
@@ -119,7 +119,7 @@ program
     const institution = await client.institution.getInstitutionById(requisition.institution_id);
 
     const accountsMetadata = await Promise.all(
-      requisition.accounts.map(accountId => client.account(accountId).getMetadata()),
+      requisition.accounts.map((accountId: string) => client.account(accountId).getMetadata()),
     );
 
     await connectedAccount.update({
@@ -162,7 +162,7 @@ program
     const accountsMetadata = connectedAccount.data.gocardless.accountsMetadata || [];
 
     console.log(`Accounts for connected account ${connectedAccountId}:`);
-    accounts.forEach((accountId, index) => {
+    accounts.forEach((accountId: string, index: number) => {
       const metadata = accountsMetadata[index];
       console.log(`- ${accountId}: ${metadata?.name || 'Unknown account'}`);
     });
@@ -200,7 +200,7 @@ program
       console.log(`Requisition status: ${requisition.status}`);
       console.log(`Number of accounts: ${requisition.accounts?.length || 0}`);
     } catch (error) {
-      console.error('Connection test failed:', error.message);
+      console.error('Connection test failed:', (error as Error).message);
       throw error;
     }
   });

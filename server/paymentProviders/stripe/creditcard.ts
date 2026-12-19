@@ -1,12 +1,13 @@
 import config from 'config';
-import { omit, toUpper } from 'lodash';
+import { omit, pick, toUpper } from 'lodash';
 import type Stripe from 'stripe';
 
+import { BadRequest } from '../../graphql/errors';
 import logger from '../../lib/logger';
 import { getApplicationFee } from '../../lib/payments';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertToStripeAmount } from '../../lib/stripe';
-import models, { Collective } from '../../models';
+import models, { Collective, ConnectedAccount } from '../../models';
 import Order from '../../models/Order';
 import PaymentMethod from '../../models/PaymentMethod';
 import User from '../../models/User';
@@ -29,14 +30,14 @@ import {
  * Creates and confirms a payment intent, on success creates associated transactions
  */
 const createChargeAndTransactions = async (
-  hostStripeAccount,
+  hostStripeAccount: ConnectedAccount,
   { order, stripePaymentMethod }: { order: Order; stripePaymentMethod: { id: string; customer: string } },
 ) => {
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   const isPlatformRevenueDirectlyCollected =
     host && APPLICATION_FEE_INCOMPATIBLE_CURRENCIES.includes(toUpper(host.currency))
       ? false
-      : (host?.settings?.isPlatformRevenueDirectlyCollected ?? true);
+      : (host?.data?.isPlatformRevenueDirectlyCollected ?? true);
 
   // Compute Application Fee (Shared Revenue + Platform Tip)
   const applicationFee = await getApplicationFee(order);
@@ -65,8 +66,8 @@ const createChargeAndTransactions = async (
       confirm: shouldConfirmOnCreate,
       confirmation_method: 'manual',
       metadata: {
-        from: `${config.host.website}/${order.fromCollective.slug}`,
-        to: `${config.host.website}/${order.collective.slug}`,
+        from: `${config.host.website}/${order.fromCollective!.slug}`,
+        to: `${config.host.website}/${order.collective!.slug}`,
         orderId: order.id,
       },
     };
@@ -112,7 +113,10 @@ const createChargeAndTransactions = async (
 
   if (stripePaymentIntent.next_action) {
     await order.update({ data: { ...order.data, stripePaymentIntent: stripePaymentIntent } }); // Store the payment intent to make sure it will be re-used after the 3D secure confirmation
-    const paymentIntentError = new Error('Payment Intent require action');
+    const paymentIntentError = new Error('Payment Intent require action') as Error & {
+      stripeAccount?: string;
+      stripeResponse?: { paymentIntent: Stripe.PaymentIntent };
+    };
     paymentIntentError['stripeAccount'] = hostStripeAccount.username;
     paymentIntentError['stripeResponse'] = { paymentIntent: stripePaymentIntent };
     throw paymentIntentError;
@@ -148,7 +152,7 @@ export const setupCreditCard = async (
   paymentMethod: PaymentMethod,
   { user, collective }: { user?: User; collective?: Collective } = {},
 ) => {
-  paymentMethod = await attachCardToPlatformCustomer(paymentMethod, collective, user);
+  paymentMethod = await attachCardToPlatformCustomer(paymentMethod, collective!, user);
 
   let setupIntent;
   if (paymentMethod.data.setupIntent) {
@@ -173,7 +177,9 @@ export const setupCreditCard = async (
   }
 
   if (setupIntent.next_action) {
-    const setupIntentError = new Error('Setup Intent require action');
+    const setupIntentError = new Error('Setup Intent require action') as Error & {
+      stripeResponse?: { setupIntent: Stripe.SetupIntent };
+    };
     setupIntentError['stripeResponse'] = { setupIntent };
     throw setupIntentError;
   }
@@ -189,7 +195,7 @@ export default {
   },
 
   processOrder: async order => {
-    const hostStripeAccount = await order.collective.getHostStripeAccount();
+    const hostStripeAccount = await order.collective!.getHostStripeAccount();
 
     let transactions;
     try {
@@ -199,6 +205,7 @@ export default {
         stripePaymentMethod,
       });
     } catch (error) {
+      const stripeError = error as { type?: string; decline_code?: string; code?: string };
       // Here, we check strictly the error message
       const knownErrors = [
         'Your card has insufficient funds.',
@@ -218,31 +225,47 @@ export default {
 
       if (
         knownErrors.some(knownError =>
-          typeof knownError === 'string' ? knownError === error.message : knownError.test(error.message),
+          typeof knownError === 'string'
+            ? knownError === (error as Error).message
+            : knownError.test((error as Error).message),
         )
       ) {
         logger.error(
-          `Stripe Error (handled): ${error.type}, Message: ${error.message}, Decline Code: ${error.decline_code}, Code: ${error.code}`,
+          `Stripe Error (handled): ${stripeError.type}, Message: ${(error as Error).message}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
         );
         throw error;
       }
 
-      const userFriendlyError = userFriendlyErrorMessage(error);
+      const userFriendlyError = userFriendlyErrorMessage(error as Error);
       if (userFriendlyError) {
         throw new Error(userFriendlyError);
       }
 
-      logger.error(`Unknown Stripe Payment Error: ${error.message}`);
+      // Any other card error (decline, limit exceeded, etc.) is an expected outcome on the payer's side, not a bug.
+      // Stripe writes these messages to be shown to the payer, so we forward them instead of reporting them. We throw
+      // a typed error so that the GraphQL Sentry plugin does not report it either, and keep the Stripe codes on it
+      // for the payment metrics (`mapErrorToType`).
+      if (stripeError.type === 'StripeCardError') {
+        logger.warn(
+          `Stripe Card Error: ${(error as Error).message}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
+        );
+        // eslint-disable-next-line custom-errors/no-unthrown-errors -- thrown below, after copying the Stripe codes
+        const cardError = new BadRequest((error as Error).message || 'Your card was declined.');
+        Object.assign(cardError, pick(stripeError, ['type', 'code', 'decline_code']));
+        throw cardError;
+      }
+
+      logger.error(`Unknown Stripe Payment Error: ${(error as Error).message}`);
       logger.error(error);
-      logger.error(error.stack);
-      reportErrorToSentry(error);
+      logger.error((error as Error).stack);
+      reportErrorToSentry(error as Error);
 
       throw new Error(UNKNOWN_ERROR_MSG);
     }
 
-    await order.paymentMethod.update({
+    await order.paymentMethod!.update({
       confirmedAt: new Date(),
-      saved: order.paymentMethod.saved || Boolean(order.data?.savePaymentMethod),
+      saved: order.paymentMethod!.saved || Boolean(order.data?.savePaymentMethod),
     });
 
     return transactions;

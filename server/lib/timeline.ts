@@ -19,12 +19,18 @@ const getCollectiveIdsForRole = (memberships: Member[], roles: MemberRoles[]): n
 
 const CREATED_AT_HORIZON = { [Op.gt]: Sequelize.literal("NOW() - INTERVAL '6 months'") };
 
-const makeTimelineQuery = async (
-  collective: Collective,
-  classes: ActivityClasses[],
-): Promise<WhereOptions<InferAttributes<Activity, { omit: never }>>> => {
+// System expense updates (e.g. tax-form and payout-method fan-out) are shown in expense threads, not in timelines
+const EXCLUDE_SYSTEM_EXPENSE_UPDATES = Sequelize.literal(
+  `NOT ("Activity"."type" = '${ActivityTypes.COLLECTIVE_EXPENSE_UPDATED}' AND COALESCE(("Activity"."data"->>'isSystem')::boolean, false))`,
+);
+
+/** A where clause on activities, with `id`/`createdAt` filters added by the callers */
+type TimelineWhere = WhereOptions<InferAttributes<Activity, { omit: never }>> & { id?: unknown; createdAt?: unknown };
+
+const makeTimelineQuery = async (collective: Collective, classes: ActivityClasses[]): Promise<TimelineWhere> => {
   if (collective.type === CollectiveType.USER) {
-    const user = await collective.getUser();
+    // USER collectives always have a user
+    const user = (await collective.getUser())!;
     const memberships = await user.getMemberships();
     const conditionals = [];
 
@@ -88,26 +94,46 @@ const makeTimelineQuery = async (
     }
     return {
       [Op.or]: conditionals,
+      [Op.and]: [EXCLUDE_SYSTEM_EXPENSE_UPDATES],
     };
   } else if (collective.hasHosting) {
-    return {
+    const fiscalHostNoteCondition = {
       type: {
         [Op.in]: [
-          ActivityTypes.COLLECTIVE_UPDATE_PUBLISHED,
-          ActivityTypes.COLLECTIVE_APPROVED,
-          ActivityTypes.COLLECTIVE_CORE_MEMBER_ADDED,
-          ActivityTypes.COLLECTIVE_CORE_MEMBER_REMOVED,
-          ActivityTypes.COLLECTIVE_FROZEN,
-          ActivityTypes.COLLECTIVE_UNFROZEN,
-          ActivityTypes.COLLECTIVE_ARCHIVED,
-          ActivityTypes.COLLECTIVE_UNHOSTED,
-          ActivityTypes.COLLECTIVE_APPLY,
+          ActivityTypes.FISCAL_HOST_NOTE_SET,
+          ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+          ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+          ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+          ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
         ],
       },
+      HostCollectiveId: collective.id,
+    };
+
+    return {
       [Op.or]: [
-        { CollectiveId: collective.id },
-        { FromCollectiveId: collective.id },
-        { HostCollectiveId: collective.id },
+        {
+          type: {
+            [Op.in]: [
+              ActivityTypes.COLLECTIVE_UPDATE_PUBLISHED,
+              ActivityTypes.COLLECTIVE_APPROVED,
+              ActivityTypes.COLLECTIVE_CORE_MEMBER_ADDED,
+              ActivityTypes.COLLECTIVE_CORE_MEMBER_REMOVED,
+              ActivityTypes.COLLECTIVE_FROZEN,
+              ActivityTypes.COLLECTIVE_UNFROZEN,
+              ActivityTypes.COLLECTIVE_ARCHIVED,
+              ActivityTypes.COLLECTIVE_UNHOSTED,
+              ActivityTypes.COLLECTIVE_APPLY,
+              ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
+            ],
+          },
+          [Op.or]: [
+            { CollectiveId: collective.id },
+            { FromCollectiveId: collective.id },
+            { HostCollectiveId: collective.id },
+          ],
+        },
+        ...(classes.includes(ActivityClasses.COLLECTIVE) ? [fiscalHostNoteCondition] : []),
       ],
     };
   }
@@ -190,6 +216,7 @@ const makeTimelineQuery = async (
         ActivityTypes.ACTIVATED_HOSTING,
         ActivityTypes.DEACTIVATED_HOSTING,
         ActivityTypes.ORGANIZATION_CONVERTED_TO_COLLECTIVE,
+        ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
         ActivityTypes.COLLECTIVE_CONVERTED_TO_ORGANIZATION,
       ],
     );
@@ -198,6 +225,7 @@ const makeTimelineQuery = async (
   return {
     type: { [Op.in]: types },
     [Op.or]: [{ CollectiveId: collective.id }, { FromCollectiveId: collective.id }],
+    [Op.and]: [EXCLUDE_SYSTEM_EXPENSE_UPDATES],
   };
 };
 
@@ -210,19 +238,21 @@ const EMPTY_FLAG = 'EMPTY';
 debug('Cache TTL: %d (%d days)', TTL, config.timeline.daysCached);
 
 /**
- * Generates a cache key that includes the collective slug and activity classes.
+ * Generates a cache key from the account id, its slug and the activity classes. The id ties the cached feed to the
+ * account it was built for (a slug can be reused by another account), and the slug makes the feed rebuild when the
+ * account changes its slug.
  * Classes are sorted to ensure consistent cache keys regardless of input order.
  */
-const getCacheKey = (collectiveSlug: string, classes: ActivityClasses[]): string => {
+const getCacheKey = (collective: Collective, classes: ActivityClasses[]): string => {
   const sortedClasses = [...classes].sort().join('-');
-  return `timeline-v2-${collectiveSlug}-${sortedClasses || 'none'}`;
+  return `timeline-v4-${collective.id}-${collective.slug}-${sortedClasses || 'none'}`;
 };
 
 /**
  * Updates an existing cached timeline feed and trim it to the limit.
  */
 const updateFeed = async (collective: Collective, classes: ActivityClasses[], sinceId: number) => {
-  const cacheKey = getCacheKey(collective.slug, classes);
+  const cacheKey = getCacheKey(collective, classes);
   const redis = await createRedisClient(RedisInstanceType.TIMELINE);
   const where = await makeTimelineQuery(collective, classes);
   where['id'] = { [Op.gt]: sinceId };
@@ -236,7 +266,7 @@ const updateFeed = async (collective: Collective, classes: ActivityClasses[], si
 
   if (!isEmpty(result)) {
     const activities = result.map(({ id, type, createdAt }) => {
-      const value: SerializedActivity = { id, type };
+      const value: SerializedActivity = { id, type: type! };
       return {
         score: toInteger(createdAt.getTime() / 1000),
         value: JSON.stringify(value),
@@ -254,7 +284,7 @@ const updateFeed = async (collective: Collective, classes: ActivityClasses[], si
 };
 
 const createNewFeed = async (collective: Collective, classes: ActivityClasses[]) => {
-  const cacheKey = getCacheKey(collective.slug, classes);
+  const cacheKey = getCacheKey(collective, classes);
   const redis = await createRedisClient(RedisInstanceType.TIMELINE);
 
   const where = await makeTimelineQuery(collective, classes);
@@ -275,9 +305,9 @@ const createNewFeed = async (collective: Collective, classes: ActivityClasses[])
 
     if (!isEmpty(result)) {
       total += result.length;
-      lastId = last(result)['id'];
+      lastId = last(result)!['id']; // `result` is not empty
       const activities = result.map(({ id, type, createdAt }) => {
-        const value: SerializedActivity = { id, type };
+        const value: SerializedActivity = { id, type: type! };
         return {
           score: toInteger(createdAt.getTime() / 1000),
           value: JSON.stringify(value),
@@ -331,7 +361,7 @@ export const getCollectiveFeed = async ({
 
   const cache = await makeRedisProvider(RedisInstanceType.TIMELINE);
   // Check if timeline cache exists
-  const cacheKey = getCacheKey(collective.slug, classes);
+  const cacheKey = getCacheKey(collective, classes);
   const cacheExists = await redis.exists(cacheKey);
   if (!cacheExists) {
     const lockKey = `${cacheKey}-semaphore`;
@@ -374,7 +404,7 @@ export const getCollectiveFeed = async ({
     await updateFeed(collective, classes, activity.id);
   }
 
-  const idsToLoad = [];
+  const idsToLoad: number[] = [];
   let cached = await fetchMore();
   while (cached.length > 0) {
     cached

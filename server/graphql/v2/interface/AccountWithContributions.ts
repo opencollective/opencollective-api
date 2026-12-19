@@ -10,17 +10,22 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLDateTime } from 'graphql-scalars';
-import { isNil, omit } from 'lodash';
+import { isNil } from 'lodash';
 import { OrderItem, QueryTypes, WhereOptions } from 'sequelize';
 
+import type { CollectiveType } from '../../../constants/collectives';
+import type MemberRoles from '../../../constants/roles';
 import { filterContributors } from '../../../lib/contributors';
+import { canSeePrivateAccount } from '../../../lib/private-accounts';
 import models, { Collective, sequelize } from '../../../models';
 import Tier, { AllTierTypes, TierType } from '../../../models/Tier';
 import { checkReceiveFinancialContributions } from '../../common/features';
+import { BadRequest } from '../../errors';
 import { GraphQLAccountCollection } from '../collection/AccountCollection';
 import { GraphQLContributorCollection } from '../collection/ContributorCollection';
 import { GraphQLTierCollection } from '../collection/TierCollection';
 import { GraphQLAccountType, GraphQLMemberRole, GraphQLTierType } from '../enum';
+import { fetchTierWithReference, GraphQLTierReferenceInput } from '../input/TierReferenceInput';
 
 import { CollectionArgs, collectionLimitArg } from './Collection';
 
@@ -34,8 +39,12 @@ export const AccountWithContributionsFields = {
         description: 'Type of account (COLLECTIVE/EVENT/ORGANIZATION/INDIVIDUAL)',
       },
     },
-    async resolve(account: Collective, args, req: express.Request): Promise<number> {
-      if (!account.hasBudget()) {
+    async resolve(
+      account: Collective,
+      args: { accountType?: CollectiveType | 'INDIVIDUAL' },
+      req: express.Request,
+    ): Promise<number> {
+      if (!account.hasBudget() || !(await canSeePrivateAccount(req, account))) {
         return 0;
       }
 
@@ -66,7 +75,7 @@ export const AccountWithContributionsFields = {
       args: Record<string, unknown>,
       req: express.Request,
     ): Promise<Record<string, unknown>> {
-      if (!account.hasBudget()) {
+      if (!account.hasBudget() || !(await canSeePrivateAccount(req, account))) {
         return { nodes: [], totalCount: 0 };
       }
 
@@ -93,7 +102,7 @@ export const AccountWithContributionsFields = {
     type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLTierType))),
     description:
       'Tier types that can be created for this account. Uses host disabledTierTypes and account overrides via Tier.isForbiddenTierType.',
-    async resolve(account: Collective, _, req: express.Request): Promise<readonly TierType[]> {
+    async resolve(account: Collective, _: unknown, req: express.Request): Promise<readonly TierType[]> {
       const host = await req.loaders.Collective.host.load(account);
       return Tier.getAllowedTierTypes(account, host).toSorted();
     },
@@ -104,15 +113,38 @@ export const AccountWithContributionsFields = {
     args: {
       ...CollectionArgs,
       roles: { type: new GraphQLList(GraphQLMemberRole) },
+      tier: {
+        type: GraphQLTierReferenceInput,
+        description: 'Filter contributors by tier. Pass null to filter for contributors without any tier.',
+      },
     },
-    async resolve(collective: Collective, args, req): Promise<Record<string, unknown>> {
-      if (collective.isIncognito || collective.type === 'USER') {
+    async resolve(
+      collective: Collective,
+      args: {
+        limit: number;
+        offset: number;
+        roles?: MemberRoles[];
+        tier?: { id?: string; legacyId?: number } | null;
+      },
+      req: express.Request,
+    ): Promise<Record<string, unknown>> {
+      if (collective.isIncognito || collective.type === 'USER' || !(await canSeePrivateAccount(req, collective))) {
         return { nodes: [], totalCount: 0, limit: args.limit, offset: args.offset };
       }
 
       const contributorsCache = await req.loaders.Contributors.forCollectiveId.load(collective.id);
-      const contributors = contributorsCache.all || [];
-      const filteredContributors = await filterContributors(req, contributors, omit(args, ['offset', 'limit']));
+      let contributors = contributorsCache.all || [];
+      if (args.tier) {
+        const tier = (await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: true }))!;
+        if (tier.CollectiveId !== collective.id) {
+          throw new BadRequest('Tier does not belong to this collective');
+        }
+        contributors = contributorsCache.tiers?.[tier.id.toString()] || [];
+      } else if (args.tier === null) {
+        contributors = contributors.filter(contributor => !contributor.tiersIds.some(Boolean));
+      }
+
+      const filteredContributors = await filterContributors(req, contributors, { roles: args.roles });
       const offset = args.offset || 0;
       const limit = args.limit || 50;
       return {
@@ -133,7 +165,21 @@ export const AccountWithContributionsFields = {
       dateTo: { type: GraphQLDateTime },
       includeActiveRecurringContributions: { type: GraphQLBoolean },
     },
-    async resolve(account, args) {
+    async resolve(
+      account: Collective,
+      args: {
+        limit: number;
+        offset: number;
+        dateFrom?: Date;
+        dateTo?: Date;
+        includeActiveRecurringContributions?: boolean;
+      },
+      req: express.Request,
+    ) {
+      if (!(await canSeePrivateAccount(req, account))) {
+        return { nodes: [], totalCount: 0, limit: args.limit, offset: args.offset };
+      }
+
       const collectiveIdsResult = await sequelize.query<{ id: number; slug: string; total_donated: number }>(
         `WITH "CollectiveDonations" AS (
             SELECT 
@@ -226,7 +272,7 @@ export const AccountWithContributionsFields = {
     type: new GraphQLNonNull(GraphQLBoolean),
     description:
       'Returns true if a custom contribution to Open Collective can be submitted for contributions made to this account',
-    async resolve(account: Collective, _, req: express.Request): Promise<boolean> {
+    async resolve(account: Collective, _: unknown, req: express.Request): Promise<boolean> {
       return account.hasPlatformTips({ loaders: req.loaders });
     },
   },
@@ -236,12 +282,12 @@ export const AccountWithContributionsFields = {
   canStartResumeContributionsProcess: {
     type: new GraphQLNonNull(GraphQLBoolean),
     description: 'Returns true if the remote user can start the process to resume contributions for account',
-    async resolve(account: Collective, _, req): Promise<boolean> {
-      return (
+    async resolve(account: Collective, _: unknown, req: express.Request): Promise<boolean> {
+      return Boolean(
         !account.ParentCollectiveId && // Can only be triggered on the parent
         req.remoteUser?.isAdminOfCollective(account) &&
         !account.data?.resumeContributionsStartedAt &&
-        ['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(account, req))
+        ['AVAILABLE', 'ACTIVE'].includes(await checkReceiveFinancialContributions(account, req)),
       );
     },
   },
@@ -250,7 +296,7 @@ export const AccountWithContributionsFields = {
     description: 'Returns true if the account has started the process to resume contributions',
     async resolve(account: Collective): Promise<boolean> {
       const rootAccount = account.ParentCollectiveId ? await account.getParentCollective() : account;
-      return Boolean(rootAccount.data?.resumeContributionsStartedAt);
+      return Boolean(rootAccount?.data?.resumeContributionsStartedAt);
     },
   },
 };

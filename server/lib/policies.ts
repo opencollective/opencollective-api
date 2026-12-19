@@ -8,7 +8,7 @@ export const getPolicy = async <T extends POLICIES>(
   policy: T,
   { loaders = undefined, transaction = undefined } = {},
 ): Promise<Policies[T]> => {
-  let account = collective;
+  let account: Collective | null | undefined = collective;
   if (collective?.ParentCollectiveId) {
     account = await collective.getParentCollective({ transaction, loaders });
   }
@@ -21,7 +21,13 @@ export const canEditPolicy = (user: User, collective: Collective, policy: POLICI
   if (!user) {
     return false;
   } else if (POLICIES_EDITABLE_BY_HOST_ONLY.includes(policy)) {
-    return user.isAdmin(collective.HostCollectiveId);
+    // Host-only policies can only be set by the host that has approved the account
+    return Boolean(
+      collective.HostCollectiveId &&
+      collective.approvedAt &&
+      collective.isActive &&
+      user.isAdmin(collective.HostCollectiveId),
+    );
   } else {
     return user.isAdminOfCollective(collective);
   }

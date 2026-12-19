@@ -1,6 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
-import { createSandbox } from 'sinon';
+import { createSandbox, SinonSandbox } from 'sinon';
 
 import cache from '../../../../server/lib/cache';
 import {
@@ -11,11 +11,12 @@ import {
   getOrdersLimitKeys,
 } from '../../../../server/lib/security/limit';
 import * as utils from '../../../../server/lib/utils';
+import { Collective } from '../../../../server/models';
 import { fakeCollective, fakeOrder } from '../../../test-helpers/fake-data';
 import { resetTestDB } from '../../../utils';
 
 describe('lib/security/limit', () => {
-  let sandbox, collective;
+  let sandbox: SinonSandbox, collective: Collective;
   const ip = '1.1.1.1';
   const ipKey = `order_limit_on_ip_${utils.md5(ip)}`;
 
@@ -35,7 +36,7 @@ describe('lib/security/limit', () => {
   afterEach(() => sandbox.restore());
 
   describe('checkOrdersLimit', () => {
-    let guestOrder;
+    let guestOrder: { collective: { id: number }; guestInfo: { email: string } };
     beforeEach(() => {
       guestOrder = { collective: { id: collective.id }, guestInfo: { email: 'guest@opencollective.com' } };
     });

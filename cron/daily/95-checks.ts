@@ -22,14 +22,14 @@ async function run() {
 
   if (errors.length > 0) {
     // Post on Slack
-    if (config.slack.webhooks.engineeringAlerts) {
+    if (config.slack!.webhooks!.engineeringAlerts) {
       try {
         await slackLib.postMessageToOpenCollectiveSlack(
           [failureMessage, ...errors.map(msg => `- ${msg}`), '', `${fixMessage} ${fixCommand}`].join('\n'),
           OPEN_COLLECTIVE_SLACK_CHANNEL.ENGINEERING_ALERTS,
         );
       } catch (error) {
-        reportErrorToSentry(error, { handler: HandlerType.CRON, extra: { errors } });
+        reportErrorToSentry(error as Error, { handler: HandlerType.CRON, extra: { errors } });
       }
     }
 

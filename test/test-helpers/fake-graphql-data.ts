@@ -11,7 +11,9 @@ const fakeGraphQLExchangeRateInput = (values = {}) => {
   };
 };
 
-export const fakeGraphQLAmountInput = (values = {}) => {
+export const fakeGraphQLAmountInput = (
+  values: { exchangeRate?: Record<string, unknown>; [key: string]: unknown } = {},
+) => {
   return {
     value: randAmount(),
     currency: 'USD',

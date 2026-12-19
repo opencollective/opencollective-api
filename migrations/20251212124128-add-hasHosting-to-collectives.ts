@@ -1,7 +1,7 @@
 'use strict';
 
 module.exports = {
-  async up(queryInterface, Sequelize) {
+  async up(queryInterface: import('sequelize').QueryInterface, Sequelize: typeof import('sequelize')) {
     await queryInterface.addColumn('CollectiveHistories', 'hasHosting', {
       type: Sequelize.BOOLEAN,
       allowNull: true,
@@ -36,7 +36,7 @@ module.exports = {
     `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.removeColumn('Collectives', 'hasHosting');
   },
 };

@@ -41,7 +41,7 @@ const GraphQLPayoutMethod = new GraphQLObjectType({
     name: {
       type: GraphQLString,
       description: 'A friendly name for users to easily find their payout methods',
-      resolve: async (payoutMethod, _, req: express.Request): Promise<string | null> => {
+      resolve: async (payoutMethod, _, req: express.Request): Promise<string | null | undefined> => {
         const collective = await req.loaders.Collective.byId.load(payoutMethod.CollectiveId);
         if (
           req.remoteUser?.isAdminOfCollective(collective) ||
@@ -56,7 +56,7 @@ const GraphQLPayoutMethod = new GraphQLObjectType({
     isSaved: {
       type: GraphQLBoolean,
       description: 'Whether this payout method has been saved to be used for future payouts',
-      resolve: async (payoutMethod, _, req: express.Request): Promise<boolean> => {
+      resolve: async (payoutMethod, _, req: express.Request): Promise<boolean | undefined> => {
         const collective = await req.loaders.Collective.byId.load(payoutMethod.CollectiveId);
         if (
           req.remoteUser?.isAdminOfCollective(collective) ||
@@ -71,7 +71,7 @@ const GraphQLPayoutMethod = new GraphQLObjectType({
     data: {
       type: GraphQLJSON,
       description: 'The actual data for this payout method. Content depends on the type.',
-      resolve: async (payoutMethod, _, req: express.Request): Promise<Record<string, unknown> | null> => {
+      resolve: async (payoutMethod, _, req: express.Request): Promise<Record<string, unknown> | null | undefined> => {
         const collective = await req.loaders.Collective.byId.load(payoutMethod.CollectiveId);
         if (
           (req.remoteUser?.isAdminOfCollective(collective) && payoutMethod.isSaved) ||

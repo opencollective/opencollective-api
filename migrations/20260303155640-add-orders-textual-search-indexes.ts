@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       CREATE EXTENSION IF NOT EXISTS pg_trgm;
     `);
@@ -101,7 +101,7 @@ module.exports = {
       `);
   },
 
-  async down(queryInterface) {
+  async down(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`
       drop index concurrently if exists "Orders_data_fromAccountInfo_name_search_idx";
     `);

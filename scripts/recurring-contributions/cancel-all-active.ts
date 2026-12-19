@@ -78,7 +78,7 @@ export const cancelAllActiveRecurringContributions = async (
 
   for (const order of orders) {
     logger.info(
-      `  - Order #${order.id} from @${order.fromCollective.slug} (${order.currency} ${order.totalAmount / 100}/${order.Subscription.interval})`,
+      `  - Order #${order.id} from @${order.fromCollective.slug} (${order.currency} ${order.totalAmount / 100}/${order.Subscription!.interval})`,
     );
   }
 

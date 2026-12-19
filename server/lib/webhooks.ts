@@ -33,9 +33,13 @@ const DISALLOWED_IP_RANGES = new Set([
 ]);
 
 export class WebhookUrlNotAllowedError extends Error {
-  constructor(message: string) {
+  /** True when the hostname doesn't resolve (e.g. an expired domain), as opposed to resolving to a blocked address */
+  readonly isUnresolvableHostname: boolean;
+
+  constructor(message: string, { isUnresolvableHostname = false } = {}) {
     super(message);
     this.name = 'WebhookUrlNotAllowedError';
+    this.isUnresolvableHostname = isUnresolvableHostname;
   }
 }
 
@@ -93,6 +97,9 @@ const parseWebhookHttpUrl = (url: string): URL => {
   return parsed;
 };
 
+/** DNS error codes meaning that the hostname has no address, as opposed to a failure to resolve it */
+const PERMANENT_DNS_ERROR_CODES = new Set<string>([dns.NOTFOUND, dns.NODATA]);
+
 const resolveWebhookHostnameAddresses = async (hostname: string): Promise<string[]> => {
   const [ipv4Result, ipv6Result] = await Promise.allSettled([
     dns.promises.resolve4(hostname),
@@ -104,11 +111,16 @@ const resolveWebhookHostnameAddresses = async (hostname: string): Promise<string
   ];
 
   if (addresses.length === 0) {
-    const rejectedResult = [ipv4Result, ipv6Result].find(result => result.status === 'rejected') as
-      PromiseRejectedResult | undefined;
-    const error = rejectedResult?.reason;
+    const rejectedResults = [ipv4Result, ipv6Result].filter(
+      result => result.status === 'rejected',
+    ) as PromiseRejectedResult[];
+    const error = rejectedResults[0]?.reason;
+    // Only a definitive "no such domain / no records" answer means the hostname is gone. Transient failures
+    // (ETIMEOUT, ESERVFAIL, ECONNREFUSED...) can come from our own resolver, so they stay reported.
+    const isUnresolvableHostname = rejectedResults.every(result => PERMANENT_DNS_ERROR_CODES.has(result.reason?.code));
     throw new WebhookUrlNotAllowedError(
       `Webhook URL hostname could not be resolved: ${error?.message || 'unknown error'}`,
+      { isUnresolvableHostname },
     );
   }
 
@@ -222,10 +234,13 @@ export const getPinnedAxiosAgentsForWebhookUrl = async (
   return createPinnedHttpAgents(addresses);
 };
 
+/** An entity from an activity payload: only its `id` is guaranteed */
+type PayloadEntity = { id: number; [key: string]: unknown };
+
 /**
  * Filter collective public information, returning a minimal subset for incognito users
  */
-const getCollectiveInfo = collective => {
+const getCollectiveInfo = (collective: PayloadEntity | null | undefined) => {
   if (!collective) {
     return null;
   } else if (collective.isIncognito) {
@@ -252,7 +267,7 @@ const getCollectiveInfo = collective => {
   }
 };
 
-const getTierInfo = tier => {
+const getTierInfo = (tier: PayloadEntity | null | undefined) => {
   if (!tier) {
     return null;
   } else {
@@ -263,7 +278,7 @@ const getTierInfo = tier => {
   }
 };
 
-const getOrderInfo = order => {
+const getOrderInfo = (order: PayloadEntity | null | undefined) => {
   if (!order) {
     return null;
   } else {
@@ -286,7 +301,7 @@ const getOrderInfo = order => {
   }
 };
 
-const getExpenseInfo = expense => {
+const getExpenseInfo = (expense: PayloadEntity | null | undefined) => {
   if (!expense) {
     return null;
   } else {
@@ -297,7 +312,7 @@ const getExpenseInfo = expense => {
   }
 };
 
-const getUpdateInfo = update => {
+const getUpdateInfo = (update: PayloadEntity | null | undefined) => {
   if (!update) {
     return null;
   } else {
@@ -358,8 +373,10 @@ export const sanitizeActivityForWebhookPayload = (activity: Activity) => {
   } else if (type === activities.COLLECTIVE_MEMBER_CREATED) {
     cleanActivity.data = pick(activity.data, ['member.role', 'member.description', 'member.since']);
     cleanActivity.data.order = getOrderInfo(activity.data.order);
-    cleanActivity.data.member['memberCollective'] = getCollectiveInfo(activity.data.member.memberCollective);
-    cleanActivity.data.member['tier'] = getTierInfo(activity.data.member.tier);
+    (cleanActivity.data.member as Record<string, unknown>)['memberCollective'] = getCollectiveInfo(
+      activity.data.member.memberCollective,
+    );
+    (cleanActivity.data.member as Record<string, unknown>)['tier'] = getTierInfo(activity.data.member.tier);
   } else if (type === activities.TICKET_CONFIRMED) {
     cleanActivity.data = pick(activity.data, ['recipient.name']);
     cleanActivity.data.tier = getTierInfo(activity.data.tier);
@@ -391,19 +408,19 @@ export const sanitizeActivityForWebhookPayload = (activity: Activity) => {
   return cleanActivity;
 };
 
-const enrichActivityData = data => {
+const enrichActivityData = (data: Record<string, unknown> | null | undefined) => {
   if (!data) {
     return null;
   }
 
   Object.entries(data).forEach(([key, value]) => {
     if (value && typeof value === 'object') {
-      enrichActivityData(value);
+      enrichActivityData(value as Record<string, unknown>);
     } else if ((key === 'amount' || key === 'totalAmount') && typeof value === 'number') {
       const amount = value;
       const currency = data['currency'];
       const interval = data['interval'];
-      data.formattedAmount = currency ? formatCurrency(amount, currency, 2) : (amount / 100).toFixed(2);
+      data.formattedAmount = currency ? formatCurrency(amount, currency as string, 2) : (amount / 100).toFixed(2);
       data.formattedAmountWithInterval = interval ? `${data.formattedAmount} / ${interval}` : data.formattedAmount;
     }
   });
@@ -412,7 +429,7 @@ const enrichActivityData = data => {
 /**
  * Adds user-friendly fields to an activity. Mutates activity.
  */
-export const enrichActivityForWebhookPayload = activity => {
+export const enrichActivityForWebhookPayload = <T extends { data?: Record<string, unknown> }>(activity: T): T => {
   enrichActivityData(activity.data);
   return activity;
 };

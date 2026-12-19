@@ -7,7 +7,7 @@ import models from '../../server/models';
 
 const IS_DRY = !!process.env.DRY;
 
-const refund = async transactionId => {
+const refund = async (transactionId: number) => {
   const transaction = await models.Transaction.findByPk(transactionId);
   if (!transaction) {
     throw new Error(`Could not find transaction #${transactionId}`);

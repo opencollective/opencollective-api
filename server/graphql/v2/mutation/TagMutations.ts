@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
+import { GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql';
 
 import models from '../../../models';
 import { canEditExpenseTags } from '../../common/expenses';
@@ -23,7 +23,7 @@ const GraphQLTagResponse = new GraphQLObjectType({
   }),
 });
 
-const tagMutations = {
+const tagMutations: GraphQLFieldConfigMap<void, Request> = {
   setTags: {
     type: new GraphQLNonNull(GraphQLTagResponse),
     args: {
@@ -50,22 +50,22 @@ const tagMutations = {
           throwIfMissing: true,
           include: [{ model: models.Collective, as: 'collective' }],
         });
-        if (!(await canSetOrderTags(req, order))) {
+        if (!(await canSetOrderTags(req, order!))) {
           throw new Unauthorized('You do not have the permissions to set tags on this order');
         }
 
-        await order.update({ tags: args.tags });
+        await order!.update({ tags: args.tags });
 
         return { order };
       } else if (args.expense) {
         checkRemoteUserCanUseExpenses(req);
 
         const expense = await fetchExpenseWithReference(args.expense, { throwIfMissing: true });
-        if (!(await canEditExpenseTags(req, expense))) {
+        if (!(await canEditExpenseTags(req, expense!))) {
           throw new Unauthorized('You do not have the permissions to set tags on this expense');
         }
 
-        await expense.update({ tags: args.tags });
+        await expense!.update({ tags: args.tags });
 
         return { expense };
       }

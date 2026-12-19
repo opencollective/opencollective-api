@@ -44,6 +44,11 @@ const replaceIframesWithPreviewLinks = (html: string): string => {
     }
 
     const { service, id } = parseServiceLink(src);
+    if (!service || !id) {
+      iframe.remove();
+      return;
+    }
+
     const imgSrc = constructPreviewImageURL(service, id);
     const linkHref = constructPreviewLinkHref(service, id, src);
 
@@ -70,7 +75,7 @@ export const replaceVideosByImagePreviews = (html: string) => {
   } catch (error) {
     // Do not block the email from being sent if there is an error replacing the videos by image previews.
     // Sanitization will simply strip all iframes in this case.
-    reportErrorToSentry(error);
+    reportErrorToSentry(error as Error);
   }
 
   return sanitizeHTML(html, {
@@ -78,7 +83,7 @@ export const replaceVideosByImagePreviews = (html: string) => {
     transformTags: {
       ...optsSanitizeUpdateHtml.transformTags,
       // Cheerio already converted supported iframes; strip any that remain.
-      iframe: () => '',
+      iframe: () => ({ tagName: '', attribs: {} }),
     },
   });
 };

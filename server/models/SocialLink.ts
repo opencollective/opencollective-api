@@ -34,7 +34,7 @@ class SocialLink extends Model<InferAttributes<SocialLink>, InferCreationAttribu
   public static readonly tableName = 'SocialLinks' as const;
 
   declare public CollectiveId: number;
-  declare public type: SocialLinkType;
+  declare public type: CreationOptional<SocialLinkType>;
   declare public url: string;
   declare public order: number;
   declare public createdAt: CreationOptional<Date>;

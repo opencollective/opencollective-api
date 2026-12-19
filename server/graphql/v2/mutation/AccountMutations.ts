@@ -3,6 +3,7 @@ import express from 'express';
 import {
   GraphQLBoolean,
   GraphQLEnumType,
+  GraphQLFieldConfigMap,
   GraphQLFloat,
   GraphQLList,
   GraphQLNonNull,
@@ -10,15 +11,30 @@ import {
   GraphQLString,
 } from 'graphql';
 import { GraphQLJSON, GraphQLNonEmptyString } from 'graphql-scalars';
-import { cloneDeep, defaultsDeep, isEmpty, isEqual, isNull, isUndefined, keys, omitBy, pick, set, union } from 'lodash';
+import {
+  cloneDeep,
+  defaultsDeep,
+  isEmpty,
+  isEqual,
+  isNil,
+  isNull,
+  isUndefined,
+  keys,
+  omitBy,
+  pick,
+  set,
+  truncate,
+  union,
+} from 'lodash';
 
 import activities from '../../../constants/activities';
-import { CollectiveType } from '../../../constants/collectives';
+import { CollectiveType, PLACEHOLDER_USER_NAME } from '../../../constants/collectives';
 import POLICIES from '../../../constants/policies';
 import { assertSettingsChangeAllowed } from '../../../lib/account-settings';
 import { checkFeatureAccess, FEATURE } from '../../../lib/allowed-features';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import * as collectivelib from '../../../lib/collectivelib';
+import { isUniqueConstraintError } from '../../../lib/data';
 import { duplicateAccount } from '../../../lib/duplicate-account';
 import { crypto } from '../../../lib/encryption';
 import { DEFAULT_GUEST_NAME } from '../../../lib/guest-accounts';
@@ -33,11 +49,13 @@ import UserTwoFactorMethod from '../../../models/UserTwoFactorMethod';
 import { PAYPAL_SUSPEND_MAX_REASON_LENGTH } from '../../../paymentProviders/paypal/subscription';
 import { sendMessage } from '../../common/collective';
 import {
+  checkRemoteUserCanRoot,
   checkRemoteUserCanUseAccount,
   checkRemoteUserCanUseHost,
-  rejectOAuthAndPersonalTokenAuth,
+  requireSessionToken,
 } from '../../common/scope-check';
 import { BadRequest, Forbidden, NotFound, Unauthorized, ValidationFailed } from '../../errors';
+import { archiveCollective, unarchiveCollective } from '../../v1/mutations/collectives';
 import { GraphQLTwoFactorMethodEnum } from '../enum/TwoFactorMethodEnum';
 import { fetchAccountWithReference, GraphQLAccountReferenceInput } from '../input/AccountReferenceInput';
 import { GraphQLAccountUpdateInput } from '../input/AccountUpdateInput';
@@ -68,7 +86,7 @@ const GraphQLAddTwoFactorAuthTokenToIndividualResponse = new GraphQLObjectType({
   }),
 });
 
-const accountMutations = {
+const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
   duplicateAccount: {
     type: new GraphQLNonNull(GraphQLAccount),
     description: 'Duplicate an account. Scope: "account".',
@@ -148,12 +166,12 @@ const accountMutations = {
 
         const isKeyEditableByHostAdmins = ['expenseTypes'].includes(args.key);
         const permissionMethod = isKeyEditableByHostAdmins ? 'isAdminOfCollectiveOrHost' : 'isAdminOfCollective';
-        if (!req.remoteUser[permissionMethod](account)) {
+        if (!req.remoteUser![permissionMethod](account)) {
           throw new Forbidden();
         }
 
         // If the user is not admin and was not Forbidden, it means it's the Host and we check "host" scope
-        if (!req.remoteUser.isAdminOfCollective(account)) {
+        if (!req.remoteUser!.isAdminOfCollective(account)) {
           checkRemoteUserCanUseHost(req);
         } else {
           checkRemoteUserCanUseAccount(req);
@@ -165,6 +183,11 @@ const accountMutations = {
         set(settings, args.key, args.value);
 
         await assertSettingsChangeAllowed(req, account, previousSettings, settings);
+
+        // Forms can send settings that did not change: don't log an activity for them
+        if (isEqual(previousSettings, settings)) {
+          return account;
+        }
 
         const updatedAccount = await account.update({ settings }, { transaction });
         purgeCacheForCollective(account.slug); // Some settings affect the collective page
@@ -232,8 +255,8 @@ const accountMutations = {
         }
 
         const host = await models.Collective.findByPk(account.HostCollectiveId, { transaction: dbTransaction });
-        const hostFeePercent = args.isCustomFee ? args.hostFeePercent : host.hostFeePercent;
-        const updateAccountFees = async account => {
+        const hostFeePercent = args.isCustomFee ? args.hostFeePercent : host!.hostFeePercent;
+        const updateAccountFees = async (account: Collective) => {
           return account.update(
             {
               hostFeePercent,
@@ -363,11 +386,8 @@ const accountMutations = {
       },
     },
     async resolve(_: void, args, req: express.Request) {
-      // 2FA management is session-only: OAuth/Personal Tokens must not be able to change credentials.
-      rejectOAuthAndPersonalTokenAuth(
-        req,
-        'OAuth and Personal Tokens are not allowed to manage two-factor authentication.',
-      );
+      // 2FA management requires a session token to change credentials.
+      requireSessionToken(req, 'A session token is required to manage two-factor authentication.');
       checkRemoteUserCanUseAccount(req);
 
       const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -409,11 +429,8 @@ const accountMutations = {
       args: { account: Record<string, unknown>; type?: TwoFactorMethod; token: string },
       req: express.Request,
     ): Promise<Record<string, unknown>> {
-      // 2FA management is session-only: OAuth/Personal Tokens must not be able to change credentials.
-      rejectOAuthAndPersonalTokenAuth(
-        req,
-        'OAuth and Personal Tokens are not allowed to manage two-factor authentication.',
-      );
+      // 2FA management requires a session token to change credentials.
+      requireSessionToken(req, 'A session token is required to manage two-factor authentication.');
       checkRemoteUserCanUseAccount(req);
 
       const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -483,7 +500,7 @@ const accountMutations = {
 
           const data = await webauthn.getWebauthDeviceData(registrationResponse);
 
-          const name = data.description || 'U2F device';
+          const name = truncate(data.description, { length: 50 }) || 'U2F device';
 
           await UserTwoFactorMethod.create({
             UserId: user.id,
@@ -518,6 +535,7 @@ const accountMutations = {
         CollectiveId: user.CollectiveId,
       });
 
+      req.loaders.User.hasTwoFactorAuthEnabled.clear(user.id);
       return { account: account, recoveryCodes: recoveryCodesArray };
     },
   },
@@ -546,11 +564,8 @@ const accountMutations = {
       },
     },
     async resolve(_: void, args, req: express.Request): Promise<Collective> {
-      // 2FA management is session-only: OAuth/Personal Tokens must not be able to change credentials.
-      rejectOAuthAndPersonalTokenAuth(
-        req,
-        'OAuth and Personal Tokens are not allowed to manage two-factor authentication.',
-      );
+      // 2FA management requires a session token to change credentials.
+      requireSessionToken(req, 'A session token is required to manage two-factor authentication.');
       checkRemoteUserCanUseAccount(req);
 
       const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
@@ -559,13 +574,14 @@ const accountMutations = {
         throw new Forbidden();
       }
 
-      let userTwoFactorMethod: UserTwoFactorMethod<Exclude<TwoFactorMethod, TwoFactorMethod.RECOVERY_CODE>>;
+      let userTwoFactorMethod:
+        UserTwoFactorMethod<Exclude<TwoFactorMethod, TwoFactorMethod.RECOVERY_CODE>> | null | undefined;
       if (args.userTwoFactorMethod) {
         userTwoFactorMethod = await fetchUserTwoFactorMethodWithReference(args.userTwoFactorMethod, {
           throwIfMissing: true,
         });
 
-        if (userTwoFactorMethod.UserId !== req.remoteUser.id) {
+        if (userTwoFactorMethod!.UserId !== req.remoteUser.id) {
           throw new Forbidden();
         }
       }
@@ -595,6 +611,8 @@ const accountMutations = {
           },
         });
       }
+
+      req.loaders.User.hasTwoFactorAuthEnabled.clear(user.id);
 
       if ((await TwoFactorAuthLib.twoFactorMethodsSupportedByUser(user)).length === 0) {
         await user.update({ twoFactorAuthRecoveryCodes: null });
@@ -627,11 +645,8 @@ const accountMutations = {
       },
     },
     async resolve(_: void, args, req: express.Request) {
-      // 2FA management is session-only: OAuth/Personal Tokens must not be able to change credentials.
-      rejectOAuthAndPersonalTokenAuth(
-        req,
-        'OAuth and Personal Tokens are not allowed to manage two-factor authentication.',
-      );
+      // 2FA management requires a session token to change credentials.
+      requireSessionToken(req, 'A session token is required to manage two-factor authentication.');
       checkRemoteUserCanUseAccount(req);
 
       const userTwoFactorMethod = await fetchUserTwoFactorMethodWithReference(args.userTwoFactorMethod, {
@@ -639,12 +654,12 @@ const accountMutations = {
         include: [{ association: 'User', required: true }],
       });
 
-      const account = await userTwoFactorMethod.User.getCollective({ loaders: req.loaders });
+      const account = await userTwoFactorMethod!.User!.getCollective({ loaders: req.loaders });
       if (!req.remoteUser.isAdminOfCollective(account)) {
         throw new Forbidden();
       }
 
-      await userTwoFactorMethod.update({
+      await userTwoFactorMethod!.update({
         name: args.name,
       });
 
@@ -663,16 +678,23 @@ const accountMutations = {
     async resolve(_: void, args, req: express.Request): Promise<Collective> {
       checkRemoteUserCanUseAccount(req);
 
-      const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      if (isNil(args.account.id) === isNil(args.account.legacyId)) {
+        throw new ValidationFailed('Exactly one of `id` or `legacyId` must be provided');
+      }
 
-      if (!req.remoteUser.isAdminOfCollective(account) && !req.remoteUser.isRoot()) {
-        throw new Forbidden();
+      const account = await fetchAccountWithReference(
+        { id: args.account.id, legacyId: args.account.legacyId },
+        { loaders: req.loaders, throwIfMissing: true },
+      );
+
+      if (!req.remoteUser.isAdminOfCollective(account)) {
+        checkRemoteUserCanRoot(req, { rootOnlyMessage: 'You are authenticated but forbidden to perform this action' });
       }
 
       await TwoFactorAuthLib.enforceForAccount(req, account, { onlyAskOnLogin: true });
 
-      const previousData: Partial<Collective> = {};
-      const newData: Partial<Collective> = {};
+      const previousData: Partial<Collective> & Record<string, unknown> = {};
+      const newData: Partial<Collective> & Record<string, unknown> = {};
       const updateParams: Parameters<typeof account.update>[0] = {};
       for (const key of Object.keys(args.account)) {
         switch (key) {
@@ -683,7 +705,8 @@ const accountMutations = {
             break;
           }
           case 'hostFeePercent': {
-            if (args.account.hostFeePercent !== undefined && args.account.hostFeePercent !== account.hostFeePercent) {
+            // `null` means "no change": clients may send it for untouched fields, and a host must always have a fee
+            if (!isNil(args.account.hostFeePercent) && args.account.hostFeePercent !== account.hostFeePercent) {
               previousData['hostFeePercent'] = account.hostFeePercent;
               newData['hostFeePercent'] = args.account.hostFeePercent;
               await account.updateHostFeeAsUser(args.account.hostFeePercent, req.remoteUser);
@@ -693,6 +716,10 @@ const accountMutations = {
           case 'settings': {
             previousData['settings'] = pick(account.settings, keys(args.account.settings));
             newData['settings'] = args.account.settings;
+            // `defaultsDeep` merges arrays index by index. `AccountUpdateSettingsInput` has no typed array field, but
+            // `VAT` and `GST` are untyped JSON and may carry anything; `filterCollectiveSettings` (Collective `settings`
+            // setter) then reduces them to their known keys before saving. Revisit this merge before adding an array
+            // field to that input.
             const settings = defaultsDeep(cloneDeep(args.account.settings), cloneDeep(account.settings));
             await assertSettingsChangeAllowed(req, account, account.settings, settings);
             updateParams.settings = settings;
@@ -705,19 +732,21 @@ const accountMutations = {
           case 'address':
           case 'timezone':
           case 'image':
+          case 'backgroundImage':
+          case 'contributionPolicy':
           case 'startsAt':
           case 'endsAt': {
-            if (args.account[key] !== account[key]) {
-              previousData[key] = account[key];
+            if (args.account[key] !== account[key as keyof Collective]) {
+              previousData[key as string] = account[key as keyof Collective];
               newData[key] = args.account[key];
-              updateParams[key] = args.account[key];
+              (updateParams as Record<string, unknown>)[key] = args.account[key];
             }
             break;
           }
           case 'name':
             if (args.account[key] !== account[key]) {
               if (!req.remoteUser.isAdminOfAnyPlatformAccount() && containsProtectedBrandName(args.account.name)) {
-                throw new Error(`The name '${args.account.name}' is not allowed.`);
+                throw new ValidationFailed(`The name '${args.account.name}' is not allowed.`);
               }
               previousData[key] = account[key];
               newData[key] = args.account[key];
@@ -727,7 +756,7 @@ const accountMutations = {
           case 'slug':
             if (args.account[key] !== account[key]) {
               if (!collectivelib.canUseSlug(args.account.slug, req.remoteUser)) {
-                throw new Error(`The slug '${args.account.slug}' is not allowed.`);
+                throw new ValidationFailed(`The slug '${args.account.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
               }
               previousData[key] = account[key];
               newData[key] = args.account[key];
@@ -780,12 +809,13 @@ const accountMutations = {
 
       if (account.data?.requiresProfileCompletion === true) {
         updateParams.data = Object.assign({}, account.data, updateParams.data, { requiresProfileCompletion: false });
-        // Update slug if either the name is updated or if this is a previous guest account that already had a name
-        if (
-          (updateParams.name || ![DEFAULT_GUEST_NAME, 'Incognito'].includes(account.name)) &&
-          !updateParams.slug &&
-          (account.slug.startsWith('guest-') || account.slug.startsWith('user-'))
-        ) {
+        // Update slug if either the name is updated or if this is a previous guest account that already had a name.
+        // Profiles created without a name (guest contributions, `/users/signup`) have a placeholder name and slug.
+        const hasPlaceholderName = [DEFAULT_GUEST_NAME, PLACEHOLDER_USER_NAME, 'Incognito', 'incognito'].includes(
+          account.name,
+        );
+        const hasPlaceholderSlug = ['guest-', 'user-', 'incognito-'].some(prefix => account.slug.startsWith(prefix));
+        if ((updateParams.name || !hasPlaceholderName) && !updateParams.slug && hasPlaceholderSlug) {
           updateParams.slug = await Collective.generateSlug((updateParams.name as string) || account.name);
           previousData.slug = account.slug;
           newData.slug = updateParams.slug;
@@ -793,7 +823,33 @@ const accountMutations = {
       }
 
       if (!isEmpty(updateParams)) {
-        await account.update(updateParams);
+        try {
+          await account.update(updateParams);
+        } catch (e) {
+          // The slug is unique across all accounts, including deleted ones
+          if (updateParams.slug && isUniqueConstraintError(e, 'slug')) {
+            throw new ValidationFailed(
+              `The slug '${account.slug}' is already taken. Please use another one.`,
+              'SLUG_USED',
+            );
+          }
+          throw e;
+        }
+        // The model setters normalize these fields (empty policy stored as null, proxied image URLs ignored): record what was saved
+        for (const key of ['backgroundImage', 'contributionPolicy'] as const) {
+          if (key in newData) {
+            if (account[key] === previousData[key]) {
+              delete previousData[key];
+              delete newData[key];
+            } else {
+              newData[key] = account[key];
+            }
+          }
+        }
+        purgeCacheForCollective(account.slug); // The collective page shows these fields
+        if (previousData.slug && previousData.slug !== account.slug) {
+          purgeCacheForCollective(previousData.slug as string);
+        }
         await models.Activity.create({
           type: activities.COLLECTIVE_EDITED,
           UserId: req.remoteUser.id,
@@ -830,6 +886,9 @@ const accountMutations = {
       checkRemoteUserCanUseAccount(req);
 
       const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      if (!req.remoteUser.isAdminOfCollectiveOrHost(account)) {
+        throw new Forbidden('You need to be an admin of the account or of its host to edit its policies');
+      }
 
       // Check host only policies
       const previousPolicies = account.data?.policies || {};
@@ -841,8 +900,10 @@ const accountMutations = {
       // Policies that are added or changed. Only unchanged values are ignored here: `null` removals are not exempted
       // from authorization (they are covered by `removedPoliciesKeys`), and submitting `null` for a policy that is not
       // set is a no-op.
-      const shouldIgnorePolicy = (value, key) =>
-        isNull(value) ? isUndefined(previousPolicies[key]) : isEqual(value, previousPolicies[key]);
+      const shouldIgnorePolicy = (value: unknown, key: string) =>
+        isNull(value)
+          ? isUndefined(previousPolicies[key as POLICIES])
+          : isEqual(value, previousPolicies[key as POLICIES]);
       const newPoliciesKeys = Object.keys(omitBy(args.policies, shouldIgnorePolicy)) as POLICIES[];
       const policiesToEdit = union(newPoliciesKeys, removedPoliciesKeys);
       const forbiddenPolicies = policiesToEdit.filter(policy => !canEditPolicy(req.remoteUser, account, policy));
@@ -898,6 +959,37 @@ const accountMutations = {
       });
 
       return account;
+    },
+  },
+  archiveAccount: {
+    type: new GraphQLNonNull(GraphQLAccount),
+    description:
+      'Archive an account and its children: unhosts it, cancels its active contributions and its unprocessed expenses. Scope: "account".',
+    args: {
+      account: {
+        description: 'Reference to the Account to be archived.',
+        type: new GraphQLNonNull(GraphQLAccountReferenceInput),
+      },
+    },
+    async resolve(_, args, req: express.Request): Promise<Collective> {
+      checkRemoteUserCanUseAccount(req);
+      const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      return archiveCollective(_, { id: account.id }, req);
+    },
+  },
+  unarchiveAccount: {
+    type: new GraphQLNonNull(GraphQLAccount),
+    description: 'Unarchive an account. Scope: "account".',
+    args: {
+      account: {
+        description: 'Reference to the Account to be unarchived.',
+        type: new GraphQLNonNull(GraphQLAccountReferenceInput),
+      },
+    },
+    async resolve(_, args, req: express.Request): Promise<Collective> {
+      checkRemoteUserCanUseAccount(req);
+      const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
+      return unarchiveCollective(_, { id: account.id }, req);
     },
   },
   deleteAccount: {
@@ -966,11 +1058,8 @@ const accountMutations = {
     description:
       'Regenerate two factor authentication recovery codes. Session only (OAuth/Personal tokens are not allowed).',
     async resolve(_, args, req) {
-      // 2FA management is session-only: OAuth/Personal Tokens must not be able to change credentials.
-      rejectOAuthAndPersonalTokenAuth(
-        req,
-        'OAuth and Personal Tokens are not allowed to manage two-factor authentication.',
-      );
+      // 2FA management requires a session token to change credentials.
+      requireSessionToken(req, 'A session token is required to manage two-factor authentication.');
       checkRemoteUserCanUseAccount(req);
 
       const hasTwoFactorEnabled = await TwoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser);
@@ -1014,8 +1103,13 @@ const accountMutations = {
 
       const account = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
 
-      if (!req.remoteUser.isAdminOfCollective(account) && !req.remoteUser.isRoot()) {
-        throw new Forbidden();
+      if (!req.remoteUser.isAdminOfCollective(account)) {
+        checkRemoteUserCanRoot(req, { rootOnlyMessage: 'You are authenticated but forbidden to perform this action' });
+      }
+
+      // Disallow if archived
+      if (account.deactivatedAt) {
+        throw new ValidationFailed("Can't convert an archived account. Please unarchive it first.");
       }
 
       // Disallow if not Collective or Fund
@@ -1036,7 +1130,7 @@ const accountMutations = {
 
       if (hostApplications.length > 0) {
         throw new Error(
-          `Can't convert a Collective with pending host applications. Please withdraw the application from ${hostApplications.map(a => a.host.name).join(', ')} first.`,
+          `Can't convert a Collective with pending host applications. Please withdraw the application from ${hostApplications.map(a => a.host!.name).join(', ')} first.`,
         );
       }
 

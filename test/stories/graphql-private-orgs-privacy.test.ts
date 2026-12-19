@@ -40,7 +40,9 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Query.transactions': 'entry-gate', // TransactionsCollectionResolver checks account privacy
   'Query.orders': 'entry-gate', // OrdersCollectionResolver checks account privacy
   'Query.expenses': 'entry-gate', // ExpensesCollectionQueryResolver checks account privacy
-  'Query.search': 'skipped', // #8734: private account search exclusion is tracked separately
+  // Private Accounts and the rows they own are excluded in SQL, even for root, and `account`/`host` scopes are gated
+  // (see docs/private-organizations.md)
+  'Query.search': 'skipped',
   'Query.update': 'entry-gate',
   'Query.conversation': 'entry-gate',
   'Query.expense': 'entry-gate', // assertExpenseAccessibleForPrivateCollective + expense permissions
@@ -74,7 +76,9 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Account.stats': 'parent-gate',
 
   // ---- Host type nested fields ----
-  'Host.hostedAccounts': 'parent-gate', // Host itself is gated at entry; hostedAccounts inherits
+  'Host.hostedAccounts': 'entry-gate', // Private accounts are only listed to the people who have access to them
+  'HostBlockableAccount.account': 'admin-only', // Listed by `Host.blockableAccounts` to host admins only, filtered with `canSeePrivateAccount`
+  'BlockedAccountOutcome.account': 'admin-only', // Result of a host admin's mutation, filtered with `canSeePrivateAccount`
 
   // ---- Query.me ----
   'Query.me': 'no-private', // Returns the authenticated user, always accessible if logged in
@@ -99,6 +103,11 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'ExportRequest.account': 'admin-only',
   'ExportRequest.createdBy': 'admin-only',
 
+  // ---- Host blocks: only visible to the admins of the host ----
+  'HostBlock.createdBy': 'admin-only',
+  'HostBlock.sourceAccount': 'admin-only',
+  'Mutation.blockAccountForHost': 'admin-only', // Host admins only, and filtered with `canSeePrivateAccount`
+
   // ---- Response types from mutations - mutations are not in scope for entry-gate ----
   'AddTwoFactorAuthTokenToIndividualResponse.account': 'no-private',
   'ConfirmGuestAccountResponse.account': 'no-private',
@@ -112,6 +121,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   // ---- Mutations that return Account types - mutations are out of scope for the read-path audit ----
   'Mutation.createCollective': 'skipped',
   'Mutation.createIncognitoProfile': 'skipped',
+  'Mutation.createIndividual': 'skipped',
   'Mutation.createEvent': 'skipped',
   'Mutation.createFund': 'skipped',
   'Mutation.createProject': 'skipped',
@@ -123,6 +133,8 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Mutation.editTwoFactorAuthenticationMethod': 'skipped',
   'Mutation.editAccount': 'skipped',
   'Mutation.setPolicies': 'skipped',
+  'Mutation.archiveAccount': 'skipped',
+  'Mutation.unarchiveAccount': 'skipped',
   'Mutation.deleteAccount': 'skipped',
   'Mutation.convertAccountToOrganization': 'skipped',
   'Mutation.editAccountingCategories': 'skipped',
@@ -131,6 +143,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Mutation.removeHost': 'skipped',
   'Mutation.setChangelogViewDate': 'skipped',
   'Mutation.setNewsletterOptIn': 'skipped',
+  'Mutation.requestEmailChange': 'skipped',
   'Mutation.startResumeOrdersProcess': 'skipped',
   'Mutation.createOrganization': 'skipped',
   'Mutation.editOrganizationMoneyManagementAndHosting': 'skipped',
@@ -155,7 +168,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Debit.oppositeAccount': 'parent-gate',
   'Debit.fromAccount': 'parent-gate',
   'Debit.toAccount': 'parent-gate',
-  'Debit.giftCardEmitterAccount': 'parent-gate',
+  'Debit.giftCardEmitterAccount': 'entry-gate',
 
   // ---- Event nested fields ----
   'Event.parentAccount': 'parent-gate',
@@ -219,11 +232,15 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Credit.oppositeAccount': 'parent-gate',
   'Credit.fromAccount': 'parent-gate',
   'Credit.toAccount': 'parent-gate',
-  'Credit.giftCardEmitterAccount': 'parent-gate',
+  'Credit.giftCardEmitterAccount': 'entry-gate',
 
   // ---- PaymentMethod ----
-  'PaymentMethod.account': 'admin-only',
+  'PaymentMethod.account': 'entry-gate',
   'PaymentMethod.limitedToHosts': 'admin-only',
+
+  // ---- PaymentReceipt (Account.paymentReceipts is for admins and accountants only) ----
+  'PaymentReceipt.fromAccount': 'admin-only',
+  'PaymentReceipt.host': 'admin-only',
 
   // ---- ConnectedAccount ----
   'ConnectedAccount.accountsMirrored': 'admin-only',
@@ -234,10 +251,10 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'ActivitySubscription.individual': 'admin-only',
 
   // ---- Activity ----
-  'Activity.fromAccount': 'parent-gate',
-  'Activity.account': 'parent-gate',
-  'Activity.host': 'parent-gate',
-  'Activity.individual': 'parent-gate',
+  'Activity.fromAccount': 'entry-gate',
+  'Activity.account': 'entry-gate',
+  'Activity.host': 'entry-gate',
+  'Activity.individual': 'entry-gate',
 
   // ---- CommunityAssociatedAccount ----
   'CommunityAssociatedAccount.account': 'parent-gate',
@@ -246,6 +263,10 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'KYCVerification.requestedByAccount': 'admin-only',
   'KYCVerification.account': 'admin-only',
   'KYCVerification.createdByUser': 'admin-only',
+
+  // ---- FiscalHostNote ----
+  // Only reachable through the host-admin gated `Account.fiscalHostNote` field and mutations
+  'FiscalHostNote.updatedBy': 'admin-only',
 
   // ---- Webhook ----
   'Webhook.account': 'admin-only',
@@ -290,12 +311,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   // ---- Order ----
   'Order.fromAccount': 'entry-gate',
   'Order.toAccount': 'parent-gate',
-  'Order.createdByAccount': 'parent-gate',
-
-  // ---- PaymentIntent ----
-  'PaymentIntent.payer': 'entry-gate',
-  'PaymentIntent.payee': 'entry-gate',
-  'PaymentIntent.host': 'parent-gate',
+  'Order.createdByAccount': 'entry-gate',
 
   // ---- Transaction interface ----
   'Transaction.host': 'parent-gate',
@@ -303,7 +319,7 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Transaction.oppositeAccount': 'parent-gate',
   'Transaction.fromAccount': 'parent-gate',
   'Transaction.toAccount': 'parent-gate',
-  'Transaction.giftCardEmitterAccount': 'parent-gate',
+  'Transaction.giftCardEmitterAccount': 'entry-gate',
 
   // ---- Expense ----
   'Expense.approvedBy': 'admin-only',
@@ -322,6 +338,9 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Host.duplicatedFromAccount': 'parent-gate',
   'Host.mainProfile': 'parent-gate',
 
+  // ---- Tier ----
+  'Tier.account': 'entry-gate', // Null when the account is private and not visible
+
   // ---- Contributor ----
   'Contributor.account': 'entry-gate',
 
@@ -336,16 +355,16 @@ const PRIVACY_STRATEGY: Record<string, string> = {
   'Conversation.fromAccount': 'entry-gate',
 
   // ---- Comment ----
-  'Comment.fromAccount': 'parent-gate',
-  'Comment.account': 'parent-gate',
+  'Comment.fromAccount': 'entry-gate',
+  'Comment.account': 'entry-gate',
 
   // ---- HostApplication ----
   'HostApplication.account': 'admin-only',
   'HostApplication.host': 'admin-only',
 
   // ---- Update ----
-  'Update.fromAccount': 'parent-gate',
-  'Update.account': 'parent-gate',
+  'Update.fromAccount': 'entry-gate',
+  'Update.account': 'entry-gate',
 
   // ---- Application / OAuth ----
   'Application.account': 'admin-only',

@@ -14,9 +14,9 @@ class ConversationFollower extends Model<
   declare public readonly id: CreationOptional<number>;
   declare public UserId: ForeignKey<User['id']>;
   declare public ConversationId: ForeignKey<Conversation['id']>;
-  declare public isActive: boolean;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
+  declare public isActive: CreationOptional<boolean>;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
 
   // Associations
   declare public user?: NonAttribute<User>;

@@ -13,7 +13,7 @@ const main = async () => {
   const program = new Command();
   program.showSuggestionAfterError();
 
-  const commaSeparatedArgs = list => list.split(',');
+  const commaSeparatedArgs = (list: string) => list.split(',');
 
   // General options
   program.option('--captures <captureIds>', 'List of PayPal capture/transaction ids', commaSeparatedArgs);
@@ -55,9 +55,9 @@ const main = async () => {
             }
           } else {
             logger.info(
-              `Refunding PayPal capture in ledger + PayPal ${captureId} (order #${ledgerTransaction.OrderId})`,
+              `Refunding PayPal capture in ledger + PayPal ${captureId} (order #${ledgerTransaction!.OrderId})`,
             );
-            await refundPaypalCapture(ledgerTransaction, captureId, null, options['reason']);
+            await refundPaypalCapture(ledgerTransaction!, captureId, null, options['reason']);
           }
         } else {
           logger.info(`Would refund PayPal capture ${captureId} (order #${ledgerTransaction?.OrderId || 'N/A'})`);

@@ -11,7 +11,7 @@ enum ActivityTypes {
   CONNECTED_ACCOUNT_ERROR = 'connected_account.error', // Not used yet
   CONNECTED_ACCOUNT_REMOVED = 'connected_account.removed',
   // Collective creation & applications
-  COLLECTIVE_CREATED_GITHUB = 'collective.created.github', // Not used since 2020-03-17 (`createCollectiveFromGithub` is only used in e2e tests)
+  COLLECTIVE_CREATED_GITHUB = 'collective.created.github', // Not created since 2020-03-17, kept for existing activities
   COLLECTIVE_APPLY = 'collective.apply',
   COLLECTIVE_APPROVED = 'collective.approved',
   COLLECTIVE_REJECTED = 'collective.rejected',
@@ -24,6 +24,7 @@ enum ActivityTypes {
   COLLECTIVE_CONVERTED_TO_ORGANIZATION = 'collective.convertedToOrganization',
   ORGANIZATION_COLLECTIVE_CREATED = 'organization.collective.created',
   ORGANIZATION_CONVERTED_TO_COLLECTIVE = 'organization.convertedToCollective',
+  ORGANIZATION_CONVERTED_TO_VENDOR = 'organization.convertedToVendor',
   // Freezing collectives
   COLLECTIVE_FROZEN = 'collective.frozen',
   COLLECTIVE_UNFROZEN = 'collective.unfrozen',
@@ -109,6 +110,7 @@ enum ActivityTypes {
   CONTRIBUTION_REJECTED = 'contribution.rejected',
   CONTRIBUTION_REFUNDED = 'contribution.refunded',
   CONTRIBUTOR_REMOVED_BY_HOST = 'contributor.removed.by.host',
+  CONTRIBUTOR_INFO_REQUESTED = 'contributor.info.requested',
   SUBSCRIPTION_ACTIVATED = 'subscription.activated',
   SUBSCRIPTION_CANCELED = 'subscription.canceled',
   SUBSCRIPTION_PAUSED = 'subscription.paused',
@@ -170,8 +172,6 @@ enum ActivityTypes {
   // Webhooks
   WEBHOOK_STRIPE_RECEIVED = 'webhook.stripe.received',
   WEBHOOK_PAYPAL_RECEIVED = 'webhook.paypal.received',
-  // Reports
-  COLLECTIVE_MONTHLY_REPORT = 'collective.monthlyreport',
   // Host
   ACTIVATED_COLLECTIVE_AS_HOST = 'activated.collective.as.host', // deprecated
   ACTIVATED_COLLECTIVE_AS_INDEPENDENT = 'activated.collective.as.independent', // deprecated
@@ -183,6 +183,15 @@ enum ActivityTypes {
   ACTIVATED_HOSTING = 'activated.hosting',
   DEACTIVATED_HOSTING = 'deactivated.hosting',
 
+  // Fiscal host notes
+  FISCAL_HOST_NOTE_SET = 'fiscal.host.note.set',
+  FISCAL_HOST_NOTE_REMOVED = 'fiscal.host.note.removed',
+
+  // Fiscal host blocked accounts
+  FISCAL_HOST_ACCOUNT_BLOCKED = 'fiscal.host.account.blocked',
+  FISCAL_HOST_ACCOUNT_UNBLOCKED = 'fiscal.host.account.unblocked',
+  FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED = 'fiscal.host.blockedContribution.recorded',
+
   // Agreements
   AGREEMENT_CREATED = 'agreement.created',
   AGREEMENT_EDITED = 'agreement.edited',
@@ -192,6 +201,7 @@ enum ActivityTypes {
   PLATFORM_SUBSCRIPTION_UPDATED = 'platform.subscription.updated',
   PLATFORM_BILLING_OVERDUE_REMINDER = 'platform.billing.overdue.reminder',
   PLATFORM_BILLING_ADDITIONAL_CHARGES_NOTIFICATION = 'platform.billing.additional.charges.notification',
+  PLATFORM_SUBSCRIPTION_MISSING_ADDRESS_REMINDER = 'platform.subscription.missing.address.reminder',
 
   // Not used anymore, leaving for historical reference
   ADDED_FUND_TO_ORG = 'added.fund.to.org',
@@ -225,6 +235,9 @@ export const TransactionalActivities = [
   ActivityTypes.ORDER_PENDING_CRYPTO,
   ActivityTypes.ORDER_PROCESSED,
   ActivityTypes.CONTRIBUTION_REFUNDED,
+  ActivityTypes.CONTRIBUTOR_INFO_REQUESTED,
+  ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+  ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
   ActivityTypes.PAYMENT_CREDITCARD_EXPIRING,
   ActivityTypes.PAYMENT_CREDITCARD_CONFIRMATION,
   ActivityTypes.PAYMENT_FAILED,
@@ -238,6 +251,7 @@ export const TransactionalActivities = [
   ActivityTypes.PLATFORM_SUBSCRIPTION_UPDATED,
   ActivityTypes.PLATFORM_BILLING_OVERDUE_REMINDER,
   ActivityTypes.PLATFORM_BILLING_ADDITIONAL_CHARGES_NOTIFICATION,
+  ActivityTypes.PLATFORM_SUBSCRIPTION_MISSING_ADDRESS_REMINDER,
   ActivityTypes.EXPORT_REQUEST_COMPLETED,
   ActivityTypes.EXPORT_REQUEST_FAILED,
 ];
@@ -249,7 +263,6 @@ export enum ActivityClasses {
   ACTIVITIES_UPDATES = 'activitiesUpdates',
   VIRTUAL_CARDS = 'virtualCards',
   FUND_EVENTS = 'fundsEvents',
-  REPORTS = 'reports',
 }
 
 export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
@@ -271,6 +284,7 @@ export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
     ActivityTypes.COLLECTIVE_ARCHIVED,
     ActivityTypes.COLLECTIVE_UNHOSTED,
     ActivityTypes.ORGANIZATION_COLLECTIVE_CREATED,
+    ActivityTypes.ORGANIZATION_CONVERTED_TO_VENDOR,
     ActivityTypes.DEACTIVATED_COLLECTIVE_AS_HOST, // deprecated
     ActivityTypes.ACTIVATED_COLLECTIVE_AS_HOST, // deprecated
     ActivityTypes.ACTIVATED_MONEY_MANAGEMENT,
@@ -281,6 +295,11 @@ export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
     ActivityTypes.COLLECTIVE_TRANSACTION_CREATED, // TODO: Should not be here. See https://github.com/opencollective/opencollective/issues/5903
     ActivityTypes.COLLECTIVE_EDITED,
     ActivityTypes.COLLECTIVE_DELETED,
+    ActivityTypes.FISCAL_HOST_NOTE_SET,
+    ActivityTypes.FISCAL_HOST_NOTE_REMOVED,
+    ActivityTypes.FISCAL_HOST_ACCOUNT_BLOCKED,
+    ActivityTypes.FISCAL_HOST_ACCOUNT_UNBLOCKED,
+    ActivityTypes.FISCAL_HOST_BLOCKED_CONTRIBUTION_RECORDED,
   ],
   [ActivityClasses.EXPENSES]: [
     ActivityTypes.COLLECTIVE_EXPENSE_APPROVED,
@@ -355,7 +374,6 @@ export const ActivitiesPerClass: Record<ActivityClasses, ActivityTypes[]> = {
     ActivityTypes.VIRTUAL_CARD_REQUESTED,
     ActivityTypes.VIRTUAL_CARD_PURCHASE,
   ],
-  [ActivityClasses.REPORTS]: [ActivityTypes.COLLECTIVE_MONTHLY_REPORT],
 };
 
 export default ActivityTypes;

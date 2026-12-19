@@ -1,11 +1,12 @@
 import config from 'config';
 import { pick } from 'lodash';
 import moment from 'moment';
-import { NonAttribute } from 'sequelize';
+import { CreationOptional, NonAttribute } from 'sequelize';
 import { v4 as uuid } from 'uuid';
 
 import { activities } from '../constants';
 import expenseStatus from '../constants/expense-status';
+import { isBlockedByHost } from '../lib/moderation/blocked-accounts';
 import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { reportErrorToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
@@ -49,16 +50,16 @@ class RecurringExpense extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.RecurringExpense;
   public static readonly tableName = 'RecurringExpenses' as const;
 
-  declare public id: number;
+  declare public id: CreationOptional<number>;
   declare public interval: string;
   declare public CollectiveId: number;
   declare public FromCollectiveId: number;
   declare public fromCollective?: NonAttribute<Collective>;
-  declare public lastDraftedAt: Date;
-  declare public endsAt: Date;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
+  declare public lastDraftedAt: Date | null;
+  declare public endsAt: Date | null;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
 
   public static RecurringExpenseIntervals = RecurringExpenseIntervals;
 
@@ -83,7 +84,14 @@ class RecurringExpense extends ModelWithPublicId<
       throw new Error(`Could not find previous expense for RecurringExpense #${this.id}`);
     }
 
-    const draftKey = process.env.OC_ENV === 'e2e' || process.env.OC_ENV === 'ci' ? 'draft-key' : uuid();
+    // Silently skip blocked accounts. The date moves forward, so that missed expenses are not created later.
+    const hostId = expense.collective!.HostCollectiveId;
+    if (await isBlockedByHost(hostId, { user: expense.User, accounts: [expense.fromCollective] })) {
+      await this.update({ lastDraftedAt: new Date() });
+      return null;
+    }
+
+    const draftKey = uuid();
     const expenseFields = [
       'amount',
       'currency',
@@ -113,7 +121,7 @@ class RecurringExpense extends ModelWithPublicId<
           ...pick(item, ['amount', 'currency', 'expenseCurrencyFxRate', 'expenseCurrencyFxRateSource', 'description']),
           incurredAt,
         })),
-        payee: expense.fromCollective.minimal,
+        payee: expense.fromCollective!.minimal,
         invitedByCollectiveId: this.FromCollectiveId,
         draftKey,
         payeeLocation: expense.payeeLocation,
@@ -130,12 +138,11 @@ class RecurringExpense extends ModelWithPublicId<
     await this.update({ lastDraftedAt: incurredAt });
 
     // Payee is always an user of the website, we can redirect them to the signin page to make sure they're logged in
-    const inviteUrl = `${config.host.website}/signin?next=/${expense.collective.slug}/expenses/${draftedExpense.id}?key=${draft.data.draftKey}`;
+    const inviteUrl = `${config.host.website}/signin?next=/${expense.collective!.slug}/expenses/${draftedExpense.id}?key=${draft.data.draftKey}`;
     await draftedExpense
       .createActivity(activities.COLLECTIVE_EXPENSE_RECURRING_DRAFTED, expense.User, {
         ...draftedExpense.data,
         inviteUrl,
-        description: draftedExpense.description,
       })
       .catch(e => {
         reportErrorToSentry(e);

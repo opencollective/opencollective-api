@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 
+import { ValidationFailed } from '../../../server/graphql/errors';
 import models from '../../../server/models';
 import { fakeOpenCollectiveS3URL } from '../../test-helpers/fake-data';
 
@@ -13,6 +14,16 @@ describe('server/models/UploadedFile', () => {
       fileType: 'image/png',
       fileName: 'test.png',
     };
+  });
+
+  describe('validateFile', () => {
+    it('throws a typed validation error for unsupported mimetypes', () => {
+      const file = { mimetype: 'image/heic', size: 1000 } as Parameters<typeof models.UploadedFile.validateFile>[0];
+      expect(() => models.UploadedFile.validateFile(file, ['image/png'])).to.throw(
+        ValidationFailed,
+        'Mimetype of the file should be one of: image/png',
+      );
+    });
   });
 
   describe('create', () => {

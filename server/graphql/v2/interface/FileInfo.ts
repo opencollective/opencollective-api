@@ -9,7 +9,7 @@ export const fileInfoFields = {
   id: {
     type: new GraphQLNonNull(GraphQLString),
     description: 'Unique identifier for the file',
-    resolve: file => {
+    resolve: (file: UploadedFile) => {
       if (isEntityMigratedToPublicId(EntityShortIdPrefix.UploadedFile, file.createdAt)) {
         return file.publicId;
       } else {
@@ -28,17 +28,17 @@ export const fileInfoFields = {
   name: {
     type: GraphQLString,
     description: 'Name of the file',
-    resolve: file => file.fileName,
+    resolve: (file: UploadedFile) => file.fileName,
   },
   type: {
     type: new GraphQLNonNull(GraphQLString),
     description: 'Mime type of the file',
-    resolve: file => file.fileType,
+    resolve: (file: UploadedFile) => file.fileType,
   },
   size: {
     type: GraphQLInt,
     description: 'Size of the file in bytes',
-    resolve: file => file.fileSize,
+    resolve: (file: UploadedFile) => file.fileSize,
   },
 };
 

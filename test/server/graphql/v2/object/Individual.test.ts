@@ -2,15 +2,19 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 
 import { CollectiveType } from '../../../../../server/constants/collectives';
+import ExpenseStatuses from '../../../../../server/constants/expense-status';
 import FEATURE from '../../../../../server/constants/feature';
 import MemberRoles from '../../../../../server/constants/roles';
 import { KYCProviderName } from '../../../../../server/lib/kyc/providers';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
+import { Collective } from '../../../../../server/models';
 import { KYCVerificationStatus } from '../../../../../server/models/KYCVerification';
 import {
   fakeActiveHost,
   fakeCollective,
   fakeEvent,
+  fakeExpense,
+  fakeIncognitoProfile,
   fakeKYCVerification,
   fakeMember,
   fakeOrganization,
@@ -59,7 +63,7 @@ const individualQuery = gql`
 describe('server/graphql/v2/object/Individual', () => {
   before(resetTestDB);
 
-  let user, host, collective;
+  let user, host: Collective, collective: Collective;
   beforeEach(async () => {
     user = await fakeUser();
     host = await fakeActiveHost();
@@ -169,6 +173,128 @@ describe('server/graphql/v2/object/Individual', () => {
     });
   });
 
+  describe('email', () => {
+    const emailQuery = gql`
+      query IndividualEmail($slug: String!) {
+        account(slug: $slug) {
+          ... on Individual {
+            email
+          }
+        }
+      }
+    `;
+
+    it('returns null when not logged in', async () => {
+      const result = await graphqlQueryV2(emailQuery, { slug: user.collective.slug });
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.be.null;
+    });
+
+    it('returns null for another user', async () => {
+      const otherUser = await fakeUser();
+      const result = await graphqlQueryV2(emailQuery, { slug: user.collective.slug }, otherUser);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.be.null;
+    });
+
+    it('returns the email for the user themselves', async () => {
+      const result = await graphqlQueryV2(emailQuery, { slug: user.collective.slug }, user);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.equal(user.email);
+    });
+
+    it('returns the primary email for a host admin when the user contributed incognito', async () => {
+      const hostAdmin = await fakeUser();
+      await host.addUserWithRole(hostAdmin, MemberRoles.ADMIN);
+      const incognitoProfile = await fakeIncognitoProfile(user);
+      await fakeMember({
+        CollectiveId: collective.id,
+        MemberCollectiveId: incognitoProfile.id,
+        role: MemberRoles.BACKER,
+      });
+
+      const result = await graphqlQueryV2(emailQuery, { slug: user.collective.slug }, hostAdmin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.equal(user.email);
+    });
+
+    it('always returns null for an incognito account email, even to a host admin', async () => {
+      const hostAdmin = await fakeUser();
+      await host.addUserWithRole(hostAdmin, MemberRoles.ADMIN);
+      const incognitoProfile = await fakeIncognitoProfile(user);
+      await fakeMember({
+        CollectiveId: collective.id,
+        MemberCollectiveId: incognitoProfile.id,
+        role: MemberRoles.BACKER,
+      });
+
+      const result = await graphqlQueryV2(emailQuery, { slug: incognitoProfile.slug }, hostAdmin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.be.null;
+    });
+
+    it('does not leak an incognito account email to an admin of the incognito profile outside a host relationship', async () => {
+      const caller = await fakeUser();
+      const incognitoProfile = await fakeIncognitoProfile(user);
+      await fakeMember({
+        CollectiveId: incognitoProfile.id,
+        MemberCollectiveId: caller.CollectiveId,
+        role: MemberRoles.ADMIN,
+      });
+
+      const result = await graphqlQueryV2(emailQuery, { slug: incognitoProfile.slug }, caller);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.be.null;
+    });
+
+    it('does not return the primary email to a collective admin through an incognito membership', async () => {
+      const collectiveAdmin = await fakeUser();
+      await collective.addUserWithRole(collectiveAdmin, MemberRoles.ADMIN);
+      const incognitoProfile = await fakeIncognitoProfile(user);
+      await fakeMember({
+        CollectiveId: collective.id,
+        MemberCollectiveId: incognitoProfile.id,
+        role: MemberRoles.BACKER,
+      });
+
+      const result = await graphqlQueryV2(emailQuery, { slug: user.collective.slug }, collectiveAdmin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.be.null;
+    });
+
+    it('returns the email for a host admin when the user received a paid expense after their collective was unhosted', async () => {
+      const hostAdmin = await fakeUser();
+      await host.addUserWithRole(hostAdmin, MemberRoles.ADMIN);
+      const formerCollective = await fakeCollective({ HostCollectiveId: null });
+      await fakeExpense({
+        HostCollectiveId: host.id,
+        CollectiveId: formerCollective.id,
+        FromCollectiveId: user.collective.id,
+        status: ExpenseStatuses.PAID,
+      });
+
+      const result = await graphqlQueryV2(emailQuery, { slug: user.collective.slug }, hostAdmin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.equal(user.email);
+    });
+
+    it('does not return the email to a host accountant after the collective was unhosted', async () => {
+      const accountant = await fakeUser();
+      await host.addUserWithRole(accountant, MemberRoles.ACCOUNTANT);
+      const formerCollective = await fakeCollective({ HostCollectiveId: null });
+      await fakeExpense({
+        HostCollectiveId: host.id,
+        CollectiveId: formerCollective.id,
+        FromCollectiveId: user.collective.id,
+        status: ExpenseStatuses.PAID,
+      });
+
+      const result = await graphqlQueryV2(emailQuery, { slug: user.collective.slug }, accountant);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.email).to.be.null;
+    });
+  });
+
   describe('emailWaitingForValidation', () => {
     const emailWaitingForValidationQuery = gql`
       query Individual($slug: String!) {
@@ -183,12 +309,12 @@ describe('server/graphql/v2/object/Individual', () => {
     it('returns error if user is not logged in', async () => {
       const result = await graphqlQueryV2(emailWaitingForValidationQuery, { slug: user.collective.slug });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('returns null when querying another user account', async () => {
       const otherUser = await fakeUser({ emailWaitingForValidation: 'pending@test.com' });
-      const result = await graphqlQueryV2(emailWaitingForValidationQuery, { slug: otherUser.collective.slug }, user);
+      const result = await graphqlQueryV2(emailWaitingForValidationQuery, { slug: otherUser.collective!.slug }, user);
       expect(result.errors).to.not.exist;
       expect(result.data.account.emailWaitingForValidation).to.be.null;
     });
@@ -255,7 +381,7 @@ describe('server/graphql/v2/object/Individual', () => {
     it('returns true for a limited user', async () => {
       const limitedUser = await fakeUser();
       await limitedUser.update({ data: { features: { [FEATURE.ALL]: false } as Record<FEATURE, boolean> } });
-      const result = await graphqlQueryV2(isLimitedQuery, { slug: limitedUser.collective.slug });
+      const result = await graphqlQueryV2(isLimitedQuery, { slug: limitedUser.collective!.slug });
       expect(result.errors).to.not.exist;
       expect(result.data.account.isLimited).to.be.true;
     });
@@ -275,14 +401,14 @@ describe('server/graphql/v2/object/Individual', () => {
     it('throws error if user is not logged in', async () => {
       const result = await graphqlQueryV2(isRootQuery, { slug: user.collective.slug });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage account.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage account.');
     });
 
     it('throws error when querying another user account', async () => {
       const otherUser = await fakeUser();
-      const result = await graphqlQueryV2(isRootQuery, { slug: otherUser.collective.slug }, user);
+      const result = await graphqlQueryV2(isRootQuery, { slug: otherUser.collective!.slug }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('Only visible to the logged in user');
+      expect(result.errors![0].message).to.equal('Only visible to the logged in user');
     });
 
     it('returns false for a non-root user querying themselves', async () => {
@@ -298,14 +424,14 @@ describe('server/graphql/v2/object/Individual', () => {
         MemberCollectiveId: platformAdmin.CollectiveId,
         role: MemberRoles.ADMIN,
       });
-      const result = await graphqlQueryV2(isRootQuery, { slug: platformAdmin.collective.slug }, platformAdmin);
+      const result = await graphqlQueryV2(isRootQuery, { slug: platformAdmin.collective!.slug }, platformAdmin);
       expect(result.errors).to.not.exist;
       expect(result.data.account.isRoot).to.be.false;
     });
 
     it('returns false for a user with the isRoot data flag but not a platform admin', async () => {
       const nonAdminUser = await fakeUser({ data: { isRoot: true } });
-      const result = await graphqlQueryV2(isRootQuery, { slug: nonAdminUser.collective.slug }, nonAdminUser);
+      const result = await graphqlQueryV2(isRootQuery, { slug: nonAdminUser.collective!.slug }, nonAdminUser);
       expect(result.errors).to.not.exist;
       expect(result.data.account.isRoot).to.be.false;
     });
@@ -317,14 +443,115 @@ describe('server/graphql/v2/object/Individual', () => {
         MemberCollectiveId: rootUser.CollectiveId,
         role: MemberRoles.ADMIN,
       });
-      const result = await graphqlQueryV2(isRootQuery, { slug: rootUser.collective.slug }, rootUser);
+      const result = await graphqlQueryV2(isRootQuery, { slug: rootUser.collective!.slug }, rootUser);
       expect(result.errors).to.not.exist;
       expect(result.data.account.isRoot).to.be.true;
     });
   });
 
+  describe('hasTwoFactorAuth', () => {
+    const hasTwoFactorAuthQuery = gql`
+      query Individual($slug: String!) {
+        account(slug: $slug) {
+          ... on Individual {
+            hasTwoFactorAuth
+          }
+        }
+      }
+    `;
+
+    let userWith2FA, userWithout2FA, rootUser;
+
+    before(async () => {
+      userWith2FA = await fakeUser(null, null, { enable2FA: true });
+      userWithout2FA = await fakeUser();
+      rootUser = await fakeUser({ data: { isRoot: true } });
+      await fakeMember({ CollectiveId: 1, MemberCollectiveId: rootUser.CollectiveId, role: MemberRoles.ADMIN });
+    });
+
+    it('is returned to the user', async () => {
+      for (const [remoteUser, expected] of [
+        [userWith2FA, true],
+        [userWithout2FA, false],
+      ]) {
+        const result = await graphqlQueryV2(hasTwoFactorAuthQuery, { slug: remoteUser.collective.slug }, remoteUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.hasTwoFactorAuth).to.equal(expected);
+      }
+    });
+
+    it('is returned to root', async () => {
+      for (const [target, expected] of [
+        [userWith2FA, true],
+        [userWithout2FA, false],
+      ]) {
+        const result = await graphqlQueryV2(hasTwoFactorAuthQuery, { slug: target.collective.slug }, rootUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.hasTwoFactorAuth).to.equal(expected);
+      }
+    });
+
+    it('is null for other users and when logged out', async () => {
+      const notRoot = await fakeUser({ data: { isRoot: true } }); // the flag alone, without being admin of the platform
+      for (const remoteUser of [undefined, userWithout2FA, notRoot]) {
+        const result = await graphqlQueryV2(hasTwoFactorAuthQuery, { slug: userWith2FA.collective.slug }, remoteUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.hasTwoFactorAuth).to.be.null;
+      }
+    });
+  });
+
+  describe('user-specific fields on an account without a user (incognito profile)', () => {
+    const fieldsQuery = gql`
+      query Individual($slug: String!) {
+        account(slug: $slug) {
+          ... on Individual {
+            hasTwoFactorAuth
+            requiresProfileCompletion
+            hasSeenLatestChangelogEntry
+          }
+        }
+      }
+    `;
+
+    const oAuthAuthorizationsQuery = gql`
+      query Individual($slug: String!) {
+        account(slug: $slug) {
+          ... on Individual {
+            oAuthAuthorizations {
+              totalCount
+              nodes {
+                id
+              }
+            }
+          }
+        }
+      }
+    `;
+
+    it('returns null for anonymous users and for the owner', async () => {
+      const incognitoProfile = await fakeIncognitoProfile(user);
+      for (const remoteUser of [undefined, user]) {
+        const result = await graphqlQueryV2(fieldsQuery, { slug: incognitoProfile.slug }, remoteUser);
+        expect(result.errors).to.not.exist;
+        expect(result.data.account.hasTwoFactorAuth).to.be.null;
+        expect(result.data.account.requiresProfileCompletion).to.be.null;
+        expect(result.data.account.hasSeenLatestChangelogEntry).to.be.null;
+      }
+    });
+
+    it('returns an empty oAuthAuthorizations collection for the owner', async () => {
+      const incognitoProfile = await fakeIncognitoProfile(user);
+      const result = await graphqlQueryV2(oAuthAuthorizationsQuery, { slug: incognitoProfile.slug }, user);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account.oAuthAuthorizations.totalCount).to.equal(0);
+      expect(result.data.account.oAuthAuthorizations.nodes).to.be.empty;
+    });
+  });
+
   describe('kycVerifications', () => {
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
 
@@ -354,17 +581,17 @@ describe('server/graphql/v2/object/Individual', () => {
     it('returns error if user is not authenticated', async () => {
       const user = await fakeUser();
 
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug });
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage KYC.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage KYC.');
     });
 
     it('returns error if user is the individual', async () => {
       const user = await fakeUser();
 
-      const result = await graphqlQueryV2(query, { slug: user.collective.slug }, user);
+      const result = await graphqlQueryV2(query, { slug: user.collective!.slug }, user);
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You are authenticated but forbidden to perform this action');
+      expect(result.errors![0].message).to.equal('You are authenticated but forbidden to perform this action');
     });
 
     it('returns individual kyc verifications', async () => {
@@ -386,7 +613,7 @@ describe('server/graphql/v2/object/Individual', () => {
 
       const result = await graphqlQueryV2(
         query,
-        { slug: user.collective.slug, requestedByAccounts: [{ slug: org.slug }] },
+        { slug: user.collective!.slug, requestedByAccounts: [{ slug: org.slug }] },
         admin,
       );
       expect(result.errors).to.not.exist;
@@ -395,7 +622,8 @@ describe('server/graphql/v2/object/Individual', () => {
   });
 
   describe('kycStatus', () => {
-    beforeEach(async () => {
+    // Each test creates its own accounts, so they can share one clean database
+    before(async () => {
       await resetTestDB();
     });
 
@@ -428,11 +656,11 @@ describe('server/graphql/v2/object/Individual', () => {
       const org = await fakeOrganization();
 
       const result = await graphqlQueryV2(query, {
-        slug: user.collective.slug,
+        slug: user.collective!.slug,
         requestedByAccount: { slug: org.slug },
       });
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You need to be logged in to manage KYC.');
+      expect(result.errors![0].message).to.equal('You need to be logged in to manage KYC.');
     });
 
     it('returns error if user is the individual', async () => {
@@ -441,11 +669,11 @@ describe('server/graphql/v2/object/Individual', () => {
 
       const result = await graphqlQueryV2(
         query,
-        { slug: user.collective.slug, requestedByAccount: { slug: org.slug } },
+        { slug: user.collective!.slug, requestedByAccount: { slug: org.slug } },
         user,
       );
       expect(result.errors).to.exist;
-      expect(result.errors[0].message).to.equal('You are authenticated but forbidden to perform this action');
+      expect(result.errors![0].message).to.equal('You are authenticated but forbidden to perform this action');
     });
 
     it('returns latest verification status per provider', async () => {
@@ -455,7 +683,7 @@ describe('server/graphql/v2/object/Individual', () => {
       const otherOrg = await fakeOrganization();
 
       await fakeKYCVerification({
-        CollectiveId: user.collective.id,
+        CollectiveId: user.collective!.id,
         RequestedByCollectiveId: org.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -469,7 +697,7 @@ describe('server/graphql/v2/object/Individual', () => {
       });
 
       await fakeKYCVerification({
-        CollectiveId: user.collective.id,
+        CollectiveId: user.collective!.id,
         RequestedByCollectiveId: org.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -483,7 +711,7 @@ describe('server/graphql/v2/object/Individual', () => {
       });
 
       await fakeKYCVerification({
-        CollectiveId: user.collective.id,
+        CollectiveId: user.collective!.id,
         RequestedByCollectiveId: otherOrg.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -498,7 +726,7 @@ describe('server/graphql/v2/object/Individual', () => {
 
       const result = await graphqlQueryV2(
         query,
-        { slug: user.collective.slug, requestedByAccount: { slug: org.slug } },
+        { slug: user.collective!.slug, requestedByAccount: { slug: org.slug } },
         admin,
       );
       expect(result.errors).to.not.exist;
@@ -514,7 +742,7 @@ describe('server/graphql/v2/object/Individual', () => {
       const otherOrg = await fakeOrganization({ admin });
 
       await fakeKYCVerification({
-        CollectiveId: user.collective.id,
+        CollectiveId: user.collective!.id,
         RequestedByCollectiveId: org.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.VERIFIED,
@@ -522,7 +750,7 @@ describe('server/graphql/v2/object/Individual', () => {
 
       const result = await graphqlQueryV2(
         query,
-        { slug: user.collective.slug, requestedByAccount: { slug: otherOrg.slug } },
+        { slug: user.collective!.slug, requestedByAccount: { slug: otherOrg.slug } },
         admin,
       );
       expect(result.errors).to.not.exist;
@@ -535,7 +763,7 @@ describe('server/graphql/v2/object/Individual', () => {
       const org = await fakeOrganization({ admin });
 
       await fakeKYCVerification({
-        CollectiveId: user.collective.id,
+        CollectiveId: user.collective!.id,
         RequestedByCollectiveId: org.id,
         provider: KYCProviderName.MANUAL,
         status: KYCVerificationStatus.REVOKED,
@@ -543,7 +771,7 @@ describe('server/graphql/v2/object/Individual', () => {
 
       const result = await graphqlQueryV2(
         query,
-        { slug: user.collective.slug, requestedByAccount: { slug: org.slug } },
+        { slug: user.collective!.slug, requestedByAccount: { slug: org.slug } },
         admin,
       );
       expect(result.errors).to.not.exist;

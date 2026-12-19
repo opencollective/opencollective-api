@@ -19,7 +19,11 @@ const TierQuery = {
       defaultValue: true,
     },
   },
-  async resolve(_: void, args, req: express.Request): Promise<TierModel | null> {
+  async resolve(
+    _: void,
+    args: { tier: { id?: string; legacyId?: number }; throwIfMissing: boolean },
+    req: express.Request,
+  ): Promise<TierModel | null> {
     const tier = await fetchTierWithReference(args.tier, { loaders: req.loaders, throwIfMissing: args.throwIfMissing });
     if (tier) {
       const account = await req.loaders.Collective.byId.load(tier.CollectiveId);

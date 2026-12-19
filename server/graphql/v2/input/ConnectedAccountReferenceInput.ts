@@ -24,9 +24,9 @@ export const GraphQLConnectedAccountReferenceInput = new GraphQLInputObjectType(
 });
 
 export const fetchConnectedAccountWithReference = async (
-  input,
+  input: { id?: string; legacyId?: number },
   { throwIfMissing } = { throwIfMissing: false },
-): Promise<ConnectedAccount> => {
+): Promise<ConnectedAccount | null> => {
   let connectedAccount;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.ConnectedAccount)) {
     connectedAccount = await models.ConnectedAccount.findOne({ where: { publicId: input.id } });

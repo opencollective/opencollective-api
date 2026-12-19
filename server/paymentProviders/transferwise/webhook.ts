@@ -12,15 +12,15 @@ import { TransactionKind } from '../../constants/transaction-kind';
 import { TransactionTypes } from '../../constants/transactions';
 import { roundCentsAmount } from '../../lib/currency';
 import logger from '../../lib/logger';
-import { lockUntilResolved } from '../../lib/mutex';
+import { lockUntilResolved, MutexLockError } from '../../lib/mutex';
 import { createRefundTransaction } from '../../lib/payments';
-import { reportErrorToSentry } from '../../lib/sentry';
+import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import { ErrorType, MetricEvent, MetricFlow, MetricProvider, recordPaymentOutcome } from '../../lib/sentry/metrics';
 import { createTransactionsFromPaidExpense } from '../../lib/transactions';
 import { getQuote, getTransfer, verifyEvent } from '../../lib/transferwise';
 import { parseToBoolean } from '../../lib/utils';
 import { wiseIdsEqual } from '../../lib/wise-id';
-import models from '../../models';
+import models, { type User } from '../../models';
 import { PayoutMethodTypes } from '../../models/PayoutMethod';
 import {
   ExpenseDataQuoteV3,
@@ -61,13 +61,13 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
   const MUTEX_LOCK_KEY = `wise-webhook-${expense.id}`;
   return lockUntilResolved(MUTEX_LOCK_KEY, async () => {
     await expense.reload();
-    const connectedAccount = await expense.host.getAccountForPaymentProvider(Service.TRANSFERWISE, {
+    const connectedAccount = await expense.host!.getAccountForPaymentProvider(Service.TRANSFERWISE, {
       throwIfMissing: false,
     });
 
     let transfer;
     if (!connectedAccount) {
-      logger.error(`Wise: No connected account found for host ${expense.host.slug}.`);
+      logger.error(`Wise: No connected account found for host ${expense.host!.slug}.`);
       transfer = expense.data.transfer;
     } else {
       transfer = await getTransfer(connectedAccount, event.data.resource.id).catch(e => {
@@ -75,6 +75,25 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
         return expense.data.transfer;
       });
     }
+
+    // Without a connected account, we can't check the saved payment option against what Wise applied
+    const reportUnconfirmedAmounts = () => {
+      if (!connectedAccount) {
+        reportMessageToSentry(
+          `Wise: recorded expense #${expense.id} without confirming its fee and amount with Wise (no connected account)`,
+          {
+            severity: 'error',
+            feature: FEATURE.TRANSFERWISE,
+            extra: {
+              expenseId: expense.id,
+              hostId: expense.host!.id,
+              transferId: event.data.resource.id,
+              paymentOption: expense.data.paymentOption,
+            },
+          },
+        );
+      }
+    };
 
     const transaction = await models.Transaction.findOne({
       where: {
@@ -88,6 +107,7 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
       event.data.current_state === 'outgoing_payment_sent'
     ) {
       logger.info(`Wise: Transfer sent, marking expense as paid.`, event);
+      reportUnconfirmedAmounts();
       // Mark Expense as Paid, create activity and send notifications
       await expense.markAsPaid({ paidAt: transaction.clearedAt || transaction.createdAt });
 
@@ -107,20 +127,23 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
       };
 
       let paymentOption = expense.data.paymentOption as QuoteV2PaymentOption | QuoteV3PaymentOption;
-      // Fetch up-to-date quote to check if payment option has changed
-      const quote = await getQuote(connectedAccount, transfer.quoteUuid);
-      assert(quote, 'Failed to fetch quote from Wise');
-      const wisePaymentOption = quote.paymentOptions.find(p => p.payIn === 'BALANCE' && p.payOut === quote.payOut);
-      if (
-        // Check if existing quote is QuoteV3
-        'price' in paymentOption &&
-        // Check if the priceDecisionReferenceId has changed
-        paymentOption.price.priceDecisionReferenceId !== wisePaymentOption.price?.priceDecisionReferenceId
-      ) {
-        logger.warn(`Wise: updated the payment option for expense ${expense.id}, updating existing values...`);
-        paymentOption = wisePaymentOption;
-        const expenseDataQuote = { ...omit(quote, ['paymentOptions']), paymentOption } as ExpenseDataQuoteV3;
-        await expense.update({ data: { ...expense.data, quote: expenseDataQuote, paymentOption } });
+      // Fetch up-to-date quote to check if payment option has changed. The host may have disconnected Wise since the
+      // payment was made, in which case we keep the payment option saved at that time.
+      if (connectedAccount) {
+        const quote = await getQuote(connectedAccount, transfer.quoteUuid);
+        assert(quote, 'Failed to fetch quote from Wise');
+        const wisePaymentOption = quote.paymentOptions.find(p => p.payIn === 'BALANCE' && p.payOut === quote.payOut);
+        if (
+          // Check if existing quote is QuoteV3
+          'price' in paymentOption &&
+          // Check if the priceDecisionReferenceId has changed
+          paymentOption.price.priceDecisionReferenceId !== wisePaymentOption.price?.priceDecisionReferenceId
+        ) {
+          logger.warn(`Wise: updated the payment option for expense ${expense.id}, updating existing values...`);
+          paymentOption = wisePaymentOption;
+          const expenseDataQuote = { ...omit(quote, ['paymentOptions']), paymentOption } as ExpenseDataQuoteV3;
+          await expense.update({ data: { ...expense.data, quote: expenseDataQuote, paymentOption } });
+        }
       }
 
       if (expense.host?.settings?.transferwise?.ignorePaymentProcessorFees) {
@@ -131,7 +154,7 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
         // This is simplified because we enforce sourceCurrency to be the same as hostCurrency
         feesInHostCurrency.paymentProcessorFeeInHostCurrency = roundCentsAmount(
           paymentOption.fee.total * 100,
-          expense.host.currency,
+          expense.host!.currency,
         );
       }
 
@@ -145,11 +168,12 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
       // This will detect that payoutMethodType=BANK_ACCOUNT and set service=wise AND type=bank_transfer
       await expense.setAndSavePaymentMethodIfMissing();
 
-      await createTransactionsFromPaidExpense(expense.host, expense, feesInHostCurrency, expenseToHostRate, {
+      await createTransactionsFromPaidExpense(expense.host!, expense, feesInHostCurrency, expenseToHostRate, {
         ...pick(expense.data, ['fund']),
         transfer,
         clearedAt: event.data?.occurred_at && new Date(event.data.occurred_at),
       });
+      reportUnconfirmedAmounts();
       await expense.update({ data: { ...expense.data, feesInHostCurrency, transfer } });
 
       const paidAt = (event.data?.occurred_at && new Date(event.data.occurred_at)) || new Date();
@@ -260,11 +284,17 @@ const handleTransferRefund = async (event: TransferRefundEvent): Promise<void> =
   const MUTEX_LOCK_KEY = `wise-webhook-${expense.id}`;
   return lockUntilResolved(MUTEX_LOCK_KEY, async () => {
     await expense.reload();
-    const collective = expense.collective;
-    const host = collective.host;
+    // A concurrent delivery of the same event may have been processed while we were waiting for the lock
+    if (expense.data.refundWiseEventTimestamp === refundWiseEventTimestamp) {
+      logger.debug('Wise: Ignoring duplicate refund event.', event);
+      return;
+    }
+
+    const collective = expense.collective!;
+    const host = collective.host!;
 
     const refundCurrency = event.data.resource.refund_currency;
-    if (refundCurrency !== expense.data.transfer.sourceCurrency) {
+    if (refundCurrency !== expense.data.transfer!.sourceCurrency) {
       // This condition is guaranteed by Wise, but we should still check it
       // Can we recover from this? How to infer the correct FX Rate so we know if this is a partial refund or not?
       logger.warn('Wise: Refund currency does not match transfer source currency', event);
@@ -272,8 +302,8 @@ const handleTransferRefund = async (event: TransferRefundEvent): Promise<void> =
     }
 
     const refundedAmount = event.data.resource.refund_amount;
-    const sourceAmount = expense.data.transfer.sourceValue;
-    const relatedTransferTransactions = expense.Transactions.filter(t =>
+    const sourceAmount = expense.data.transfer!.sourceValue;
+    const relatedTransferTransactions = expense.Transactions!.filter(t =>
       wiseIdsEqual(t.data?.transfer?.id, transferId),
     );
     const hasTransactions = relatedTransferTransactions.some(t => t.kind === TransactionKind.EXPENSE);
@@ -284,29 +314,31 @@ const handleTransferRefund = async (event: TransferRefundEvent): Promise<void> =
         t => t.type === TransactionTypes.CREDIT && t.kind === TransactionKind.EXPENSE,
       );
       assert(creditTransaction, 'Could not find related CREDIT transaction');
-      const paymentProcessorFee = expense.data.paymentOption.fee.total;
+      const paymentProcessorFee = expense.data.paymentOption!.fee.total;
       if (refundedAmount < sourceAmount) {
         logger.verbose('Wise: Paid Expense was partially refunded', event);
         const difference = sourceAmount - refundedAmount;
-        const paymentProcessorFee = expense.data.paymentOption.fee.total;
+        const paymentProcessorFee = expense.data.paymentOption!.fee.total;
         await createRefundTransaction(
           creditTransaction,
           roundCentsAmount((paymentProcessorFee - difference) * 100, host.currency),
           pick(creditTransaction.data, ['transfer']),
-          expense.User,
+          expense.User as User | null,
         );
       } else {
         logger.verbose('Wise: Paid Expense was fully refunded', event);
         await createRefundTransaction(
           creditTransaction,
-          paymentProcessorFee * 100,
+          roundCentsAmount(paymentProcessorFee * 100, host.currency),
           pick(creditTransaction.data, ['transfer']),
-          expense.User,
+          expense.User as User | null,
         );
       }
 
       await expense.update({ data: { ...expense.data, refundWiseEventTimestamp, refundEvent: event } });
-      await relatedTransferTransactions.map(t => t.update({ data: { ...t.data, refundWiseEventTimestamp } }));
+      await Promise.all(
+        relatedTransferTransactions.map(t => t.update({ data: { ...t.data, refundWiseEventTimestamp } })),
+      );
       if (expense.status !== expenseStatus.ERROR) {
         await expense.setError(expense.lastEditedById);
         await expense.createActivity(activities.COLLECTIVE_EXPENSE_ERROR, null, { isSystem: true, event });
@@ -393,8 +425,16 @@ async function webhook(req: Request & { rawBody: string }): Promise<void> {
         break;
     }
   } catch (error) {
+    if (error instanceof MutexLockError) {
+      // Another delivery for the same expense is being processed (Wise sends several state changes at once, and
+      // a lock can outlive a restarted dyno until it expires). The caller answers with a retryable status and
+      // Wise delivers the event again later, so there is nothing to report (OC-API-7DZ).
+      logger.warn(`Wise: ${error.message}, the event will be retried by Wise`);
+      throw error;
+    }
+
     logger.error('Wise: Error processing event', error);
-    reportErrorToSentry(error, { extra: { event }, feature: FEATURE.TRANSFERWISE });
+    reportErrorToSentry(error as Error, { extra: { event }, feature: FEATURE.TRANSFERWISE });
     throw error;
   }
 }

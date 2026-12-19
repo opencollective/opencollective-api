@@ -89,7 +89,7 @@ export async function applyContributionAccountingCategoryRules(order: Order): Pr
       });
     }
   } catch (error) {
-    reportErrorToSentry(error);
+    reportErrorToSentry(error as Error);
     return;
   }
 }

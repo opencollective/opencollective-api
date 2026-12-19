@@ -21,17 +21,17 @@ export const GraphQLPayoutMethodReferenceInput = new GraphQLInputObjectType({
  * @param {object} input - id of the payout method
  */
 export const fetchPayoutMethodWithReference = async (
-  input,
+  input: { id?: string; legacyId?: number },
   {
     sequelizeOpts,
     loaders,
   }: { sequelizeOpts?: Parameters<typeof models.PayoutMethod.findByPk>[1]; loaders?: Express.Request['loaders'] } = {},
 ) => {
   // Load payout by ID using GQL loaders if we're not using a transaction & loaders are available
-  const loadPayoutById = id =>
+  const loadPayoutById = (id: number) =>
     loaders ? loaders.PayoutMethod.byId.load(id) : models.PayoutMethod.findByPk(id, sequelizeOpts);
 
-  let payoutMethod: PayoutMethod;
+  let payoutMethod: PayoutMethod | null;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.PayoutMethod)) {
     payoutMethod = await (loaders
       ? loaders.PayoutMethod.byPublicId.load(input.id)

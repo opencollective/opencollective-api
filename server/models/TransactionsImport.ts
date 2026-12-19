@@ -1,7 +1,8 @@
 import { mapValues, omit, uniq } from 'lodash';
-import { AccountSubtype, AccountType } from 'plaid';
+import { Plaid } from 'plaid';
 import type {
   BelongsToGetAssociationMixin,
+  CreationOptional,
   ForeignKey,
   HasManyCreateAssociationMixin,
   HasManyGetAssociationsMixin,
@@ -73,8 +74,8 @@ const dataSchema = z
               mask: z.string(),
               name: z.string(),
               officialName: z.string(),
-              subtype: z.nativeEnum(AccountSubtype),
-              type: z.nativeEnum(AccountType),
+              subtype: z.nativeEnum(Plaid.AccountSubtype),
+              type: z.nativeEnum(Plaid.AccountType),
             }),
           )
           .optional(),
@@ -93,6 +94,20 @@ const dataSchema = z
             name: z.string(),
           }),
         ),
+        /** Per-account sync state, used to sync accounts independently and respect GoCardless rate limits */
+        accountsSyncState: z
+          .record(
+            z.string(),
+            z.object({
+              /** Last time transactions were successfully fetched for this account */
+              lastSyncAt: z.string().optional(),
+              /** GoCardless rate limit: don't try to sync this account before this date */
+              rateLimitedUntil: z.string().optional(),
+              /** Last error message, if the last sync attempt failed */
+              lastErrorMessage: z.string().optional(),
+            }),
+          )
+          .optional(),
       })
       .optional(),
   })
@@ -116,19 +131,19 @@ class TransactionsImport extends ModelWithPublicId<
   public static readonly nanoIdPrefix = EntityShortIdPrefix.TransactionsImport;
   public static readonly tableName = 'TransactionsImports' as const;
 
-  declare public id: number;
+  declare public id: CreationOptional<number>;
   declare public CollectiveId: ForeignKey<Collective['id']>;
-  declare public UploadedFileId: ForeignKey<UploadedFile['id']>;
-  declare public ConnectedAccountId: ForeignKey<ConnectedAccount['id']>;
+  declare public UploadedFileId: ForeignKey<UploadedFile['id']> | null;
+  declare public ConnectedAccountId: ForeignKey<ConnectedAccount['id']> | null;
   declare public source: string;
   declare public name: string;
   declare public type: (typeof TransactionsImportTypes)[number];
   declare public settings: TransactionsImportSettings | null;
   declare public data: TransactionsImportData | null;
-  declare public createdAt: Date;
-  declare public updatedAt: Date;
-  declare public deletedAt: Date;
-  declare public lastSyncAt: Date;
+  declare public createdAt: CreationOptional<Date>;
+  declare public updatedAt: CreationOptional<Date>;
+  declare public deletedAt: Date | null;
+  declare public lastSyncAt: Date | null;
 
   declare public collective?: Collective;
   declare public getCollective: BelongsToGetAssociationMixin<Collective>;
@@ -144,7 +159,7 @@ class TransactionsImport extends ModelWithPublicId<
     attributes: Omit<Parameters<typeof TransactionsImport.create>[0], 'CollectiveId'>,
     { UserTokenId, transaction }: { UserTokenId?: number; transaction?: SequelizeTransaction } = {},
   ): Promise<TransactionsImport> {
-    const runWithTransaction = async transaction => {
+    const runWithTransaction = async (transaction: SequelizeTransaction) => {
       const importInstance = await TransactionsImport.create(
         {
           ...attributes,
@@ -190,18 +205,19 @@ class TransactionsImport extends ModelWithPublicId<
     for (const importInstance of imports) {
       // Disconnect the provider
       try {
-        if (importInstance.connectedAccount.service === Service.PLAID) {
-          await disconnectPlaidAccount(importInstance.connectedAccount);
-        } else if (importInstance.connectedAccount.service === Service.GOCARDLESS) {
-          await disconnectGoCardlessAccount(importInstance.connectedAccount);
+        // `connectedAccount` is always loaded: `required: true` include
+        if (importInstance.connectedAccount!.service === Service.PLAID) {
+          await disconnectPlaidAccount(importInstance.connectedAccount!);
+        } else if (importInstance.connectedAccount!.service === Service.GOCARDLESS) {
+          await disconnectGoCardlessAccount(importInstance.connectedAccount!);
         }
 
-        await importInstance.connectedAccount.destroy({ transaction });
+        await importInstance.connectedAccount!.destroy({ transaction });
         disconnected.push(importInstance);
       } catch (error) {
         failures.push({
           import: importInstance,
-          error: { message: error.message, name: error.name },
+          error: { message: (error as Error).message, name: (error as Error).name },
         });
       }
 
@@ -212,7 +228,7 @@ class TransactionsImport extends ModelWithPublicId<
     return { disconnected, failures };
   }
 
-  async addRows(data, { transaction = undefined } = {}) {
+  async addRows(data, { transaction = undefined }: { transaction?: SequelizeTransaction } = {}) {
     return TransactionsImportRow.bulkCreate(
       data.map(row => ({ ...row, TransactionsImportId: this.id })),
       { transaction },
@@ -332,7 +348,7 @@ TransactionsImport.init(
         }
       },
       validate: {
-        isValid(value) {
+        isValid(value: unknown) {
           const result = settingsSchema.safeParse(value);
           if (!result.success) {
             throw new Error(`Invalid transactions import settings:\n${formatZodError(result.error)}`);
@@ -345,7 +361,7 @@ TransactionsImport.init(
       allowNull: true,
       defaultValue: {},
       validate: {
-        isValid(value) {
+        isValid(value: unknown) {
           const result = dataSchema.safeParse(value);
           if (!result.success) {
             throw new Error(`Invalid transactions import data:\n${formatZodError(result.error)}`);

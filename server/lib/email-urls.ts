@@ -78,7 +78,7 @@ export const getExpenseUrl = (
   expense: EntityLike & { id?: number },
   collective: AccountLike,
   queryParams?: Record<string, string>,
-): string => {
+): string | null => {
   const query = queryParams ? `?${new URLSearchParams(queryParams).toString()}` : '';
 
   // Keep using the expense public page for expense invites for now (we need to work on the dashboard experience)

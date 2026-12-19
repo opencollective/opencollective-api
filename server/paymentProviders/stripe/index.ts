@@ -5,12 +5,14 @@ import config from 'config';
 import express from 'express';
 import { random } from 'lodash';
 
+import activities from '../../constants/activities';
 import { sessionCache } from '../../lib/cache';
 import errors from '../../lib/errors';
 import logger from '../../lib/logger';
 import { reportErrorToSentry } from '../../lib/sentry';
 import stripe from '../../lib/stripe';
 import models, { sequelize } from '../../models';
+import type Order from '../../models/Order';
 import User from '../../models/User';
 import { hashObject, validateRedirectUrl } from '../utils';
 
@@ -108,12 +110,32 @@ async function connectStripeAccount({
   }
 
   try {
-    if (stripeAccount.default_currency) {
-      await collective.setCurrency(stripeAccount.default_currency.toUpperCase());
+    const previousCurrency = collective.currency;
+    const newCurrency = stripeAccount.default_currency?.toUpperCase();
+    if (newCurrency && newCurrency !== previousCurrency) {
+      await sequelize.transaction(async transaction => {
+        await collective.setCurrency(newCurrency, { transaction });
+        await models.Activity.create(
+          {
+            type: activities.COLLECTIVE_EDITED,
+            UserId: CreatedByUserId,
+            CollectiveId: collective.id,
+            FromCollectiveId: collective.id,
+            HostCollectiveId: collective.approvedAt ? collective.HostCollectiveId : null,
+            data: {
+              collective: collective.minimal,
+              previousData: { currency: previousCurrency },
+              newData: { currency: newCurrency },
+              source: 'stripe-connect',
+            },
+          },
+          { transaction },
+        );
+      });
     }
   } catch (error) {
-    logger.error(`Unable to set currency for '${collective.slug}': ${error.message}`);
-    reportErrorToSentry(error, { extra: { CollectiveId } });
+    logger.error(`Unable to set currency for '${collective.slug}': ${(error as Error).message}`);
+    reportErrorToSentry(error as Error, { extra: { CollectiveId } });
   }
 
   if (!collective.timezone && stripeAccount.timezone) {
@@ -183,8 +205,8 @@ export default {
     },
   },
 
-  processOrder: order => {
-    switch (order.paymentMethod.type) {
+  processOrder: (order: Order) => {
+    switch (order.paymentMethod!.type as string) {
       case 'bitcoin':
         throw new errors.BadRequest('Stripe-Bitcoin not supported anymore :(');
       case 'creditcard': /* Fallthrough */

@@ -26,6 +26,6 @@ export default {
  * Verifies a user's submitted recovery code against the hashed ones saved for them in the DB.
  * Returns true or false for whether the code is valid or not.
  */
-function verifyTwoFactorAuthenticationRecoveryCode(hashedRecoveryCodes, recoveryCode) {
+function verifyTwoFactorAuthenticationRecoveryCode(hashedRecoveryCodes: string[], recoveryCode: string) {
   return hashedRecoveryCodes.includes(crypto.hash(recoveryCode.toUpperCase()));
 }

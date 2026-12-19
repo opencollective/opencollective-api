@@ -39,20 +39,20 @@ class VirtualCard extends ModelWithPublicId<
   declare public id: CreationOptional<string>;
   declare public CollectiveId: number;
   declare public HostCollectiveId: number;
-  declare public UserId: ForeignKey<User['id']>;
-  declare public VirtualCardRequestId: ForeignKey<VirtualCardRequest['id']>;
-  declare public name: string;
-  declare public last4: string;
-  declare public data: Record<string, unknown>;
-  declare public privateData: string | Record<string, unknown>;
-  declare public provider: VirtualCardProviders;
-  declare public spendingLimitAmount: number;
-  declare public spendingLimitInterval: string;
-  declare public currency: SupportedCurrency;
+  declare public UserId: ForeignKey<User['id']> | null;
+  declare public VirtualCardRequestId: ForeignKey<VirtualCardRequest['id']> | null;
+  declare public name: string | null;
+  declare public last4: string | null;
+  declare public data: Record<string, unknown> | null;
+  declare public privateData: string | Record<string, unknown> | null;
+  declare public provider: VirtualCardProviders | null;
+  declare public spendingLimitAmount: number | null;
+  declare public spendingLimitInterval: string | null;
+  declare public currency: CreationOptional<SupportedCurrency>;
   declare public createdAt: CreationOptional<Date>;
   declare public updatedAt: CreationOptional<Date>;
-  declare public deletedAt: CreationOptional<Date>;
-  declare public resumedAt: CreationOptional<Date>;
+  declare public deletedAt: CreationOptional<Date | null>;
+  declare public resumedAt: CreationOptional<Date | null>;
 
   // Associations
   declare public collective?: NonAttribute<Collective>;
@@ -69,7 +69,14 @@ class VirtualCard extends ModelWithPublicId<
     });
   }
 
-  async pause({ pauseReason }: { pauseReason?: 'MISSING_RECEIPTS' | 'INACTIVITY' | 'MANUAL' }) {
+  async pause({
+    pauseReason,
+    frozenByHostBlock,
+  }: {
+    pauseReason?: 'MISSING_RECEIPTS' | 'INACTIVITY' | 'MANUAL';
+    /** When a fiscal host block froze the card, to tell it from a pause made later by anyone else */
+    frozenByHostBlock?: string;
+  }) {
     switch (this.provider) {
       case VirtualCardProviders.STRIPE:
         await stripeVirtualCards.pauseCard(this);
@@ -80,9 +87,11 @@ class VirtualCard extends ModelWithPublicId<
 
     await this.update({
       data: {
-        ...this.data,
+        // A pause by anyone else is not the pause made by a fiscal host block
+        ...omit(this.data, ['frozenByHostBlock']),
         status: VirtualCardStatus.INACTIVE,
         pauseReason,
+        ...(frozenByHostBlock && { frozenByHostBlock }),
       },
     });
 
@@ -101,7 +110,7 @@ class VirtualCard extends ModelWithPublicId<
     await this.update({
       resumedAt: new Date(),
       data: {
-        ...omit(this.data, ['pauseReason']),
+        ...omit(this.data, ['pauseReason', 'frozenByHostBlock']),
         status: VirtualCardStatus.ACTIVE,
       },
     });

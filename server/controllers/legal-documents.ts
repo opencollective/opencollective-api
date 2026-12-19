@@ -3,11 +3,11 @@ import type express from 'express';
 
 import MemberRoles from '../constants/roles';
 import { idDecode } from '../graphql/v2/identifiers';
-import { getFileFromS3 } from '../lib/awsS3';
+import { getFileWithMetadataFromS3 } from '../lib/awsS3';
 import { EntityShortIdPrefix, isEntityPublicId } from '../lib/permalink/entity-map';
 import SQLQueries from '../lib/queries';
 import RateLimit from '../lib/rate-limit';
-import { reportErrorToSentry } from '../lib/sentry';
+import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import twoFactorAuthLib from '../lib/two-factor-authentication';
 import { LegalDocument, RequiredLegalDocument, User } from '../models';
 
@@ -15,7 +15,7 @@ import { LegalDocument, RequiredLegalDocument, User } from '../models';
  * User must be an admin of the host where the legal document is attached
  */
 const hasPermissionToDownload = async (legalDocument: LegalDocument, remoteUser: User): Promise<boolean> => {
-  const administratedCollectiveIds = Object.entries(remoteUser.rolesByCollectiveId)
+  const administratedCollectiveIds = Object.entries(remoteUser.rolesByCollectiveId!)
     .filter(([, roles]) => roles.some(role => role === MemberRoles.ADMIN || role === MemberRoles.ACCOUNTANT))
     .map(([collectiveId]) => Number(collectiveId));
 
@@ -53,7 +53,7 @@ export default {
         .send({ message: 'Unauthorized - OAuth and Personal Tokens are not allowed for this route' });
     }
 
-    // Rate limit by user
+    // Rate limit by user. Fail fast here, the download is registered after the 2FA check.
     const rateLimitKey = `legal-document-download-${req.remoteUser.id}`;
     const rateLimit = new RateLimit(rateLimitKey, config.limits.taxForms.downloadPerHour);
     if (await rateLimit.hasReachedLimit()) {
@@ -92,30 +92,48 @@ export default {
         return res.status(403).send({ message: 'Unauthorized' });
       } else if (!(await twoFactorAuthLib.userHasTwoFactorAuthEnabled(req.remoteUser))) {
         return res.status(403).send({ message: 'Two-factor authentication required' });
-      } else if (!legalDocument.canDownload()) {
+      } else if (!(await legalDocument.canDownload())) {
         return res.status(403).send({ message: 'Document cannot be downloaded' });
       }
 
       // Check 2FA
-      await twoFactorAuthLib.enforceForAccount(req, legalDocument.collective, { alwaysAskForToken: true });
+      await twoFactorAuthLib.enforceForAccount(req, legalDocument.collective!, { alwaysAskForToken: true });
 
-      // Download associated file with `fetch`
-      const encryptedFileContent = await getFileFromS3(legalDocument.documentLink);
-      const decryptedFileContent = LegalDocument.decrypt(encryptedFileContent);
-      await rateLimit.registerCall();
-      return res.set('Content-Type', 'application/pdf').send(decryptedFileContent);
-    } catch (error) {
-      if (error.extensions?.code === '2FA_REQUIRED') {
-        return res.status(401).send({
-          message: error.message,
-          supportedMethods: error.extensions.supportedMethods,
-          authenticationOptions: error.extensions.authenticationOptions,
-        });
-      } else if (error.extensions?.code === 'INVALID_2FA_CODE') {
-        return res.status(401).send({ message: error.message });
+      // Register the download before fetching the file: the check above doesn't stop concurrent requests
+      if (!(await rateLimit.registerCall())) {
+        return res.status(429).send({ message: 'Rate limit exceeded' });
       }
 
-      reportErrorToSentry(error, { req });
+      // Download associated file with `fetch`
+      const { body: encryptedFileContent, metadata } = await getFileWithMetadataFromS3(legalDocument.documentLink);
+
+      // Defense in depth: files uploaded by the platform are tagged with the owner's collective ID
+      const fileCollectiveId = metadata?.collectiveid ?? metadata?.collectiveId;
+      if (fileCollectiveId && !(await legalDocument.isOwnerOrMergedIntoOwner(Number(fileCollectiveId)))) {
+        reportMessageToSentry('Legal document file does not belong to the document owner', {
+          severity: 'error',
+          extra: { legalDocumentId: legalDocument.id, CollectiveId: legalDocument.CollectiveId, fileCollectiveId },
+        });
+        return res.status(403).send({ message: 'Document cannot be downloaded' });
+      }
+
+      const decryptedFileContent = LegalDocument.decrypt(encryptedFileContent);
+      return res.set('Content-Type', 'application/pdf').send(decryptedFileContent);
+    } catch (error) {
+      const { extensions } = error as {
+        extensions?: { code?: string; supportedMethods?: unknown; authenticationOptions?: unknown };
+      };
+      if (extensions?.code === '2FA_REQUIRED') {
+        return res.status(401).send({
+          message: (error as Error).message,
+          supportedMethods: extensions.supportedMethods,
+          authenticationOptions: extensions.authenticationOptions,
+        });
+      } else if (extensions?.code === 'INVALID_2FA_CODE') {
+        return res.status(401).send({ message: (error as Error).message });
+      }
+
+      reportErrorToSentry(error as Error, { req });
       return res.status(500).send({ message: 'Internal server error' });
     }
   },

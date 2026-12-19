@@ -2,11 +2,11 @@ import { expect } from 'chai';
 
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { generateOrderTotalContributedLoader } from '../../../../server/graphql/loaders/order';
-import { fakeCollective, fakeOrder, fakeTransaction, multiple } from '../../../test-helpers/fake-data';
+import { fakeCollective, FakeOrder, fakeOrder, fakeTransaction, multiple } from '../../../test-helpers/fake-data';
 
 describe('server/graphql/loaders/order', () => {
   describe('generateOrderTotalContributedLoader', () => {
-    let order;
+    let order: FakeOrder;
     before(async () => {
       const collective = await fakeCollective();
       const orders = await multiple(

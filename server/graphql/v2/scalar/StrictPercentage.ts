@@ -1,19 +1,19 @@
 import { GraphQLError, GraphQLScalarType, Kind } from 'graphql';
 import { isNaN, isNil } from 'lodash';
 
-const processValue = value => {
+const processValue = (value: unknown) => {
   if (isNil(value) || isNaN(value)) {
     throw new GraphQLError(`Value is not a number: ${value}`);
   }
 
-  const parsedValue = parseFloat(value);
+  const parsedValue = parseFloat(value as string);
   if (!Number.isFinite(parsedValue)) {
     throw new GraphQLError(`Value is not a finite number: ${value}`);
   }
 
-  if (value < 0) {
+  if ((value as number) < 0) {
     throw new GraphQLError(`Value is not a positive number: ${value}`);
-  } else if (value > 100) {
+  } else if ((value as number) > 100) {
     throw new GraphQLError(`Value is not less than or equal to 100: ${value}`);
   } else {
     return parsedValue;

@@ -2,7 +2,7 @@
 
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
-  async up(queryInterface) {
+  async up(queryInterface: import('sequelize').QueryInterface) {
     await queryInterface.sequelize.query(`DROP VIEW IF EXISTS "CommunityHostTransactionsAggregated";`);
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CommunityHostTransactionSummary";`);
     await queryInterface.sequelize.query(`DROP VIEW IF EXISTS "CommunityHostTransactionSummary";`);
@@ -110,7 +110,7 @@ module.exports = {
     `);
   },
 
-  down: async queryInterface => {
+  down: async (queryInterface: import('sequelize').QueryInterface) => {
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CommunityHostYearlyTransactionSummary";`);
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CommunityHostTransactionSummary";`);
     await queryInterface.sequelize.query(`DROP MATERIALIZED VIEW IF EXISTS "CommunityTransactionSummary";`);

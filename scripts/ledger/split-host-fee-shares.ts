@@ -1,6 +1,6 @@
 import '../../server/env';
 
-import { partition, uniq } from 'lodash';
+import { partition } from 'lodash';
 import { QueryTypes } from 'sequelize';
 
 import models, { sequelize } from '../../server/models';
@@ -59,42 +59,6 @@ const migrate = async () => {
   console.info(`${migrated.length} host fee shares migrated, ${ignored.length} transactions ignored`);
 };
 
-const rollback = async () => {
-  console.log('Delete transactions...');
-  const [transactions] = (await sequelize.query(
-    `
-    DELETE
-    FROM "Transactions" t
-    WHERE (t."kind" = 'HOST_FEE_SHARE' OR t."kind" = 'HOST_FEE_SHARE_DEBT')
-    AND t."createdAt" < '2021-07-01 09:36:00'
-    AND t."createdAt" >= :startDate
-    RETURNING t."TransactionGroup"
-  `,
-    {
-      replacements: { startDate },
-    },
-  )) as unknown as [{ TransactionGroup: string }[]];
-
-  console.log(`${transactions.length} transactions deleted`);
-
-  if (transactions.length) {
-    console.log(`Delete settlements for ${transactions.length} transactions...`);
-    await sequelize.query(
-      `
-      DELETE
-      FROM "TransactionSettlements" ts
-      WHERE ts."kind" = 'HOST_FEE_SHARE_DEBT'
-      AND ts."TransactionGroup" IN (:transactionGroups)
-    `,
-      {
-        replacements: {
-          transactionGroups: uniq(transactions.map(t => t.TransactionGroup)),
-        },
-      },
-    );
-  }
-};
-
 const check = async () => {
   const hostFees = (await sequelize.query(getHostFeeTransactionsToMigrateQuery, {
     type: QueryTypes.SELECT,
@@ -110,15 +74,13 @@ const check = async () => {
 
 const main = async () => {
   if (process.argv.length < 3) {
-    console.error('Usage: ./scripts/ledger/split-host-fee-shares.ts migrate|rollback|check');
+    console.error('Usage: ./scripts/ledger/split-host-fee-shares.ts migrate|check');
     process.exit(1);
   }
   const command = process.argv[2];
   switch (command) {
     case 'migrate':
       return migrate();
-    case 'rollback':
-      return rollback();
     case 'check':
       return check();
     default:

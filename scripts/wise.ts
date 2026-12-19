@@ -16,11 +16,12 @@ import { Service } from '../server/constants/connected-account';
 import * as transferwiseLib from '../server/lib/transferwise';
 import { normalizeWiseIdList, wiseIdListIncludes } from '../server/lib/wise-id';
 import models, { Op, sequelize } from '../server/models';
+import type Expense from '../server/models/Expense';
 import { PayoutMethodTypes } from '../server/models/PayoutMethod';
 
 const program = new Command();
 
-const printAndExit = (message, method = 'log') => {
+const printAndExit = (message: string, method: 'log' | 'warn' | 'error' = 'log') => {
   console[method](message);
   sequelize.close();
 };
@@ -40,7 +41,7 @@ program.command('check-batch <batchId> [env]').action(async batchId => {
     return printAndExit(`Batch ${batchId} not found or not paid through the paltform.`, 'warn');
   }
 
-  const host = expenses[0].host;
+  const host = expenses[0].host!;
   const connectedAccount = await host.getAccountForPaymentProvider(Service.TRANSFERWISE, {
     throwIfMissing: false,
   });
@@ -57,12 +58,14 @@ program.command('check-batch <batchId> [env]').action(async batchId => {
 
   console.log('\n');
   const batchTransferIds = normalizeWiseIdList(batch.transferIds);
-  const allExpensesWerePaid = expenses.every(expense => wiseIdListIncludes(batchTransferIds, expense.data.transfer.id));
+  const allExpensesWerePaid = expenses.every(expense =>
+    wiseIdListIncludes(batchTransferIds, expense.data.transfer!.id),
+  );
   if (allExpensesWerePaid) {
     console.log(`✅ All expenses tracked on the platform were included in the batch`);
   } else {
     expenses
-      .filter(expense => !wiseIdListIncludes(batchTransferIds, expense.data.transfer.id))
+      .filter(expense => !wiseIdListIncludes(batchTransferIds, expense.data.transfer!.id))
       .forEach(expense => {
         console.warn(`❌ Expense ${expense.id} for ${expense.collective.slug} was not included in the batch`);
       });
@@ -109,14 +112,14 @@ program.command('check-expense <expenseId> [env]').action(async expenseId => {
     return printAndExit(`Expense ${expenseId} not found or not paid using Wise.`, 'warn');
   }
 
-  const connectedAccount = await expense.host.getAccountForPaymentProvider(Service.TRANSFERWISE, {
+  const connectedAccount = await expense.host!.getAccountForPaymentProvider(Service.TRANSFERWISE, {
     throwIfMissing: false,
   });
   if (!connectedAccount) {
-    return printAndExit(`${expense.host.slug} not connected to Wise`, 'error');
+    return printAndExit(`${expense.host!.slug} not connected to Wise`, 'error');
   }
   const profileId = connectedAccount.data.id;
-  console.info(`${expense.host.slug} connected to Wise with profileId ${profileId}`);
+  console.info(`${expense.host!.slug} connected to Wise with profileId ${profileId}`);
 
   const transfer = await transferwiseLib.getTransfer(connectedAccount, expense.data.transfer['id']);
   const recipient = await transferwiseLib.getRecipient(connectedAccount, transfer.targetAccount);
@@ -135,7 +138,13 @@ program.command('check-expense <expenseId> [env]').action(async expenseId => {
   sequelize.close();
 });
 
-const checkPaymentProcessorFee = ({ expense, quote }) => {
+const checkPaymentProcessorFee = ({
+  expense,
+  quote,
+}: {
+  expense: Expense;
+  quote: Awaited<ReturnType<typeof transferwiseLib.getQuote>>;
+}) => {
   const paymentOption = quote.paymentOptions.find(p => p.payIn === 'BALANCE' && p.payOut === quote.payOut);
   assert.equal(expense.data.paymentOption.fee.total, paymentOption.fee.total, `Fee mismatch`);
 };
@@ -174,17 +183,24 @@ program.command('check-host <hostSlug> [since] [until]').action(async (hostSlug,
     ],
   });
 
-  const problems = [['ExpenseId', 'CollectiveSlug', 'CreatedAt', 'Problem', 'Actual', 'Expected']];
+  const problems: unknown[][] = [['ExpenseId', 'CollectiveSlug', 'CreatedAt', 'Problem', 'Actual', 'Expected']];
   console.log(`Found ${expenses.length} expenses...`);
   for (const expense of expenses) {
-    const transfer = await transferwiseLib.getTransfer(connectedAccount, expense.data.transfer['id']);
+    const transfer = await transferwiseLib.getTransfer(connectedAccount, expense.data.transfer!['id']);
     const quote = await transferwiseLib.getQuote(connectedAccount, transfer.quoteUuid);
     try {
       checkPaymentProcessorFee({ expense, quote });
       console.log(`✅ Expense #${expense.id} for ${expense.collective.slug}`);
     } catch (e) {
-      problems.push([expense.id, expense.collective.slug, expense.createdAt, e.message, e.actual, e.expected]);
-      console.log(`❌ Expense #${expense.id} for ${expense.collective.slug} failed check: ${e.message}`);
+      problems.push([
+        expense.id,
+        expense.collective.slug,
+        expense.createdAt,
+        (e as Error).message,
+        (e as { actual?: unknown }).actual,
+        (e as { expected?: unknown }).expected,
+      ]);
+      console.log(`❌ Expense #${expense.id} for ${expense.collective.slug} failed check: ${(e as Error).message}`);
     }
   }
 
@@ -215,7 +231,7 @@ program.command('check-tokens <hostSlug> [env]').action(async hostSlug => {
       console.log(`Found ${profiles.length} profiles`);
       console.dir(profiles, { depth: null });
     } catch (e) {
-      console.error(`Error while checking token #${connectedAccount.id}: ${e.message}`);
+      console.error(`Error while checking token #${connectedAccount.id}: ${(e as Error).message}`);
     }
     console.log('\n');
   }

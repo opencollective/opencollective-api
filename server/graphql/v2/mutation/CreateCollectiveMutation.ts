@@ -1,5 +1,13 @@
 import config from 'config';
-import { GraphQLBoolean, GraphQLList, GraphQLNonNull, GraphQLString } from 'graphql';
+import type express from 'express';
+import {
+  GraphQLBoolean,
+  GraphQLFieldConfig,
+  GraphQLFieldResolver,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLString,
+} from 'graphql';
 import { GraphQLJSON } from 'graphql-scalars';
 import { get, pick } from 'lodash';
 import assert from 'node:assert';
@@ -9,15 +17,16 @@ import roles from '../../../constants/roles';
 import { purgeCacheForCollective } from '../../../lib/cache';
 import { canUseSlug, defaultHostCollective } from '../../../lib/collectivelib';
 import * as github from '../../../lib/github';
+import { assertCanApplyToHost } from '../../../lib/moderation/blocked-accounts';
 import { OSCValidator } from '../../../lib/osc-validator';
 import { isBlockedForUnpaidPlatformBilling } from '../../../lib/platform-subscriptions';
 import { getPolicy } from '../../../lib/policies';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
-import { stripHTML } from '../../../lib/sanitize-html';
+import { sanitizeHostApplicationData, sanitizeHostApplicationMessage, stripHTML } from '../../../lib/sanitize-html';
 import models, { Collective, sequelize } from '../../../models';
 import { MEMBER_INVITATION_SUPPORTED_ROLES } from '../../../models/MemberInvitation';
-import { processInviteMembersInput } from '../../common/members';
+import { fetchInvitedAdminAccounts, processInviteMembersInput } from '../../common/members';
 import { checkRemoteUserCanUseAccount } from '../../common/scope-check';
 import { Forbidden, RateLimitExceeded, ValidationFailed } from '../../errors';
 import { handleCollectiveImageUploadFromArgs } from '../input/AccountCreateInputImageFields';
@@ -31,7 +40,11 @@ const DEFAULT_COLLECTIVE_SETTINGS = {
   features: { conversations: true },
 };
 
-async function createCollective(_, args, req) {
+async function createCollective(
+  _: void,
+  args: Parameters<GraphQLFieldResolver<void, express.Request>>[1],
+  req: express.Request,
+) {
   // Ok for non-authenticated users, we only check scope
   checkRemoteUserCanUseAccount(req, { signedOutMessage: 'You need to be logged in to create a collective' });
 
@@ -39,7 +52,7 @@ async function createCollective(_, args, req) {
   const isProd = config.env === 'production';
   const { remoteUser, loaders } = req;
 
-  let host: Collective, validatedRepositoryInfo;
+  let host: Collective | null | undefined, validatedRepositoryInfo;
 
   if (args.host) {
     host = await fetchAccountWithReference(args.host, { loaders, throwIfMissing: true });
@@ -67,12 +80,8 @@ async function createCollective(_, args, req) {
       isPrivate,
     };
 
-    if (!isProd && args.testPayload) {
-      collectiveData['data'] = args.testPayload.data;
-    }
-
     if (!canUseSlug(collectiveData.slug, remoteUser)) {
-      throw new Error(`The slug '${collectiveData.slug}' is not allowed.`);
+      throw new ValidationFailed(`The slug '${collectiveData.slug}' is not allowed.`, 'SLUG_NOT_ALLOWED');
     }
     const collectiveWithSlug = await models.Collective.findOne({ where: { slug: collectiveData.slug }, transaction });
 
@@ -83,7 +92,7 @@ async function createCollective(_, args, req) {
     }
 
     // Throw validation error if you have not invited enough admins
-    const minAdminsPolicy = await getPolicy(host, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
+    const minAdminsPolicy = await getPolicy(host!, POLICIES.COLLECTIVE_MINIMUM_ADMINS);
     const requiredAdmins = minAdminsPolicy?.numberOfAdmins || 0;
     const adminsIncludingInvitedCount = (args.inviteMembers?.length || 0) + 1;
     if (requiredAdmins > adminsIncludingInvitedCount) {
@@ -115,9 +124,9 @@ async function createCollective(_, args, req) {
             }
           }
         }
-        shouldAutomaticallyApprove = bypassGithubValidation;
+        shouldAutomaticallyApprove = bypassGithubValidation as unknown as boolean;
       } catch (error) {
-        throw new ValidationFailed(error.message);
+        throw new ValidationFailed((error as Error).message);
       }
 
       if (githubHandle.includes('/')) {
@@ -139,11 +148,17 @@ async function createCollective(_, args, req) {
       }
     }
 
+    // Checked here as Github validation changes the host
+    await assertCanApplyToHost(host?.id, {
+      user: remoteUser,
+      accounts: await fetchInvitedAdminAccounts(args.inviteMembers),
+    });
+
     let collective;
     try {
       collective = await models.Collective.create(collectiveData, { transaction });
     } catch (error) {
-      if (error.name === 'SequelizeUniqueConstraintError') {
+      if ((error as Error).name === 'SequelizeUniqueConstraintError') {
         throw new ValidationFailed('An account already exists for this URL, please choose another one.', null, {
           extraInfo: { slugExists: true },
         });
@@ -209,8 +224,8 @@ async function createCollective(_, args, req) {
   if (host) {
     await collective.addHost(host, remoteUser, {
       shouldAutomaticallyApprove,
-      message: args.message,
-      applicationData: { ...args.applicationData, validatedRepositoryInfo },
+      message: sanitizeHostApplicationMessage(args.message),
+      applicationData: sanitizeHostApplicationData({ ...args.applicationData, validatedRepositoryInfo }),
     });
     purgeCacheForCollective(host.slug);
   }
@@ -234,7 +249,7 @@ async function createCollective(_, args, req) {
   return collective;
 }
 
-const createCollectiveMutation = {
+const createCollectiveMutation: GraphQLFieldConfig<void, express.Request> = {
   type: GraphQLCollective,
   description: 'Create a Collective. Scope: "account".',
   args: {
@@ -257,10 +272,6 @@ const createCollectiveMutation = {
     applicationData: {
       type: GraphQLJSON,
       description: 'Further information about collective applying to host',
-    },
-    testPayload: {
-      type: GraphQLJSON,
-      description: 'Additional data for the collective creation. This argument has no effect in production',
     },
     skipDefaultAdmin: {
       description: 'Create a Collective without a default admin (authenticated user or user)',

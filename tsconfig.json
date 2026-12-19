@@ -16,6 +16,13 @@
     "tsBuildInfoFile": "tsconfig.tsbuildinfo",
     // Enable strictest settings like strictNullChecks & noImplicitAny.
     "strict": false,
+    // Strict flags enabled one by one while migrating to `strict: true`.
+    "alwaysStrict": true,
+    "strictBindCallApply": true,
+    "strictFunctionTypes": true,
+    "strictBuiltinIteratorReturn": true,
+    "useUnknownInCatchVariables": true,
+    "noImplicitThis": true,
     // Import non-ES modules as default imports.
     "esModuleInterop": true,
     "checkJs": false,

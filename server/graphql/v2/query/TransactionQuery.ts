@@ -1,8 +1,9 @@
+import type express from 'express';
 import { GraphQLString } from 'graphql';
 import { uniq } from 'lodash';
 
 import { assertCanSeeAllAccounts } from '../../../lib/private-accounts';
-import models from '../../../models';
+import models, { type Collective } from '../../../models';
 import { enforceScope } from '../../common/scope-check';
 import { NotFound } from '../../errors';
 import { fetchTransactionWithReference, GraphQLTransactionReferenceInput } from '../input/TransactionReferenceInput';
@@ -22,7 +23,11 @@ const TransactionQuery = {
       description: 'Identifiers to retrieve the transaction.',
     },
   },
-  async resolve(_, args, req) {
+  async resolve(
+    _: void,
+    args: { id?: string; transaction?: { id?: string; legacyId?: number } },
+    req: express.Request,
+  ) {
     enforceScope(req, 'transactions');
 
     let transaction;
@@ -41,7 +46,7 @@ const TransactionQuery = {
     const collectiveIds = [transaction.FromCollectiveId, transaction.CollectiveId, transaction.HostCollectiveId];
     const uniqIds = uniq(collectiveIds.filter(Boolean));
     const collectives = await req.loaders.Collective.byId.loadMany(uniqIds);
-    await assertCanSeeAllAccounts(req, collectives.filter(Boolean));
+    await assertCanSeeAllAccounts(req, collectives.filter(Boolean) as Collective[]);
 
     return transaction;
   },

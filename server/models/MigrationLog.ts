@@ -34,7 +34,7 @@ class MigrationLog extends Model<InferAttributes<MigrationLog>, InferCreationAtt
   declare public createdAt: CreationOptional<Date>;
   declare public description: string;
   declare public data: MigrationLogData;
-  declare public CreatedByUserId: ForeignKey<User['id']>;
+  declare public CreatedByUserId: ForeignKey<User['id']> | null;
 
   static async getDataForMergeAccounts(
     fromAccountId: number,

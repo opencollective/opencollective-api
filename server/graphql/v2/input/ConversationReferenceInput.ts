@@ -1,8 +1,9 @@
 import { GraphQLInputObjectType, GraphQLInt, GraphQLString } from 'graphql';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
-import models from '../../../models';
+import models, { Conversation } from '../../../models';
 import { NotFound } from '../../errors';
+import { Loaders } from '../../loaders';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 
 /**
@@ -22,8 +23,11 @@ export const GraphQLConversationReferenceInput = new GraphQLInputObjectType({
   }),
 });
 
-export const getConversationDatabaseIdFromReference = async (input, { loaders = null } = {}) => {
-  const loadConversationByPublicId = publicId => {
+export const getConversationDatabaseIdFromReference = async (
+  input: { id?: string; legacyId?: number },
+  { loaders = null }: { loaders?: Loaders | null } = {},
+) => {
+  const loadConversationByPublicId = (publicId: string) => {
     if (!loaders) {
       return models.Conversation.findOne({ where: { publicId } });
     } else {
@@ -50,9 +54,12 @@ export const getConversationDatabaseIdFromReference = async (input, { loaders = 
  * Retrieve a conversation from a `ConversationReferenceInput`
  */
 // ts-unused-exports:disable-next-line
-export const fetchConversationWithReference = async (input, { loaders = null, throwIfMissing = false } = {}) => {
-  let conversation = null;
-  const loadConversationByPublicId = publicId => {
+export const fetchConversationWithReference = async (
+  input: { id?: string; legacyId?: number },
+  { loaders = null, throwIfMissing = false }: { loaders?: Loaders | null; throwIfMissing?: boolean } = {},
+) => {
+  let conversation: Conversation | null = null;
+  const loadConversationByPublicId = (publicId: string) => {
     if (!loaders) {
       return models.Conversation.findOne({ where: { publicId } });
     } else {

@@ -67,7 +67,7 @@ export const main = async (options: { isDryRun: boolean; limit?: number; offset?
         converted++;
       }
     } catch (error) {
-      logger.error(`Error converting ${collective.slug} (id: ${collective.id}): ${error.message}`);
+      logger.error(`Error converting ${collective.slug} (id: ${collective.id}): ${(error as Error).message}`);
       skipped++;
     }
   }

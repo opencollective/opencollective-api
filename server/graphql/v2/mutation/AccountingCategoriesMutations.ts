@@ -1,4 +1,5 @@
-import { GraphQLList, GraphQLNonNull } from 'graphql';
+import type express from 'express';
+import { GraphQLFieldConfigMap, GraphQLList, GraphQLNonNull } from 'graphql';
 import { cloneDeep, isNil, pick, uniq } from 'lodash';
 import { Transaction } from 'sequelize';
 
@@ -13,7 +14,7 @@ import models, { sequelize } from '../../../models';
 import AccountingCategory, { AccountingCategoryAppliesTo } from '../../../models/AccountingCategory';
 import { AccountingCategoryRule } from '../../../models/AccountingCategoryRule';
 import { enforceScope } from '../../common/scope-check';
-import { Forbidden, ValidationFailed } from '../../errors';
+import { Forbidden, NotFound, ValidationFailed } from '../../errors';
 import { idDecode, IDENTIFIER_TYPES } from '../identifiers';
 import { AccountingCategoryInput, AccountingCategoryInputFields } from '../input/AccountingCategoryInput';
 import {
@@ -88,7 +89,7 @@ export default {
           }
 
           // Expense types are meaningless for balance-sheet categories
-          const isBalanceSheetKind = ['BALANCE_ACCOUNT', 'CLEARING_ACCOUNT'].includes(input.kind);
+          const isBalanceSheetKind = ['BALANCE_ACCOUNT', 'CLEARING_ACCOUNT'].includes(input.kind!);
           if (isBalanceSheetKind) {
             input.expensesTypes = null;
           }
@@ -145,26 +146,26 @@ export default {
           // If there's nothing to do, return early
           if (!toCreate.length && !toRemove.length && !toUpdate.length) {
             return;
-          } else if (toRemove.some(c => c.expenses.length)) {
+          } else if (toRemove.some(c => c.expenses!.length)) {
             // We'll probably want a way to archive a category at some point, but for now we'll prevent deleting a category that has expenses
             // attached as it could have bad consequences for accounting.
             throw new ValidationFailed(
               'Cannot remove accounting categories that have already been used in paid expenses. Please re-categorize the expenses first.',
             );
-          } else if (toRemove.some(c => c.orders.length)) {
+          } else if (toRemove.some(c => c.orders!.length)) {
             throw new ValidationFailed(
               'Cannot remove accounting categories that have already been used in contributions or added funds. Please re-categorize them first.',
             );
-          } else if (toRemove.some(c => c.balanceExpenses.length || c.balanceOrders.length)) {
+          } else if (toRemove.some(c => c.balanceExpenses!.length || c.balanceOrders!.length)) {
             throw new ValidationFailed(
               'Cannot remove accounting categories that are used as balance accounts on existing activity. Please re-categorize it first.',
             );
           }
 
           const balanceSheetKinds: string[] = ['BALANCE_ACCOUNT', 'CLEARING_ACCOUNT'];
-          const isCrossingKindFamily = ({ model, newValues }) =>
+          const isCrossingKindFamily = ({ model, newValues }: (typeof toUpdate)[number]) =>
             'kind' in newValues &&
-            balanceSheetKinds.includes(model.kind) !== balanceSheetKinds.includes(newValues.kind);
+            balanceSheetKinds.includes(model.kind!) !== balanceSheetKinds.includes(newValues.kind!);
           if (toUpdate.some(isCrossingKindFamily)) {
             throw new ValidationFailed(
               'Cannot change an accounting category between profit & loss and balance/clearing kinds. Please create a new category instead.',
@@ -213,7 +214,7 @@ export default {
           );
 
           // Create activity
-          await models.AccountingCategory.createEditActivity(account, req.remoteUser, {
+          await models.AccountingCategory.createEditActivity(account, req.remoteUser!, {
             added: newCategories.map(c => c.publicInfo),
             removed: toRemove.map(c => c.publicInfo),
             edited: updated,
@@ -260,57 +261,72 @@ export default {
       await checkFeatureAccess(account, FEATURE.ACCOUNTING_CATEGORIZATION_RULES, { loaders: req.loaders });
 
       const rules = await Promise.all(
-        args.rules.map(async (rule, ruleIndex) => {
-          let existingRuleId = null;
-          if (rule.id) {
-            const existingRule = await AccountingCategoryRule.findOne({ where: { publicId: rule.id } });
+        args.rules.map(
+          async (
+            rule: {
+              id?: string;
+              name: string;
+              enabled?: boolean | null;
+              predicates?: Parameters<typeof normalizeContributionAccountingCategoryRulePredicate>[0][];
+              accountingCategory: { id: string };
+            },
+            ruleIndex: number,
+          ) => {
+            let existingRuleId = null;
+            if (rule.id) {
+              const existingRule = await AccountingCategoryRule.findOne({ where: { publicId: rule.id } });
+              if (!existingRule) {
+                throw new NotFound('Contribution accounting category rule not found');
+              }
 
-            if (existingRule && existingRule.type !== 'CONTRIBUTION') {
-              throw new ValidationFailed('This mutation can only update contribution accounting category rules');
+              if (existingRule.type !== 'CONTRIBUTION') {
+                throw new ValidationFailed('This mutation can only update contribution accounting category rules');
+              }
+
+              if (existingRule.CollectiveId !== account.id) {
+                throw new Forbidden('You are not authorized to update this rule');
+              }
+
+              existingRuleId = existingRule.id;
             }
 
-            if (existingRule && existingRule.CollectiveId !== account.id) {
-              throw new Forbidden('You are not authorized to update this rule');
+            const normalizedPredicates = [];
+            for (let predicateIndex = 0; predicateIndex < (rule.predicates?.length || 0); predicateIndex++) {
+              const predicate = rule.predicates![predicateIndex];
+              const normalizedPredicate = await normalizeContributionAccountingCategoryRulePredicate(predicate);
+              normalizedPredicates[predicateIndex] = normalizedPredicate;
             }
 
-            existingRuleId = existingRule.id;
-          }
+            const accountingCategoryId = isEntityPublicId(
+              rule.accountingCategory.id,
+              EntityShortIdPrefix.AccountingCategory,
+            )
+              ? await AccountingCategory.findOne({ where: { publicId: rule.accountingCategory.id } }).then(c => c?.id)
+              : idDecode(rule.accountingCategory.id, IDENTIFIER_TYPES.ACCOUNTING_CATEGORY);
 
-          const normalizedPredicates = [];
-          for (let predicateIndex = 0; predicateIndex < (rule.predicates?.length || 0); predicateIndex++) {
-            const predicate = rule.predicates[predicateIndex];
-            const normalizedPredicate = await normalizeContributionAccountingCategoryRulePredicate(predicate);
-            normalizedPredicates[predicateIndex] = normalizedPredicate;
-          }
+            const accountingCategory =
+              accountingCategoryId && (await AccountingCategory.findByPk(accountingCategoryId));
+            if (!accountingCategory || accountingCategory.CollectiveId !== account.id) {
+              throw new ValidationFailed('This accounting category is not allowed for this host');
+            } else if (accountingCategory.kind && !['CONTRIBUTION', 'ADDED_FUNDS'].includes(accountingCategory.kind)) {
+              throw new ValidationFailed(
+                'Contribution accounting category rules can only target contribution or added funds categories',
+              );
+            }
 
-          const accountingCategoryId = isEntityPublicId(
-            rule.accountingCategory.id,
-            EntityShortIdPrefix.AccountingCategory,
-          )
-            ? await AccountingCategory.findOne({ where: { publicId: rule.accountingCategory.id } }).then(c => c?.id)
-            : idDecode(rule.accountingCategory.id, IDENTIFIER_TYPES.ACCOUNTING_CATEGORY);
-
-          const accountingCategory = accountingCategoryId && (await AccountingCategory.findByPk(accountingCategoryId));
-          if (!accountingCategory || accountingCategory.CollectiveId !== account.id) {
-            throw new ValidationFailed('This accounting category is not allowed for this host');
-          } else if (accountingCategory.kind && !['CONTRIBUTION', 'ADDED_FUNDS'].includes(accountingCategory.kind)) {
-            throw new ValidationFailed(
-              'Contribution accounting category rules can only target contribution or added funds categories',
-            );
-          }
-
-          return {
-            id: existingRuleId,
-            publicId: rule.id,
-            CollectiveId: account.id,
-            AccountingCategoryId: accountingCategoryId,
-            name: rule.name,
-            enabled: isNil(rule.enabled) ? true : rule.enabled,
-            type: 'CONTRIBUTION',
-            predicates: normalizedPredicates,
-            order: ruleIndex,
-          };
-        }),
+            return {
+              id: existingRuleId,
+              publicId: rule.id,
+              CollectiveId: account.id,
+              AccountingCategoryId: accountingCategoryId,
+              name: rule.name,
+              enabled: isNil(rule.enabled) ? true : rule.enabled,
+              type: 'CONTRIBUTION',
+              predicates: normalizedPredicates,
+              order: ruleIndex,
+            };
+          },
+        ),
       );
 
       await sequelize.transaction(async transaction => {
@@ -336,4 +352,4 @@ export default {
       return account;
     },
   },
-};
+} satisfies GraphQLFieldConfigMap<void, express.Request>;

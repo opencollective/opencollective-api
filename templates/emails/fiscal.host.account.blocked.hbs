@@ -1,0 +1,29 @@
+Subject: {{{host.name}}} has blocked {{#if isOrganization}}{{{account.name}}}{{else}}your account{{/if}}
+
+{{> header}}
+
+{{#if recipientName}}
+<p>Hi {{recipientName}},</p>
+{{else}}
+<p>Hi,</p>
+{{/if}}
+
+<p>
+  <a href="{{accountUrl host}}">{{host.name}}</a>, a fiscal host on Open Collective, has blocked
+  {{#if isOrganization}}<strong>{{account.name}}</strong>{{else}}your account{{/if}}.
+</p>
+
+<p>
+  This means {{#if isOrganization}}{{account.name}}{{else}}you{{/if}} can no longer contribute to the Collectives they
+  host, submit expenses to them, or apply to join them. Existing recurring contributions to those Collectives will not
+  be charged.
+</p>
+
+<p>Message from {{host.name}}:</p>
+<blockquote style="margin: 0 0 16px; padding: 8px 16px; border-left: 4px solid #dcdcdc; white-space: pre-line;">{{message}}</blockquote>
+
+<p>
+  If you have any questions, please <a href="{{config.host.website}}/{{host.slug}}/contact">contact {{host.name}}</a>.
+</p>
+
+{{> footer}}

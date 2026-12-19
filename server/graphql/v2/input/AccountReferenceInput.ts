@@ -1,10 +1,11 @@
 import { GraphQLBoolean, GraphQLInputObjectType, GraphQLInt, GraphQLString } from 'graphql';
 import { intersection, uniq } from 'lodash';
-import { FindOptions, InferAttributes, ProjectionAlias } from 'sequelize';
+import { FindOptions, InferAttributes, ProjectionAlias, Transaction, WhereOptions } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../../lib/permalink/entity-map';
 import models, { Collective, Op } from '../../../models';
-import { NotFound } from '../../errors';
+import { BadRequest, NotFound } from '../../errors';
+import { Loaders } from '../../loaders';
 import { idDecode } from '../identifiers';
 
 export const AccountReferenceInputFields = {
@@ -85,9 +86,21 @@ type FailoverAccountReferenceInput = {
  */
 export const fetchAccountWithReference = async (
   input: AccountReferenceInput | FailoverAccountReferenceInput,
-  { loaders = null, throwIfMissing = false, dbTransaction = undefined, lock = false, paranoid = true } = {},
+  {
+    loaders = null,
+    throwIfMissing = false,
+    dbTransaction = undefined,
+    lock = false,
+    paranoid = true,
+  }: {
+    loaders?: Loaders | null;
+    throwIfMissing?: boolean;
+    dbTransaction?: Transaction;
+    lock?: boolean;
+    paranoid?: boolean;
+  } = {},
 ): Promise<Collective> => {
-  const loadCollectiveById = id => {
+  const loadCollectiveById = (id: number) => {
     if (!loaders || dbTransaction) {
       return models.Collective.findByPk(id, { transaction: dbTransaction, lock, paranoid });
     } else {
@@ -95,7 +108,7 @@ export const fetchAccountWithReference = async (
     }
   };
 
-  const loadCollectiveByPublicId = publicId => {
+  const loadCollectiveByPublicId = (publicId: string) => {
     if (!loaders || dbTransaction) {
       return models.Collective.findOne({ where: { publicId }, paranoid, transaction: dbTransaction, lock });
     } else {
@@ -103,29 +116,29 @@ export const fetchAccountWithReference = async (
     }
   };
 
-  let collective;
+  let collective: Collective | null | undefined;
   if (isEntityPublicId(input.id, EntityShortIdPrefix.Collective)) {
     collective = await loadCollectiveByPublicId(input.id);
   } else if (input.id && typeof input.id === 'string') {
     const id = idDecode(input.id, 'account');
     collective = await loadCollectiveById(id);
-  } else if (input['legacyId'] || typeof input.id === 'number') {
+  } else if ((input as AccountReferenceInput)['legacyId'] || typeof input.id === 'number') {
     // TODO: It makes no sense to check for `input.id` being a number here, we're suppose to only use this function with account references
-    collective = await loadCollectiveById(input['legacyId'] || input.id);
+    collective = await loadCollectiveById((input as AccountReferenceInput)['legacyId'] || (input.id as number));
   } else if (input.slug) {
-    collective = await models.Collective.findOne({
-      where: { slug: input.slug.toLowerCase() },
-      paranoid,
-      transaction: dbTransaction,
-      lock,
-    });
+    const slug = input.slug.toLowerCase();
+    if (loaders && !dbTransaction && paranoid) {
+      collective = await loaders.Collective.bySlug.load(slug);
+    } else {
+      collective = await models.Collective.findOne({ where: { slug }, paranoid, transaction: dbTransaction, lock });
+    }
   } else {
-    throw new Error('Please provide an id or a slug');
+    throw new BadRequest('Please provide an id or a slug');
   }
   if (!collective && throwIfMissing) {
     throw new NotFound('Account Not Found');
   }
-  return collective;
+  return collective!;
 };
 
 /**
@@ -159,8 +172,8 @@ export const fetchAccountsWithReferences = async (
     return [];
   }
 
-  const getSQLConditionFromAccountReferenceInput = inputs => {
-    const conditions = [];
+  const getSQLConditionFromAccountReferenceInput = (inputs: AccountReferenceInput[]) => {
+    const conditions: WhereOptions<InferAttributes<Collective>>[] = [];
     inputs.forEach(input => {
       if (isEntityPublicId(input.id, EntityShortIdPrefix.Collective)) {
         conditions.push({ publicId: input.id });
@@ -171,7 +184,7 @@ export const fetchAccountsWithReferences = async (
       } else if (input.slug) {
         conditions.push({ slug: input.slug.toLowerCase() });
       } else {
-        throw new Error('Please provide an id or a slug');
+        throw new BadRequest('Please provide an id or a slug');
       }
     });
 
@@ -179,7 +192,7 @@ export const fetchAccountsWithReferences = async (
   };
 
   // Checks whether the given account and input matches
-  const accountMatchesInput = (account, input) => {
+  const accountMatchesInput = (account: Collective, input: AccountReferenceInput) => {
     if (isEntityPublicId(input.id, EntityShortIdPrefix.Collective)) {
       return account.publicId === input.id;
     } else if (input.id) {
@@ -205,7 +218,8 @@ export const fetchAccountsWithReferences = async (
   });
 
   // Check if all accounts were found
-  const accountLoadedForInput = input => accounts.some(account => accountMatchesInput(account, input));
+  const accountLoadedForInput = (input: AccountReferenceInput) =>
+    accounts.some(account => accountMatchesInput(account, input));
   if (throwIfMissing && !inputs.every(accountLoadedForInput)) {
     throw new NotFound('Accounts not found for some of the given inputs');
   }
@@ -218,7 +232,10 @@ export const fetchAccountsWithReferences = async (
  * from AccountReferenceInputs
  * TODO: this should be renamed to `fetchAccountsIdsWithReferences` (plural)
  */
-export const fetchAccountsIdsWithReference = async (accounts, options = null) => {
+export const fetchAccountsIdsWithReference = async (
+  accounts: AccountReferenceInput[] | null | undefined,
+  options: (Parameters<typeof fetchAccountsWithReferences>[1] & { loaders?: Loaders }) | null = null,
+) => {
   if (!accounts?.length) {
     return [];
   } else {

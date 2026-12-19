@@ -2,13 +2,14 @@ import type Express from 'express';
 import { QueryTypes } from 'sequelize';
 
 import { EntityShortIdPrefix, isEntityPublicId } from '../../lib/permalink/entity-map';
-import { Expense, sequelize, UploadedFile } from '../../models';
+import { Agreement, Expense, sequelize, TransactionsImport, UploadedFile } from '../../models';
 import { ExpenseStatus } from '../../models/Expense';
 import ExportRequest from '../../models/ExportRequest';
 import { idDecode, IDENTIFIER_TYPES } from '../v2/identifiers';
 
 import { canSeeExpenseAttachments, canSeeExpenseDraftPrivateDetails } from './expenses';
 import { canUseExportRequestsForAccount } from './export-requests';
+import { checkScope } from './scope-check';
 
 export async function hasProtectedUrlPermission(req: Express.Request, url: string) {
   const requestedUrl = new URL(url);
@@ -25,7 +26,7 @@ export async function hasProtectedUrlPermission(req: Express.Request, url: strin
     return false;
   }
 
-  let expenseId: number;
+  let expenseId: number | null | undefined;
   if (isEntityPublicId(encodedExpenseId, EntityShortIdPrefix.Expense)) {
     expenseId = await req.loaders.Expense.idByPublicId.load(encodedExpenseId);
     if (!expenseId) {
@@ -44,11 +45,11 @@ export async function hasProtectedUrlPermission(req: Express.Request, url: strin
 export async function hasUploadedFilePermission(
   req: Express.Request,
   uploadedFile: UploadedFile,
-  options?: { expenseId: number; draftKey?: string },
+  options?: { expenseId?: number | null; draftKey?: string | null },
 ): Promise<boolean> {
   const actualUrl = uploadedFile.getDataValue('url');
 
-  let expense = options.expenseId && (await Expense.findByPk(options.expenseId));
+  let expense = options!.expenseId && (await Expense.findByPk(options!.expenseId));
 
   if (expense && expense.status === ExpenseStatus.DRAFT) {
     const itemMatches = ((expense.data?.items as { url?: string }[]) || []).some(
@@ -65,7 +66,7 @@ export async function hasUploadedFilePermission(
       return true;
     }
 
-    if (fileIsInDraft && options.draftKey && expense.data.draftKey === options.draftKey) {
+    if (fileIsInDraft && options!.draftKey && expense.data!.draftKey === options!.draftKey) {
       return true;
     }
   }
@@ -89,6 +90,30 @@ export async function hasUploadedFilePermission(
     return canUseExportRequestsForAccount(req.remoteUser, account);
   }
 
+  if (uploadedFile.kind === 'AGREEMENT_ATTACHMENT' && checkScope(req, 'host')) {
+    // Agreement attachments follow the same permission rules as the agreement itself (host admins & accountants,
+    // `host` scope for OAuth/personal tokens)
+    const agreement = await Agreement.findOne({ where: { UploadedFileId: uploadedFile.id } });
+    if (agreement) {
+      await req.remoteUser.populateRoles();
+      if (Agreement.canSeeAgreementsForHostCollectiveId(req.remoteUser, agreement.HostCollectiveId)) {
+        return true;
+      }
+    }
+  }
+
+  if (uploadedFile.kind === 'TRANSACTIONS_IMPORT' && checkScope(req, 'transactions')) {
+    // Same permission as the `transactionsImport` GraphQL query: admins of the account that owns the import,
+    // `transactions` scope for OAuth/personal tokens
+    const transactionsImport = await TransactionsImport.findOne({ where: { UploadedFileId: uploadedFile.id } });
+    if (transactionsImport) {
+      await req.remoteUser.populateRoles();
+      if (req.remoteUser.isAdmin(transactionsImport.CollectiveId)) {
+        return true;
+      }
+    }
+  }
+
   const result = await sequelize.query<Array<{ ExpenseId: number }>>(
     `
     SELECT * FROM (
@@ -106,7 +131,9 @@ export async function hasUploadedFilePermission(
       UNION ALL
       (
         SELECT "ExpenseId"
-        FROM "ExpenseAttachedFiles" where url = :url
+        FROM "ExpenseAttachedFiles"
+        INNER JOIN "Expenses" ON "Expenses".id = "ExpenseId" AND "Expenses"."deletedAt" IS NULL
+        WHERE url = :url
       )
     ) LIMIT 1
   `,
@@ -130,5 +157,5 @@ export async function hasUploadedFilePermission(
     include: { association: 'fromCollective' },
   });
 
-  return canSeeExpenseAttachments(req, expense);
+  return canSeeExpenseAttachments(req, expense!);
 }

@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import gql from 'fake-tag';
 
+import { Application, User, UserToken } from '../../../../../server/models';
 import { fakeActivity, fakeApplication, fakeUser, fakeUserToken } from '../../../../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../../../../utils';
 
@@ -24,7 +25,7 @@ const applicationQuery = gql`
 `;
 
 describe('server/graphql/v2/query/ApplicationQuery', () => {
-  let userOwningTheToken, application, userToken;
+  let userOwningTheToken: User, application: Application, userToken: UserToken;
 
   before(async () => {
     await resetTestDB();

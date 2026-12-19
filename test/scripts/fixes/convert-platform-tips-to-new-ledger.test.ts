@@ -5,7 +5,7 @@ import OrderStatuses from '../../../server/constants/order-status';
 import PlatformConstants from '../../../server/constants/platform';
 import { TransactionKind } from '../../../server/constants/transaction-kind';
 import { getHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import models from '../../../server/models';
+import models, { Collective, Transaction } from '../../../server/models';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
 import {
   fakeCollective,
@@ -23,10 +23,10 @@ import { resetTestDB, seedDefaultVendors } from '../../utils';
 const TIP_EUR = 300e2;
 
 describe('scripts/fixes/convert-platform-tips-to-new-ledger', () => {
-  let eurHost, platformTipsAccount, tipCredit, transactionGroup;
+  let eurHost: Collective, platformTipsAccount: Collective | null, tipCredit, transactionGroup: string;
   // Pre-conversion snapshot of the legacy credit (captured before the conversion runs).
   let before;
-  let conversionStats;
+  let conversionStats: { converted: number; applicationFee: number; owed: number; skipped: number };
 
   // Wide window bracketing "now" (markAsPaid stamps the tip at the current time), comfortably
   // after the 2024-10-01 platform-account cutoff the script enforces.
@@ -82,7 +82,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger', () => {
     };
 
     // The host now opts in; we backfill its historical tips onto the new ledger.
-    await eurHost.update({ settings: { newPlatformTipsLedger: true } });
+    await eurHost.update({ data: { ...eurHost.data, newPlatformTipsLedger: true } });
     conversionStats = await convertPlatformTipsToNewLedger({
       hostSlug: eurHost.slug,
       from: FROM,
@@ -161,7 +161,11 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
   const FROM = '2026-01-01';
   const TO = '2027-01-01';
 
-  let host, platformTipsAccount, tipCredit, transactionGroup, conversionStats;
+  let host: Collective,
+    platformTipsAccount: Collective | null,
+    tipCredit: Transaction | null,
+    transactionGroup: string,
+    conversionStats: { converted: number; applicationFee: number; owed: number; skipped: number };
 
   beforeEach(async () => {
     await resetTestDB();
@@ -216,7 +220,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
     });
     transactionGroup = tipCredit.TransactionGroup;
 
-    await host.update({ settings: { newPlatformTipsLedger: true } });
+    await host.update({ data: { ...host.data, newPlatformTipsLedger: true } });
     conversionStats = await convertPlatformTipsToNewLedger({ hostSlug: host.slug, from: FROM, to: TO, dryRun: false });
     await tipCredit.reload();
     platformTipsAccount = await getHostPlatformTipsAccount(host);
@@ -264,7 +268,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
 });
 
 describe('scripts/fixes/convert-platform-tips-to-new-ledger (cross-host attribution)', () => {
-  let receivingHost, contributorHost;
+  let receivingHost: Collective, contributorHost: Collective;
 
   const FROM = '2026-01-01';
   const TO = '2027-01-01';
@@ -302,8 +306,8 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (cross-host attribut
     });
     await order.markAsPaid(hostAdmin);
 
-    await receivingHost.update({ settings: { newPlatformTipsLedger: true } });
-    await contributorHost.update({ settings: { newPlatformTipsLedger: true } });
+    await receivingHost.update({ data: { ...receivingHost.data, newPlatformTipsLedger: true } });
+    await contributorHost.update({ data: { ...contributorHost.data, newPlatformTipsLedger: true } });
   });
 
   it("does not let the contributor's host claim the tip", async () => {

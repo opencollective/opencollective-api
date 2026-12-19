@@ -11,17 +11,16 @@ import { QueryTypes } from 'sequelize';
 
 import FEATURE from '../../server/constants/feature';
 import OrderStatuses from '../../server/constants/order-status';
-import { floatAmountToCents } from '../../server/lib/currency';
 import logger from '../../server/lib/logger';
 import { createRefundTransaction } from '../../server/lib/payments';
 import { getHostsWithPayPalConnected, listPayPalTransactions } from '../../server/lib/paypal';
 import { recordOrderProcessed } from '../../server/lib/recurring-contributions';
 import { reportErrorToSentry, reportMessageToSentry } from '../../server/lib/sentry';
 import { parseToBoolean } from '../../server/lib/utils';
-import models, { Collective, Order, sequelize } from '../../server/models';
+import models, { Collective, sequelize } from '../../server/models';
 import Transaction from '../../server/models/Transaction';
 import { paypalRequestV2 } from '../../server/paymentProviders/paypal/api';
-import { recordPaypalCapture } from '../../server/paymentProviders/paypal/payment';
+import { getRefundedPaypalFeeInHostCurrency, recordPaypalCapture } from '../../server/paymentProviders/paypal/payment';
 import { PaypalCapture, PaypalTransactionSearchResult } from '../../server/types/paypal';
 import { runCronJob } from '../utils';
 
@@ -93,9 +92,20 @@ const getMissingTransactions = async (
 };
 
 /**
- * Load subscription and all its associations. Will fail if the subscription is not found or has missing associations.
+ * Outgoing transactions (negative amount) are payments made by the host itself, e.g. a SaaS subscription it pays
+ * with PayPal. They share the event codes of contributions but are not ours to record, and fetching their capture
+ * fails with a 401 since the host is not the payee.
  */
-const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
+const isIncomingTransaction = (transaction: PaypalTransactionSearchResult['transaction_details'][0]): boolean => {
+  const amount = parseFloat(transaction.transaction_info.transaction_amount?.value);
+  return !(amount < 0);
+};
+
+/**
+ * Load subscription and all its associations. Returns null if the subscription is not found (it was likely created
+ * outside the platform) and fails if it has missing associations.
+ */
+const loadDataForSubscription = async (paypalSubscriptionId: string | undefined, expectedHost: Collective) => {
   let subscription = await models.Subscription.findOne({ where: { paypalSubscriptionId }, paranoid: false });
   if (!subscription) {
     [subscription] = await sequelize.query(
@@ -110,11 +120,11 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   if (!subscription) {
-    throw new Error(`Could not find subscription ${paypalSubscriptionId}`);
+    return null;
   }
 
   // Load associations
-  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'];
+  const requiredAssociations = ['paymentMethod', 'createdByUser', 'collective', 'fromCollective'] as const;
   const order = await models.Order.findOne({
     paranoid: false,
     where: { SubscriptionId: subscription.id },
@@ -126,7 +136,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   if (!requiredAssociations.every(association => order[association] && !order[association].deletedAt)) {
-    const getAssociationStatus = association =>
+    const getAssociationStatus = (association: (typeof requiredAssociations)[number]) =>
       !order[association]
         ? `${association}: missing`
         : order[association].deletedAt
@@ -140,7 +150,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   } else if (
     subscription.deletedAt ||
     order.deletedAt ||
-    !requiredAssociations.every(association => !order[association].deletedAt)
+    !requiredAssociations.every(association => !order[association]!.deletedAt)
   ) {
     throw new Error(
       `Subscription ${subscription.id} has deleted entities, please restore them first: ${requiredAssociations.map(
@@ -150,7 +160,7 @@ const loadDataForSubscription = async (paypalSubscriptionId, expectedHost) => {
   }
 
   // Check host
-  const host = await order.collective.getHostCollective();
+  const host = await order.collective!.getHostCollective();
   if (!host) {
     throw new Error(
       `Could not find host for PayPal subscription ${paypalSubscriptionId} (subscription #${subscription.id})`,
@@ -172,15 +182,28 @@ const handleSubscriptionTransaction = async (
   transaction: PaypalTransactionSearchResult['transaction_details'][0],
   captureDetails: PaypalCapture,
 ) => {
-  let order: Order, subscription;
+  let data: Awaited<ReturnType<typeof loadDataForSubscription>>;
   const paypalSubscriptionId = transaction.transaction_info.paypal_reference_id;
   try {
-    ({ order, subscription } = await loadDataForSubscription(paypalSubscriptionId, host));
+    data = await loadDataForSubscription(paypalSubscriptionId, host);
   } catch (e) {
-    logger.error(`Error while loading data for subscription ${paypalSubscriptionId}: ${e.message}`);
-    reportErrorToSentry(e, { extra: { paypalSubscriptionId, transaction } });
+    logger.error(`Error while loading data for subscription ${paypalSubscriptionId}: ${(e as Error).message}`);
+    reportErrorToSentry(e as Error, { extra: { paypalSubscriptionId, transaction } });
     return;
   }
+
+  if (!data) {
+    // The subscription could have been created outside the platform (hosts can use their PayPal account for other things)
+    logger.warn(`Could not find subscription ${paypalSubscriptionId}, skipping`);
+    reportMessageToSentry(`Could not find subscription for PayPal subscription transaction`, {
+      extra: { hostSlug: host.slug, paypalSubscriptionId, transaction },
+      feature: FEATURE.PAYPAL_DONATIONS,
+      severity: 'warning',
+    });
+    return;
+  }
+
+  const { order, subscription } = data;
 
   const msg = `Record subscription transaction ${transaction.transaction_info.transaction_id} for order #${order.id}`;
   logger.info(DRY_RUN ? `DRY RUN: ${msg}` : msg);
@@ -336,8 +359,8 @@ const getMissingRefundTransactions = async (
     try {
       paypalPayload = await paypalRequestV2(`payments/refunds/${refundId}`, host, 'GET');
     } catch (e) {
-      logger.error(`Error fetching refund ${refundId} for capture ${captureId}: ${e.message}`);
-      reportErrorToSentry(e, {
+      logger.error(`Error fetching refund ${refundId} for capture ${captureId}: ${(e as Error).message}`);
+      reportErrorToSentry(e as Error, {
         extra: { transactionId: dbTransaction.id, captureId, refundId, hostSlug: host.slug, eventCode },
       });
       continue;
@@ -366,7 +389,7 @@ const getDateChunks = (fromDate: moment.Moment, toDate: moment.Moment, nbOfDays 
   return dateChunks;
 };
 
-const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.Moment) => {
+const processHost = async (host: Collective, periodStart: moment.Moment, periodEnd: moment.Moment) => {
   // PayPal doesn't let you fetch date ranges greater than 31 days, so we're splitting the date range in chunks
   for (const { fromDate, toDate } of getDateChunks(periodStart, periodEnd)) {
     let currentPage = 1;
@@ -392,7 +415,7 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
           return;
         }
       } catch (e) {
-        if (e.message.includes('Authorization failed due to insufficient permissions')) {
+        if ((e as Error).message.includes('Authorization failed due to insufficient permissions')) {
           reportMessageToSentry(`PayPal: Skipping @${host.slug} because Transactions Search API is not enabled`, {
             extra: { fullResponse, fromDate, toDate, currentPage, totalPages },
             feature: FEATURE.PAYPAL_DONATIONS,
@@ -400,7 +423,7 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
           });
           return;
         } else {
-          reportErrorToSentry(e, {
+          reportErrorToSentry(e as Error, {
             extra: { fullResponse, fromDate, toDate, currentPage, totalPages },
             feature: FEATURE.PAYPAL_DONATIONS,
             severity: 'error',
@@ -420,8 +443,8 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
         break;
       }
 
-      const filteredTransactions = transactions.filter(t =>
-        WATCHED_EVENT_TYPES.includes(t.transaction_info.transaction_event_code),
+      const filteredTransactions = transactions.filter(
+        t => WATCHED_EVENT_TYPES.includes(t.transaction_info.transaction_event_code) && isIncomingTransaction(t),
       );
 
       // Print period
@@ -445,9 +468,9 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
           captureDetails = (await paypalRequestV2(captureUrl, host, 'GET')) as PaypalCapture;
         } catch (e) {
           logger.error(
-            `Error while fetching capture details for ${transaction.transaction_info.transaction_id}: ${e.message}`,
+            `Error while fetching capture details for ${transaction.transaction_info.transaction_id}: ${(e as Error).message}`,
           );
-          reportErrorToSentry(e, { extra: { transaction, hostSlug: host.slug } });
+          reportErrorToSentry(e as Error, { extra: { transaction, hostSlug: host.slug } });
           continue;
         }
 
@@ -460,10 +483,20 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
         }
 
         // Handle the transaction differently based on its type
-        if (transaction.transaction_info.transaction_event_code === 'T0002') {
-          await handleSubscriptionTransaction(host, transaction, captureDetails);
-        } else if (transaction.transaction_info.transaction_event_code === 'T0006') {
-          await handleCheckoutTransaction(host, transaction, captureDetails);
+        try {
+          if (transaction.transaction_info.transaction_event_code === 'T0002') {
+            await handleSubscriptionTransaction(host, transaction, captureDetails);
+          } else if (transaction.transaction_info.transaction_event_code === 'T0006') {
+            await handleCheckoutTransaction(host, transaction, captureDetails);
+          }
+        } catch (e) {
+          logger.error(
+            `Error while recording PayPal transaction ${transaction.transaction_info.transaction_id}: ${(e as Error).message}`,
+          );
+          reportErrorToSentry(e as Error, {
+            extra: { transaction, hostSlug: host.slug },
+            feature: FEATURE.PAYPAL_DONATIONS,
+          });
         }
       }
 
@@ -473,13 +506,16 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
       const paypalRefundedTransactions = await getMissingRefundTransactions(transactions, host);
       for (const { dbTransaction: transaction, eventCode, paypalPayload } of paypalRefundedTransactions) {
         const isReversal = eventCode === 'T1106';
-        const refundedPaypalFee = floatAmountToCents(
-          parseFloat(get(paypalPayload, 'seller_payable_breakdown.paypal_fee.value', '0.00') as string),
+        const refundedPaypalFee = getRefundedPaypalFeeInHostCurrency(
+          transaction,
+          get(paypalPayload, 'seller_payable_breakdown.paypal_fee.value', '0.00') as string,
         );
 
-        // Flag partial refunds/reversals for manual investigation
-        const totalRefundedCents = floatAmountToCents(
-          parseFloat(get(paypalPayload, 'seller_payable_breakdown.total_refunded_amount.value', '0') as string),
+        // Flag partial refunds/reversals for manual investigation. PayPal returns the refunded amount in the
+        // capture currency, so convert it to the host currency before comparing it with the ledger.
+        const totalRefundedCents = getRefundedPaypalFeeInHostCurrency(
+          transaction,
+          get(paypalPayload, 'seller_payable_breakdown.total_refunded_amount.value', '0') as string,
         );
         const originalProcessorFee = Math.abs(
           transaction.paymentProcessorFeeInHostCurrency ||
@@ -503,12 +539,20 @@ const processHost = async (host, periodStart: moment.Moment, periodEnd: moment.M
         const msg = `Record missing ${isReversal ? 'reversal' : 'refund'} for PayPal capture ${(transaction.data as { paypalCaptureId?: string }).paypalCaptureId} (transaction #${transaction.id})`;
         logger.info(DRY_RUN ? `DRY RUN: ${msg}` : msg);
         if (!DRY_RUN) {
-          await createRefundTransaction(
-            transaction,
-            refundedPaypalFee,
-            { paypalResponse: paypalPayload, isRefundedFromPayPal: true },
-            null,
-          );
+          try {
+            await createRefundTransaction(
+              transaction,
+              refundedPaypalFee,
+              { paypalResponse: paypalPayload, isRefundedFromPayPal: true },
+              null,
+            );
+          } catch (e) {
+            logger.error(`Error while recording refund for transaction #${transaction.id}: ${(e as Error).message}`);
+            reportErrorToSentry(e as Error, {
+              extra: { transactionId: transaction.id, hostSlug: host.slug },
+              feature: FEATURE.PAYPAL_DONATIONS,
+            });
+          }
         }
       }
     } while (currentPage++ < totalPages);
@@ -536,6 +580,7 @@ export const run = async () => {
     return;
   } else if (!fromDate || !toDate || fromDate.isAfter(toDate)) {
     logger.error(`Invalid date range: ${fromDate} - ${toDate}`);
+    return;
   }
 
   logger.info(`Starting reconciliation job for PayPal transactions between ${fromDate} and ${toDate}`);

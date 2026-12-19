@@ -7,7 +7,11 @@ import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
 import models, { Op } from '../../../../models';
 import { GraphQLUpdateCollection } from '../../collection/UpdateCollection';
 import { AccountTypeToModelMapping, GraphQLAccountType } from '../../enum';
-import { fetchAccountsWithReferences, GraphQLAccountReferenceInput } from '../../input/AccountReferenceInput';
+import {
+  type AccountReferenceInput,
+  fetchAccountsWithReferences,
+  GraphQLAccountReferenceInput,
+} from '../../input/AccountReferenceInput';
 import {
   GraphQLUpdateChronologicalOrderInput,
   UPDATE_CHRONOLOGICAL_ORDER_INPUT_DEFAULT_VALUE,
@@ -38,35 +42,45 @@ const UpdatesCollectionQuery = {
       defaultValue: UPDATE_CHRONOLOGICAL_ORDER_INPUT_DEFAULT_VALUE,
     },
   },
-  async resolve(_: void, args, req: express.Request): Promise<CollectionReturnType> {
+  async resolve(
+    _: void,
+    args: {
+      limit: number;
+      offset: number;
+      accountTag?: string[];
+      accountType?: (keyof typeof AccountTypeToModelMapping)[];
+      host?: AccountReferenceInput[];
+      onlyChangelogUpdates?: boolean;
+      orderBy: { field: string; direction: 'ASC' | 'DESC' };
+    },
+    req: express.Request,
+  ): Promise<CollectionReturnType> {
     const { offset, limit } = args;
-    const where = {
+    const where: Record<string, unknown> = {
       // Only return published updates
       publishedAt: { [Op.ne]: null },
       // Only return updates that are public
       isPrivate: false,
     };
-    let include;
+    const include = {
+      model: models.Collective,
+      as: 'collective',
+      required: true,
+      // Updates are not available for private accounts
+      where: { isPrivate: false } as Record<string, unknown>,
+    };
 
-    if (args.host || args.accountTag || args.accountType?.length) {
-      include = {
-        model: models.Collective,
-        as: 'collective',
-        required: true,
-        where: {},
-      };
-      if (args.host) {
-        const hosts = await fetchAccountsWithReferences(args.host, { throwIfMissing: true });
-        await assertCanSeeAllAccounts(req, hosts);
-        const hostCollectiveIds = uniq(hosts.map(host => host.id));
-        include.where = { ...include.where, HostCollectiveId: hostCollectiveIds, approvedAt: { [Op.ne]: null } };
-      }
-      if (args.accountTag) {
-        include.where = { ...include.where, tags: { [Op.overlap]: args.accountTag } };
-      }
-      if (args.accountType?.length) {
-        include.where = { ...include.where, type: args.accountType.map(value => AccountTypeToModelMapping[value]) };
-      }
+    if (args.host) {
+      const hosts = await fetchAccountsWithReferences(args.host, { throwIfMissing: true });
+      await assertCanSeeAllAccounts(req, hosts);
+      const hostCollectiveIds = uniq(hosts.map(host => host.id));
+      include.where = { ...include.where, HostCollectiveId: hostCollectiveIds, approvedAt: { [Op.ne]: null } };
+    }
+    if (args.accountTag) {
+      include.where = { ...include.where, tags: { [Op.overlap]: args.accountTag } };
+    }
+    if (args.accountType?.length) {
+      include.where = { ...include.where, type: args.accountType.map(value => AccountTypeToModelMapping[value]) };
     }
 
     if (args.onlyChangelogUpdates) {

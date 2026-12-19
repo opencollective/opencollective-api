@@ -6,9 +6,6 @@
       "benchmark": true
     }
   },
-  "opensearch": {
-    "url": "http://localhost:9200"
-  },
   "fees": {
     "default": {
       "hostPercent": 5,
@@ -23,11 +20,6 @@
   },
   "log": {
     "level": "warn"
-  },
-  "aws": {
-    "s3": {
-      "bucket": "opencollective-test"
-    }
   },
   "taxForms": {
     "aws": {
@@ -50,5 +42,24 @@
   },
   "fixer": {
     "accessKey": "UNDEFINED_FIXER_ACCESS_KEY"
+  },
+  "limits": {
+    "search": {
+      "global": {
+        "perMinutePerIp": 100000
+      }
+    }
+  },
+  "keys": {
+    "opencollective": {
+      "serviceSecrets": {
+        "frontend": "public-frontend",
+        "images": "public-images",
+        "rest": "public-rest",
+        "pdf": "public-pdf",
+        "contributors-svg": "public-contributors-svg",
+        "workers": "public-workers"
+      }
+    }
   }
 }
