@@ -106,7 +106,7 @@
     "pg-listen": "1.7.0",
     "plaid": "52.2.0",
     "redis": "6.4.0",
-    "sanitize-html": "2.18.2",
+    "sanitize-html": "2.19.0",
     "sequelize": "6.37.8",
     "sequelize-cli": "6.6.5",
     "sharp": "0.35.6",
