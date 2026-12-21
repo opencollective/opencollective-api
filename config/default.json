@@ -152,7 +152,8 @@
     "slowRequest": false,
     "slowRequestThreshold": 1000,
     "slowMiddleware": false,
-    "slowMiddlewareThreshold": 1000
+    "slowMiddlewareThreshold": 1000,
+    "highHeapThreshold": 1600
   },
   "aws": {
     "s3": {
