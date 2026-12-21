@@ -36,6 +36,34 @@ const tierOrdersQuery = gql`
 describe('server/graphql/v2/object/Tier', () => {
   before(resetTestDB);
 
+  describe('tier query', () => {
+    const tierQuery = gql`
+      query Tier($tierId: Int!) {
+        tier(tier: { legacyId: $tierId }) {
+          id
+          name
+        }
+      }
+    `;
+
+    it('is not returned to a random user when the account is private', async () => {
+      const organization = await fakePrivateOrganization();
+      const tier = await fakeTier({ CollectiveId: organization.id });
+      const result = await graphqlQueryV2(tierQuery, { tierId: tier.id }, await fakeUser());
+      expect(result.errors).to.exist;
+      expect(result.data?.tier).to.not.exist;
+    });
+
+    it('is returned to an admin of the private account', async () => {
+      const admin = await fakeUser();
+      const organization = await fakePrivateOrganization({ admin });
+      const tier = await fakeTier({ CollectiveId: organization.id });
+      const result = await graphqlQueryV2(tierQuery, { tierId: tier.id }, admin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.tier.name).to.eq(tier.name);
+    });
+  });
+
   describe('orders', () => {
     it('returns orders sorted by id, so that pages neither skip nor repeat orders', async () => {
       const tier = await fakeTier();
