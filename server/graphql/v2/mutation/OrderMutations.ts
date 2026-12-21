@@ -407,7 +407,10 @@ const orderMutations = {
 
       let paymentMethod;
       if (order.isBalanceTransfer && !order.paymentMethod) {
-        const internalTransferPaymentMethod = await fromCollective!.getOrCreateInternalPaymentMethod();
+        if (!fromCollective) {
+          throw new ValidationFailed('fromAccount is required for balance transfers');
+        }
+        const internalTransferPaymentMethod = await fromCollective.getOrCreateInternalPaymentMethod();
         paymentMethod = internalTransferPaymentMethod;
       } else {
         paymentMethod = await getLegacyPaymentMethodFromPaymentMethodInput(order.paymentMethod);
@@ -1590,6 +1593,9 @@ const orderMutations = {
       }
 
       const paymentIntentInput = args.stripePaymentIntent;
+      if (!paymentIntentInput.amount.currency) {
+        throw new ValidationFailed('amount.currency is required');
+      }
 
       const toAccount = await fetchAccountWithReference(paymentIntentInput.toAccount, { throwIfMissing: true });
       await assertCanSeeAccount(req, toAccount);

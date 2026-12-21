@@ -104,7 +104,7 @@ const transactionMutations = {
       checkRemoteUserCanUseTransactions(req);
 
       // get transaction info
-      const transaction = (await fetchTransactionWithReference(args.transaction))!;
+      const transaction = (await fetchTransactionWithReference(args.transaction, { throwIfMissing: true }))!;
 
       const canUserReject = await canReject(transaction, undefined, req);
       if (!canUserReject) {

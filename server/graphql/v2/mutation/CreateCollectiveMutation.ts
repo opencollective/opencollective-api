@@ -104,6 +104,9 @@ async function createCollective(
     if (args.applicationData?.useGithubValidation) {
       assert(!isPrivate, new ValidationFailed('Cannot create a private collective with Github validation'));
       const githubHandle = github.getGithubHandleFromUrl(repositoryUrl) || args.collective.githubHandle;
+      if (!githubHandle) {
+        throw new ValidationFailed('A GitHub repository or organization URL is required');
+      }
       host = await defaultHostCollective('opensource');
 
       try {
