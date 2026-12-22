@@ -40,7 +40,7 @@ const HAS_TRIGRAM = /[\p{L}\p{N}]{3}/u;
  * No index can serve that condition, an `OR` across two tables: on a large host, PostgreSQL joins every account to
  * every user to evaluate it (600k rows read and removed to return 26). Here, each table is searched on its own
  * through its trigram indexes (`collectives__name_trgm`, `collectives__slug_trgm`, `users__email_trgm`), and the
- * caller filters the community with `fc.id = ANY(<ids>)`.
+ * caller filters the community with `fc.id = ANY(<ids>)`, then decides who can be found by their email.
  *
  * Returns `null` when the regular condition should be used instead: see `COMMUNITY_SEARCH_LIMITS`.
  */

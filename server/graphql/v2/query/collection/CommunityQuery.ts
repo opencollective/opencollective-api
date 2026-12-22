@@ -117,6 +117,15 @@ const selectBlockedAccountsSummary = (hostId: number) => {
   return direct.union(covered).as('cas');
 };
 
+/**
+ * The relations that come with access to the private info (e.g. email) of a person. An approximation of
+ * `canSeePrivateProfileInfo`, from what the summary has. Submitting or approving expenses is not enough.
+ */
+const RELATIONS_WITH_PRIVATE_INFO = ['ADMIN', 'CONTRIBUTOR', 'ATTENDEE', 'PAYEE', 'GRANTEE'];
+
+/** Filters on information that is not public on the profile */
+const PRIVATE_INFORMATION_FIELDS: MissingInformationField[] = ['LEGAL_NAME', 'ADDRESS', 'COUNTRY_OF_INCORPORATION'];
+
 type CommunitySummaryOptions = {
   orderBy?: {
     field?: string;
@@ -243,6 +252,13 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
     if ('relation' in replacements && replacements.relation && replacements.relation.length > 0) {
       query = query.where(({ eb }) => eb(sql`cas."relations"`, '@>', sql`${replacements.relation}::jsonb`));
     }
+    // Blocked accounts are listed even without a relation to the host: these are only found by their public information
+    const isFilteringOnPrivateInfo =
+      parsed?.type === 'email' ||
+      replacements.missingInformation?.some(field => PRIVATE_INFORMATION_FIELDS.includes(field));
+    if (replacements.isBlocked && isFilteringOnPrivateInfo) {
+      query = query.where('cas.relations', 'is not', null);
+    }
     if (replacements.missingInformation?.length) {
       query = query.where(({ eb, or }) =>
         or(
@@ -297,15 +313,27 @@ const getHostCommunity = async (replacements: CommunitySummaryArgs, options?: Co
         }
       } else if (parsed.type === 'publicId') {
         query = query.where(sql.ref('fc.publicId'), '=', parsed.term);
-      } else if (searchAccountIds) {
-        // Same accounts as the generic text search below. One array parameter, whatever the number of IDs.
-        query = query.where(sql<boolean>`fc.id = ANY(${searchAccountIds}::int[])`);
       } else if (parsed.type !== 'email') {
         // Generic text search (email case is handled by the INNER JOIN above)
         const sanitizedTerm = sanitizeSearchTermForILike(parsed.term.toString());
         const pattern = `%${sanitizedTerm}%`;
+        if (searchAccountIds) {
+          // Same accounts as the condition below. One array parameter, whatever the number of IDs.
+          query = query.where(sql<boolean>`fc.id = ANY(${searchAccountIds}::int[])`);
+        } else {
+          query = query.where(({ eb, or }) =>
+            or([eb('fc.name', 'ilike', pattern), eb('fc.slug', 'ilike', pattern), eb('u.email', 'ilike', pattern)]),
+          );
+        }
+
+        // A match by email only counts with a relation that gives access to it. A separate condition, as adding the
+        // relation to the one above makes PostgreSQL join all the accounts before it filters them.
         query = query.where(({ eb, or }) =>
-          or([eb('fc.name', 'ilike', pattern), eb('fc.slug', 'ilike', pattern), eb('u.email', 'ilike', pattern)]),
+          or([
+            eb('fc.name', 'ilike', pattern),
+            eb('fc.slug', 'ilike', pattern),
+            sql<boolean>`cas."relations" ?| ${RELATIONS_WITH_PRIVATE_INFO}::text[]`,
+          ]),
         );
       }
     }

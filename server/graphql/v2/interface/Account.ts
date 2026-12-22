@@ -1408,12 +1408,18 @@ const accountFieldsDefinition = () => ({
         return null;
       }
 
-      // Incognito profiles are transparent to host admins: they report the blocks of the person behind them
+      // Incognito profiles report the blocks of the person behind them, to those who can see them in `mainProfile`
       let blockedAccount = account;
       if (account.isIncognito) {
         if (!checkScope(req, 'incognito')) {
           return null;
+        } else if (
+          !canSeeIncognitoProfile(req, account) &&
+          !getContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, account.id)
+        ) {
+          return null;
         }
+
         blockedAccount = await req.loaders.Collective.mainProfileFromIncognito.load(account.id);
         if (!blockedAccount) {
           return [];

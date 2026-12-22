@@ -7,6 +7,7 @@ import models from '../../../../../server/models';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeIncognitoProfile,
   fakeMemberInvitation,
   fakePlatformSubscription,
   fakeUser,
@@ -147,6 +148,26 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, host applications
       });
     }
 
+    it('does not check the invited incognito profiles, which cannot become admins', async () => {
+      await block();
+      for (const owner of [user, await fakeUser()]) {
+        const incognito = await fakeIncognitoProfile(owner);
+        // In the application
+        const inviteMembers = [{ memberAccount: { legacyId: incognito.id }, role: 'ADMIN' }];
+        const result = await apply(otherUser, { account: await unhostedCollective(otherUser), inviteMembers });
+        expect(result.errors?.[0]?.message).to.eq('Cannot find invited user');
+
+        // Before it
+        const account = await unhostedCollective(otherUser);
+        await fakeMemberInvitation({
+          CollectiveId: account.id,
+          MemberCollectiveId: incognito.id,
+          role: roles.ADMIN,
+        });
+        expect((await apply(otherUser, { account })).errors).to.not.exist;
+      }
+    });
+
     it('remains possible to other fiscal hosts', async () => {
       await block();
       const otherHost = await fakeActiveHost({ settings: { apply: true } });
@@ -220,6 +241,20 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, host applications
     );
     expect(result.errors?.[0]?.message).to.eq(REFUSAL);
     expect(await models.Collective.findOne({ where: { slug: collective.slug } })).to.be.null;
+  });
+
+  it('does not find the incognito profiles invited to a new collective', async () => {
+    await block();
+    for (const owner of [user, await fakeUser()]) {
+      const incognito = await fakeIncognitoProfile(owner);
+      const inviteMembers = [{ memberAccount: { legacyId: incognito.id }, role: 'ADMIN' }];
+      const result = await graphqlQueryV2(
+        createCollectiveMutation,
+        { collective: newAccount(), host: { legacyId: host.id }, inviteMembers },
+        otherUser,
+      );
+      expect(result.errors?.[0]?.message).to.eq('Cannot find invited user');
+    }
   });
 
   describe('creating a project under a hosted collective', () => {

@@ -180,7 +180,9 @@ export const assertCanApplyToHost = async (
   }
 
   const admins = adminsOf ? await getAdminAccounts(adminsOf) : [];
-  if (await isBlockedByHost(hostId, { user, accounts: [...accounts, ...admins] })) {
+  // Incognito profiles are left out: they can be invited as admins, but never become one
+  const applicants = [...accounts, ...admins].filter(account => !account?.isIncognito);
+  if (await isBlockedByHost(hostId, { user, accounts: applicants })) {
     throw new Forbidden(APPLICATION_REFUSAL_MESSAGE);
   }
 };
