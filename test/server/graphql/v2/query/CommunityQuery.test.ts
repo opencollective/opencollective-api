@@ -1084,6 +1084,39 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       sandbox.stub(CommunitySearchLib.COMMUNITY_SEARCH_LIMITS, 'minScopeRows').value(12);
       await expectSearchResults({ searchTerm: 'zeppelin', relation: ['ADMIN'] }, [gina], { accountsFirst: false });
     });
+
+    it('searches by part of an email for the relations that give access to it only', async () => {
+      const outsider = await fakeUser(
+        { email: 'olga.partialmatch@community-search.test' },
+        { name: 'Olga Outsider', slug: 'olga-outsider' },
+      );
+      const addActivity = async (type: string, values: Record<string, unknown>) => {
+        await fakeActivity({
+          type: type as never,
+          CollectiveId: searchCollective.id,
+          HostCollectiveId: searchHost.id,
+          ...values,
+        });
+        await refreshCommunityMaterializedViews();
+      };
+
+      // Submitting (e.g. for an organization) or approving an expense
+      await addActivity('collective.expense.created', { UserId: outsider.id, FromCollectiveId: zeppelinOrg.id });
+      await addActivity('collective.expense.approved', { UserId: outsider.id, FromCollectiveId: zeppelinOrg.id });
+      await expectSearchResults({ searchTerm: 'partialmatch' }, []);
+      await expectSearchResults({ searchTerm: 'partialmatch@community' }, []);
+      await expectSearchResults({ searchTerm: 'Olga' }, [outsider]);
+      await expectSearchResults({ searchTerm: 'olga-outsider' }, [outsider]);
+      const fullEmail = 'olga.partialmatch@community-search.test';
+      await expectSearchResults({ searchTerm: fullEmail }, [outsider], { accountsFirst: false });
+
+      // Being paid
+      await addActivity('collective.expense.paid', {
+        UserId: searchHostAdmin.id,
+        FromCollectiveId: outsider.CollectiveId,
+      });
+      await expectSearchResults({ searchTerm: 'partialmatch' }, [outsider]);
+    });
   });
 
   describe('order among accounts with the same name or total', () => {
@@ -1591,6 +1624,24 @@ describe('server/graphql/v2/query/CommunityQuery', () => {
       expect(await getIds({ isBlocked: true, searchTerm: 'Dana' })).to.deep.equal([unrelatedUser.CollectiveId]);
       expect(await getIds({ isBlocked: true, relation: ['CONTRIBUTOR'] })).to.deep.equal([contributor1.CollectiveId]);
       expect(await getIds({ isBlocked: true, type: ['ORGANIZATION'] })).to.be.empty;
+    });
+
+    it('only finds the accounts without activity by their public information', async () => {
+      const search = (searchTerm: string) => getIds({ isBlocked: true, searchTerm });
+      const missing = (field: string) => getIds({ isBlocked: true, missingInformation: [field] });
+      expect(await search('Dana')).to.deep.equal([unrelatedUser.CollectiveId]);
+      expect(await search(`@${unrelatedUser.collective!.slug}`)).to.deep.equal([unrelatedUser.CollectiveId]);
+      for (const field of ['LEGAL_NAME', 'ADDRESS', 'COUNTRY_OF_INCORPORATION']) {
+        expect(await missing(field)).to.deep.equal([contributor1.CollectiveId]);
+      }
+      for (const [person, isFound] of [
+        [unrelatedUser, false],
+        [contributor1, true],
+      ] as const) {
+        const expected = isFound ? [person.CollectiveId] : [];
+        expect(await search(person.email)).to.deep.equal(expected);
+        expect(await search(person.email.split('@')[0])).to.deep.equal(expected);
+      }
     });
 
     it('excludes blocked accounts when false', async () => {

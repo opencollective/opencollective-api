@@ -3,6 +3,7 @@ import gql from 'fake-tag';
 
 import OAuthScopes from '../../../../../server/constants/oauth-scopes';
 import OrderStatuses from '../../../../../server/constants/order-status';
+import MemberRoles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { blockAccount, isBlockedByHost } from '../../../../../server/lib/moderation/blocked-accounts';
 import models, { sequelize } from '../../../../../server/models';
@@ -11,6 +12,8 @@ import {
   fakeCollective,
   fakeEvent,
   fakeExpense,
+  fakeIncognitoProfile,
+  fakeMember,
   fakeOrder,
   fakeOrganization,
   fakePaymentMethod,
@@ -21,6 +24,7 @@ import {
 import { graphqlQueryV2, oAuthGraphqlQueryV2, resetTestDB } from '../../../../utils';
 
 const REFUSAL = 'This fiscal host cannot accept this transaction';
+const PAYEE_REFUSAL = 'This account cannot be used for payouts';
 
 const editExpenseMutation = gql`
   mutation EditExpense($expense: ExpenseUpdateInput!, $draftKey: String, $isDraftEdit: Boolean) {
@@ -81,6 +85,18 @@ const hostBlocksQuery = gql`
         reason
         sourceAccount {
           legacyId
+        }
+      }
+    }
+  }
+`;
+
+const orderHostBlocksQuery = gql`
+  query OrderHostBlocks($order: OrderReferenceInput!, $host: AccountReferenceInput!) {
+    order(order: $order) {
+      fromAccount {
+        hostBlocks(host: $host) {
+          reason
         }
       }
     }
@@ -194,6 +210,25 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
       expect(result.errors?.[0]?.message).to.not.exist;
       expect((await expense.reload()).tags).to.deep.eq(['reviewed']);
     });
+
+    it('cannot set an incognito profile as the payee', async () => {
+      const author = await fakeUser();
+      const expense = await fakeExpense({
+        CollectiveId: collective.id,
+        FromCollectiveId: author.CollectiveId,
+        UserId: author.id,
+        status: 'PENDING',
+        type: 'INVOICE',
+      });
+      await block();
+      for (const owner of [user, await fakeUser()]) {
+        const incognito = await fakeIncognitoProfile(owner);
+        const variables = { expense: { id: expenseId(expense), payee: { legacyId: incognito.id } } };
+        const result = await graphqlQueryV2(editExpenseMutation, variables, author);
+        expect(result.errors?.[0]?.message).to.eq(PAYEE_REFUSAL);
+      }
+      expect((await expense.reload()).FromCollectiveId).to.eq(author.CollectiveId);
+    });
   });
 
   describe('invites and drafts', () => {
@@ -257,6 +292,52 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
         collectiveAdmin,
       );
       expect(result.errors[0].message).to.eq(REFUSAL);
+    });
+
+    describe('with an incognito profile as the payee', () => {
+      let incognitoProfiles;
+
+      beforeEach(async () => {
+        await block();
+        incognitoProfiles = [await fakeIncognitoProfile(user), await fakeIncognitoProfile(await fakeUser())];
+      });
+
+      it('cannot be created', async () => {
+        for (const incognito of incognitoProfiles) {
+          for (const payee of [{ legacyId: incognito.id }, { slug: incognito.slug }]) {
+            const author = await fakeUser({ data: { limits: { draftExpenses: 'bypass' } } });
+            const result = await invite(payee, author);
+            expect(result.errors?.[0]?.message).to.eq(PAYEE_REFUSAL);
+          }
+        }
+        expect(await models.Expense.count()).to.eq(0);
+      });
+
+      it('cannot be saved or submitted, by host admins or anyone else', async () => {
+        for (const author of [hostAdmin, collectiveAdmin]) {
+          const expense = await fakeExpense({
+            CollectiveId: collective.id,
+            FromCollectiveId: author.CollectiveId,
+            UserId: author.id,
+            status: 'DRAFT',
+            type: 'INVOICE',
+            data: { draftKey: 'draft-key', payee: { id: author.CollectiveId } },
+          });
+          const before = (await expense.reload()).toJSON();
+          for (const incognito of incognitoProfiles) {
+            const input = { id: expenseId(expense), payee: { legacyId: incognito.id } };
+            for (const [variables, remoteUser] of [
+              [{ expense: input, isDraftEdit: true }, author],
+              [{ expense: input }, author],
+              [{ expense: input, draftKey: 'draft-key' }, await fakeUser()],
+            ]) {
+              const result = await graphqlQueryV2(editExpenseMutation, variables, remoteUser);
+              expect(result.errors?.[0]?.message).to.eq(PAYEE_REFUSAL);
+            }
+          }
+          expect((await expense.reload()).toJSON()).to.deep.eq(before);
+        }
+      });
     });
   });
 
@@ -376,6 +457,11 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
 
     it('shows host admins the blocks of the person behind an incognito profile', async () => {
       const incognito = await user.collective.getOrCreateIncognitoProfile();
+      await fakeMember({
+        CollectiveId: collective.id,
+        MemberCollectiveId: incognito.id,
+        role: MemberRoles.BACKER,
+      });
       await block();
 
       const asHostAdmin = await query(incognito.slug, hostAdmin);
@@ -386,6 +472,56 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, expenses and orde
 
       const asOther = await query(incognito.slug, collectiveAdmin);
       expect(asOther.data.account.hostBlocks).to.be.null;
+    });
+
+    it('is null for an incognito profile that has no link to the host', async () => {
+      const incognito = await fakeIncognitoProfile(user);
+      expect((await query(incognito.slug, hostAdmin)).data.account).to.deep.eq({ hostBlocks: null });
+      await block();
+      const result = await query(incognito.slug, hostAdmin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.account).to.deep.eq({ hostBlocks: null });
+      expect((await query(user.collective.slug, hostAdmin)).data.account.hostBlocks).to.have.length(1);
+    });
+
+    it('shows the block on the incognito contributions to the host, paid or pending', async () => {
+      const incognito = await fakeIncognitoProfile(user);
+      const values = { FromCollectiveId: incognito.id, CreatedByUserId: user.id };
+      const paid = await fakeOrder({ ...values, CollectiveId: collective.id, status: OrderStatuses.PAID });
+      const pending = await fakeOrder({ ...values, CollectiveId: collective.id, status: OrderStatuses.PENDING });
+      const elsewhere = await fakeCollective({ HostCollectiveId: (await fakeActiveHost()).id });
+      const toOtherHost = await fakeOrder({ ...values, CollectiveId: elsewhere.id, status: OrderStatuses.PAID });
+      await block();
+      const getBlocks = async order => {
+        const variables = { order: { legacyId: order.id }, host: { legacyId: host.id } };
+        const result = await graphqlQueryV2(orderHostBlocksQuery, variables, hostAdmin);
+        expect(result.errors).to.not.exist;
+        return result.data.order.fromAccount.hostBlocks;
+      };
+      expect(await getBlocks(toOtherHost)).to.be.null;
+      expect(await getBlocks(paid)).to.deep.eq([{ reason: 'Fraud' }]);
+      expect(await getBlocks(pending)).to.deep.eq([{ reason: 'Fraud' }]);
+    });
+
+    it('needs the host scope, and the incognito scope for incognito profiles', async () => {
+      const incognito = await fakeIncognitoProfile(user);
+      await fakeMember({ CollectiveId: collective.id, MemberCollectiveId: incognito.id, role: MemberRoles.BACKER });
+      const unrelatedIncognito = await fakeIncognitoProfile(await fakeUser());
+      await block();
+      const countBlocks = async (account, scope) => {
+        const token = await fakeUserToken({ user: hostAdmin, scope });
+        const variables = { slug: account.slug, host: { legacyId: host.id } };
+        const result = await oAuthGraphqlQueryV2(hostBlocksQuery, variables, token);
+        expect(result.errors).to.not.exist;
+        return result.data.account.hostBlocks?.length ?? null;
+      };
+      const both = [OAuthScopes.host, OAuthScopes.incognito];
+      expect(await countBlocks(user.collective, [OAuthScopes.incognito])).to.be.null;
+      expect(await countBlocks(user.collective, [OAuthScopes.host])).to.eq(1);
+      expect(await countBlocks(incognito, [OAuthScopes.incognito])).to.be.null;
+      expect(await countBlocks(incognito, [OAuthScopes.host])).to.be.null;
+      expect(await countBlocks(incognito, both)).to.eq(1);
+      expect(await countBlocks(unrelatedIncognito, both)).to.be.null;
     });
   });
 

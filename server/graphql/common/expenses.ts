@@ -2669,9 +2669,15 @@ export const assertPayeeHasSamePrivacyAsAccount = (
   }
 };
 
+const assertCanBeUsedAsPayoutProfile = (account: Collective): void => {
+  if (!account.canBeUsedAsPayoutProfile()) {
+    throw new ValidationFailed('This account cannot be used for payouts');
+  }
+};
+
 /**
- * An existing account set as the payee of a draft must be visible to the user. The only other accepted payee is a
- * vendor of the account's fiscal host that the user is allowed to use on this account.
+ * An existing account set as the payee of a draft must be usable for payouts, and visible to the user. The only other
+ * accepted payee is a vendor of the account's fiscal host that the user is allowed to use on this account.
  *
  * @param collective - the account that pays the expense, with its `host` loaded
  */
@@ -2681,6 +2687,8 @@ export const assertCanUseAsDraftPayee = async (
   collective: Collective,
   expenseType: ExpenseType | `${ExpenseType}`,
 ): Promise<void> => {
+  assertCanBeUsedAsPayoutProfile(payeeAccount);
+
   const host = collective.host;
   const isHostVendorUsableByUser =
     payeeAccount.isPrivate &&
@@ -2717,9 +2725,7 @@ const checkFromCollective = async (
   collective: Collective,
   { skipPermissionCheck = false } = {},
 ) => {
-  if (!fromCollective.canBeUsedAsPayoutProfile()) {
-    throw new ValidationFailed('This account cannot be used for payouts');
-  }
+  assertCanBeUsedAsPayoutProfile(fromCollective);
 
   if (fromCollective.type === CollectiveType.VENDOR) {
     const host = await collective.getHostCollective();
@@ -3516,9 +3522,13 @@ export async function submitExpenseDraft(
   );
 
   // Only the payee given: without one, the draft's own payee is a placeholder that `editExpense` replaces and checks
+  const givenPayee = expenseData.fromCollective || requestedPayee;
+  if (givenPayee) {
+    assertCanBeUsedAsPayoutProfile(givenPayee);
+  }
   await assertNotBlockedByHostForRequester(
     collective.HostCollectiveId,
-    { user: req.remoteUser, accounts: [expenseData.fromCollective || requestedPayee] },
+    { user: req.remoteUser, accounts: [givenPayee] },
     req,
   );
 
@@ -4441,6 +4451,10 @@ export async function editExpense(
       expense.host ?? expense.collective!.host,
       expense.collective!,
     );
+  }
+
+  if (expenseData.fromCollective && expenseData.fromCollective.id !== expense.fromCollective?.id) {
+    assertCanBeUsedAsPayoutProfile(expenseData.fromCollective);
   }
 
   // Host admins keep processing expenses of blocked accounts, and whoever made a card charge can still document it.
