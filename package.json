@@ -123,7 +123,7 @@
     "@babel/register": "^8.0.0",
     "@eslint/js": "^10.0.1",
     "@graphql-eslint/eslint-plugin": "^5.0.0",
-    "@sentry/cli": "^3.0.0",
+    "@sentry/cli": "^4.0.0",
     "@types/bcrypt": "^6.0.0",
     "@types/chai": "^5.2.3",
     "@types/chai-as-promised": "^8.0.2",
