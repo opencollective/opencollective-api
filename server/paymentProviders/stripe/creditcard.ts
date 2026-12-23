@@ -6,7 +6,7 @@ import { BadRequest } from '../../graphql/errors';
 import logger from '../../lib/logger';
 import { getApplicationFee } from '../../lib/payments';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
-import stripe, { convertToStripeAmount } from '../../lib/stripe';
+import stripe, { convertToStripeAmount, getStripeErrorMessage } from '../../lib/stripe';
 import models, { Collective, ConnectedAccount } from '../../models';
 import Order from '../../models/Order';
 import PaymentMethod from '../../models/PaymentMethod';
@@ -205,8 +205,9 @@ export default {
         stripePaymentMethod,
       });
     } catch (error) {
-      const stripeError = error as { type?: string; decline_code?: string; code?: string };
-      // Here, we check strictly the error message
+      const stripeError = error as { type?: string; decline_code?: string; code?: string; requestId?: string };
+      // Here, we check strictly the error message, as Stripe returned it (without the request id prefix)
+      const stripeErrorMessage = getStripeErrorMessage(error as Error);
       const knownErrors = [
         'Your card has insufficient funds.',
         'Your card was declined.',
@@ -225,14 +226,14 @@ export default {
 
       if (
         knownErrors.some(knownError =>
-          typeof knownError === 'string'
-            ? knownError === (error as Error).message
-            : knownError.test((error as Error).message),
+          typeof knownError === 'string' ? knownError === stripeErrorMessage : knownError.test(stripeErrorMessage),
         )
       ) {
         logger.error(
-          `Stripe Error (handled): ${stripeError.type}, Message: ${(error as Error).message}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
+          `Stripe Error (handled): ${stripeError.type}, Message: ${stripeErrorMessage}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}, Request: ${stripeError.requestId}`,
         );
+        // Shown to the contributor and stored on the order (payment failed emails)
+        (error as Error).message = stripeErrorMessage;
         throw error;
       }
 
@@ -247,10 +248,10 @@ export default {
       // for the payment metrics (`mapErrorToType`).
       if (stripeError.type === 'StripeCardError') {
         logger.warn(
-          `Stripe Card Error: ${(error as Error).message}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
+          `Stripe Card Error: ${stripeErrorMessage}, Decline Code: ${stripeError.decline_code}, Code: ${stripeError.code}`,
         );
         // eslint-disable-next-line custom-errors/no-unthrown-errors -- thrown below, after copying the Stripe codes
-        const cardError = new BadRequest((error as Error).message || 'Your card was declined.');
+        const cardError = new BadRequest(stripeErrorMessage || 'Your card was declined.');
         Object.assign(cardError, pick(stripeError, ['type', 'code', 'decline_code']));
         throw cardError;
       }
