@@ -1145,7 +1145,7 @@ export const fakeCurrencyExchangeRate = async (
 export const fakeVirtualCard = async (virtualCardData: Partial<InferCreationAttributes<VirtualCard>> = {}) => {
   const CollectiveId = virtualCardData.CollectiveId || (await fakeCollective()).id;
   const HostCollectiveId =
-    virtualCardData.HostCollectiveId || (await models.Collective.getHostCollectiveId(CollectiveId));
+    virtualCardData.HostCollectiveId || (await (await models.Collective.findByPk(CollectiveId))!.getHostCollectiveId());
 
   return models.VirtualCard.create({
     id: uuid(),
@@ -1166,7 +1166,8 @@ export const fakeVirtualCardRequest = async (
 ) => {
   const CollectiveId = virtualCardRequestData.CollectiveId || (await fakeCollective()).id;
   const HostCollectiveId =
-    virtualCardRequestData.HostCollectiveId || (await models.Collective.getHostCollectiveId(CollectiveId));
+    virtualCardRequestData.HostCollectiveId ||
+    (await (await models.Collective.findByPk(CollectiveId))!.getHostCollectiveId());
   return models.VirtualCardRequest.create({
     purpose: randStr('purpose'),
     notes: randStr('notes'),
