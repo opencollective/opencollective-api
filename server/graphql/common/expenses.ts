@@ -156,6 +156,18 @@ const loadHostForExpense = async (req: express.Request, expense: Expense): Promi
 };
 
 /**
+ * Returns the host that pays the expense, which is the one the permissions are checked on (`loadHostForExpense`).
+ */
+const getPayingHost = async (req: express.Request, expense: Expense): Promise<Collective> => {
+  const host = await expense.collective!.getHostCollective({ loaders: req.loaders });
+  if (!host || host.id !== (await loadHostForExpense(req, expense))?.id) {
+    throw new Forbidden('This expense can only be paid by the current host of the account');
+  }
+
+  return host;
+};
+
+/**
  * Whether the host that paid the expense is still the approved host of its account. Without a recorded host,
  * `loadHostForExpense` already resolves the current host.
  */
@@ -2214,7 +2226,7 @@ export const scheduleExpenseForPayment = async (
   // The Wise provider reloads `expense`, so keep the status the permission checks above were made against
   const statusBeforeScheduling = expense.status;
   return withExpenseLockedForProviderCall(expense, async () => {
-    const host = expense.collective!.host || (await expense.collective!.getHostCollective({ loaders: req.loaders }))!;
+    const host = await getPayingHost(req, expense);
     if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
       throw new Forbidden('Multi-currency expenses are not enabled for this collective');
     }
@@ -5402,7 +5414,7 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
     if (!(await permissionFn(req, expense))) {
       throw new Forbidden("You don't have permission to pay this expense");
     }
-    const host = (await expense.collective!.getHostCollective({ loaders: req.loaders }))!;
+    const host = await getPayingHost(req, expense);
     if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
       throw new Forbidden('Multi-currency expenses are not enabled for this collective');
     }

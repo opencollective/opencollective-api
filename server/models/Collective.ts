@@ -462,14 +462,6 @@ class Collective extends ModelWithPublicId<
     });
   };
 
-  static getHostCollectiveId = async (CollectiveId: number) => {
-    const res = await Member.findOne({
-      attributes: ['MemberCollectiveId'],
-      where: { CollectiveId, role: roles.HOST },
-    });
-    return res && res.MemberCollectiveId;
-  };
-
   /**
    * Generates a unique slug based on the provided base, appending a random suffix if needed.
    * E.g. "Hello World" -> "hello-world". If taken: "hello-world-agb5d6".
@@ -3559,7 +3551,10 @@ class Collective extends ModelWithPublicId<
     }
   };
 
-  // get the host of the parent collective if any, or of this collective
+  /**
+   * Returns the host of this account. Events and projects without a host of their own use the host of their parent,
+   * like `getApprovedHost`.
+   */
   getHostCollective = async function (
     this: Collective,
     {
@@ -3576,39 +3571,31 @@ class Collective extends ModelWithPublicId<
       return null;
     }
 
+    const loadCollectiveById = (id: number): Promise<Collective | null> =>
+      !transaction && loaders ? loaders.Collective.byId.load(id) : Collective.findByPk(id, { transaction });
+
     if (this.HostCollectiveId) {
-      if (!transaction && loaders) {
-        return loaders.Collective.byId.load(this.HostCollectiveId);
-      } else {
-        return Collective.findByPk(this.HostCollectiveId, { transaction });
-      }
+      return loadCollectiveById(this.HostCollectiveId);
     }
 
-    return Member.findOne({
-      attributes: ['MemberCollectiveId'],
-      where: { role: roles.HOST, CollectiveId: this.ParentCollectiveId },
-      include: [{ model: Collective, as: 'memberCollective' }],
-      transaction,
-    }).then(m => {
-      if (m && m.memberCollective) {
-        return m.memberCollective;
-      }
-      return this.isHost({ transaction }).then(isHost => (isHost ? this : null));
-    });
+    const parent = this.ParentCollectiveId ? await loadCollectiveById(this.ParentCollectiveId) : null;
+    if (parent?.HostCollectiveId && (parent.isActive || returnEvenIfNotApproved)) {
+      return loadCollectiveById(parent.HostCollectiveId);
+    }
+
+    return (await this.isHost({ transaction })) ? this : null;
   };
 
-  getHostCollectiveId = async function (this: Collective, { returnEvenIfNotApproved = false } = {}) {
-    if (!this.isActive && !returnEvenIfNotApproved) {
-      return null;
+  getHostCollectiveId = async function (
+    this: Collective,
+    { returnEvenIfNotApproved = false } = {},
+  ): Promise<number | null> {
+    if (this.HostCollectiveId && (this.isActive || returnEvenIfNotApproved)) {
+      return this.HostCollectiveId;
     }
 
-    if (this.HostCollectiveId) {
-      return Promise.resolve(this.HostCollectiveId);
-    }
-    return Collective.getHostCollectiveId(this.ParentCollectiveId || this.id).then(HostCollectiveId => {
-      this.HostCollectiveId = HostCollectiveId;
-      return HostCollectiveId;
-    });
+    const host = await this.getHostCollective({ returnEvenIfNotApproved });
+    return host?.id ?? null;
   };
 
   getCustomerStripeAccount = function (

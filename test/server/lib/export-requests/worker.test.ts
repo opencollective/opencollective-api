@@ -61,14 +61,15 @@ describe('server/lib/export-requests/worker', () => {
       });
 
       it('should start a task on INSERT', async () => {
+        const processorStub = sandbox.stub(EXPORT_PROCESSORS, ExportRequestTypes.TRANSACTIONS).resolves();
         const makeTaskSpy = sandbox.spy(ExportWorker, 'makeTask');
         subscriber = await ExportWorker.start();
 
         await fakeExportRequest();
 
-        await waitForCondition(() => makeTaskSpy.calledWithMatch({ type: 'INSERT' }), {
-          timeout: 2_000,
-        });
+        // Wait for the processor, otherwise the export would run (and report its errors) during the next tests
+        await waitForCondition(() => processorStub.called, { timeout: 2_000 });
+        expect(makeTaskSpy.calledWithMatch({ type: 'INSERT' })).to.be.true;
         expect(sentryReportErrorStub.called).to.be.false;
       });
 

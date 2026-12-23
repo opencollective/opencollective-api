@@ -1870,6 +1870,46 @@ describe('server/models/Collective', () => {
     });
   });
 
+  describe('getHostCollective', () => {
+    it('returns the host of the account', async () => {
+      const host = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      expect((await collective.getHostCollective())!.id).to.equal(host.id);
+      expect(await collective.getHostCollectiveId()).to.equal(host.id);
+    });
+
+    it('returns the host itself for a host', async () => {
+      const host = await fakeActiveHost();
+      expect((await host.getHostCollective())!.id).to.equal(host.id);
+      expect(await host.getHostCollectiveId()).to.equal(host.id);
+    });
+
+    it('uses the host of the parent for projects and events without a host of their own', async () => {
+      const host = await fakeActiveHost();
+      const parent = await fakeCollective({ HostCollectiveId: host.id });
+      for (const child of [
+        await fakeProject({ ParentCollectiveId: parent.id }),
+        await fakeEvent({ ParentCollectiveId: parent.id }),
+      ]) {
+        await child.update({ HostCollectiveId: null, isActive: true });
+        expect((await child.getHostCollective())!.id).to.equal(host.id);
+        expect(await child.getHostCollectiveId()).to.equal(host.id);
+      }
+    });
+
+    it('only uses the host of an inactive parent with returnEvenIfNotApproved', async () => {
+      const host = await fakeActiveHost();
+      const parent = await fakeCollective({ HostCollectiveId: host.id, isActive: false, approvedAt: null });
+      const project = await fakeProject({ ParentCollectiveId: parent.id });
+      await project.update({ HostCollectiveId: null, isActive: true });
+
+      expect(await project.getHostCollective()).to.be.null;
+      expect(await project.getHostCollectiveId()).to.be.null;
+      expect((await project.getHostCollective({ returnEvenIfNotApproved: true }))!.id).to.equal(host.id);
+      expect(await project.getHostCollectiveId({ returnEvenIfNotApproved: true })).to.equal(host.id);
+    });
+  });
+
   describe('getAccountForPaymentProvider', () => {
     it('returns the connected account for specific service', async () => {
       const collective = await fakeCollective();
