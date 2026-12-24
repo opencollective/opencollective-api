@@ -461,7 +461,7 @@ export async function refundTransactionAsHost(
         where: {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
-          role: roles.BACKER,
+          role: [roles.BACKER, roles.ATTENDEE],
         },
         transaction: dbTransaction,
       });

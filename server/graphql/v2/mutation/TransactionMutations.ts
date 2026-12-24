@@ -1,7 +1,7 @@
 import type Express from 'express';
 import { GraphQLBoolean, GraphQLNonNull, GraphQLString } from 'graphql';
 
-import { activities } from '../../../constants';
+import { activities, roles } from '../../../constants';
 import orderStatus from '../../../constants/order-status';
 import { RefundKind } from '../../../constants/refund-kind';
 import { purgeCacheForCollective } from '../../../lib/cache';
@@ -166,7 +166,7 @@ const transactionMutations = {
         where: {
           MemberCollectiveId: fromAccount.id,
           CollectiveId: toAccount.id,
-          role: 'BACKER',
+          role: [roles.BACKER, roles.ATTENDEE],
         },
       });
       purgeCacheForCollective(fromAccount.slug);

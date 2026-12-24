@@ -22,8 +22,11 @@ import stripeMocks from '../../../../mocks/stripe';
 import {
   fakeActiveHost,
   fakeCollective,
+  fakeEvent,
+  fakeExpense,
   FakeOrder,
   fakeOrder,
+  fakeTier,
   fakeTransaction,
   fakeUser,
   randStr,
@@ -185,6 +188,36 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
   afterEach(() => {
     refundTransactionSpy.resetHistory();
   });
+
+  /** A paid ticket for an event of the collective, with its attendee */
+  const fakePaidTicket = async () => {
+    const event = await fakeEvent({ ParentCollectiveId: collective.id });
+    const tier = await fakeTier({ CollectiveId: event.id, type: 'TICKET' });
+    const accounts = { CollectiveId: event.id, FromCollectiveId: randomUser.CollectiveId };
+    const order = await fakeOrder({
+      ...accounts,
+      CreatedByUserId: randomUser.id,
+      TierId: tier.id,
+      status: OrderStatuses.PAID,
+      totalAmount: 1000,
+    });
+    const transaction = await fakeTransaction({
+      ...accounts,
+      type: TransactionTypes.CREDIT,
+      kind: TransactionKind.CONTRIBUTION,
+      OrderId: order.id,
+      HostCollectiveId: collective.HostCollectiveId,
+      amount: 1000,
+    });
+    await order.getOrCreateMembers();
+
+    const countAttendees = () =>
+      models.Member.count({
+        where: { CollectiveId: event.id, MemberCollectiveId: randomUser.CollectiveId, role: MemberRoles.ATTENDEE },
+      });
+    expect(await countAttendees()).to.eq(1);
+    return { order, transaction, countAttendees };
+  };
 
   describe('refundTransaction', () => {
     it('should gracefully fail when transaction does not exist', async () => {
@@ -405,6 +438,23 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       await utils.waitForCondition(() => sendEmailSpy.calledWith('contribution.refunded'));
       expect(sendEmailSpy.calledWith('contribution.refunded')).to.be.true;
       expect(sendEmailSpy.calledWith('subscription.canceled')).to.be.false;
+    });
+
+    it('removes the attendee when refunding a ticket, only if the host asks to remove the contributor', async () => {
+      for (const removeAsContributor of [false, true]) {
+        const { transaction, countAttendees } = await fakePaidTicket();
+        const result = await graphqlQueryV2(
+          refundTransactionAsHostMutation,
+          { transaction: { legacyId: transaction.id }, ignoreBalanceCheck: true, removeAsContributor },
+          hostAdminUser,
+        );
+
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        await transaction.reload();
+        expect(transaction.RefundTransactionId).to.exist;
+        expect(await countAttendees()).to.eq(removeAsContributor ? 0 : 1);
+      }
     });
 
     it('rejects cancelling a non-recurring contribution while refunding', async () => {
@@ -889,6 +939,21 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       expect(sendEmailSpy.calledWith('contribution.rejected')).to.be.true;
       expect(updatedOrder.status).to.eq('REJECTED');
       expect(memberships).to.be.null;
+    });
+
+    it('removes the attendee when rejecting a ticket', async () => {
+      const { order, transaction, countAttendees } = await fakePaidTicket();
+      const result = await graphqlQueryV2(
+        rejectTransactionMutation,
+        { transaction: { legacyId: transaction.id } },
+        hostAdminUser,
+      );
+
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      await order.reload();
+      expect(order.status).to.eq(OrderStatuses.REJECTED);
+      expect(await countAttendees()).to.eq(0);
     });
 
     it('accepts a message with characters that cannot be stored', async () => {
