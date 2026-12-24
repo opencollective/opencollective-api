@@ -334,7 +334,7 @@ const addFrozenCards = async (block: FiscalHostBlockedAccount, cards: FrozenVirt
  */
 const resumeSubscriptions = async (hostId: number, orderIds: number[]): Promise<number[]> => {
   const failed: number[] = [];
-  for (const order of await findOrdersPausedByHost(orderIds)) {
+  for (const order of await findOrdersPausedByHost(hostId, orderIds)) {
     const [remaining] = await findHostBlocks(hostId, { user: order.createdByUser, accounts: [order.fromCollective] });
     if (remaining) {
       await addPausedOrders(remaining, [order.id]);
