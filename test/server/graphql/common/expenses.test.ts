@@ -47,6 +47,7 @@ import {
   isAccountHolderNameAndLegalNameMatch,
   markExpenseAsIncomplete,
   markExpenseAsSpam,
+  moveExpenses,
   rejectExpense,
   requestExpenseReApproval,
   unapproveExpense,
@@ -67,6 +68,7 @@ import {
   fakeUser,
   fakeVendor,
   fakeVirtualCard,
+  multiple,
 } from '../../../test-helpers/fake-data';
 import {
   getApolloErrorCode,
@@ -676,7 +678,7 @@ describe('server/graphql/common/expenses', () => {
   describe('canSeeExpenseDraftPrivateDetails', () => {
     it('can see only with the allowed roles', async () => {
       await runForAllContexts(async context => {
-        expect(await checkAllPermissions(canSeeExpensePayeeLocation, context)).to.deep.equal({
+        expect(await checkAllPermissions(canSeeExpenseDraftPrivateDetails, context)).to.deep.equal({
           public: false,
           randomUser: false,
           collectiveAdmin: true,
@@ -2734,6 +2736,43 @@ describe('server/graphql/common/expenses', () => {
       );
       await contexts.normal.expense!.reload();
       expect(contexts.normal.expense!.status).to.eq('PAID');
+    });
+
+    it('approveExpense refuses an expense whose content changed since it was loaded', async () => {
+      const { collective, req } = contexts.normal;
+      const changes = [
+        { amount: 200_00 },
+        { currency: 'EUR' },
+        { CollectiveId: (await fakeCollective()).id },
+        { FromCollectiveId: (await fakeUser()).CollectiveId },
+        { PayoutMethodId: (await fakePayoutMethod()).id },
+      ];
+      for (const change of changes) {
+        const staleExpense = await fakeExpense({ CollectiveId: collective!.id, status: 'PENDING', amount: 100_00 });
+        await models.Expense.update(change as Partial<Expense>, { where: { id: staleExpense.id } });
+        await expect(approveExpense(req.hostAdmin, staleExpense), JSON.stringify(change)).to.be.rejectedWith(
+          /This expense changed while processing the request/,
+        );
+        await staleExpense.reload();
+        expect(staleExpense.status).to.eq('PENDING');
+      }
+    });
+
+    it('moveExpenses refuses an expense that was approved, moved or is being paid since it was loaded', async () => {
+      const { collective, req } = contexts.normal;
+      const [project, otherProject] = await multiple(fakeProject, 2, { ParentCollectiveId: collective!.id });
+      const changes = [
+        { values: { status: 'APPROVED' }, error: /The status of this expense changed \(APPROVED\)/ },
+        { values: { CollectiveId: otherProject.id }, error: /This expense changed while processing the request/ },
+        { values: { data: { isLocked: true } }, error: /currently being processed/ },
+      ];
+      for (const { values, error } of changes) {
+        const staleExpense = await fakeExpense({ CollectiveId: collective!.id, status: 'PENDING' });
+        await models.Expense.update(values as Partial<Expense>, { where: { id: staleExpense.id } });
+        await expect(moveExpenses(req.hostAdmin, [staleExpense], project)).to.be.rejectedWith(error);
+        await staleExpense.reload();
+        expect(staleExpense.CollectiveId).to.not.eq(project.id);
+      }
     });
   });
 

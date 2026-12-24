@@ -1777,6 +1777,14 @@ const assertExpenseStatusUnchanged = (
   }
 };
 
+/** Refuses if the accounts, the payout method or the amount changed since `expense` was loaded */
+const assertExpenseContentUnchanged = (currentExpense: Expense, expense: Expense): void => {
+  const fields = ['CollectiveId', 'FromCollectiveId', 'PayoutMethodId', 'amount', 'currency'] as const;
+  if (fields.some(field => currentExpense[field] !== expense[field])) {
+    throw new ValidationFailed('This expense changed while processing the request, please refresh and try again');
+  }
+};
+
 /**
  * For transitions that call a payment provider before writing the new status (scheduling, unscheduling): hold the
  * processing soft lock (see `lockExpense`) for the whole operation, so that no other status transition or payment can
@@ -1833,6 +1841,7 @@ const updateExpenseStatusWithLock = async (
     }
 
     assertExpenseStatusUnchanged(lockedExpense, expectedStatus, { ownsSoftLock });
+    assertExpenseContentUnchanged(lockedExpense!, expense);
     const valuesToWrite = mergeData ? { ...values, data: { ...lockedExpense!.data, ...mergeData } } : values;
     return { expense: await expense.update(valuesToWrite, { transaction }), updated: true };
   });
@@ -5883,6 +5892,12 @@ export const moveExpenses = async (req: express.Request, expenses: Expense[], de
   const expenseIds: number[] = uniq(expenses.map(expense => expense.id));
   const recurringExpenseIds: number[] = uniq(expenses.map(expense => expense.RecurringExpenseId).filter(Boolean));
   const result = await sequelize.transaction(async dbTransaction => {
+    for (const expense of expenses) {
+      const lockedExpense = await models.Expense.findByPk(expense.id, { lock: true, transaction: dbTransaction });
+      assertExpenseStatusUnchanged(lockedExpense, expense.status);
+      assertExpenseContentUnchanged(lockedExpense!, expense);
+    }
+
     const associatedTransactionsCount = await models.Transaction.count({
       where: { ExpenseId: expenseIds },
       transaction: dbTransaction,
