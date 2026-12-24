@@ -496,7 +496,8 @@ export async function createOrder(order, req) {
         location: undefined,
         currency: order.currency,
       };
-      const guestOptions = { throwIfAVerifiedAccountExists: !host.data?.isTrustedHost };
+      // Free tickets: sign in when the email has an account
+      const guestOptions = { throwIfAVerifiedAccountExists: !host.data?.isTrustedHost || !paymentRequired };
       const guestProfile = await getOrCreateGuestProfile(guestInfoInput, creationRequest, guestOptions);
       if (!canUseFeature(guestProfile.user, FEATURE.ORDER)) {
         throw new FeatureNotAllowedForUser();

@@ -1180,6 +1180,53 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           );
         });
 
+        it('Asks to sign in for the free tickets when the email has an account', async () => {
+          const user = await fakeUser({ confirmedAt: new Date() }, { legalName: 'Contributor Legal Name' });
+          const trustedHost = await fakeHost({ plan: 'start-plan-2021', data: { isTrustedHost: true } });
+          await fakeConnectedAccount({ service: 'stripe', username: 'stripeAccount', CollectiveId: trustedHost.id });
+          const collective = await fakeCollective({ HostCollectiveId: trustedHost.id });
+          const event = await fakeEvent({
+            ParentCollectiveId: collective.id,
+            startsAt: moment().add(7, 'days').toDate(),
+            endsAt: moment().add(8, 'days').toDate(),
+          });
+          const freeTicket = await fakeTier({
+            CollectiveId: event.id,
+            type: 'TICKET',
+            amount: 0,
+            amountType: 'FIXED',
+            interval: null,
+          });
+          const guestInfo = {
+            email: user.email,
+            captcha: { token: '10000000-aaaa-bbbb-cccc-000000000001', provider: 'HCAPTCHA' },
+          };
+
+          const freeTicketResult = await callCreateOrder({
+            order: {
+              tier: { legacyId: freeTicket.id },
+              toAccount: { legacyId: event.id },
+              frequency: 'ONETIME',
+              amount: { valueInCents: 0 },
+              guestInfo,
+            },
+          });
+          expect(freeTicketResult.errors).to.exist;
+          expect(freeTicketResult.errors![0].message).to.equal(
+            'There is already an account associated with this email, please sign in.',
+          );
+          expect(await models.Order.count({ where: { FromCollectiveId: user.CollectiveId } })).to.eq(0);
+          expect(await models.Member.count({ where: { CollectiveId: event.id, role: roles.ATTENDEE } })).to.eq(0);
+
+          const paidResult = await callCreateOrder({
+            order: { ...validOrderParams, fromAccount: null, toAccount: { legacyId: collective.id }, guestInfo },
+          });
+          paidResult.errors && console.error(paidResult.errors);
+          expect(paidResult.errors).to.not.exist;
+          expect(paidResult.data.createOrder.order.status).to.eq('PAID');
+          expect(paidResult.data.createOrder.order.fromAccount.legacyId).to.eq(user.CollectiveId);
+        });
+
         it('If the account already exists, cannot use an existing payment method', async () => {
           const user = await fakeUser({ confirmedAt: new Date() });
           const paymentMethodData = {
