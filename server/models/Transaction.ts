@@ -678,7 +678,9 @@ class Transaction extends ModelWithPublicId<
           hostFeeInHostCurrency: convertFee(transaction.hostFeeInHostCurrency!),
           platformFeeInHostCurrency: convertFee(transaction.platformFeeInHostCurrency!),
           paymentProcessorFeeInHostCurrency: convertFee(transaction.paymentProcessorFeeInHostCurrency!),
+          data: { ...oppositeTransaction.data, oppositeTransactionHostCurrencyFxRate: feeRate },
         };
+        transaction.data = { ...transaction.data, oppositeTransactionHostCurrencyFxRate: 1 / feeRate };
       }
 
       debug('createDoubleEntry', transaction, 'opposite', oppositeTransaction);

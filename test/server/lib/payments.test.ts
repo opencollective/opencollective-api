@@ -1404,6 +1404,13 @@ describe('server/lib/payments', () => {
     describe('when the payer is hosted in another currency', () => {
       let payer: Collective, payerHost: Collective, transaction: Transaction, getFxRate: SinonStub;
 
+      /** The rate stored on the entries has to be the one their amounts were converted with */
+      const validateRefunds = async () => {
+        const refunds = await models.Transaction.findAll({ where: { isRefund: true, kind: 'CONTRIBUTION' } });
+        expect(refunds).to.have.length(2);
+        await Promise.all(refunds.map(refund => models.Transaction.validate(refund)));
+      };
+
       const getPayerEntries = async () => {
         const entries = await models.Transaction.findAll({ where: { CollectiveId: payer.id }, order: [['id', 'ASC']] });
         return entries.map(t => [
@@ -1445,6 +1452,20 @@ describe('server/lib/payments', () => {
           [payerHost.id, 'EUR', 0.9, -4275, -225],
           [payerHost.id, 'EUR', 0.9, 4275, 225],
         ]);
+        await validateRefunds();
+      });
+
+      it('uses the original rate if the payer has left its host', async () => {
+        await payer.update({ HostCollectiveId: null, isActive: false });
+        getFxRate.callsFake(async (from, to) => (from === to ? 1 : 0.8));
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(await getPayerEntries()).to.deep.equal([
+          [payerHost.id, 'EUR', 0.9, -4275, -225],
+          [payerHost.id, 'EUR', 0.9, 4275, 225],
+        ]);
+        await validateRefunds();
       });
 
       it('uses the original host and currency if the payer moved to a host in another currency', async () => {
