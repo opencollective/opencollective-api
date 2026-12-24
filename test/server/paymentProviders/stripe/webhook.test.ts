@@ -723,6 +723,16 @@ describe('webhook', () => {
         expect(order.status).to.eql(OrderStatuses.PAUSED);
       });
 
+      it('does not resume a recurring contribution whose collective left its host during the review', async () => {
+        await webhook.reviewOpened(stripeMocks.webhook_review_opened);
+        await order.collective!.changeHost(null);
+        await webhook.reviewClosed(stripeMocks.webhook_review_closed_approved);
+
+        await order.reload();
+        expect(order.status).to.eql(OrderStatuses.PAUSED);
+        expect((await order.getSubscription()).isActive).to.eql(false);
+      });
+
       it('stops retries of a recurring contribution in ERROR during the review, then resumes it', async () => {
         await order.update({ status: OrderStatuses.ERROR });
 
