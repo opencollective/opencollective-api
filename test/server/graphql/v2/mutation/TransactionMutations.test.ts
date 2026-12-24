@@ -2,13 +2,14 @@ import { expect } from 'chai';
 import gql from 'fake-tag';
 import { pick } from 'lodash';
 import nock from 'nock';
-import { createSandbox, SinonSpy } from 'sinon';
+import { createSandbox, SinonSpy, SinonStub } from 'sinon';
 import Stripe from 'stripe';
 import { v4 as uuid } from 'uuid';
 
 import { activities } from '../../../../../server/constants';
 import { CollectiveType } from '../../../../../server/constants/collectives';
 import { SupportedCurrency } from '../../../../../server/constants/currencies';
+import ExpenseStatus from '../../../../../server/constants/expense-status';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
@@ -779,6 +780,54 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
         where: { OrderId: order.id, kind: 'CONTRIBUTION', isRefund: true },
       });
       expect(refunds).to.have.length(2); // One CREDIT and one DEBIT
+    });
+
+    describe('for the admins of the collective that received the contribution', () => {
+      let account: Collective, credit: Transaction;
+
+      const refund = (user: User) =>
+        graphqlQueryV2(refundTransactionMutation, { transaction: { legacyId: credit.id } }, user);
+
+      beforeEach(async () => {
+        account = await fakeCollective({ HostCollectiveId: collective.HostCollectiveId });
+        await account.addUserWithRole(collectiveAdminUser, 'ADMIN');
+        await collectiveAdminUser.populateRoles();
+        let order = await fakeOrder({ CollectiveId: account.id, totalAmount: stripeMocks.balance.amount });
+        order = await order.setPaymentMethod({ token: STRIPE_TOKEN });
+        await executeOrder(randomUser, order);
+        credit = (await models.Transaction.findOne({
+          where: { OrderId: order.id, type: TransactionTypes.CREDIT, kind: TransactionKind.CONTRIBUTION },
+        }))!;
+        (stripe.refunds.create as SinonStub).resetHistory();
+      });
+
+      [ExpenseStatus.SCHEDULED_FOR_PAYMENT, ExpenseStatus.PROCESSING].forEach(status => {
+        it(`only the host can refund with the funds of an expense that is ${status}`, async () => {
+          const amount = await account.getBalance();
+          await fakeExpense({ CollectiveId: account.id, status, amount, currency: account.currency });
+
+          const result = await refund(collectiveAdminUser);
+          expect(result.errors?.[0].message).to.equal('Not enough funds to refund this transaction');
+          expect(stripe.refunds.create).to.not.have.been.called;
+
+          expect((await refund(hostAdminUser)).errors).to.not.exist;
+          expect(stripe.refunds.create).to.have.been.calledOnce;
+        });
+      });
+
+      it('can refund when the balance also covers the expenses being paid', async () => {
+        const amount = 5000;
+        await fakeExpense({
+          CollectiveId: account.id,
+          status: ExpenseStatus.PROCESSING,
+          amount,
+          currency: account.currency,
+        });
+        await fakeTransaction({ CollectiveId: account.id, HostCollectiveId: account.HostCollectiveId, amount });
+
+        expect((await refund(collectiveAdminUser)).errors).to.not.exist;
+        expect(stripe.refunds.create).to.have.been.calledOnce;
+      });
     });
 
     describe('when accounts change host', () => {

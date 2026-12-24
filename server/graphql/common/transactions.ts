@@ -330,7 +330,12 @@ export async function refundTransaction(
   }
   // Check if the hosted collective has enough funds to refund the transaction
   else {
-    const balanceInHostCurrency = await collective!.getBalance({ currency: creditTransaction!.hostCurrency });
+    // Only the host can refund with funds that are blocked, e.g. for an expense being paid
+    const isHostOrRoot = canUseRoot(req) || (await isTransactionHostAdmin(req, creditTransaction!));
+    const balanceInHostCurrency = await collective!.getBalance({
+      currency: creditTransaction!.hostCurrency,
+      withBlockedFunds: !isHostOrRoot,
+    });
     const refundableAmountFromCollective = await getRefundableAmountFromCollectiveInHostCurrency(creditTransaction!);
     if (balanceInHostCurrency < refundableAmountFromCollective) {
       throw new Forbidden('Not enough funds to refund this transaction');
