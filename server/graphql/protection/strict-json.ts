@@ -4,7 +4,8 @@ import { isPlainObject } from 'lodash';
 
 const isJSON = (value: unknown): boolean =>
   value === null ||
-  ['string', 'number', 'boolean', 'undefined'].includes(typeof value) ||
+  ['string', 'boolean', 'undefined'].includes(typeof value) ||
+  Number.isFinite(value) ||
   ((Array.isArray(value) || isPlainObject(value)) && Object.values(value as object).every(isJSON));
 
 /** Makes the JSON scalars accept plain JSON data only. They are changed in place, so that every argument uses them. */

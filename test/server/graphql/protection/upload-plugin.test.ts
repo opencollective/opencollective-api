@@ -43,6 +43,7 @@ describe('server/graphql/protection/upload-plugin', () => {
       [editSetting, { key: null, value: 1 }, 'variables.key'],
       [upload, { files: [{ kind: 'EXPENSE_ITEM' }] }, 'variables.files.0.kind'],
       [upload, { files: [{ kind: 'EXPENSE_ITEM' }] }, 'variables.files.0.unknown'],
+      [upload, { files: [] }, 'variables.files.name.file'],
       ['{ me { id } }', { notDeclared: null }, 'variables.notDeclared'],
       [edit, { collective: { id: 1, settings: { a: null } } }, 'variables.collective.settings.a', 'v1'],
     ] as [string, unknown, string, string?][]) {

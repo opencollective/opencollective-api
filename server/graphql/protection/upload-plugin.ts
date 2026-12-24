@@ -14,7 +14,12 @@ const hasMisplacedUpload = (value: unknown, type: GraphQLInputType | undefined):
     return false;
   }
 
-  const fields = !Array.isArray(value) && isInputObjectType(namedType) ? namedType.getFields() : null;
+  if (Array.isArray(value)) {
+    // `map` can also add named properties to an array, which GraphQL ignores
+    return Object.entries(value).some(([key, item]) => hasMisplacedUpload(item, /^\d+$/.test(key) ? type : undefined));
+  }
+
+  const fields = isInputObjectType(namedType) ? namedType.getFields() : null;
   return Object.entries(value as object).some(([key, item]) =>
     hasMisplacedUpload(item, fields ? fields[key]?.type : type),
   );

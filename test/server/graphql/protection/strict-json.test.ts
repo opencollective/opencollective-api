@@ -54,7 +54,7 @@ describe('server/graphql/protection/strict-json', () => {
           const upload = new Upload();
           upload.promise.catch(() => {});
           const arrayWithProperty = Object.assign([1], { upload });
-          for (const value of [upload, () => 1, Promise.resolve(1), new Date(), arrayWithProperty]) {
+          for (const value of [upload, Infinity, NaN, () => 1, Promise.resolve(1), new Date(), arrayWithProperty]) {
             for (const variable of [value, { a: value }, { a: [{ b: value }] }]) {
               const result = await viaVariable(variable);
               expect(result.errors).to.have.length(1);
