@@ -872,6 +872,9 @@ async function processOrderConfirmation(order, remoteUser) {
     // As August 2020, we're transitionning from PENDING to REQUIRE_CLIENT_CONFIRMATION
     // PENDING can be safely removed after a few days (it will be dedicated for "Manual" payments)
     throw new Error('Order can only be confirmed if its status is ERROR, PENDING or REQUIRE_CLIENT_CONFIRMATION.');
+  } else if (order.status === status.ERROR && !order.processedAt) {
+    // Its first payment was refused: trying again takes a new contribution
+    throw new Error('The payment for this contribution failed. Please make a new contribution.');
   }
 
   await assertNotBlockedByHost(order.collective.HostCollectiveId, {

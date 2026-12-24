@@ -154,6 +154,20 @@ describe('server/graphql/v1/mutations/orders', () => {
       expect(order.data?.lockedAt).to.not.exist;
     });
 
+    it('does not charge a contribution whose first payment failed', async () => {
+      const processOrder = stubCharge(creditcard);
+      const order = await createOrderToConfirm();
+      await order.update({ status: OrderStatuses.ERROR });
+
+      const result = await confirm(order);
+      expect(result.errors[0].message).to.eq(
+        'The payment for this contribution failed. Please make a new contribution.',
+      );
+      expect(processOrder.callCount).to.eq(0);
+      await order.reload();
+      expect(order.status).to.eq(OrderStatuses.ERROR);
+    });
+
     for (const recurring of [false, true]) {
       it(`only confirms a ${recurring ? 'failed recurring' : 'one-time'} contribution if the user can still use its payment method`, async () => {
         const processOrder = stubCharge(creditcard);
