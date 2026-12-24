@@ -479,7 +479,7 @@ export const isManagedByRemoteUser = async (req: express.Request, expense: Expen
 export async function assertExpenseAccessibleForPrivateCollective(
   req: express.Request,
   expense: Expense,
-  options: { draftKey?: string } = {},
+  options: { draftKey?: string; allowPayee?: boolean } = {},
 ): Promise<void> {
   const loaderResults = await req.loaders.Collective.byId.loadMany([expense.CollectiveId, expense.FromCollectiveId]);
   const collectives = loaderResults.filter((result): result is Collective => result instanceof Collective);
@@ -494,6 +494,8 @@ export async function assertExpenseAccessibleForPrivateCollective(
     options.draftKey &&
     expense.data?.draftKey === options.draftKey
   ) {
+    return;
+  } else if (options.allowPayee && ((await isOwner(req, expense)) || (await isDraftPayee(req, expense)))) {
     return;
   }
 

@@ -6797,6 +6797,87 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
     });
   });
 
+  describe('expenses of private accounts', () => {
+    const NOT_ALLOWED_MESSAGE = 'You are not allowed to see this expense.';
+    let collectiveAdmin: User, privateCollective: Collective;
+
+    const editExpense = (expense, values, user) =>
+      graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), ...values } },
+        user,
+      );
+
+    before(async () => {
+      collectiveAdmin = await fakeUser();
+      const privateHost = await fakeActiveHost({ isPrivate: true });
+      privateCollective = await fakeCollective({
+        HostCollectiveId: privateHost.id,
+        isPrivate: true,
+        approvedAt: new Date(),
+        admin: collectiveAdmin,
+      });
+    });
+
+    it('are only returned by processExpense and editExpense to people who can see them', async () => {
+      const otherUser = await fakeUser();
+      const actions = [
+        { status: 'PENDING', action: 'UNAPPROVE', user: otherUser },
+        { status: 'APPROVED', action: 'APPROVE', user: otherUser },
+        { status: 'REJECTED', action: 'REJECT', user: otherUser },
+        { status: 'INVITE_DECLINED', action: 'DECLINE_INVITED_EXPENSE', user: null },
+      ];
+      for (const { status, action, user } of actions) {
+        const expense = await fakeExpense({ status, CollectiveId: privateCollective.id });
+        const mutationParams = { expenseId: expense.id, action, draftKey: 'any-key' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, user);
+        expect(result.errors, action).to.exist;
+        expect(result.errors![0].message).to.eq(NOT_ALLOWED_MESSAGE);
+        expect(result.data).to.not.exist;
+      }
+
+      const expense = await fakeExpense({ status: 'PENDING', CollectiveId: privateCollective.id });
+      const result = await editExpense(expense, {}, otherUser);
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.eq(NOT_ALLOWED_MESSAGE);
+      expect(result.data).to.not.exist;
+    });
+
+    it('can be edited by their submitter and approved by the admins of the account', async () => {
+      const expense = await fakeExpense({ status: 'PENDING', CollectiveId: privateCollective.id });
+      const editResult = await editExpense(expense, { description: 'New description' }, expense.User);
+      editResult.errors && console.error(editResult.errors);
+      expect(editResult.errors).to.not.exist;
+      expect(editResult.data.editExpense.description).to.eq('New description');
+
+      const approveParams = { expenseId: expense.id, action: 'APPROVE' };
+      const approveResult = await graphqlQueryV2(processExpenseMutation, approveParams, collectiveAdmin);
+      approveResult.errors && console.error(approveResult.errors);
+      expect(approveResult.errors).to.not.exist;
+      expect(approveResult.data.processExpense.status).to.eq('APPROVED');
+    });
+
+    it('can be declined by the invited payee, with an account or with the draft key', async () => {
+      const invitedUser = await fakeUser();
+      const invitations = [
+        { payee: invitedUser.collective!.minimal, user: invitedUser, draftKey: undefined },
+        { payee: { email: randEmail() }, user: null, draftKey: 'fake-key' },
+      ];
+      for (const { payee, user, draftKey } of invitations) {
+        const draft = await fakeExpense({
+          status: 'DRAFT',
+          CollectiveId: privateCollective.id,
+          data: { draftKey: 'fake-key', payee },
+        });
+        const mutationParams = { expenseId: draft.id, action: 'DECLINE_INVITED_EXPENSE', draftKey };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, user);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.processExpense.status).to.eq('INVITE_DECLINED');
+      }
+    });
+  });
+
   describe('moveExpense', () => {
     const moveExpenseMutation = gql`
       mutation MoveExpense($expense: ExpenseReferenceInput!, $destinationAccount: AccountReferenceInput!) {

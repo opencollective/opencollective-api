@@ -38,6 +38,7 @@ import { createComment } from '../../common/comment';
 import {
   approveExpense,
   assertCanUseAsDraftPayee,
+  assertExpenseAccessibleForPrivateCollective,
   canDeleteExpense,
   canEditExpenseAccountingCategory,
   canEditPaidBy,
@@ -251,6 +252,10 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         loaders: req.loaders,
         throwIfMissing: true,
       }))!;
+      await assertExpenseAccessibleForPrivateCollective(req, existingExpense, {
+        draftKey: args.draftKey,
+        allowPayee: true,
+      });
       const requestedPayee =
         isExistingAccountReference(expense.payee) &&
         (await fetchAccountWithReference(expense.payee, { throwIfMissing: false }));
@@ -624,6 +629,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       }
 
       let expense = (await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true }))!;
+      await assertExpenseAccessibleForPrivateCollective(req, expense, { draftKey: args.draftKey, allowPayee: true });
       expense.collective = await expense.getCollective();
       expense.collective.host = await expense.collective.getHostCollective({ loaders: req.loaders });
 
