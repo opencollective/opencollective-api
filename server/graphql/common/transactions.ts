@@ -230,12 +230,14 @@ export const canRefund = async (
 
   // 1) We only allow the transaction to be refunded by Collective admins if it's within 30 days.
   // 2) To ensure proper accounting, we only allow added funds to be refunded by Host admins and never by Collective admins.
+  // 3) The funds of a frozen account can only be refunded by Host admins.
   if (await isPayeeCollectiveAdmin(req, transaction)) {
+    const payee = await getPayee(req, transaction);
     const timeLimit = moment().subtract(30, 'd');
     const createdAtMoment = moment(transaction.createdAt);
     const transactionIsOlderThanThirtyDays = createdAtMoment < timeLimit;
     const isManualPayment = transaction.kind === TransactionKind.ADDED_FUNDS || isNull(transaction.PaymentMethodId);
-    if (transactionIsOlderThanThirtyDays || isManualPayment) {
+    if (transactionIsOlderThanThirtyDays || isManualPayment || payee.isFrozen()) {
       return false;
     }
 

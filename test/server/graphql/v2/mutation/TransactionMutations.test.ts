@@ -828,6 +828,17 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
         expect((await refund(collectiveAdminUser)).errors).to.not.exist;
         expect(stripe.refunds.create).to.have.been.calledOnce;
       });
+
+      it('only the host can refund the contributions to a frozen account', async () => {
+        await account.freeze('Please contact us', false);
+
+        const result = await refund(collectiveAdminUser);
+        expect(result.errors?.[0].message).to.equal('Cannot refund this transaction');
+        expect(stripe.refunds.create).to.not.have.been.called;
+
+        expect((await refund(hostAdminUser)).errors).to.not.exist;
+        expect(stripe.refunds.create).to.have.been.calledOnce;
+      });
     });
 
     describe('when accounts change host', () => {

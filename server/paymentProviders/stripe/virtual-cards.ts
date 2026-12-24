@@ -199,14 +199,15 @@ export const processAuthorization = async (event: Stripe.Event) => {
     throw new Error('Stripe not connected for Host');
   }
 
-  if (balance.value >= amount) {
+  const isFrozen = collective.isFrozen();
+  if (!isFrozen && balance.value >= amount) {
     await stripe.issuing.authorizations.approve(stripeAuthorization.id);
   } else {
     await stripe.issuing.authorizations.decline(stripeAuthorization.id, {
       // eslint-disable-next-line camelcase
-      metadata: { oc_decline_code: 'collective_balance' },
+      metadata: { oc_decline_code: isFrozen ? 'collective_frozen' : 'collective_balance' },
     });
-    throw new Error('Balance not sufficient');
+    throw new Error(isFrozen ? 'This account is frozen' : 'Balance not sufficient');
   }
 
   const vendor = await getOrCreateVendor(

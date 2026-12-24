@@ -3,6 +3,7 @@ import config from 'config';
 import { createSandbox, SinonSpy, type SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
+import ExpenseStatus from '../../../../server/constants/expense-status';
 import PlatformConstants from '../../../../server/constants/platform';
 import VirtualCardProviders from '../../../../server/constants/virtual-card-providers';
 import * as budget from '../../../../server/lib/budget';
@@ -102,6 +103,68 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
     expect(body).to.contain('A card attached to Open Collective was charged $1.00.');
     expect(body).to.contain(`<a href="${config.host.website}/permalink/${expense.publicId}"`);
   });
+  describe('authorizations', () => {
+    let approve: SinonStub, decline: SinonStub;
+
+    const authorize = (id: string, amount: number) =>
+      processAuthorization({
+        data: {
+          object: {
+            id,
+            card: { id: 'card_purchases' },
+            /* eslint-disable camelcase */
+            pending_request: { currency: 'usd', amount },
+            merchant_data: { network_id: '3433223', name: 'Store' },
+            /* eslint-enable camelcase */
+            created: Math.floor(Date.now() / 1000),
+          },
+        },
+      } as Stripe.Event);
+
+    const countHolds = () =>
+      models.Expense.count({ where: { VirtualCardId: 'card_purchases', status: ExpenseStatus.PROCESSING } });
+
+    beforeEach(async () => {
+      approve = stripe.issuing.authorizations.approve as SinonStub;
+      decline = sandbox.stub(stripe.issuing.authorizations, 'decline').resolves();
+      await fakeVirtualCard({
+        id: 'card_purchases',
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        provider: VirtualCardProviders.STRIPE,
+        UserId: user.id,
+      });
+      (budget.getBalanceAmount as SinonStub).restore();
+      await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: host.id, amount: 10000 });
+    });
+
+    it('declines the purchases of a frozen account, but still records those approved before', async () => {
+      await authorize('iauth_1', 4000);
+      await collective.freeze('Please contact us', false);
+      await expect(authorize('iauth_2', 1000)).to.be.rejectedWith('This account is frozen');
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      // eslint-disable-next-line camelcase
+      expect(decline).to.have.been.calledOnceWith('iauth_2', { metadata: { oc_decline_code: 'collective_frozen' } });
+
+      const charge = await processTransaction({
+        id: 'ipi_1',
+        card: 'card_purchases',
+        amount: -4000,
+        currency: 'usd',
+        type: 'capture',
+        authorization: 'iauth_1',
+        /* eslint-disable-next-line camelcase */
+        merchant_data: { network_id: '3433223', name: 'Store' },
+        created: Math.floor(Date.now() / 1000),
+      } as unknown as Stripe.Issuing.Transaction);
+      expect(charge.status).to.equal(ExpenseStatus.PAID);
+
+      await collective.unfreeze('Thank you', '');
+      await authorize('iauth_3', 1000);
+      expect(approve).to.have.been.calledWith('iauth_3');
+    });
+  });
+
   describe('zero-decimal currencies (JPY)', () => {
     let jpyCollective, virtualCard: VirtualCard;
 
@@ -132,10 +195,13 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
         currency: 'JPY',
       });
       // ¥1,000 balance, stored in cents
-      (budget.getBalanceAmount as SinonStub).resolves({
+      (budget.getBalanceAmount as SinonStub).restore();
+      await fakeTransaction({
         CollectiveId: jpyCollective.id,
+        HostCollectiveId: host.id,
+        amount: 100000,
         currency: 'JPY',
-        value: 100000,
+        hostCurrency: 'JPY',
       });
     });
 
