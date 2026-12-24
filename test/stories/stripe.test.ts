@@ -10,6 +10,7 @@ import PlatformConstants from '../../server/constants/platform';
 import { idEncode, IDENTIFIER_TYPES } from '../../server/graphql/v2/identifiers';
 import stripe from '../../server/lib/stripe';
 import { ConnectedAccount, Order, User } from '../../server/models';
+import * as StripeCommon from '../../server/paymentProviders/stripe/common';
 import { stripePaymentIntentSucceeded } from '../../server/paymentProviders/stripe/webhook';
 import {
   fakeActiveHost,
@@ -176,6 +177,53 @@ describe('stripe', () => {
       result = await makeContribution();
       expect(result.errors).to.have.length(1);
       expect(result.errors[0].message).to.eql('Payment intent already used for another order');
+    });
+
+    it('also checks the payment intent of the saved bank accounts', async () => {
+      const stripePaymentIntentId = randStr('payment-intent-id-');
+      const contributeWithBankAccount = async (contributor: User) => {
+        const bankAccount = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT,
+          CollectiveId: contributor.CollectiveId,
+          saved: true,
+        });
+        const id = idEncode(bankAccount.id, IDENTIFIER_TYPES.PAYMENT_METHOD);
+        return makeContribution(
+          { fromAccount: { legacyId: contributor.CollectiveId }, paymentMethod: { id, stripePaymentIntentId } },
+          contributor,
+        );
+      };
+
+      const firstResult = await contributeWithBankAccount(user);
+      expect(firstResult.errors).to.not.exist;
+
+      const result = await contributeWithBankAccount(await fakeUser());
+      expect(result.errors).to.have.length(1);
+      expect(result.errors[0].message).to.eql('Payment intent already used for another order');
+    });
+
+    it('does not keep the payment intent id sent with a payment method that makes its own payment intent', async () => {
+      sandbox.stub(StripeCommon, 'resolvePaymentMethodForOrder').resolves({ id: randStr('pm_'), customer: 'cus_test' });
+      sandbox.stub(stripe.paymentIntents, 'create').rejects(new Error('Payment declined'));
+      const stripePaymentIntentId = randStr('payment-intent-id-');
+
+      for (const type of [PAYMENT_METHOD_TYPE.CREDITCARD, PAYMENT_METHOD_TYPE.BACS_DEBIT]) {
+        const savedPaymentMethod = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type,
+          CollectiveId: user.CollectiveId,
+          data: { fingerprint: randStr('fingerprint-') },
+          saved: true,
+        });
+        const paymentMethod = { id: idEncode(savedPaymentMethod.id, IDENTIFIER_TYPES.PAYMENT_METHOD) };
+        const result = await makeContribution({ paymentMethod: { ...paymentMethod, stripePaymentIntentId } });
+        expect(result.errors).to.have.length(1);
+
+        const order = await Order.findOne({ order: [['id', 'DESC']] });
+        expect(order.status).to.equal(OrderStatuses.ERROR);
+        expect(order.data.stripePaymentIntent).to.not.exist;
+      }
     });
   });
 });

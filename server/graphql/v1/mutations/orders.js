@@ -279,6 +279,14 @@ export const assertCanSeeOrderRecipient = async (req, collective, { fromCollecti
   }
 };
 
+/** Payment methods charged with the payment intent made by `createStripePaymentIntent` (see `stripe/payment-intent.ts`) */
+const PAYMENT_INTENT_METHOD_TYPES = [
+  PAYMENT_METHOD_TYPE.PAYMENT_INTENT,
+  PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT,
+  PAYMENT_METHOD_TYPE.SEPA_DEBIT,
+  PAYMENT_METHOD_TYPE.LINK,
+];
+
 export async function createOrder(order, req) {
   debug('Beginning creation of order', order);
   const { loaders, ip: reqIp, mask: reqMask } = req;
@@ -329,7 +337,7 @@ export async function createOrder(order, req) {
     throw new ValidationFailed('Subscriptions cannot be free');
   }
 
-  if (order.paymentMethod?.type === PAYMENT_METHOD_TYPE.PAYMENT_INTENT && order.paymentMethod?.stripePaymentIntentId) {
+  if (order.paymentMethod?.stripePaymentIntentId) {
     const stripePaymentIntentId = order.paymentMethod.stripePaymentIntentId;
     const existingOrder = await Order.findOne({
       where: {
@@ -652,7 +660,8 @@ export async function createOrder(order, req) {
         isGuest,
         isBalanceTransfer: order.isBalanceTransfer,
         fromAccountInfo: order.fromAccountInfo,
-        ...(order.paymentMethod?.stripePaymentIntentId
+        // The other types of payment methods never charge this intent
+        ...(order.paymentMethod?.stripePaymentIntentId && PAYMENT_INTENT_METHOD_TYPES.includes(order.paymentMethod.type)
           ? {
               stripePaymentIntent: {
                 id: order.paymentMethod.stripePaymentIntentId,
