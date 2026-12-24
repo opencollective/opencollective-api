@@ -133,6 +133,10 @@ const createChargeAndTransactions = async (
     throw new Error(UNKNOWN_ERROR_MSG);
   }
 
+  // The payment intent stays on the order until the charge is recorded: if this fails, the webhook can still do it
+  const charge = getPaymentIntentCharge(stripePaymentIntent);
+  const transaction = await createChargeTransactions(charge, { order });
+
   const previousStripePaymentIntents = [...(order.data.previousStripePaymentIntents ?? []), stripePaymentIntent];
   await order.update({
     data: {
@@ -140,9 +144,6 @@ const createChargeAndTransactions = async (
       previousStripePaymentIntents,
     },
   });
-
-  const charge = getPaymentIntentCharge(stripePaymentIntent);
-  const transaction = await createChargeTransactions(charge, { order });
   if (order.SubscriptionId) {
     const subscription = await models.Subscription.findByPk(order.SubscriptionId);
     await subscription.update({ lastChargedAt: transaction.clearedAt });

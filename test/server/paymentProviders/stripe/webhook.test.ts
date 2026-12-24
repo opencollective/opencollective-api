@@ -1093,33 +1093,49 @@ describe('webhook', () => {
         assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Order for succeeded Payment Intent'));
       });
 
-      it('waits for the synchronous confirmation of the payment, which records the charge', async function () {
-        if (!has(config, 'redis.serverUrl')) {
-          this.skip(); // The mutex is held in Redis
-        }
-
-        set(event, 'data.object.status', 'succeeded');
-        await order.update({
-          data: { stripePaymentIntent: { ...event.data.object, status: 'requires_confirmation' } },
-        });
-        sandbox.stub(common, 'resolvePaymentMethodForOrder').resolves({ id: randStr('pm_'), customer: 'cus_test' });
-        sandbox
-          .stub(common, 'createChargeTransactions')
-          .resolves({ clearedAt: new Date() } as Awaited<ReturnType<typeof common.createChargeTransactions>>);
-        sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
+      describe('when the event comes before the response to the synchronous confirmation', () => {
         let pWebhook: Promise<unknown> | undefined;
-        sandbox.stub(stripe.paymentIntents, 'confirm').callsFake((async () => {
-          // Stripe sends the event as soon as the charge succeeds: we can get it before the response
-          pWebhook = webhook.stripePaymentIntentSucceeded(event);
-          await utils.sleep(300);
-          return event.data.object;
-        }) as unknown as typeof stripe.paymentIntents.confirm);
 
-        await creditcard.processOrder(order);
-        await pWebhook;
+        beforeEach(async function () {
+          if (!has(config, 'redis.serverUrl')) {
+            this.skip(); // The mutex is held in Redis
+          }
 
-        assert.calledOnce(stubOf(stripe.paymentIntents.confirm));
-        assert.calledOnce(stubOf(common.createChargeTransactions));
+          set(event, 'data.object.status', 'succeeded');
+          await order.update({
+            data: { stripePaymentIntent: { ...event.data.object, status: 'requires_confirmation' } },
+          });
+          sandbox.stub(common, 'resolvePaymentMethodForOrder').resolves({ id: randStr('pm_'), customer: 'cus_test' });
+          sandbox
+            .stub(common, 'createChargeTransactions')
+            .resolves({ clearedAt: new Date() } as Awaited<ReturnType<typeof common.createChargeTransactions>>);
+          sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
+          sandbox.stub(stripe.paymentIntents, 'confirm').callsFake((async () => {
+            pWebhook = webhook.stripePaymentIntentSucceeded(event);
+            await utils.sleep(300);
+            return event.data.object;
+          }) as unknown as typeof stripe.paymentIntents.confirm);
+        });
+
+        it('waits for the confirmation, which records the charge', async () => {
+          await creditcard.processOrder(order);
+          await pWebhook;
+
+          assert.calledOnce(stubOf(stripe.paymentIntents.confirm));
+          assert.calledOnce(stubOf(common.createChargeTransactions));
+        });
+
+        it('records the charge if the confirmation could not', async () => {
+          stubOf(common.createChargeTransactions).onFirstCall().rejects(new Error('Connection error'));
+
+          await expect(creditcard.processOrder(order)).to.be.rejected;
+          await pWebhook;
+
+          assert.calledOnce(stubOf(stripe.paymentIntents.confirm));
+          assert.calledTwice(stubOf(common.createChargeTransactions));
+          await order.reload();
+          expect(order.status).to.equal(OrderStatuses.PAID);
+        });
       });
 
       it('returns if no order is found', async () => {
