@@ -356,21 +356,12 @@ export async function createOrder(order, req) {
     }
   }
 
-  await checkOrdersLimit(order, reqIp, reqMask);
   if (order.paymentMethod?.type === PAYMENT_METHOD_TYPE.MANUAL) {
     await checkManualOrdersLimit(remoteUser, reqIp);
   }
   // Persisted on the order so the Stripe webhook can release them for Payment Intent orders, which are confirmed
   // asynchronously (other payment methods are released by `cleanOrdersLimit` below, once the order is processed)
   const ordersLimitKeys = getOrdersLimitKeys(order, reqIp, reqMask);
-  await orderFraudProtection(req, order).catch(error => {
-    reportErrorToSentry(error, { transactionName: 'orderFraudProtection', user: req.remoteUser });
-    throw new ValidationFailed(
-      "There's something wrong with the payment, please contact support@opencollective.com.",
-      undefined,
-      { includeId: true },
-    );
-  });
 
   let orderCreated, isGuest, guestToken;
   try {
@@ -478,6 +469,17 @@ export async function createOrder(order, req) {
     if (order.currency && order.currency !== currency) {
       throw new Error(`Invalid currency. Expected ${currency}.`);
     }
+
+    // Counted on the contributing account: only once we know that the user can contribute from it
+    await checkOrdersLimit(order, reqIp, reqMask);
+    await orderFraudProtection(req, order).catch(error => {
+      reportErrorToSentry(error, { transactionName: 'orderFraudProtection', user: req.remoteUser });
+      throw new ValidationFailed(
+        "There's something wrong with the payment, please contact support@opencollective.com.",
+        undefined,
+        { includeId: true },
+      );
+    });
 
     // Guest contribution
     let captchaResponse;

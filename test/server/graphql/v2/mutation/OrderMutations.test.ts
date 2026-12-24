@@ -21,6 +21,7 @@ import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/ide
 import * as applyContributionAccountingCategoryRules from '../../../../../server/lib/accounting/categorization/contribution-rules';
 import emailLib from '../../../../../server/lib/email';
 import { EntityPublicId, EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
+import * as OrdersLimitLib from '../../../../../server/lib/security/limit';
 import * as OrderSecurityLib from '../../../../../server/lib/security/order';
 import stripe from '../../../../../server/lib/stripe';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
@@ -1530,6 +1531,30 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(result.errors).to.exist;
           expect(result.errors![0].message).to.match(/don't have enough funds available/);
           expect(await countPaymentMethods()).to.eq(1);
+        });
+
+        it('only counts the orders that the user can make in the limits', async () => {
+          const checkOrdersLimit = sandbox.stub(OrdersLimitLib, 'checkOrdersLimit').resolves();
+          try {
+            const fromUser = await fakeUser(undefined, { legalName: 'Contributor Legal Name' });
+            const fromAccount = { legacyId: fromUser.CollectiveId };
+            const otherAccount = { legacyId: (await fakeOrganization()).id };
+            const otherTier = await fakeTier({ interval: null });
+
+            for (const params of [{ fromAccount: otherAccount }, { fromAccount, tier: { legacyId: otherTier.id } }]) {
+              const result = await callCreateOrder({ order: { ...validOrderParams, ...params } }, fromUser);
+              expect(result.errors).to.exist;
+            }
+            expect(checkOrdersLimit.callCount).to.eq(0);
+
+            const result = await callCreateOrder({ order: { ...validOrderParams, fromAccount } }, fromUser);
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+            expect(checkOrdersLimit.callCount).to.eq(1);
+            expect(checkOrdersLimit.firstCall.args[0].fromCollective!.id).to.eq(fromUser.CollectiveId);
+          } finally {
+            checkOrdersLimit.restore();
+          }
         });
       });
 
