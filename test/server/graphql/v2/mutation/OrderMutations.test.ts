@@ -1421,6 +1421,38 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(result.errors![0].message).to.equal('Tier Not Found');
         });
 
+        it('tier type must be allowed by the fiscal host, unless the collective has its own list', async () => {
+          const host = await fakeHost({ settings: { disabledTierTypes: ['PRODUCT'] } });
+          const collective = await fakeCollective({ HostCollectiveId: host.id });
+          const fromUser = await fakeUser();
+          const orderFreeTierOfType = async type => {
+            const tier = await fakeTier({ CollectiveId: collective.id, type, amount: 0, amountType: 'FIXED' });
+            const order = {
+              tier: { legacyId: tier.id },
+              toAccount: { legacyId: collective.id },
+              amount: { valueInCents: 0 },
+              frequency: 'ONETIME',
+            };
+            return callCreateOrder({ order }, fromUser);
+          };
+
+          const result = await orderFreeTierOfType('PRODUCT');
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.equal(
+            'This tier type is not allowed by the fiscal host of this account',
+          );
+          expect(await models.Order.count({ where: { CollectiveId: collective.id } })).to.eq(0);
+
+          const otherTypeResult = await orderFreeTierOfType('SERVICE');
+          otherTypeResult.errors && console.error(otherTypeResult.errors);
+          expect(otherTypeResult.errors).to.not.exist;
+
+          await collective.update({ data: { ...collective.data, allowedTierTypes: ['PRODUCT'] } });
+          const allowedResult = await orderFreeTierOfType('PRODUCT');
+          allowedResult.errors && console.error(allowedResult.errors);
+          expect(allowedResult.errors).to.not.exist;
+        });
+
         it('enforces payment method when there is an amount', async () => {
           const fromUser = await fakeUser();
           const orderData = { ...validOrderParams, paymentMethod: null };

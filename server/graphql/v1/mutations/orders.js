@@ -387,6 +387,11 @@ export async function createOrder(order, req) {
         throw new Error(
           `This tier (#${tier.id}) doesn't belong to the given Collective (${collective.name} #${collective.id})`,
         );
+      } else if (
+        host?.settings?.disabledTierTypes?.includes(tier.type) &&
+        !models.Tier.getAllowedTierTypes(collective, host).includes(tier.type)
+      ) {
+        throw new ValidationFailed('This tier type is not allowed by the fiscal host of this account');
       }
     }
 
