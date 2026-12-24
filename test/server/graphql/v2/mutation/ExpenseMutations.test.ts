@@ -1793,6 +1793,30 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.errors![0].message).to.eq('You need to be an admin of the collective to import expenses');
       });
 
+      it('is refused if the host cannot pay expenses', async () => {
+        const user = await fakeUser();
+        const host = await fakeActiveHost({ admin: user, data: { isBlockedForUnpaidPlatformBilling: true } });
+        const collective = await fakeCollective({ HostCollectiveId: host.id });
+        const expenseData = { ...getValidExpenseData(), payee: { legacyId: user.CollectiveId } };
+        const transactionsImport = await fakeTransactionsImport({ CollectiveId: host.id });
+        const transactionsImportRow = await fakeTransactionsImportRow({ TransactionsImportId: transactionsImport.id });
+
+        const result = await graphqlQueryV2(
+          createExpenseMutation,
+          {
+            expense: expenseData,
+            account: { legacyId: collective.id },
+            transactionsImportRow: { id: idEncode(transactionsImportRow.id, 'transactions-import-row') },
+          },
+          user,
+        );
+
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.eq('Host cannot pay expenses');
+        expect(await models.Expense.count({ where: { CollectiveId: collective.id } })).to.eq(0);
+        expect((await transactionsImportRow.reload()).ExpenseId).to.be.null;
+      });
+
       it('refuses a payee hosted by another fiscal host with a payout method it owns', async () => {
         const user = await fakeUser();
         const host = await fakeActiveHost({ admin: user });

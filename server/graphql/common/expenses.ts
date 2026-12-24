@@ -3284,6 +3284,8 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
       throw new ValidationFailed('The collective must have a host to import expenses');
     } else if (!remoteUser.isAdminOfCollective(collective.host)) {
       throw new Forbidden('You need to be an admin of the collective to import expenses');
+    } else if (isBlockedForUnpaidPlatformBilling(collective.host)) {
+      throw new Forbidden('Host cannot pay expenses');
     } else if (expenseData.transactionsImportRow.isProcessed()) {
       throw new ValidationFailed('This transaction has already been processed');
     } else if (expenseCurrency !== collective.host.currency) {
