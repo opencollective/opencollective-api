@@ -45,6 +45,7 @@ import {
   FakeOrder,
   fakeOrder,
   fakePaymentMethod,
+  fakeTransaction,
   fakeUser,
   randStr,
 } from '../../test-helpers/fake-data';
@@ -1148,6 +1149,25 @@ describe('server/lib/payments', () => {
 
     it('should revert the settlement if the tip was already paid', async () => {
       // TODO(LedgerRefactor)
+    });
+
+    it('keeps the description of the refund within the length of the column', async () => {
+      const transaction = await fakeTransaction(
+        {
+          CollectiveId: collective.id,
+          FromCollectiveId: order.FromCollectiveId,
+          OrderId: order.id,
+          kind: TransactionKind.CONTRIBUTION,
+          description: '👨‍👩‍👧‍👦'.repeat(36), // 7 characters each for PostgreSQL
+        },
+        { createDoubleEntry: true },
+      );
+
+      const { RefundTransactionId } = await createRefundTransaction(transaction, 0, null, user);
+
+      const refund = (await models.Transaction.findByPk(RefundTransactionId))!;
+      expect(refund.description).to.match(/^Refund of ".+\.\.\."$/);
+      expect(Array.from(refund.description)).to.have.lengthOf(255);
     });
 
     describe('processor fee report', () => {

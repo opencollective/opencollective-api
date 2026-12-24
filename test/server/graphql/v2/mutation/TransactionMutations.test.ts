@@ -348,7 +348,7 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
           ignoreBalanceCheck: true,
           cancelRecurringContribution: true,
           removeAsContributor: true,
-          messageForContributor,
+          messageForContributor: `${messageForContributor}\0`, // The last character can't be stored
         },
         hostAdminUser,
       );
@@ -889,6 +889,21 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       expect(sendEmailSpy.calledWith('contribution.rejected')).to.be.true;
       expect(updatedOrder.status).to.eq('REJECTED');
       expect(memberships).to.be.null;
+    });
+
+    it('accepts a message with characters that cannot be stored', async () => {
+      const result = await graphqlQueryV2(
+        rejectTransactionMutation,
+        { transaction: { legacyId: transaction2!.id }, message: 'No\0 thank you \ud83d' },
+        hostAdminUser,
+      );
+      expect(result.errors).to.not.exist;
+
+      const activity = (await models.Activity.findOne({
+        where: { type: activities.CONTRIBUTION_REJECTED, OrderId: order2.id },
+        order: [['id', 'DESC']],
+      }))!;
+      expect(activity.data.rejectionReason).to.equal('No thank you \ufffd');
     });
   });
 });

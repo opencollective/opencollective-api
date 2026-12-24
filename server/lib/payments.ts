@@ -1,7 +1,7 @@
 /** @module lib/payments */
 import config from 'config';
 import debugLib from 'debug';
-import { escape, find, get, includes, isNil, isNumber, omit, pick, truncate } from 'lodash';
+import { escape, find, get, includes, isNil, isNumber, omit, pick } from 'lodash';
 import moment from 'moment';
 import { Transaction as SequelizeTransaction } from 'sequelize';
 import { v4 as uuid } from 'uuid';
@@ -331,7 +331,9 @@ const makeRefundDescription = (refundKind: RefundKind, referencedTransaction: Tr
       break;
   }
 
-  return `${truncate(description, { length: 254 })}"`;
+  // Counted by code points, like PostgreSQL does: `truncate` from lodash would let longer descriptions through
+  const characters = Array.from(description);
+  return `${characters.length > 254 ? `${characters.slice(0, 251).join('')}...` : description}"`;
 };
 
 export const buildRefundForTransaction = (
