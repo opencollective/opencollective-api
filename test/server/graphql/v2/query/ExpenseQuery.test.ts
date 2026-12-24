@@ -295,6 +295,26 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       expect(resultAsHostAdmin.data.expense.payee.legalName).to.equal('A Legal Name');
     });
 
+    it('can only see the legal name of the author of an invitation if self', async () => {
+      // Until the draft is submitted, its payee is the author of the invitation
+      const queryParams = { id: draftExpense.id };
+      for (const status of ['INVITE_DECLINED', 'DRAFT'] as const) {
+        await draftExpense.update({ status });
+        const resultWithDraftKey = await graphqlQueryV2(expenseQuery, {
+          ...queryParams,
+          draftKey: 'a-valid-draft-key',
+        });
+        const resultAsCollectiveAdmin = await graphqlQueryV2(expenseQuery, queryParams, collectiveAdminUser);
+        const resultAsHostAdmin = await graphqlQueryV2(expenseQuery, queryParams, hostAdminUser);
+        const resultAsAuthor = await graphqlQueryV2(expenseQuery, queryParams, ownerUser);
+
+        expect(resultWithDraftKey.data.expense.payee.legalName).to.be.null;
+        expect(resultAsCollectiveAdmin.data.expense.payee.legalName).to.be.null;
+        expect(resultAsHostAdmin.data.expense.payee.legalName).to.be.null;
+        expect(resultAsAuthor.data.expense.payee.legalName).to.equal('A Legal Name');
+      }
+    });
+
     it('can fetch extended permission informations', async () => {
       // Query
       const queryParams = { id: expense.id };
