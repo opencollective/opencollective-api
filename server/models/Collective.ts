@@ -204,6 +204,8 @@ export type Settings = {
     requestcard?: boolean;
     /** Spending limit intervals (`VirtualCardLimitIntervals`) that collectives can pick when requesting a card. All allowed by default. */
     allowedSpendingLimitIntervals?: Partial<Record<VirtualCardLimitIntervals, boolean>>;
+    /** HTML, displayed when requesting a card */
+    policy?: string;
   };
   payoutsTwoFactorAuth?: {
     enabled?: boolean;
@@ -324,9 +326,14 @@ const customMessageSanitizeOptions = buildSanitizerOptions({
   links: true,
 });
 
-const sanitizeSettingsValue = (value: { customEmailMessage?: string } | null | undefined) => {
+const sanitizeSettingsValue = (
+  value: { customEmailMessage?: string; virtualcards?: { policy?: string } } | null | undefined,
+) => {
   if (value?.customEmailMessage) {
     value.customEmailMessage = sanitizeHTML(value.customEmailMessage, customMessageSanitizeOptions);
+  }
+  if (value?.virtualcards?.policy) {
+    value.virtualcards.policy = sanitizeHTML(String(value.virtualcards.policy), optsSanitizeHtmlForSimplified);
   }
   return value;
 };

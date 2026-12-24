@@ -1980,6 +1980,38 @@ describe('server/models/Collective', () => {
         await expect(fakeCollective({ settings: { customEmailMessage: repeat('<div>x</div>', 499) } })).to.be.fulfilled;
       });
     });
+
+    describe('virtual cards policy', () => {
+      it('sanitizes the HTML', async () => {
+        const collective = await fakeCollective();
+        const attachment = JSON.stringify({ content: '<style>* { color: red }</style>' }).replaceAll('"', '&quot;');
+        await collective.update({
+          settings: {
+            ...collective.settings,
+            virtualcards: {
+              requestcard: true,
+              policy: `<style>* { color: red }</style><iframe src="https://opencollective.com"></iframe><figure data-trix-attachment="${attachment}"></figure><div>Keep your <strong>receipts</strong><ul><li>All</li></ul></div>`,
+            },
+          },
+        });
+
+        expect(collective.settings.virtualcards).to.deep.equal({
+          requestcard: true,
+          policy: '<div>Keep your <strong>receipts</strong><ul><li>All</li></ul></div>',
+        });
+      });
+
+      it('accepts a value that is not a string', async () => {
+        const collective = await fakeCollective();
+        for (const [policy, expected] of [
+          [{}, '[object Object]'],
+          [['<strong>All</strong><style>* { color: red }</style>'], '<strong>All</strong>'],
+        ]) {
+          await collective.update({ settings: { ...collective.settings, virtualcards: { policy } } as any }); // eslint-disable-line @typescript-eslint/no-explicit-any
+          expect(collective.settings.virtualcards?.policy).to.eq(expected);
+        }
+      });
+    });
   });
 
   describe('getHostCollective', () => {

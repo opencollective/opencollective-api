@@ -66,6 +66,7 @@ import {
   fakeTransaction,
   fakeUser,
   fakeVendor,
+  fakeVirtualCard,
 } from '../../../test-helpers/fake-data';
 import {
   getApolloErrorCode,
@@ -190,7 +191,8 @@ describe('server/graphql/common/expenses', () => {
 
     // Virtual card
     contexts.virtualCard = await prepareContext({ name: 'virtualCard' });
-    await contexts.virtualCard.expense!.update({ type: 'CHARGE' });
+    const virtualCard = await fakeVirtualCard({ CollectiveId: contexts.virtualCard.collective!.id });
+    await contexts.virtualCard.expense!.update({ type: 'CHARGE', VirtualCardId: virtualCard.id });
 
     // Manually created virtual card charge
     contexts.manuallyCreatedVirtualCardCharge = await prepareContext({ name: 'manuallyCreatedVirtualCardCharge' });
@@ -446,6 +448,109 @@ describe('server/graphql/common/expenses', () => {
 
       expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(previousHostAdmin), expense)).to.be.true;
       expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(newHostAdmin), expense)).to.be.false;
+    });
+  });
+
+  describe('canSeeExpensePayoutMethodPrivateDetails: charge without a virtual card', () => {
+    it('has the same permissions as the other types of expenses', async () => {
+      const [hostAdmin, collectiveAdmin, payee] = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      const host = await fakeHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: payee.CollectiveId });
+      const expense = await fakeExpense({
+        type: 'CHARGE',
+        CollectiveId: collective.id,
+        FromCollectiveId: payee.CollectiveId,
+        UserId: payee.id,
+        PayoutMethodId: payoutMethod.id,
+      });
+      await Promise.all([hostAdmin.populateRoles(), collectiveAdmin.populateRoles(), payee.populateRoles()]);
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(payee), expense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(hostAdmin), expense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), expense)).to.be.false;
+    });
+  });
+
+  describe('canSeeExpensePayoutMethodPrivateDetails: payout method of a vendor', () => {
+    it('is visible to the host only, for all the types of expenses', async () => {
+      const [hostAdmin, collectiveAdmin, submitter] = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      const host = await fakeHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+      const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+      await Promise.all([hostAdmin.populateRoles(), collectiveAdmin.populateRoles(), submitter.populateRoles()]);
+
+      for (const type of ['INVOICE', 'CHARGE'] as const) {
+        // Until the payee submits it, a draft has its author as `FromCollectiveId`
+        const draft = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type,
+          CollectiveId: collective.id,
+          UserId: submitter.id,
+          FromCollectiveId: submitter.CollectiveId,
+          PayoutMethodId: payoutMethod.id,
+        });
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(submitter), draft)).to.be.false;
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), draft)).to.be.false;
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(hostAdmin), draft)).to.be.true;
+
+        // Same once the vendor is deleted
+        await vendor.destroy();
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(submitter), draft)).to.be.false;
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(hostAdmin), draft)).to.be.true;
+        await vendor.restore();
+      }
+    });
+
+    it('follows the usual permissions if it belongs to another deleted account', async () => {
+      const submitter = await fakeUser();
+      const deletedAccount = await fakeCollective({ deletedAt: new Date() });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: deletedAccount.id });
+      const draft = await fakeExpense({
+        UserId: submitter.id,
+        FromCollectiveId: submitter.CollectiveId,
+        PayoutMethodId: payoutMethod.id,
+        status: expenseStatus.DRAFT,
+      });
+      await submitter.populateRoles();
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(submitter), draft)).to.be.true;
+    });
+
+    it('is visible to the host of the vendor, not to another one', async () => {
+      const [hostAdmin, otherHostAdmin, submitter] = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      const host = await fakeHost({ admin: hostAdmin });
+      const otherHost = await fakeHost({ admin: otherHostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: otherHost.id });
+      const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+      const expenseValues = {
+        CollectiveId: collective.id,
+        UserId: submitter.id,
+        FromCollectiveId: vendor.id,
+        PayoutMethodId: payoutMethod.id,
+      };
+      const pendingExpense = await fakeExpense({ ...expenseValues, status: expenseStatus.PENDING });
+      const paidExpense = await fakeExpense({
+        ...expenseValues,
+        status: expenseStatus.PAID,
+        HostCollectiveId: host.id,
+      });
+      await Promise.all([hostAdmin.populateRoles(), otherHostAdmin.populateRoles()]);
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(otherHostAdmin), pendingExpense)).to.be.false;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(otherHostAdmin), paidExpense)).to.be.false;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(hostAdmin), paidExpense)).to.be.true;
+
+      // Same once the vendor is deleted
+      await vendor.destroy();
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(otherHostAdmin), pendingExpense)).to.be.false;
+      await vendor.restore();
+
+      // Each host sees the details of its own vendors
+      await vendor.update({ ParentCollectiveId: otherHost.id });
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(otherHostAdmin), pendingExpense)).to.be.true;
     });
   });
 

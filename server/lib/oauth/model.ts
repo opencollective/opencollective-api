@@ -15,6 +15,7 @@ import {
 } from '@node-oauth/oauth2-server';
 import config from 'config';
 import debugLib from 'debug';
+import { Op } from 'sequelize';
 
 import activities from '../../constants/activities';
 import OAuthScopes from '../../constants/oauth-scopes';
@@ -104,6 +105,19 @@ function parseScopes(scope: string | string[] | undefined): string[] {
     return [];
   }
 }
+
+/**
+ * Whether the user has already authorized the application for all these scopes, with a token that is still valid.
+ * Same rule as the consent page, which approves without asking in that case.
+ */
+export const hasActiveGrant = async (user: User, client: Client, scope: string[]): Promise<boolean> => {
+  const userToken = await models.UserToken.findOne({
+    where: { UserId: user.id, accessTokenExpiresAt: { [Op.gt]: new Date() } },
+    include: [{ association: 'application', required: true, where: { clientId: client.id } }],
+  });
+
+  return Boolean(userToken && scope.every(requestedScope => userToken.hasScope(requestedScope)));
+};
 
 /**
  * OAuth model implementation.

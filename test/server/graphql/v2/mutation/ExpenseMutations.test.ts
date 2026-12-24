@@ -3262,6 +3262,42 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.data.editExpense.payee.legacyId).to.equal(vendor.id);
       });
 
+      it('returns the same expense as a query after the change of its payee', async () => {
+        const submitter = await fakeUser();
+        const host = await fakeHost({ data: { policies: { USE_VENDOR_POLICY: UseVendorPolicyValue.ALL_SUBMITTERS } } });
+        const collective = await fakeCollective({ HostCollectiveId: host.id });
+        const vendor = await fakeVendor({ ParentCollectiveId: host.id, legalName: 'Vendor Inc.' });
+        await vendor.setLocation({ structured: { address1: '1 Main Street' }, country: 'US' });
+        await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+        const expense = await fakeExpense({
+          status: 'PENDING',
+          CollectiveId: collective.id,
+          UserId: submitter.id,
+          FromCollectiveId: submitter.CollectiveId,
+        });
+
+        const fields = `payee { legacyId legalName } payeeLocation { address } payoutMethod { data }`;
+        const result = await graphqlQueryV2(
+          `mutation EditPayee($expense: ExpenseUpdateInput!) { editExpense(expense: $expense) { ${fields} } }`,
+          { expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), payee: { legacyId: vendor.id } } },
+          submitter,
+        );
+        const queryResult = await graphqlQueryV2(
+          `query ExpensePayee($id: Int!) { expense(expense: { legacyId: $id }) { ${fields} } }`,
+          { id: expense.id },
+          submitter,
+        );
+
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editExpense).to.deep.equal(queryResult.data.expense);
+        expect(result.data.editExpense).to.deep.equal({
+          payee: { legacyId: vendor.id, legalName: null },
+          payeeLocation: null,
+          payoutMethod: { data: null },
+        });
+      });
+
       it('host policy USE_VENDOR_POLICY=HOST_ADMINS blocks collective admins even on scoped vendors', async () => {
         const collectiveAdminUser = await fakeUser();
         const host = await fakeHost({ data: { policies: { USE_VENDOR_POLICY: UseVendorPolicyValue.HOST_ADMINS } } });
@@ -8568,6 +8604,55 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           );
           expect(await expense.reload()).to.have.property('status', 'APPROVED');
           expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
+        });
+
+        it('Refuses a manual payment to an archived project if the host is not trusted', async () => {
+          const payee = await fakeProject({ HostCollectiveId: null, isActive: false, deactivatedAt: new Date() });
+          const expense = await fakeExpense({
+            amount: 1000,
+            currency: collective.currency,
+            FromCollectiveId: payee.id,
+            CollectiveId: collective.id,
+            status: 'APPROVED',
+          });
+          await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 1000 });
+          const mutationParams = {
+            expenseId: expense.id,
+            action: 'PAY',
+            paymentParams: { totalAmountPaidInHostCurrency: 1000, forceManual: true },
+          };
+          const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq('This payee is archived: unarchive it before recording a payment.');
+          expect(await expense.reload()).to.have.property('status', 'APPROVED');
+          expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
+        });
+
+        it('Records a manual payment to an archived vendor', async () => {
+          const payee = await fakeVendor({
+            ParentCollectiveId: host.id,
+            HostCollectiveId: null,
+            isActive: false,
+            deactivatedAt: new Date(),
+          });
+          const expense = await fakeExpense({
+            amount: 1000,
+            currency: collective.currency,
+            FromCollectiveId: payee.id,
+            CollectiveId: collective.id,
+            status: 'APPROVED',
+          });
+          await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 1000 });
+          const mutationParams = {
+            expenseId: expense.id,
+            action: 'PAY',
+            paymentParams: { totalAmountPaidInHostCurrency: 1000, forceManual: true },
+          };
+          const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+
+          expect(result.errors).to.not.exist;
+          expect(result.data.processExpense.status).to.eq('PAID');
         });
       });
 

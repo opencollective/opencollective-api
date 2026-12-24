@@ -3,6 +3,7 @@ import { expect } from 'chai';
 import config from 'config';
 import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
+import moment from 'moment';
 import { createHash, randomBytes } from 'node:crypto';
 import { SinonFakeTimers, useFakeTimers } from 'sinon';
 import request from 'supertest';
@@ -263,6 +264,82 @@ describe('server/routes/oauth', () => {
         expect(
           (await models.UserToken.findOne({ where: { UserId: user.id, ApplicationId: application.id } }))!.scope,
         ).to.deep.eq(['email', 'account']);
+      });
+    });
+
+    describe('silent approval (prompt=none)', () => {
+      let application: Application, user: User;
+
+      beforeEach(async () => {
+        application = await fakeApplication();
+        user = await fakeUser();
+      });
+
+      const authorizeSilently = (scope: string, jwtUser = user) => {
+        const params = new URLSearchParams({
+          response_type: 'code',
+          client_id: application.clientId,
+          redirect_uri: application.callbackUrl,
+          prompt: 'none',
+          ...(scope && { scope }),
+        });
+        return request(expressApp)
+          .post(`/oauth/authorize?${params.toString()}`)
+          .set('Authorization', `Bearer ${jwtUser.jwt()}`);
+      };
+
+      const expectConsentRequired = async (response: request.Response) => {
+        expect(response.status).to.eq(400);
+        expect(response.body.error).to.eq('consent_required');
+        expect(response.body.redirect_uri).to.be.undefined;
+        expect(await models.OAuthAuthorizationCode.count({ where: { ApplicationId: application.id } })).to.eq(0);
+      };
+
+      it('gives a code to a user who already granted the scopes', async () => {
+        await fakeUserToken({ user, ApplicationId: application.id, scope: [OAuthScopes.email, OAuthScopes.account] });
+        for (const scope of ['email', 'account email', '']) {
+          const response = await authorizeSilently(scope).expect(200);
+          expect(new URL(response.body.redirect_uri).searchParams.get('code')).to.have.length(64);
+        }
+      });
+
+      it('refuses a user without a grant, even if someone else has one', async () => {
+        await fakeUserToken({ ApplicationId: application.id, scope: [OAuthScopes.email] });
+        await fakeUserToken({ user, scope: [OAuthScopes.email] }); // Another application
+        await expectConsentRequired(await authorizeSilently('email'));
+        await expectConsentRequired(await authorizeSilently(''));
+      });
+
+      it('refuses scopes that the grant does not cover', async () => {
+        await fakeUserToken({ user, ApplicationId: application.id, scope: [OAuthScopes.email] });
+        await expectConsentRequired(await authorizeSilently('email account'));
+      });
+
+      it('refuses an expired or revoked grant', async () => {
+        const token = await fakeUserToken({
+          user,
+          ApplicationId: application.id,
+          scope: [OAuthScopes.email],
+          accessTokenExpiresAt: moment().subtract(1, 'minute').toDate(),
+        });
+        await expectConsentRequired(await authorizeSilently('email'));
+        await token.update({ accessTokenExpiresAt: moment().add(1, 'day').toDate() });
+        await token.destroy();
+        await expectConsentRequired(await authorizeSilently('email'));
+      });
+
+      it('reads the parameters from the body too', async () => {
+        const response = await request(expressApp)
+          .post('/oauth/authorize')
+          .type('form')
+          .send({
+            response_type: 'code', // eslint-disable-line camelcase
+            client_id: application.clientId, // eslint-disable-line camelcase
+            redirect_uri: application.callbackUrl, // eslint-disable-line camelcase
+            prompt: 'none',
+          })
+          .set('Authorization', `Bearer ${user.jwt()}`);
+        await expectConsentRequired(response);
       });
     });
 

@@ -399,7 +399,9 @@ const isOrderHostAdminOrAccountant = async (req: express.Request, order: Order):
 
 export const canMarkAsPaid = async (req: express.Request, order: Order): Promise<boolean> => {
   const allowedStatuses = [status.PENDING, status.EXPIRED];
-  return allowedStatuses.includes(order.status) && isOrderHostAdmin(req, order);
+  // The platform charges recurring contributions: their payments are not recorded by hand
+  const isRecurring = Boolean(order.interval || order.SubscriptionId);
+  return allowedStatuses.includes(order.status) && !isRecurring && isOrderHostAdmin(req, order);
 };
 
 export const canMarkAsExpired = async (req: express.Request, order: Order): Promise<boolean> => {

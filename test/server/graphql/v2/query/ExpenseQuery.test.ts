@@ -13,6 +13,7 @@ import {
   fakeExpense,
   fakePayoutMethod,
   fakeUser,
+  fakeVendor,
   fakeVirtualCard,
 } from '../../../../test-helpers/fake-data';
 import { expectNoErrorsFromResult, graphqlQueryV2, resetTestDB, traverse } from '../../../../utils';
@@ -421,6 +422,22 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       expect(resultAsOwner.data.expense.draft).to.deep.equal(expectedData);
       expect(resultAsHostAdmin.data.expense.draft).to.deep.equal(expectedData);
       expect(resultAsHostAccountant.data.expense.draft).to.deep.equal(expectedData);
+    });
+
+    it('returns the payout method of a draft with its key, unless it belongs to a vendor', async () => {
+      const queryParams = { id: draftExpense.id, draftKey: 'a-valid-draft-key' };
+      const result = await graphqlQueryV2(expenseQuery, queryParams);
+      expect(result.data.expense.payoutMethod.data).to.deep.equal(payoutMethod.data);
+
+      const vendor = await fakeVendor();
+      const vendorPayoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+      await draftExpense.update({ PayoutMethodId: vendorPayoutMethod.id });
+      const resultWithVendor = await graphqlQueryV2(expenseQuery, queryParams);
+      await vendor.destroy();
+      const resultWithDeletedVendor = await graphqlQueryV2(expenseQuery, queryParams);
+      await draftExpense.update({ PayoutMethodId: payoutMethod.id });
+      expect(resultWithVendor.data.expense.payoutMethod.data).to.be.null;
+      expect(resultWithDeletedVendor.data.expense.payoutMethod.data).to.be.null;
     });
 
     it('redacts taxes idNumber in draft for unauthorized viewers (singular read)', async () => {

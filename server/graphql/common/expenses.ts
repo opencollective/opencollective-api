@@ -373,7 +373,7 @@ const isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated = async (
 ): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
-  } else if (expense.type !== ExpenseType.CHARGE || isManuallyCreatedCharge(expense)) {
+  } else if (expense.type !== ExpenseType.CHARGE || !expense.VirtualCardId || isManuallyCreatedCharge(expense)) {
     return false;
   } else {
     return isCollectiveAdmin(req, expense);
@@ -500,6 +500,21 @@ export async function assertExpenseAccessibleForPrivateCollective(
   throw new Forbidden('You are not allowed to see this expense.');
 }
 
+/** Returns the vendor (even deleted) if the payout method was saved by a host for one of its vendors */
+export const getVendorOfPayoutMethod = async (
+  req: express.Request,
+  payoutMethod: PayoutMethod | null | undefined,
+): Promise<Collective | null> => {
+  if (!payoutMethod) {
+    return null;
+  }
+
+  const owner =
+    (await req.loaders.Collective.byId.load(payoutMethod.CollectiveId)) ||
+    (await Collective.findByPk(payoutMethod.CollectiveId, { paranoid: false })); // The loader ignores deleted accounts
+  return owner?.type === CollectiveType.VENDOR ? owner : null;
+};
+
 /** Checks if the user can see expense's payout method private details (account number, PayPal email, ...etc) */
 export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator = async (
   req,
@@ -527,12 +542,20 @@ export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator
     isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated, // Virtual cards are created by the collective admins, but manually created ones are managed by host admins
   ];
 
-  // Submitter can see own information until the expense is paid
-  if (expense.status === expenseStatus.PAID && payoutMethodId) {
-    const payoutMethod = await req.loaders.PayoutMethod.byId.load(payoutMethodId);
-    if (payoutMethod && !payoutMethod.isSaved) {
-      allowedRoles = allowedRoles.filter(role => role !== isOwner && role !== isOwnerAccountant);
+  const payoutMethod = payoutMethodId ? await req.loaders.PayoutMethod.byId.load(payoutMethodId) : null;
+  const vendor = await getVendorOfPayoutMethod(req, payoutMethod);
+  if (vendor) {
+    const host = await loadHostForExpense(req, expense);
+    if (vendor.ParentCollectiveId !== host?.id) {
+      return false; // Managed by another host
     }
+
+    // The host manages the payout methods of its vendors: the roles of the payee and of the card holder don't apply
+    const rolesOfPayee = [isOwner, isOwnerAccountant, isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated];
+    allowedRoles = allowedRoles.filter(role => !rolesOfPayee.includes(role));
+  } else if (expense.status === expenseStatus.PAID && payoutMethod && !payoutMethod.isSaved) {
+    // Submitter can see own information until the expense is paid
+    allowedRoles = allowedRoles.filter(role => role !== isOwner && role !== isOwnerAccountant);
   }
 
   return remoteUserMeetsOneCondition(req, expense, allowedRoles);
@@ -2202,6 +2225,11 @@ const checkCanRecordManualPaymentToPayee = async (
     PlatformConstants.FirstPartyHostCollectiveIds.includes(host.id)
   ) {
     return;
+  }
+
+  // Archived projects and events have no host until they're unarchived
+  if (payee?.deactivatedAt && [CollectiveType.PROJECT, CollectiveType.EVENT].includes(payee.type)) {
+    throw new Forbidden('This payee is archived: unarchive it before recording a payment.');
   }
 
   const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
@@ -4119,10 +4147,21 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
     draftValues.data.payoutMethod = null;
   }
 
-  await existingExpense.update({
-    ...newExpenseValues,
-    ...draftValues.values,
-    data: { ...existingExpense.data, ...newExpenseValues.data, ...draftValues.data },
+  // Lock the draft and check that it's still the same as above, like in `submitExpenseDraft`
+  const authorizedDraftUpdatedAt = existingExpense.updatedAt?.getTime();
+  await sequelize.transaction(async transaction => {
+    const draft = await models.Expense.findByPk(existingExpense.id, { lock: true, transaction });
+    if (!draft || draft.status !== ExpenseStatus.DRAFT || draft.updatedAt?.getTime() !== authorizedDraftUpdatedAt) {
+      throw new Forbidden('This draft was modified while you were editing it. Please reload the page and try again.');
+    }
+    await existingExpense.update(
+      {
+        ...newExpenseValues,
+        ...draftValues.values,
+        data: { ...existingExpense.data, ...newExpenseValues.data, ...draftValues.data },
+      },
+      { transaction },
+    );
   });
   existingExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
 
@@ -4895,7 +4934,9 @@ export async function editExpense(
       set(updatedExpenseProps, 'data.customData', expenseData.customData);
     }
 
-    return expense.update(updatedExpenseProps, { transaction });
+    await expense.update(updatedExpenseProps, { transaction });
+    expense.fromCollective = fromCollective; // The payee may have changed
+    return expense;
   });
 
   const runSideEffects = async () => {
