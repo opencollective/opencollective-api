@@ -1503,6 +1503,34 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             0,
           );
         });
+
+        it('only the admins of an account can transfer its balance', async () => {
+          const organizationAdmin = await fakeUser();
+          const organization = await fakeOrganization({ admin: organizationAdmin });
+          const balanceTransfer = {
+            fromAccount: { legacyId: organization.id },
+            toAccount: { legacyId: toCollective.id },
+            amount: { valueInCents: 1000 },
+            frequency: 'ONETIME',
+            isBalanceTransfer: true,
+          };
+          const countPaymentMethods = () => models.PaymentMethod.count({ where: { CollectiveId: organization.id } });
+
+          for (const remoteUser of [null, await fakeUser()]) {
+            const result = await callCreateOrder({ order: balanceTransfer }, remoteUser);
+            expect(await countPaymentMethods()).to.eq(0);
+            expect(result.errors).to.exist;
+            expect(result.errors![0].message).to.equal(
+              "You don't have permission to transfer the balance of this account",
+            );
+          }
+
+          // The organization has no balance to transfer yet
+          const result = await callCreateOrder({ order: balanceTransfer }, organizationAdmin);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.match(/don't have enough funds available/);
+          expect(await countPaymentMethods()).to.eq(1);
+        });
       });
 
       describe('Quantity', () => {

@@ -407,6 +407,9 @@ const orderMutations = {
 
       let paymentMethod;
       if (order.isBalanceTransfer && !order.paymentMethod) {
+        if (!req.remoteUser?.isAdminOfCollectiveOrHost(fromCollective)) {
+          throw new Forbidden("You don't have permission to transfer the balance of this account");
+        }
         const internalTransferPaymentMethod = await fromCollective!.getOrCreateInternalPaymentMethod();
         paymentMethod = internalTransferPaymentMethod;
       } else {
