@@ -12,6 +12,7 @@ import VirtualCardProviders from '../../constants/virtual-card-providers';
 import { VirtualCardLimitIntervals } from '../../constants/virtual-cards';
 import { isSupportedCurrency } from '../../lib/currency';
 import logger from '../../lib/logger';
+import { lockUntilResolved } from '../../lib/mutex';
 import { reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, StripeCustomToken } from '../../lib/stripe';
 import models from '../../models';
@@ -333,18 +334,21 @@ export const processTransaction = async (stripeTransaction: Stripe.Issuing.Trans
   const isRefund = stripeTransaction.type === 'refund';
   const clearedAt = moment.unix(stripeTransaction.created).toDate();
 
-  return persistVirtualCardTransaction(virtualCard, {
-    id: stripeTransaction.id,
-    amount,
-    currency,
-    vendorProviderId: stripeTransaction['merchant_data']['network_id'],
-    vendorName: stripeTransaction['merchant_data']['name'],
-    clearedAt,
-    incurredAt: clearedAt,
-    isRefund,
-    fromAuthorizationId: stripeTransaction.authorization,
-    data: { transaction: stripeTransaction },
-  });
+  // The webhook and `cron/hourly/80-reconcile-virtualcard-transactions` can process the same transaction concurrently
+  return lockUntilResolved(`stripe-issuing-transaction-${stripeTransaction.id}`, () =>
+    persistVirtualCardTransaction(virtualCard, {
+      id: stripeTransaction.id,
+      amount,
+      currency,
+      vendorProviderId: stripeTransaction['merchant_data']['network_id'],
+      vendorName: stripeTransaction['merchant_data']['name'],
+      clearedAt,
+      incurredAt: clearedAt,
+      isRefund,
+      fromAuthorizationId: stripeTransaction.authorization,
+      data: { transaction: stripeTransaction },
+    }),
+  );
 };
 
 export const processUpdatedTransaction = async (event: Stripe.Event) => {

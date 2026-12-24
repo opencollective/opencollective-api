@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import config from 'config';
+import { has } from 'lodash';
 import { createSandbox, SinonSpy, type SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
@@ -310,6 +311,28 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       });
       expect(credits.map(t => t.data.refundTransactionId)).to.deep.equal(['ipi_refund_1', 'ipi_refund_2']);
       expect(credits.map(t => t.amount)).to.deep.equal([1500, 1500]);
+    });
+
+    it('records a refund only once when it is processed twice at the same time', async function () {
+      if (!has(config, 'redis.serverUrl')) {
+        this.skip(); // The lock is held in Redis
+      }
+
+      const { createDoubleEntry } = models.Transaction;
+      const createStub = sandbox.stub(models.Transaction, 'createDoubleEntry').callsFake(async payload => {
+        // Wait for the other call, unless the lock holds it
+        await testUtils.waitForCondition(() => createStub.callCount === 2, { timeout: 300 }).catch(() => {});
+        return createDoubleEntry.call(models.Transaction, payload);
+      });
+      await Promise.all([
+        processTransaction(makeRefund('ipi_refund_1')),
+        processTransaction(makeRefund('ipi_refund_1')),
+      ]);
+
+      const credits = await models.Transaction.findAll({
+        where: { CollectiveId: collective.id, type: 'CREDIT', isRefund: true },
+      });
+      expect(credits.map(t => t.amount)).to.deep.equal([1500]);
     });
 
     it('finds the same refund transactions as the former JSON path query, through the indexed expression', async () => {
