@@ -139,6 +139,45 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: host.id, amount: 10000 });
     });
 
+    it('approves a purchase of the whole balance, and declines the next one', async () => {
+      const expense = await authorize('iauth_1', 10000);
+      expect(expense.status).to.equal(ExpenseStatus.PROCESSING);
+      await expect(authorize('iauth_2', 100)).to.be.rejectedWith('Balance not sufficient');
+
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      // eslint-disable-next-line camelcase
+      expect(decline).to.have.been.calledOnceWith('iauth_2', { metadata: { oc_decline_code: 'collective_balance' } });
+      expect(await countHolds()).to.equal(1);
+    });
+
+    it('approves the checks of a card, made with an amount of 0', async () => {
+      await authorize('iauth_1', 0);
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      expect(await countHolds()).to.equal(0);
+    });
+
+    it('keeps the expense of an approved purchase when its activity cannot be created', async () => {
+      sandbox.stub(models.Activity, 'create').rejects(new Error('Test error'));
+      await expect(authorize('iauth_1', 10000)).to.be.rejectedWith('Test error');
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      expect(await countHolds()).to.equal(1);
+    });
+
+    it('never approves more than the balance when two purchases are made at the same time', async () => {
+      const { getBalanceAmount } = budget;
+      let nbReads = 0;
+      sandbox.stub(budget, 'getBalanceAmount').callsFake(async (...args) => {
+        const balance = await getBalanceAmount(...args);
+        nbReads += 1;
+        await testUtils.waitForCondition(() => nbReads === 2); // Wait until both purchases have read the balance
+        return balance;
+      });
+      await Promise.allSettled([authorize('iauth_1', 10000), authorize('iauth_2', 10000)]);
+      expect(approve.callCount + decline.callCount).to.equal(2);
+      expect(approve.callCount).to.be.at.most(1);
+      expect(await countHolds()).to.equal(approve.callCount); // A declined purchase doesn't hold any funds
+    });
+
     it('keeps the funds of a purchase on hold without a cardholder profile', async () => {
       await user.destroy();
       await authorize('iauth_1', 10000);

@@ -194,21 +194,9 @@ export const processAuthorization = async (event: Stripe.Event) => {
 
   const amount = convertFromStripeAmount(currency, Math.abs(stripeAuthorization.pending_request!.amount));
   const collective = virtualCard.collective!;
-  const balance = await collective.getBalanceAmount({ currency, withBlockedFunds: true });
   const stripe = await getStripeClient(host);
   if (!stripe) {
     throw new Error('Stripe not connected for Host');
-  }
-
-  const isFrozen = collective.isFrozen();
-  if (!isFrozen && balance.value >= amount) {
-    await stripe.issuing.authorizations.approve(stripeAuthorization.id);
-  } else {
-    await stripe.issuing.authorizations.decline(stripeAuthorization.id, {
-      // eslint-disable-next-line camelcase
-      metadata: { oc_decline_code: isFrozen ? 'collective_frozen' : 'collective_balance' },
-    });
-    throw new Error(isFrozen ? 'This account is frozen' : 'Balance not sufficient');
   }
 
   const vendor = await getOrCreateVendor(
@@ -223,21 +211,43 @@ export const processAuthorization = async (event: Stripe.Event) => {
   let expense;
 
   try {
-    expense = await models.Expense.create({
-      UserId,
-      CollectiveId: collective.id,
-      FromCollectiveId: vendor.id,
-      currency,
-      amount,
-      description,
-      VirtualCardId: virtualCard.id,
-      lastEditedById: UserId,
-      status: ExpenseStatus.PROCESSING,
-      type: ExpenseType.CHARGE,
-      incurredAt,
-      data: { authorizationId: stripeAuthorization.id },
-    });
+    // Merchants can check a card with an amount of 0, which leaves nothing to hold
+    if (amount > 0) {
+      expense = await models.Expense.create({
+        UserId,
+        CollectiveId: collective.id,
+        FromCollectiveId: vendor.id,
+        currency,
+        amount,
+        description,
+        VirtualCardId: virtualCard.id,
+        lastEditedById: UserId,
+        status: ExpenseStatus.PROCESSING,
+        type: ExpenseType.CHARGE,
+        incurredAt,
+        data: { authorizationId: stripeAuthorization.id },
+      });
+    }
 
+    // Check the balance once the expense blocks the funds, to count the other authorizations being processed
+    const isFrozen = collective.isFrozen();
+    const balance = await collective.getBalanceAmount({ currency, withBlockedFunds: true });
+    if (!isFrozen && balance.value >= 0) {
+      await stripe.issuing.authorizations.approve(stripeAuthorization.id);
+    } else {
+      await stripe.issuing.authorizations.decline(stripeAuthorization.id, {
+        // eslint-disable-next-line camelcase
+        metadata: { oc_decline_code: isFrozen ? 'collective_frozen' : 'collective_balance' },
+      });
+      throw new Error(isFrozen ? 'This account is frozen' : 'Balance not sufficient');
+    }
+  } catch (error) {
+    await expense?.destroy();
+    throw error;
+  }
+
+  // The purchase is approved: its expense must stay, even if something fails from here
+  if (expense) {
     await models.ExpenseItem.create({
       ExpenseId: expense.id,
       incurredAt,
@@ -260,12 +270,6 @@ export const processAuthorization = async (event: Stripe.Event) => {
         currency,
       },
     });
-  } catch (error) {
-    if (expense) {
-      await models.ExpenseItem.destroy({ where: { ExpenseId: expense.id } });
-      await expense.destroy();
-    }
-    throw error;
   }
 
   return expense;
