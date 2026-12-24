@@ -6,7 +6,7 @@ import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
 import type { InferCreationAttributes } from 'sequelize';
 import type { SinonSandbox, SinonSpy, SinonStub } from 'sinon';
-import { createSandbox } from 'sinon';
+import { createSandbox, match } from 'sinon';
 import type Stripe from 'stripe';
 
 import { activities, expenseStatus, expenseTypes } from '../../../../../server/constants';
@@ -71,6 +71,7 @@ import {
   fakeHost,
   fakeLegalDocument,
   fakeOrganization,
+  fakePaidExpense,
   fakePayoutMethod,
   fakePersonalToken,
   fakePlatformSubscription,
@@ -8081,6 +8082,39 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(transactions.every(tx => tx.PayoutMethodId === expense.PayoutMethodId)).to.equal(true);
       });
 
+      it('does not pay twice if the status could not be updated after the payment', async () => {
+        const testCollective = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+        const expense = await fakeExpense({
+          amount: 1000,
+          CollectiveId: testCollective.id,
+          status: 'APPROVED',
+          PayoutMethodId: payoutMethod.id,
+        });
+        await fakeTransaction({ type: 'CREDIT', CollectiveId: testCollective.id, amount: 5000 });
+
+        sandbox
+          .stub(Expense.prototype, 'update')
+          .callThrough()
+          .withArgs(match({ status: 'PAID' }))
+          .onFirstCall()
+          .rejects(new Error('Connection terminated'));
+
+        const mutationParams = { expenseId: expense.id, action: 'PAY' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+        expect(result.errors![0].message).to.eq('Connection terminated');
+        expect((await expense.reload()).status).to.eq('APPROVED');
+        expect(await testCollective.getBalance()).to.eq(4000);
+
+        const secondResult = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+        expect(secondResult.errors).to.exist;
+        expect(secondResult.errors![0].message).to.eq(
+          'A payment is already recorded for this expense. Please contact support to fix its status.',
+        );
+        expect(await models.Transaction.count({ where: { ExpenseId: expense.id, kind: 'EXPENSE' } })).to.eq(2);
+        expect(await testCollective.getBalance()).to.eq(4000);
+      });
+
       describe('With PayPal', () => {
         it('rejects Pay action and directs to Schedule for Payment', async () => {
           const fromUser = await fakeUser();
@@ -9598,6 +9632,25 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
         expect(result.errors).to.exist;
         expect(result.errors![0].message).to.eq('Expense is already scheduled for payment');
+      });
+
+      it('Cannot be scheduled if a payment is already recorded', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+        const expense = await fakePaidExpense({
+          amount: 1000,
+          CollectiveId: collective.id,
+          PayoutMethodId: payoutMethod.id,
+        });
+        await expense.update({ status: 'APPROVED' });
+        await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 5000 });
+
+        const mutationParams = { expenseId: expense.id, action: 'SCHEDULE_FOR_PAYMENT' };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.eq(
+          'A payment is already recorded for this expense. Please contact support to fix its status.',
+        );
+        expect((await expense.reload()).status).to.eq('APPROVED');
       });
 
       describe('with a payee hosted by another fiscal host', () => {

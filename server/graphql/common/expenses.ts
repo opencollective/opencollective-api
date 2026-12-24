@@ -2251,6 +2251,16 @@ const checkCanRecordManualPaymentToPayee = async (
   }
 };
 
+/** If an expense could not be marked as paid after its transactions were created, it was already paid */
+const checkHasNoRecordedPayment = async (expense: Expense): Promise<void> => {
+  const existingPayment = await models.Transaction.findOne({
+    where: { ExpenseId: expense.id, kind: TransactionKind.EXPENSE, isRefund: false, RefundTransactionId: null },
+  });
+  if (existingPayment) {
+    throw new Forbidden('A payment is already recorded for this expense. Please contact support to fix its status.');
+  }
+};
+
 export const scheduleExpenseForPayment = async (
   req: express.Request,
   expense: Expense,
@@ -2265,6 +2275,7 @@ export const scheduleExpenseForPayment = async (
   // The Wise provider reloads `expense`, so keep the status the permission checks above were made against
   const statusBeforeScheduling = expense.status;
   return withExpenseLockedForProviderCall(expense, async () => {
+    await checkHasNoRecordedPayment(expense);
     const host = await getPayingHost(req, expense);
     if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
       throw new Forbidden('Multi-currency expenses are not enabled for this collective');
@@ -5493,6 +5504,9 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
     if (!(await permissionFn(req, expense))) {
       throw new Forbidden("You don't have permission to pay this expense");
     }
+
+    await checkHasNoRecordedPayment(expense);
+
     const host = await getPayingHost(req, expense);
     if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
       throw new Forbidden('Multi-currency expenses are not enabled for this collective');
