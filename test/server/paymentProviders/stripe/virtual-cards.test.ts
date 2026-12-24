@@ -138,6 +138,15 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: host.id, amount: 10000 });
     });
 
+    it('keeps the funds of a purchase on hold without a cardholder profile', async () => {
+      await user.destroy();
+      await authorize('iauth_1', 10000);
+      await expect(authorize('iauth_2', 10000)).to.be.rejectedWith('Balance not sufficient');
+
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      expect(await countHolds()).to.equal(1);
+    });
+
     it('declines the purchases of a frozen account, but still records those approved before', async () => {
       await authorize('iauth_1', 4000);
       await collective.freeze('Please contact us', false);

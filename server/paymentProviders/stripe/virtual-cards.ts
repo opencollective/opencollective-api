@@ -246,12 +246,10 @@ export const processAuthorization = async (event: Stripe.Event) => {
       description: vendor.name,
     });
 
-    const user = virtualCard.user;
-
     await models.Activity.create({
       type: activities.VIRTUAL_CARD_PURCHASE,
       CollectiveId: collective.id,
-      UserId: user.id,
+      UserId,
       ExpenseId: expense.id,
       data: {
         VirtualCardId: virtualCard.id,
