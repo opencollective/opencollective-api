@@ -433,8 +433,11 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       const vendorPayoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
       await draftExpense.update({ PayoutMethodId: vendorPayoutMethod.id });
       const resultWithVendor = await graphqlQueryV2(expenseQuery, queryParams);
+      await vendor.destroy();
+      const resultWithDeletedVendor = await graphqlQueryV2(expenseQuery, queryParams);
       await draftExpense.update({ PayoutMethodId: payoutMethod.id });
       expect(resultWithVendor.data.expense.payoutMethod.data).to.be.null;
+      expect(resultWithDeletedVendor.data.expense.payoutMethod.data).to.be.null;
     });
 
     it('redacts taxes idNumber in draft for unauthorized viewers (singular read)', async () => {

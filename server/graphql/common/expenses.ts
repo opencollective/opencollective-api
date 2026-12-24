@@ -500,13 +500,19 @@ export async function assertExpenseAccessibleForPrivateCollective(
   throw new Forbidden('You are not allowed to see this expense.');
 }
 
-/** Whether the payout method was saved by a host for one of its vendors */
-export const isVendorPayoutMethod = async (
+/** Returns the vendor (even deleted) if the payout method was saved by a host for one of its vendors */
+export const getVendorOfPayoutMethod = async (
   req: express.Request,
   payoutMethod: PayoutMethod | null | undefined,
-): Promise<boolean> => {
-  const owner = payoutMethod && (await req.loaders.Collective.byId.load(payoutMethod.CollectiveId));
-  return owner?.type === CollectiveType.VENDOR;
+): Promise<Collective | null> => {
+  if (!payoutMethod) {
+    return null;
+  }
+
+  const owner =
+    (await req.loaders.Collective.byId.load(payoutMethod.CollectiveId)) ||
+    (await Collective.findByPk(payoutMethod.CollectiveId, { paranoid: false })); // The loader ignores deleted accounts
+  return owner?.type === CollectiveType.VENDOR ? owner : null;
 };
 
 /** Checks if the user can see expense's payout method private details (account number, PayPal email, ...etc) */
@@ -537,7 +543,13 @@ export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator
   ];
 
   const payoutMethod = payoutMethodId ? await req.loaders.PayoutMethod.byId.load(payoutMethodId) : null;
-  if (await isVendorPayoutMethod(req, payoutMethod)) {
+  const vendor = await getVendorOfPayoutMethod(req, payoutMethod);
+  if (vendor) {
+    const host = await loadHostForExpense(req, expense);
+    if (vendor.ParentCollectiveId !== host?.id) {
+      return false; // Managed by another host
+    }
+
     // The host manages the payout methods of its vendors: the roles of the payee and of the card holder don't apply
     const rolesOfPayee = [isOwner, isOwnerAccountant, isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated];
     allowedRoles = allowedRoles.filter(role => !rolesOfPayee.includes(role));
