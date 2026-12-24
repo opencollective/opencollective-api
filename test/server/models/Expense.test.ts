@@ -247,6 +247,23 @@ describe('test/server/models/Expense', () => {
     });
   });
 
+  describe('markAsPaid', () => {
+    it('records the host that paid, also for a project that uses the host of its parent', async () => {
+      const host = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
+      await project.update({ HostCollectiveId: null });
+
+      for (const account of [collective, project]) {
+        const expense = await fakeExpense({ CollectiveId: account.id, status: expenseStatus.APPROVED });
+        await expense.markAsPaid({ skipActivity: true });
+        await expense.reload();
+        expect(expense.status).to.eq(expenseStatus.PAID);
+        expect(expense.HostCollectiveId).to.eq(host.id);
+      }
+    });
+  });
+
   describe('createActivity', () => {
     it('includes the pre-tax gross amount when items are not loaded on the expense', async () => {
       const expense = await fakeExpense({

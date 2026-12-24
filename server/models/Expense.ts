@@ -383,7 +383,7 @@ class Expense extends ModelWithPublicId<
     await this.update({
       status: ExpenseStatus.PAID,
       lastEditedById,
-      HostCollectiveId: collective.HostCollectiveId,
+      HostCollectiveId: collective.HostCollectiveId || (await collective.getHostCollectiveId()),
       paidAt,
       onHold: false,
     });
