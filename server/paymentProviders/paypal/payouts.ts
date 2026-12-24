@@ -342,14 +342,21 @@ export const checkBatchItemStatus = async (
     case 'SUCCESS':
       if (expense.status !== status.PAID) {
         const fees: Record<string, number> = {};
-        let fxRate = 1 / (toNumber(item.currency_conversion?.exchange_rate) || 1);
+        // PayPal picks the balance that funds the payout, which can be in a currency that is neither the host's nor the
+        // expense's. Its rate is only the one between the host and the expense when it converted from one to the other.
+        const conversion = item.currency_conversion;
+        const isHostToExpenseConversion =
+          conversion?.from_amount?.currency === host.currency && conversion?.to_amount?.currency === expense.currency;
+        const providerExchangeRate = isHostToExpenseConversion ? toNumber(conversion.exchange_rate) : null;
+        let fxRate = 1 / (providerExchangeRate || 1);
 
         // When dealing with multi-currency expenses, if the host has a positive balance in the
         // requested expense currency, PayPal will use that and there will be no currency conversion.
+        // It can also convert from a balance in a third currency.
         // But because we record the transactions in the host/collective currency, we need still need to
         // get an FX rate from somewhere. We therefore use our internal system to estimate one.
         const isMultiCurrency = expense.currency !== host.currency;
-        if (isMultiCurrency && !item.currency_conversion?.exchange_rate) {
+        if (isMultiCurrency && !providerExchangeRate) {
           try {
             fxRate = await getFxRate(expense.currency, host.currency);
           } catch {

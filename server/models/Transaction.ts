@@ -31,6 +31,7 @@ import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { stripHTML } from '../lib/sanitize-html';
 import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
+import { convertFromStripeExchangeRate } from '../lib/stripe';
 import { getOrCreateHostPlatformTipsAccount, getPaymentProcessorFeeVendor, getTaxVendor } from '../lib/transactions';
 import { exportToCSV, parseToBoolean } from '../lib/utils';
 import type { PaypalCapture, PaypalRefund, PaypalSale, PaypalTransaction } from '../types/paypal';
@@ -1532,13 +1533,20 @@ class Transaction extends ModelWithPublicId<
         transaction.data.charge?.['currency'] === fromCurrency.toLowerCase() &&
         transaction.data.balanceTransaction['currency'] === toCurrency.toLowerCase()
       ) {
-        return transaction.data.balanceTransaction['exchange_rate'];
+        return convertFromStripeExchangeRate(
+          fromCurrency,
+          toCurrency,
+          transaction.data.balanceTransaction['exchange_rate'],
+        );
       }
       if (
         transaction.data?.charge?.['currency'] === toCurrency.toLowerCase() &&
         transaction.data?.balanceTransaction?.['currency'] === fromCurrency.toLowerCase()
       ) {
-        return 1 / transaction.data.balanceTransaction['exchange_rate'];
+        return (
+          1 /
+          convertFromStripeExchangeRate(toCurrency, fromCurrency, transaction.data.balanceTransaction['exchange_rate'])
+        );
       }
     }
 

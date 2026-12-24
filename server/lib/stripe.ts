@@ -109,6 +109,14 @@ export const convertFromStripeAmount = (currency: string, amount: number) => {
   }
 };
 
+/**
+ * Stripe's `exchange_rate` applies to amounts in the smallest unit of each currency: from JPY to EUR, it goes from yens
+ * to euro cents. This returns the rate between amounts as we store them, where ¥1 is 100.
+ */
+export const convertFromStripeExchangeRate = (fromCurrency: string, toCurrency: string, exchangeRate: number) => {
+  return (exchangeRate * convertFromStripeAmount(toCurrency, 1)) / convertFromStripeAmount(fromCurrency, 1);
+};
+
 export const retrieveChargeWithRefund = async (chargeId, stripeAccount: { username: string }) => {
   const charge = await stripe.charges.retrieve(
     chargeId,
