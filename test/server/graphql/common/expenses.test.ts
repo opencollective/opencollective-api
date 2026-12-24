@@ -66,6 +66,7 @@ import {
   fakeTransaction,
   fakeUser,
   fakeVendor,
+  fakeVirtualCard,
 } from '../../../test-helpers/fake-data';
 import {
   getApolloErrorCode,
@@ -190,7 +191,8 @@ describe('server/graphql/common/expenses', () => {
 
     // Virtual card
     contexts.virtualCard = await prepareContext({ name: 'virtualCard' });
-    await contexts.virtualCard.expense!.update({ type: 'CHARGE' });
+    const virtualCard = await fakeVirtualCard({ CollectiveId: contexts.virtualCard.collective!.id });
+    await contexts.virtualCard.expense!.update({ type: 'CHARGE', VirtualCardId: virtualCard.id });
 
     // Manually created virtual card charge
     contexts.manuallyCreatedVirtualCardCharge = await prepareContext({ name: 'manuallyCreatedVirtualCardCharge' });
@@ -446,6 +448,27 @@ describe('server/graphql/common/expenses', () => {
 
       expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(previousHostAdmin), expense)).to.be.true;
       expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(newHostAdmin), expense)).to.be.false;
+    });
+  });
+
+  describe('canSeeExpensePayoutMethodPrivateDetails: charge without a virtual card', () => {
+    it('has the same permissions as the other types of expenses', async () => {
+      const [hostAdmin, collectiveAdmin, payee] = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      const host = await fakeHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: payee.CollectiveId });
+      const expense = await fakeExpense({
+        type: 'CHARGE',
+        CollectiveId: collective.id,
+        FromCollectiveId: payee.CollectiveId,
+        UserId: payee.id,
+        PayoutMethodId: payoutMethod.id,
+      });
+      await Promise.all([hostAdmin.populateRoles(), collectiveAdmin.populateRoles(), payee.populateRoles()]);
+
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(payee), expense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(hostAdmin), expense)).to.be.true;
+      expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), expense)).to.be.false;
     });
   });
 

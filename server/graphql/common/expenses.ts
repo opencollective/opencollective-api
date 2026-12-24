@@ -373,7 +373,7 @@ const isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated = async (
 ): Promise<boolean> => {
   if (!req.remoteUser) {
     return false;
-  } else if (expense.type !== ExpenseType.CHARGE || isManuallyCreatedCharge(expense)) {
+  } else if (expense.type !== ExpenseType.CHARGE || !expense.VirtualCardId || isManuallyCreatedCharge(expense)) {
     return false;
   } else {
     return isCollectiveAdmin(req, expense);
