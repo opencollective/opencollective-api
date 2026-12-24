@@ -4538,6 +4538,11 @@ export async function editExpense(
 
   const { collective } = expense;
   const { host } = collective!;
+  // The host of an unpaid expense is the current host of its account
+  if (expense.status !== ExpenseStatus.PAID && host && host.id !== expense.HostCollectiveId) {
+    expense.host = null;
+  }
+
   const expenseType = expenseData.type || expense.type;
   const isPaidChargeExpense = isPaidCharge(expense);
 

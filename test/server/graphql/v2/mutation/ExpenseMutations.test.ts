@@ -3036,6 +3036,36 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
     });
 
+    it('uses the current host of the account for an unpaid expense', async () => {
+      const previousHostAdmin = await fakeUser();
+      const previousHost = await fakeActiveHost({ admin: previousHostAdmin });
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const expense = await fakeExpense({
+        status: 'INCOMPLETE',
+        description: 'Initial description',
+        CollectiveId: collective.id,
+        HostCollectiveId: previousHost.id,
+      });
+      const newExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), description: 'New description' };
+
+      const previousHostResult = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: newExpenseData },
+        previousHostAdmin,
+      );
+      expect(previousHostResult.errors).to.exist;
+      expect(previousHostResult.errors![0].message).to.eq("You don't have permission to edit this expense");
+      await expense.reload();
+      expect(expense.description).to.eq('Initial description');
+
+      const hostResult = await graphqlQueryV2(editExpenseMutation, { expense: newExpenseData }, hostAdmin);
+      hostResult.errors && console.error(hostResult.errors);
+      expect(hostResult.errors).to.not.exist;
+      expect(hostResult.data.editExpense.description).to.eq('New description');
+    });
+
     describe('2FA', () => {
       it('fails if required by the collective and not provided', async () => {
         const collectiveAdminUser = await fakeUser();
