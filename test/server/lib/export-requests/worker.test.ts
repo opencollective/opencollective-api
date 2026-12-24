@@ -48,6 +48,11 @@ describe('server/lib/export-requests/worker', () => {
     describe('start', () => {
       let subscriber: (typeof ExportWorker)['subscriber'];
 
+      // The worker starts by processing the pending requests, including the ones left by other test files
+      beforeEach(async () => {
+        await ExportRequest.destroy({ where: {}, force: true });
+      });
+
       afterEach(async () => {
         if (subscriber) {
           await subscriber.close();
