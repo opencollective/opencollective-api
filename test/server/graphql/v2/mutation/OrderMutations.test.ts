@@ -955,6 +955,52 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             expect(activity).to.exist;
           });
 
+          it('free ticket tiers register the account that contributes as the attendee', async () => {
+            const user = await fakeUser();
+            const incognitoProfile = await fakeIncognitoProfile(user);
+            const organization = await fakeOrganization({ admin: user });
+
+            for (const fromAccount of [incognitoProfile, organization]) {
+              const event = await makeUpcomingEvent();
+              const freeTicket = await fakeTier({
+                CollectiveId: event.id,
+                type: 'TICKET',
+                amount: 0,
+                amountType: 'FIXED',
+                interval: null,
+              });
+              const result = await callCreateOrder(
+                {
+                  order: {
+                    fromAccount: { legacyId: fromAccount.id },
+                    tier: { legacyId: freeTicket.id },
+                    toAccount: { legacyId: event.id },
+                    amount: { valueInCents: 0 },
+                    frequency: 'ONETIME',
+                  },
+                },
+                user,
+              );
+              result.errors && console.error(result.errors);
+              expect(result.errors).to.not.exist;
+
+              const attendees = await models.Member.findAll({
+                where: { CollectiveId: event.id, role: roles.ATTENDEE },
+              });
+              expect(attendees.map(attendee => attendee.MemberCollectiveId)).to.deep.eq([fromAccount.id]);
+              const memberActivity = await models.Activity.findOne({
+                where: { type: activities.COLLECTIVE_MEMBER_CREATED, CollectiveId: event.id },
+              });
+              expect(memberActivity!.FromCollectiveId).to.eq(fromAccount.id);
+
+              // The user who ordered the ticket still gets the confirmation
+              const ticketActivity = await models.Activity.findOne({
+                where: { type: activities.TICKET_CONFIRMED, CollectiveId: event.id, UserId: user.id },
+              });
+              expect(ticketActivity).to.exist;
+            }
+          });
+
           it('free tiers that are not tickets still accept a zero amount', async () => {
             const flexibleTier = await fakeTier({
               CollectiveId: toCollective.id,

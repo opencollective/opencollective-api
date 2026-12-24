@@ -721,7 +721,9 @@ export async function createOrder(order, req) {
     } else if (collective.type === CollectiveType.EVENT) {
       // Free ticket, mark as processed and add user as an ATTENDEE
       await orderCreated.update({ status: 'PAID', processedAt: new Date() });
-      await collective.addUserWithRole(remoteUser, roles.ATTENDEE, { TierId: tier?.id }, { order: orderCreated });
+      // Like for paid tickets, the attendee is the account of the order: it can be an incognito profile or an organization
+      const attendee = { id: remoteUser.id, CollectiveId: fromCollective.id };
+      await collective.addUserWithRole(attendee, roles.ATTENDEE, { TierId: tier?.id }, { order: orderCreated });
       await models.Activity.create({
         type: activities.TICKET_CONFIRMED,
         CollectiveId: collective.id,
