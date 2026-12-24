@@ -1,6 +1,7 @@
 import { assert, expect } from 'chai';
 import config from 'config';
 import { has } from 'lodash';
+import { stub } from 'sinon';
 
 import { lockUntilOrThrow, lockUntilResolved, MutexLockError } from '../../../server/lib/mutex';
 import { createRedisClient } from '../../../server/lib/redis';
@@ -81,6 +82,17 @@ describe('lockUntilResolved', () => {
       await assert.isRejected(pFirst, /first/);
       assert.equal(second, 'second');
       assert.isTrue(secondRunning);
+    });
+
+    it('returns the result even if the lock cannot be released', async () => {
+      const redis = await createRedisClient();
+      const del = stub(redis, 'del').rejects(new Error('Socket closed unexpectedly'));
+      try {
+        assert.equal(await lockUntilResolved('test', async () => 'result'), 'result');
+        assert.isTrue(del.calledOnce);
+      } finally {
+        del.restore();
+      }
     });
 
     it('throws if it fails to acquire a lock', async () => {
