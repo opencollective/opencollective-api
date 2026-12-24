@@ -184,6 +184,9 @@ async function quoteExpense(
     'targetAccount' in existingQuote &&
     wiseIdsEqual(existingQuote.targetAccount, expense.data.recipient?.id) &&
     (targetAccount === undefined || wiseIdsEqual(existingQuote.targetAccount, targetAccount)) &&
+    // The expense may have changed since the quote
+    existingQuote.expenseAmount === expense.amount &&
+    existingQuote.expenseCurrency === expense.currency &&
     // We can not reuse quotes if a Transfer was already created
     !expense.data.transfer &&
     // Only reuse quotes that remain valid for at least another 60 seconds
@@ -237,7 +240,12 @@ async function quoteExpense(
 
   const quote = await transferwise.createQuote(connectedAccount, quoteParams);
   const paymentOption = quote.paymentOptions.find(p => p.payIn === 'BALANCE' && p.payOut === quote.payOut);
-  const expenseDataQuote = { ...omit(quote, ['paymentOptions']), paymentOption };
+  const expenseDataQuote = {
+    ...omit(quote, ['paymentOptions']),
+    paymentOption,
+    expenseAmount: expense.amount,
+    expenseCurrency: expense.currency,
+  };
   await expense.update({ data: { ...expense.data, quote: expenseDataQuote, expenseToPayoutMethodExchangeRate } });
   return expenseDataQuote;
 }

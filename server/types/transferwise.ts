@@ -162,7 +162,12 @@ export type QuoteV3 = {
 
 /** When saving the quote in expense data */
 export type ExpenseDataQuoteV2 = Omit<QuoteV2, 'paymentOptions'> & { paymentOption: QuoteV2PaymentOption };
-export type ExpenseDataQuoteV3 = Omit<QuoteV3, 'paymentOptions'> & { paymentOption: QuoteV3PaymentOption };
+export type ExpenseDataQuoteV3 = Omit<QuoteV3, 'paymentOptions'> & {
+  paymentOption: QuoteV3PaymentOption;
+  /** Amount and currency of the expense at the time of the quote */
+  expenseAmount?: number;
+  expenseCurrency?: string;
+};
 
 export type RecipientAccount = {
   id?: WiseId;
