@@ -722,6 +722,19 @@ describe('server/models/Collective', () => {
       }
     });
 
+    it('keeps the first host when another one is added from an instance loaded before', async () => {
+      const [firstHost, secondHost] = await multiple(fakeHost, 2, { settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null });
+      const staleCollective = (await Collective.findByPk(collective.id))!;
+      await collective.addHost(firstHost, user2);
+
+      await expect(staleCollective.addHost(secondHost, user2)).to.be.rejectedWith('This collective already has a host');
+      await collective.reload();
+      expect(collective.HostCollectiveId).to.equal(firstHost.id);
+      const hostMembers = await Member.findAll({ where: { CollectiveId: collective.id, role: roles.HOST } });
+      expect(hostMembers.map(member => member.MemberCollectiveId)).to.deep.equal([firstHost.id]);
+    });
+
     it('fails to change host if there is a pending balance', async () => {
       try {
         await collective.changeHost(undefined, undefined, undefined);
@@ -981,6 +994,22 @@ describe('server/models/Collective', () => {
       expect(archivedEvent.isActive).to.be.false;
       expect(Boolean(archivedEvent.deactivatedAt && !archivedEvent.isActive)).to.be.true;
       expect(activeProject.approvedAt).to.not.be.null;
+    });
+
+    it('keeps an account and its projects inactive and not approved while the application is pending', async () => {
+      const host = await fakeHost({ settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null, isActive: false });
+      const projectValues = { ParentCollectiveId: collective.id, approvedAt: new Date() };
+      const activeProject = await fakeProject({ ...projectValues, isActive: true });
+      const archivedProject = await fakeProject({ ...projectValues, isActive: false, deactivatedAt: new Date() });
+      // The `collective` instance does not know about this change
+      await Collective.update({ isActive: true, approvedAt: new Date() }, { where: { id: collective.id } });
+
+      await collective.addHost(host, user2);
+      for (const account of [collective, activeProject, archivedProject]) {
+        await account.reload();
+        expect(account).to.include({ HostCollectiveId: host.id, isActive: false, approvedAt: null });
+      }
     });
 
     it('updates hostFeePercent for collective and events when adding or changing host', async () => {

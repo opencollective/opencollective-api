@@ -715,6 +715,23 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           });
         }
 
+        it('cannot approve an applicant that was approved by another host in the meantime', async () => {
+          const { applicant } = await fakePendingApplicant();
+          const otherHost = await fakeActiveHost();
+          const countInvitations = sandbox.stub(models.MemberInvitation, 'count').callsFake(async () => {
+            const values = { HostCollectiveId: otherHost.id, isActive: true, approvedAt: new Date() };
+            await models.Collective.update(values, { where: { id: applicant.id } });
+            return 0;
+          });
+
+          const result = await approve(applicant);
+          countInvitations.restore();
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq('This collective application has already been approved');
+          await applicant.reload();
+          expect(applicant.HostCollectiveId).to.eq(otherHost.id);
+        });
+
         it('approves an applicant whose transactions net to zero', async () => {
           const { applicant, application } = await fakePendingApplicant();
           const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });

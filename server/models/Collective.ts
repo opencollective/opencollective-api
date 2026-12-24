@@ -2754,6 +2754,23 @@ class Collective extends ModelWithPublicId<
       updatedValues.currency = hostCollective.currency;
     }
 
+    // The checks above ran on an instance that may be stale: only take an account that still has no host, and write
+    // the approval state explicitly (`this.update` skips the attributes that did not change on the instance).
+    updatedValues.isActive = Boolean(updatedValues.isActive);
+    updatedValues.approvedAt = updatedValues.approvedAt ?? null;
+    const [claimedCount] = await Collective.update(
+      {
+        HostCollectiveId: hostCollective.id,
+        isActive: updatedValues.isActive,
+        approvedAt: updatedValues.approvedAt,
+      },
+      { where: { id: this.id, HostCollectiveId: null }, hooks: false },
+    );
+    if (!claimedCount) {
+      await this.reload();
+      throw new Error(`This collective already has a host (HostCollectiveId: ${this.HostCollectiveId})`);
+    }
+
     const promises: Array<Promise<unknown>> = [Member.create(member), this.update(updatedValues)];
 
     // If collective does not have enough admins, block it from receiving contributions when automatically approving
