@@ -1140,10 +1140,11 @@ describe('server/models/Collective', () => {
       const [currentHost, newHost] = await multiple(fakeHost, 2, { settings: { apply: true } });
       const collective = await fakeCollective({ HostCollectiveId: null });
       const project = await fakeProject({ ParentCollectiveId: collective.id });
+      const nestedProject = await fakeProject({ ParentCollectiveId: project.id });
       await collective.addHost(currentHost, user2);
       const expense = await fakeExpense({ status: expenseStatus.PROCESSING });
 
-      for (const account of [collective, project]) {
+      for (const account of [collective, project, nestedProject]) {
         await expense.update({ FromCollectiveId: account.id });
         await expect(collective.changeHost(newHost.id, user2)).to.be.rejectedWith(
           `Unable to change host: ${account.name} has incoming payments in progress`,

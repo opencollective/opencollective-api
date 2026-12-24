@@ -1763,6 +1763,15 @@ class Collective extends ModelWithPublicId<
     });
   };
 
+  /** This account followed by its children, at every depth */
+  getAccountWithAllChildren = async function (this: Collective): Promise<Collective[]> {
+    const accounts: Collective[] = [this];
+    for (let i = 0; i < accounts.length; i++) {
+      accounts.push(...(await accounts[i].getChildren()));
+    }
+    return accounts;
+  };
+
   getEvents: (query?: FindOptions<InferAttributes<Collective>>) => Promise<Collective[]> = function (
     this: Collective,
     query: FindOptions<InferAttributes<Collective>> = {},
@@ -2685,11 +2694,7 @@ class Collective extends ModelWithPublicId<
     }
 
     // Like when leaving a host, an account (or one of its children) cannot join one with a balance
-    const accounts: Collective[] = [this];
-    for (let i = 0; i < accounts.length; i++) {
-      accounts.push(...(await accounts[i].getChildren())); // Children at every depth, like the cascade below
-    }
-    for (const account of accounts) {
+    for (const account of await this.getAccountWithAllChildren()) {
       // Collectives and funds take the currency of the host below, events and projects keep theirs
       const currency = [CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(account.type)
         ? hostCollective.currency
@@ -2999,7 +3004,7 @@ class Collective extends ModelWithPublicId<
 
     // `addHost` checks this too, but the previous host would already be removed
     if (newHostCollectiveId) {
-      for (const account of [this, ...(await this.getChildren())]) {
+      for (const account of await this.getAccountWithAllChildren()) {
         if (await account.countIncomingPayoutsInProgress()) {
           throw new Error(`Unable to change host: ${account.name} has incoming payments in progress`);
         }
