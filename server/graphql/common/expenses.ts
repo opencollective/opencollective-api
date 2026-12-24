@@ -3736,6 +3736,10 @@ export async function submitExpenseDraft(
 
       invitee = user;
       expenseData.fromCollective = organization || user.collective;
+      // The account is new: use the payout method for this expense only, without saving it for the next ones
+      if (expenseData.payoutMethod) {
+        expenseData.payoutMethod = { ...expenseData.payoutMethod, isSaved: false };
+      }
       options.overrideRemoteUser = user;
       options.skipPermissionCheck = true;
       return updateSubmittedExpense(draft, transaction, queueSideEffect);

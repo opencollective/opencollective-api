@@ -4395,6 +4395,36 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(user).to.exist;
       });
 
+      it('uses the payout method given with a new account for this expense only, without saving it', async () => {
+        const submitForNewAccount = async (payee, payoutMethodValues) => {
+          const expense = await fakeExpense({
+            type: ExpenseTypes.INVOICE,
+            data: { draftKey: 'fake-key', payee: { email: randEmail() } },
+            status: expenseStatus.DRAFT,
+          });
+          const result = await graphqlQueryV2(editExpenseMutation, {
+            expense: {
+              id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+              payee: { name: 'New Folk', email: randEmail(), ...payee },
+              payoutMethod: { type: 'OTHER', data: { content: 'Pay me', currency: 'USD' }, ...payoutMethodValues },
+            },
+            draftKey: 'fake-key',
+          });
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          await expense.reload();
+          const payoutMethod = (await PayoutMethod.findByPk(expense.PayoutMethodId))!;
+          expect(payoutMethod.CollectiveId).to.equal(expense.FromCollectiveId);
+          expect(payoutMethod.data).to.deep.include({ content: 'Pay me' });
+          return payoutMethod;
+        };
+
+        expect((await submitForNewAccount({}, { isSaved: true })).isSaved).to.be.false;
+        expect((await submitForNewAccount({}, {})).isSaved).to.be.false;
+        const organization = { name: 'Folk Ventures', slug: randStr('folk-') };
+        expect((await submitForNewAccount({ organization }, { isSaved: true })).isSaved).to.be.false;
+      });
+
       it('accepts only one of several concurrent submissions of the same draft', async () => {
         const expense = await fakeExpense({
           type: ExpenseTypes.INVOICE,
