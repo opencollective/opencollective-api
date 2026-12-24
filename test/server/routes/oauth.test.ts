@@ -327,6 +327,20 @@ describe('server/routes/oauth', () => {
         await token.destroy();
         await expectConsentRequired(await authorizeSilently('email'));
       });
+
+      it('reads the parameters from the body too', async () => {
+        const response = await request(expressApp)
+          .post('/oauth/authorize')
+          .type('form')
+          .send({
+            response_type: 'code', // eslint-disable-line camelcase
+            client_id: application.clientId, // eslint-disable-line camelcase
+            redirect_uri: application.callbackUrl, // eslint-disable-line camelcase
+            prompt: 'none',
+          })
+          .set('Authorization', `Bearer ${user.jwt()}`);
+        await expectConsentRequired(response);
+      });
     });
 
     it('allows a session to authorize a connection with no scopes', async () => {

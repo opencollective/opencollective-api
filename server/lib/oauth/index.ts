@@ -51,7 +51,7 @@ class CustomAuthorizeHandler extends AuthorizeHandler {
   }
 
   async handle(request: OAuth2Server.Request, response: OAuth2Server.Response) {
-    this.isSilent = request.query!.prompt === 'none';
+    this.isSilent = (request.body.prompt || request.query!.prompt) === 'none'; // Body first, like the other parameters
     return super.handle(request, response);
   }
 
