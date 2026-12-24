@@ -1,20 +1,29 @@
 /* eslint-disable camelcase */
 import { expect } from 'chai';
+import config from 'config';
 import { GraphQLError } from 'graphql';
 import { createSandbox } from 'sinon';
 
 import OrderStatuses from '../../server/constants/order-status';
-import { PAYMENT_METHOD_SERVICE } from '../../server/constants/paymentMethods';
+import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../server/constants/paymentMethods';
 import PlatformConstants from '../../server/constants/platform';
+import { idEncode, IDENTIFIER_TYPES } from '../../server/graphql/v2/identifiers';
 import stripe from '../../server/lib/stripe';
 import { ConnectedAccount, Order, User } from '../../server/models';
 import { stripePaymentIntentSucceeded } from '../../server/paymentProviders/stripe/webhook';
-import { fakeActiveHost, fakeCollective, fakeOrganization, fakeUser, randStr } from '../test-helpers/fake-data';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeOrganization,
+  fakePaymentMethod,
+  fakeUser,
+  randStr,
+} from '../test-helpers/fake-data';
 import { graphqlQueryV2, resetTestDB } from '../utils';
 
 describe('stripe', () => {
   describe('payment intent flow', async () => {
-    let sandbox;
+    let sandbox, user: User;
     let makeContribution: (
       orderData?: any,
       user?: User,
@@ -40,7 +49,7 @@ describe('stripe', () => {
       const collective = await fakeCollective({
         HostCollectiveId: host.id,
       });
-      const user = await fakeUser();
+      user = await fakeUser();
 
       const stripePaymentIntentOrderData = {
         frequency: 'ONETIME',
@@ -88,7 +97,7 @@ describe('stripe', () => {
         return balanceTransaction;
       });
 
-      makeContribution = (orderData = stripePaymentIntentOrderData, remoteUser = user) => {
+      makeContribution = (orderData = {}, remoteUser = user) => {
         return graphqlQueryV2(
           `
             mutation CreateOrder($order: OrderCreateInput!) {
@@ -104,7 +113,7 @@ describe('stripe', () => {
             }
             `,
           {
-            order: orderData,
+            order: { ...stripePaymentIntentOrderData, ...orderData },
           },
           remoteUser,
         );
@@ -119,6 +128,7 @@ describe('stripe', () => {
           data: {
             object: {
               ...stripePaymentIntent,
+              metadata: { to: `${config.host.website}/${collective.slug}` },
               charges: {
                 data: [
                   {

@@ -1006,6 +1006,7 @@ describe('webhook', () => {
             id: order.data.stripePaymentIntent.id,
             amount: 100e2,
             currency: 'usd',
+            metadata: { to: `${config.host.website}/${order.collective!.slug}` },
             charges: {
               data: [
                 {
@@ -1052,6 +1053,7 @@ describe('webhook', () => {
       it('does not report unmatched payment intents that were not created by us', async () => {
         const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
         set(event, 'data.object.id', randStr('pi_foreign'));
+        set(event, 'data.object.metadata', {});
         await webhook.stripePaymentIntentSucceeded(event);
 
         assert.notCalled(reportStub);
@@ -1199,6 +1201,23 @@ describe('webhook', () => {
         expect(order.status).to.equal(OrderStatuses.PROCESSING);
         assert.notCalled(stubOf(common.createChargeTransactions));
       });
+
+      for (const [label, metadata] of [
+        ['has other metadata', { to: 'https://shop.example.com/checkout' }],
+        ['has no metadata', {}],
+      ]) {
+        it(`does not process the order when PaymentIntent ${label}`, async () => {
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+          sandbox.stub(common, 'createChargeTransactions').throws();
+          set(event, 'data.object.metadata', metadata);
+          await webhook.stripePaymentIntentSucceeded(event);
+
+          await order.reload();
+          expect(order.status).to.equal(OrderStatuses.PROCESSING);
+          assert.notCalled(stubOf(common.createChargeTransactions));
+          assert.calledOnceWithMatch(reportStub, sinon.match('was not created by this deployment'));
+        });
+      }
 
       it('calls applyContributionAccountingCategoryRules after processing stripe order', async () => {
         const applyContributionAccountingCategoryRulesSpy = sandbox.spy(
