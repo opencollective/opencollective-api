@@ -428,7 +428,11 @@ export const processCardUpdate = async (event: Stripe.Event) => {
   }
 
   await virtualCard.update({
-    data: omit(stripeCard, ['number', 'cvc', 'exp_year', 'exp_month']),
+    data: {
+      ...omit(stripeCard, ['number', 'cvc', 'exp_year', 'exp_month']),
+      // Stripe doesn't know why we paused the card
+      ...(stripeCard.status === 'inactive' && pick(virtualCard.data, ['pauseReason', 'frozenByHostBlock'])),
+    },
     ...getSpendingLimitFromStripeCard(stripeCard),
   });
 

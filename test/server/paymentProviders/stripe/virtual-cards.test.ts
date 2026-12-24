@@ -372,6 +372,31 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
     });
   });
 
+  describe('paused cards', () => {
+    it('keep the reason of the pause until Stripe reports them as active', async () => {
+      const pause = { pauseReason: 'MANUAL', frozenByHostBlock: '2026-03-21T00:00:00.000Z' };
+      const virtualCard = await fakeVirtualCard({
+        id: 'card_paused',
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        provider: VirtualCardProviders.STRIPE,
+        data: { status: 'inactive', ...pause },
+      });
+      const receiveUpdate = async (status: string) => {
+        await processCardUpdate({
+          data: { object: { id: 'card_paused', currency: 'usd', status } },
+        } as unknown as Stripe.Event);
+        await virtualCard.reload();
+      };
+
+      await receiveUpdate('inactive');
+      expect(virtualCard.data).to.deep.equal({ id: 'card_paused', currency: 'usd', status: 'inactive', ...pause });
+
+      await receiveUpdate('active');
+      expect(virtualCard.data).to.deep.equal({ id: 'card_paused', currency: 'usd', status: 'active' });
+    });
+  });
+
   describe('transactions of unknown cards', () => {
     it('ignores them', async () => {
       const transaction = { id: 'ipi_unknown', card: 'card_unknown' } as unknown as Stripe.Issuing.Transaction;
