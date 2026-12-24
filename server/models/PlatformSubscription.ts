@@ -843,7 +843,11 @@ class PlatformSubscription extends Model<
               { extra: { failures }, domain: ENGINEERING_DOMAINS.OFF_PLATFORM_TRANSACTIONS },
             );
           }
-        } else if (feature === FEATURE.CHARGE_HOSTING_FEES) {
+        } else if (
+          feature === FEATURE.CHARGE_HOSTING_FEES &&
+          // The fee of a hosted account is set by its host, whatever its own plan is
+          (await collective.isHost({ transaction: opts?.transaction }))
+        ) {
           await collective.updateHostFeeAsSystem(0, {
             transaction: opts?.transaction,
             dropCustomHostedCollectivesFees: true,
