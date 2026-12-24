@@ -4,7 +4,7 @@ import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
 import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
-import { activities, roles } from '../../../../../server/constants';
+import { activities, expenseStatus, roles } from '../../../../../server/constants';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../../../server/constants/platform';
@@ -28,6 +28,7 @@ import {
   fakeActiveHost,
   fakeCollective,
   fakeEvent,
+  fakeExpense,
   fakeHost,
   fakeHostApplication,
   fakeMember,
@@ -714,6 +715,20 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
             }
           });
         }
+
+        it('cannot approve an applicant while a payout to one of its projects is in progress', async () => {
+          const { applicant } = await fakePendingApplicant();
+          const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+          await fakeExpense({ FromCollectiveId: project.id, status: expenseStatus.PROCESSING });
+
+          const result = await approve(applicant);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            `${project.name} (@${project.slug}) has incoming payments in progress`,
+          );
+          await applicant.reload();
+          expect(applicant.approvedAt).to.be.null;
+        });
 
         it('cannot approve an applicant that was approved by another host in the meantime', async () => {
           const { applicant } = await fakePendingApplicant();

@@ -1108,6 +1108,50 @@ describe('server/models/Collective', () => {
       });
     });
 
+    it('cannot add a host while a payout to the account is in progress', async () => {
+      const host = await fakeHost({ settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null });
+      const expense = await fakeExpense({ FromCollectiveId: collective.id });
+      for (const values of [
+        { status: expenseStatus.SCHEDULED_FOR_PAYMENT },
+        { status: expenseStatus.PROCESSING },
+        { status: expenseStatus.APPROVED, data: { isLocked: true } },
+      ]) {
+        await expense.update(values);
+        await expect(collective.addHost(host, user2)).to.be.rejectedWith(
+          `Unable to add host: ${collective.name} has incoming payments in progress`,
+        );
+      }
+
+      await expense.update({ status: expenseStatus.APPROVED, data: { isLocked: false } });
+      await collective.addHost(host, user2);
+      expect(collective.HostCollectiveId).to.equal(host.id);
+    });
+
+    it('ignores the payouts that cannot be completed anymore', async () => {
+      const [payer, payee] = await multiple(fakeCollective, 2, {});
+      const expense = await fakeExpense({
+        CollectiveId: payer.id,
+        FromCollectiveId: payee.id,
+        status: expenseStatus.APPROVED,
+        data: { isLocked: true },
+      });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(1);
+
+      // The payment was interrupted, without releasing its lock
+      await sequelize.query(`UPDATE "Expenses" SET "updatedAt" = NOW() - INTERVAL '1 day' WHERE id = :id`, {
+        replacements: { id: expense.id },
+      });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(0);
+
+      await expense.update({ status: expenseStatus.SCHEDULED_FOR_PAYMENT });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(1);
+
+      // The payer left its host
+      await payer.update({ HostCollectiveId: null });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(0);
+    });
+
     it('cannot add a host to an account that hosts other accounts', async () => {
       const host = await fakeHost({ settings: { apply: true } });
       const organization = await fakeOrganization();

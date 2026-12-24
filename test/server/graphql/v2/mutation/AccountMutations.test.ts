@@ -3733,6 +3733,21 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
         });
       }
 
+      it('cannot unarchive a project while a payout to it is in progress', async () => {
+        const admin = await fakeUser();
+        const parent = await fakeCollective({ admin });
+        const project = await fakeArchivedChild(fakeProject, parent);
+        await fakeExpense({ FromCollectiveId: project.id, status: 'SCHEDULED_FOR_PAYMENT' });
+
+        const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.equal('Cannot unarchive project with incoming payments in progress');
+
+        await project.reload();
+        expect(project.deactivatedAt).to.be.a('date');
+        expect(project.HostCollectiveId).to.be.null;
+      });
+
       it('unarchives a project whose transactions net to zero and attaches it to the host of its parent', async () => {
         const admin = await fakeUser();
         const host = await fakeActiveHost();

@@ -2699,6 +2699,8 @@ class Collective extends ModelWithPublicId<
         throw new Error(
           `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, currency)}`,
         );
+      } else if (await account.countIncomingPayoutsInProgress()) {
+        throw new Error(`Unable to add host: ${account.name} has incoming payments in progress`);
       }
     }
 
@@ -3744,6 +3746,29 @@ class Collective extends ModelWithPublicId<
         approvedAt: { [Op.ne]: null },
       },
       transaction,
+    });
+  };
+
+  /**
+   * How many payouts to this account are in progress. Its host must stay the same until they are confirmed and
+   * recorded.
+   */
+  countIncomingPayoutsInProgress = function (this: Collective) {
+    return Expense.count({
+      where: {
+        FromCollectiveId: this.id,
+        [Op.or]: [
+          { status: [expenseStatus.SCHEDULED_FOR_PAYMENT, expenseStatus.PROCESSING] },
+          // Locked during its payment. An old lock was left by a payment that got interrupted.
+          {
+            status: expenseStatus.APPROVED,
+            data: { isLocked: true },
+            updatedAt: { [Op.gt]: moment().subtract(1, 'hour').toDate() },
+          },
+        ],
+      },
+      // Without a host, the account that scheduled the expense can't pay it anymore
+      include: [{ association: 'collective', required: true, where: { HostCollectiveId: { [Op.not]: null } } }],
     });
   };
 

@@ -384,6 +384,8 @@ export async function unarchiveCollective(_, args, req) {
     // Like when leaving a host, an account cannot join one with a balance
     if (parentCollective.HostCollectiveId && (await collective.getBalance()) > 0) {
       throw new Error(`Cannot unarchive ${collective.type.toLowerCase()} with balance > 0`);
+    } else if (parentCollective.HostCollectiveId && (await collective.countIncomingPayoutsInProgress())) {
+      throw new Error(`Cannot unarchive ${collective.type.toLowerCase()} with incoming payments in progress`);
     }
 
     const updatedCollective = await collective.update({

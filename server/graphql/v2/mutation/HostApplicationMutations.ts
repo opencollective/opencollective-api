@@ -432,6 +432,8 @@ const approveApplication = async (host: Collective, collective: Collective, req:
   for (const account of [collective, ...(await collective.getChildren())]) {
     if ((await account.getBalance({ currency: host.currency })) > 0) {
       throw new ValidationFailed(`${account.name} (@${account.slug}) has a balance and cannot be approved`);
+    } else if (await account.countIncomingPayoutsInProgress()) {
+      throw new ValidationFailed(`${account.name} (@${account.slug}) has incoming payments in progress`);
     }
   }
   if (await collective.countOtherHostedAccounts()) {
