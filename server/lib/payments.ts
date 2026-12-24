@@ -425,6 +425,25 @@ export const buildRefundForTransaction = (
   return refund;
 };
 
+async function createRefundDoubleEntry(
+  original: Transaction,
+  refund: TransactionCreationAttributes,
+  sqlTransaction: SequelizeTransaction,
+): Promise<Transaction> {
+  const originalOppositeTransaction = await Transaction.findOne({
+    where: {
+      TransactionGroup: original.TransactionGroup,
+      kind: original.kind,
+      type: original.type === CREDIT ? DEBIT : CREDIT,
+      CollectiveId: original.FromCollectiveId,
+      FromCollectiveId: original.CollectiveId,
+    },
+    transaction: sqlTransaction,
+  });
+
+  return Transaction.createDoubleEntry(refund, { sequelizeTransaction: sqlTransaction, originalOppositeTransaction });
+}
+
 export const refundPaymentProcessorFeeToCollective = async (
   transaction: Transaction,
   refundTransactionGroup: string,
@@ -578,9 +597,11 @@ async function refundPaymentProcessorFee(
           clearedAt,
         };
 
-        const processorFeeRefundTransaction = await Transaction.createDoubleEntry(processorFeeRefund, {
-          sequelizeTransaction: sqlTransaction,
-        });
+        const processorFeeRefundTransaction = await createRefundDoubleEntry(
+          processorFeeTransaction,
+          processorFeeRefund,
+          sqlTransaction,
+        );
 
         await associateTransactionRefundId(
           processorFeeTransaction,
@@ -648,18 +669,18 @@ export async function refundHostFee(
 
     if (hostFeeTransaction && hostFeeTransaction.id !== transaction.id) {
       const hostFeeRefund = buildRefund(hostFeeTransaction);
-      const hostFeeRefundTransaction = await Transaction.createDoubleEntry(hostFeeRefund, {
-        sequelizeTransaction: sqlTransaction,
-      });
+      const hostFeeRefundTransaction = await createRefundDoubleEntry(hostFeeTransaction, hostFeeRefund, sqlTransaction);
       await associateTransactionRefundId(hostFeeTransaction, hostFeeRefundTransaction, sqlTransaction, refundKind);
 
       // Refund Host Fee Share
       const hostFeeShareTransaction = await transaction.getHostFeeShareTransaction(null, { sqlTransaction });
       if (hostFeeShareTransaction) {
         const hostFeeShareRefund = buildRefund(hostFeeShareTransaction);
-        const hostFeeShareRefundTransaction = await Transaction.createDoubleEntry(hostFeeShareRefund, {
-          sequelizeTransaction: sqlTransaction,
-        });
+        const hostFeeShareRefundTransaction = await createRefundDoubleEntry(
+          hostFeeShareTransaction,
+          hostFeeShareRefund,
+          sqlTransaction,
+        );
         await associateTransactionRefundId(
           hostFeeShareTransaction,
           hostFeeShareRefundTransaction,
@@ -691,9 +712,11 @@ export async function refundHostFee(
           }
 
           const hostFeeShareDebtRefund = buildRefund(hostFeeShareDebtTransaction);
-          const hostFeeShareDebtRefundTransaction = await Transaction.createDoubleEntry(hostFeeShareDebtRefund, {
-            sequelizeTransaction: sqlTransaction,
-          });
+          const hostFeeShareDebtRefundTransaction = await createRefundDoubleEntry(
+            hostFeeShareDebtTransaction,
+            hostFeeShareDebtRefund,
+            sqlTransaction,
+          );
           await associateTransactionRefundId(
             hostFeeShareDebtTransaction,
             hostFeeShareDebtRefundTransaction,
@@ -729,9 +752,7 @@ async function refundTax(
         TransactionGroup: transactionGroup,
         clearedAt,
       };
-      const taxRefundTransaction = await Transaction.createDoubleEntry(taxRefundData, {
-        sequelizeTransaction: sqlTransaction,
-      });
+      const taxRefundTransaction = await createRefundDoubleEntry(taxTransaction, taxRefundData, sqlTransaction);
       await associateTransactionRefundId(taxTransaction, taxRefundTransaction, sqlTransaction, refundKind);
     }
   };
@@ -824,9 +845,11 @@ export async function createRefundTransaction(
     const platformTipTransaction = await transaction.getPlatformTipTransaction({ type: CREDIT }, { sqlTransaction });
     if (platformTipTransaction && platformTipTransaction.id !== transaction.id) {
       const platformTipRefund = buildRefund(platformTipTransaction);
-      const platformTipRefundTransaction = await Transaction.createDoubleEntry(platformTipRefund, {
-        sequelizeTransaction: sqlTransaction,
-      });
+      const platformTipRefundTransaction = await createRefundDoubleEntry(
+        platformTipTransaction,
+        platformTipRefund,
+        sqlTransaction,
+      );
       await associateTransactionRefundId(
         platformTipTransaction,
         platformTipRefundTransaction,
@@ -885,9 +908,11 @@ export async function createRefundTransaction(
         }
 
         const platformTipDebtRefund = buildRefund(platformTipDebtTransaction);
-        const platformTipDebtRefundTransaction = await Transaction.createDoubleEntry(platformTipDebtRefund, {
-          sequelizeTransaction: sqlTransaction,
-        });
+        const platformTipDebtRefundTransaction = await createRefundDoubleEntry(
+          platformTipDebtTransaction,
+          platformTipDebtRefund,
+          sqlTransaction,
+        );
         await associateTransactionRefundId(
           platformTipDebtTransaction,
           platformTipDebtRefundTransaction,
@@ -919,9 +944,11 @@ export async function createRefundTransaction(
     );
     if (applicationFeeTransaction && applicationFeeTransaction.id !== transaction.id) {
       const applicationFeeRefund = buildRefund(applicationFeeTransaction);
-      const applicationFeeRefundTransaction = await Transaction.createDoubleEntry(applicationFeeRefund, {
-        sequelizeTransaction: sqlTransaction,
-      });
+      const applicationFeeRefundTransaction = await createRefundDoubleEntry(
+        applicationFeeTransaction,
+        applicationFeeRefund,
+        sqlTransaction,
+      );
       await associateTransactionRefundId(
         applicationFeeTransaction,
         applicationFeeRefundTransaction,
@@ -957,9 +984,7 @@ export async function createRefundTransaction(
 
     // Refund main transaction
     const creditTransactionRefund = buildRefund(transaction);
-    const refundTransaction = await Transaction.createDoubleEntry(creditTransactionRefund, {
-      sequelizeTransaction: sqlTransaction,
-    });
+    const refundTransaction = await createRefundDoubleEntry(transaction, creditTransactionRefund, sqlTransaction);
     return associateTransactionRefundId(transaction, refundTransaction, sqlTransaction, refundKind);
   };
 

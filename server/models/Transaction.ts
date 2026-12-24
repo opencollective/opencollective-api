@@ -426,7 +426,14 @@ class Transaction extends ModelWithPublicId<
    */
   static async createDoubleEntry(
     transaction: TransactionCreationAttributes,
-    { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction } = {},
+    {
+      sequelizeTransaction,
+      originalOppositeTransaction,
+    }: {
+      sequelizeTransaction?: SequelizeTransaction;
+      /** For refunds: the original entry on the other account, whose host currency and rate must be reversed as they were */
+      originalOppositeTransaction?: Transaction | null;
+    } = {},
   ): Promise<Transaction> {
     const runInTransaction = async (sequelizeTransaction: SequelizeTransaction) => {
       // Force transaction type based on amount sign
@@ -647,6 +654,31 @@ class Transaction extends ModelWithPublicId<
             }
           }
         }
+      }
+
+      // Some old transactions have no rate
+      if (
+        originalOppositeTransaction?.hostCurrencyFxRate &&
+        originalOppositeTransaction.currency === transaction.currency
+      ) {
+        const { HostCollectiveId, hostCurrency, hostCurrencyFxRate } = originalOppositeTransaction;
+        const feeRate =
+          hostCurrency === transaction.hostCurrency ? 1 : hostCurrencyFxRate / transaction.hostCurrencyFxRate!;
+        const convertFee = (value: number) => roundCentsAmount((value || 0) * feeRate, hostCurrency!);
+        oppositeTransaction = {
+          ...oppositeTransaction,
+          // A different host currency means the current state of the payer is not the one the original was written in
+          ...(hostCurrency !== oppositeTransaction.hostCurrency && { HostCollectiveId }),
+          hostCurrency,
+          hostCurrencyFxRate,
+          amountInHostCurrency: roundCentsAmount(
+            -transaction.netAmountInCollectiveCurrency! * hostCurrencyFxRate,
+            hostCurrency!,
+          ),
+          hostFeeInHostCurrency: convertFee(transaction.hostFeeInHostCurrency!),
+          platformFeeInHostCurrency: convertFee(transaction.platformFeeInHostCurrency!),
+          paymentProcessorFeeInHostCurrency: convertFee(transaction.paymentProcessorFeeInHostCurrency!),
+        };
       }
 
       debug('createDoubleEntry', transaction, 'opposite', oppositeTransaction);
