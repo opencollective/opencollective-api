@@ -3195,7 +3195,10 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     (expenseData.payeeLocation?.address || expenseData.payeeLocation?.structured) &&
     (!existingLocation?.address || !existingLocation?.structured)
   ) {
-    await fromCollective.setLocation(expenseData.payeeLocation);
+    // Some submitters can use a vendor without being an admin of it
+    if (remoteUser.isAdminOfCollective(fromCollective)) {
+      await fromCollective.setLocation(expenseData.payeeLocation);
+    }
 
     // Create formatted address if it does not exist
     const address =
@@ -4657,6 +4660,7 @@ export async function editExpense(
   // Let's take the opportunity to update collective's location
   const existingLocation = await fromCollective!.getLocation({ transaction: options.transaction });
   if (
+    (options?.skipPermissionCheck || remoteUser.isAdminOfCollective(fromCollective!)) &&
     (expenseData.payeeLocation?.address || expenseData.payeeLocation?.structured) &&
     (!existingLocation?.address || !existingLocation?.structured)
   ) {
@@ -4776,6 +4780,11 @@ export async function editExpense(
           .then(payoutMethods => first(payoutMethods));
         assert(payoutMethod, 'The vendor payee must have a saved payout method');
       } else {
+        // The submitter or a host admin may edit this expense without being an admin of the payee
+        const canEditPayee = options?.skipPermissionCheck || remoteUser.isAdminOfCollectiveOrHost(fromCollective!);
+        if (expenseData.payoutMethod && !expenseData.payoutMethod.id && !canEditPayee) {
+          throw new Forbidden("You don't have permission to add a payout method to this account");
+        }
         payoutMethod = await getPayoutMethodFromExpenseData(
           expenseData,
           remoteUser,

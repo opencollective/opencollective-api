@@ -1001,6 +1001,33 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(result.data.createExpense.status).to.equal('PENDING');
     });
 
+    it('only updates the address of a vendor when submitted by an admin of its host', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeActiveHost({
+        admin: hostAdmin,
+        data: { policies: { USE_VENDOR_POLICY: UseVendorPolicyValue.ALL_SUBMITTERS } },
+      });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+      await vendor.setLocation({ address: 'Vendor address', country: 'FR' });
+      const submitForVendor = async user => {
+        const expenseData = { ...getValidExpenseData(), payee: { legacyId: vendor.id } };
+        const result = await graphqlQueryV2(
+          createExpenseMutation,
+          { expense: expenseData, account: { legacyId: collective.id } },
+          user,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        const expense = await models.Expense.findByPk(result.data.createExpense.legacyId);
+        expect(expense!.payeeLocation).to.deep.equal(expenseData.payeeLocation);
+        return vendor.getLocation();
+      };
+
+      expect(await submitForVendor(await fakeUser())).to.include({ address: 'Vendor address', country: 'FR' });
+      expect(await submitForVendor(hostAdmin)).to.include(getValidExpenseData().payeeLocation);
+    });
+
     it('with VAT', async () => {
       const collective = await fakeCollective({
         currency: 'EUR',
@@ -2396,6 +2423,51 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         await otherConnectedAccount.reload({ paranoid: false });
         expect(otherConnectedAccount.deletedAt).to.be.null;
       });
+
+      it('requires to be an admin of the payee to add a payout method', async () => {
+        const submitter = await fakeUser();
+        const payee = await fakeOrganization();
+        const payoutMethod = await fakePayoutMethod({ CollectiveId: payee.id });
+
+        for (const status of ['PENDING', 'APPROVED', 'INCOMPLETE']) {
+          const expense = await fakeExpense({
+            status,
+            UserId: submitter.id,
+            FromCollectiveId: payee.id,
+            PayoutMethodId: payoutMethod.id,
+          });
+          const newExpenseData = {
+            id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+            payoutMethod: { type: 'OTHER', data: { content: 'New account details', currency: 'USD' } },
+          };
+          const result = await graphqlQueryV2(editExpenseMutation, { expense: newExpenseData }, submitter);
+          expect(result.errors, status).to.exist;
+          expect(result.errors![0].message).to.eq("You don't have permission to add a payout method to this account");
+          await expense.reload();
+          expect(expense.status).to.equal(status);
+          expect(expense.PayoutMethodId).to.equal(payoutMethod.id);
+        }
+
+        expect(await PayoutMethod.count({ where: { CollectiveId: payee.id } })).to.equal(1);
+      });
+
+      it('lets a submitter who is an admin of the host of the payee add a payout method to this host', async () => {
+        const submitter = await fakeUser();
+        const payeeHost = await fakeActiveHost({ admin: submitter });
+        const payee = await fakeCollective({ HostCollectiveId: payeeHost.id });
+        const expense = await fakeExpense({ status: 'PENDING', UserId: submitter.id, FromCollectiveId: payee.id });
+        const newExpenseData = {
+          id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE),
+          payoutMethod: { type: 'OTHER', data: { content: 'Account of the host', currency: 'USD' } },
+        };
+        const result = await graphqlQueryV2(editExpenseMutation, { expense: newExpenseData }, submitter);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        await expense.reload();
+        const newPayoutMethod = (await PayoutMethod.findByPk(expense.PayoutMethodId))!;
+        expect(newPayoutMethod.CollectiveId).to.equal(payeeHost.id);
+        expect(newPayoutMethod.data).to.deep.include({ content: 'Account of the host' });
+      });
     });
 
     describe('goes back to pending if editing critical fields', () => {
@@ -3758,6 +3830,33 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       const result = await graphqlQueryV2(editExpenseMutation, { expense: updatedExpenseData }, expense.User);
       result.errors && console.error(result.errors);
       expect(result.data.editExpense.payeeLocation).to.deep.equal(updatedExpenseData.payeeLocation);
+    });
+
+    it('only updates the address of the payee account when edited by one of its admins', async () => {
+      const hostAdmin = await fakeUser();
+      const payeeAdmin = await fakeUser();
+      const host = await fakeActiveHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const payee = await fakeOrganization({ admin: payeeAdmin });
+      await payee.setLocation({ address: 'Account address', country: 'FR' });
+      const expense = await fakeExpense({ status: 'PENDING', CollectiveId: collective.id, FromCollectiveId: payee.id });
+      const editLocation = async (user, payeeLocation) => {
+        const expenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), payeeLocation };
+        const result = await graphqlQueryV2(editExpenseMutation, { expense: expenseData }, user);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editExpense.payeeLocation).to.deep.equal(payeeLocation);
+        await payee.reload();
+        return payee.getLocation();
+      };
+
+      let accountLocation = await editLocation(hostAdmin, { address: 'Address from the host', country: 'BE' });
+      expect(accountLocation).to.include({ address: 'Account address', country: 'FR' });
+      expect(payee.countryISO).to.equal('FR');
+
+      accountLocation = await editLocation(payeeAdmin, { address: 'Address from the payee', country: 'US' });
+      expect(accountLocation).to.include({ address: 'Address from the payee', country: 'US' });
+      expect(payee.countryISO).to.equal('US');
     });
 
     describe('when the payee changes', () => {
