@@ -455,6 +455,12 @@ async function handleCaptureRefunded(req: Request): Promise<void> {
   } else if (transaction.data?.isRefundedFromOurSystem) {
     // Ignore
     return;
+  } else if (captureDetails.status === 'PARTIALLY_REFUNDED') {
+    // Only full refunds can be recorded: report the others, like `cron/daily/51-synchronize-paypal-ledger.ts`
+    reportMessageToSentry('PayPal partial refund detected', {
+      extra: { refundDetails, transactionId: transaction.id },
+    });
+    return;
   } else if (transaction.Order!.isLocked()) {
     throw new OrderLockedError();
   }
