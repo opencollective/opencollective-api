@@ -52,6 +52,7 @@ import {
   fakeOrganization,
   fakePaymentMethod,
   fakeProject,
+  fakeSubscription,
   fakeTier,
   fakeTransaction,
   fakeTransactionsImport,
@@ -5552,6 +5553,21 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
 
         expect(result.errors).to.not.exist;
         expect(result.data).to.have.nested.property('processPendingOrder.status').equal('PAID');
+      });
+
+      it('does not mark a recurring contribution as paid', async () => {
+        const subscription = await fakeSubscription({ isActive: false });
+        await order.update({ interval: 'month', SubscriptionId: subscription.id, status: OrderStatuses.EXPIRED });
+        const result = await graphqlQueryV2(
+          processPendingOrderMutation,
+          { order: { id: idEncode(order.id, 'order') }, action: 'MARK_AS_PAID' },
+          hostAdminUser,
+        );
+
+        expect(result.errors).to.exist;
+        await order.reload();
+        expect(order.status).to.equal(OrderStatuses.EXPIRED);
+        expect(await models.Transaction.count({ where: { OrderId: order.id } })).to.eq(0);
       });
 
       describe('when several requests mark the same contribution as paid at the same time', () => {
