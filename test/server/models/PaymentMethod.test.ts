@@ -4,8 +4,10 @@ import nock from 'nock';
 import { SinonFakeTimers, useFakeTimers } from 'sinon';
 
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
-import models, { Collective, PaymentMethod, User } from '../../../server/models';
+import roles from '../../../server/constants/roles';
+import models, { Collective, Order, PaymentMethod, User } from '../../../server/models';
 import { randEmail } from '../../stores';
+import { fakeOrder, fakeOrganization, fakePaymentMethod, fakeUser } from '../../test-helpers/fake-data';
 import * as utils from '../../utils';
 
 describe('server/models/PaymentMethod', () => {
@@ -123,6 +125,70 @@ describe('server/models/PaymentMethod', () => {
       const balance = await paymentMethod.getBalanceForUser(user);
       expect(balance.currency).to.equal(organization.currency);
       expect(balance.amount).to.equal(7974); // $100 - (€5 + €2 + €10)
+    });
+  });
+
+  describe('canBeUsedForOrder', () => {
+    let admin: User, otherAdmin: User, order: Order;
+
+    before(async () => {
+      admin = await fakeUser();
+      otherAdmin = await fakeUser();
+      const organization = await fakeOrganization({ admin });
+      await organization.addUserWithRole(otherAdmin, roles.ADMIN);
+      order = await fakeOrder({ FromCollectiveId: organization.id, CreatedByUserId: admin.id });
+      await Promise.all([admin.populateRoles(), otherAdmin.populateRoles()]);
+    });
+
+    const fakePaymentMethodOfOrganization = ({ service, type, saved }) =>
+      fakePaymentMethod({ service, type, saved, CollectiveId: order.FromCollectiveId, CreatedByUserId: admin.id });
+
+    for (const saved of [null, false]) {
+      it(`only lets the admin who added a card use it when it is not saved (saved: ${saved})`, async () => {
+        const card = await fakePaymentMethodOfOrganization({
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.CREDITCARD,
+          saved,
+        });
+
+        expect(await card.canBeUsedForOrder(order, admin)).to.be.true;
+        await expect(card.canBeUsedForOrder(order, otherAdmin)).to.be.rejectedWith(
+          'This payment method was not saved and can only be used by the user that created it',
+        );
+      });
+    }
+
+    it('lets all the admins keep the card of a contribution that already uses it', async () => {
+      const card = await fakePaymentMethodOfOrganization({
+        service: PAYMENT_METHOD_SERVICE.STRIPE,
+        type: PAYMENT_METHOD_TYPE.CREDITCARD,
+        saved: false,
+      });
+      const { FromCollectiveId, CollectiveId } = order;
+      const orderPaidWithCard = await fakeOrder({ FromCollectiveId, CollectiveId, PaymentMethodId: card.id });
+
+      expect(await card.canBeUsedForOrder(orderPaidWithCard, otherAdmin)).to.be.true;
+    });
+
+    it('lets all the admins use a saved card', async () => {
+      const card = await fakePaymentMethodOfOrganization({
+        service: PAYMENT_METHOD_SERVICE.STRIPE,
+        type: PAYMENT_METHOD_TYPE.CREDITCARD,
+        saved: true,
+      });
+
+      expect(await card.canBeUsedForOrder(order, admin)).to.be.true;
+      expect(await card.canBeUsedForOrder(order, otherAdmin)).to.be.true;
+    });
+
+    it('lets all the admins use the internal payment methods, which are never saved', async () => {
+      const hostPaymentMethod = await fakePaymentMethodOfOrganization({
+        service: PAYMENT_METHOD_SERVICE.OPENCOLLECTIVE,
+        type: PAYMENT_METHOD_TYPE.HOST,
+        saved: false,
+      });
+
+      expect(await hostPaymentMethod.canBeUsedForOrder(order, otherAdmin)).to.be.true;
     });
   });
 });
