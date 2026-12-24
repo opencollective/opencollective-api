@@ -4917,7 +4917,9 @@ export async function editExpense(
       set(updatedExpenseProps, 'data.customData', expenseData.customData);
     }
 
-    return expense.update(updatedExpenseProps, { transaction });
+    await expense.update(updatedExpenseProps, { transaction });
+    expense.fromCollective = fromCollective; // The payee may have changed
+    return expense;
   });
 
   const runSideEffects = async () => {

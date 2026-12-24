@@ -3262,6 +3262,42 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(result.data.editExpense.payee.legacyId).to.equal(vendor.id);
       });
 
+      it('returns the same expense as a query after the change of its payee', async () => {
+        const submitter = await fakeUser();
+        const host = await fakeHost({ data: { policies: { USE_VENDOR_POLICY: UseVendorPolicyValue.ALL_SUBMITTERS } } });
+        const collective = await fakeCollective({ HostCollectiveId: host.id });
+        const vendor = await fakeVendor({ ParentCollectiveId: host.id, legalName: 'Vendor Inc.' });
+        await vendor.setLocation({ structured: { address1: '1 Main Street' }, country: 'US' });
+        await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+        const expense = await fakeExpense({
+          status: 'PENDING',
+          CollectiveId: collective.id,
+          UserId: submitter.id,
+          FromCollectiveId: submitter.CollectiveId,
+        });
+
+        const fields = `payee { legacyId legalName } payeeLocation { address } payoutMethod { data }`;
+        const result = await graphqlQueryV2(
+          `mutation EditPayee($expense: ExpenseUpdateInput!) { editExpense(expense: $expense) { ${fields} } }`,
+          { expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), payee: { legacyId: vendor.id } } },
+          submitter,
+        );
+        const queryResult = await graphqlQueryV2(
+          `query ExpensePayee($id: Int!) { expense(expense: { legacyId: $id }) { ${fields} } }`,
+          { id: expense.id },
+          submitter,
+        );
+
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.editExpense).to.deep.equal(queryResult.data.expense);
+        expect(result.data.editExpense).to.deep.equal({
+          payee: { legacyId: vendor.id, legalName: null },
+          payeeLocation: null,
+          payoutMethod: { data: null },
+        });
+      });
+
       it('host policy USE_VENDOR_POLICY=HOST_ADMINS blocks collective admins even on scoped vendors', async () => {
         const collectiveAdminUser = await fakeUser();
         const host = await fakeHost({ data: { policies: { USE_VENDOR_POLICY: UseVendorPolicyValue.HOST_ADMINS } } });
