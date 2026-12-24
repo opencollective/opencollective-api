@@ -13,7 +13,6 @@ import {
 import { GraphQLJSON, GraphQLNonEmptyString } from 'graphql-scalars';
 import {
   cloneDeep,
-  defaultsDeep,
   get,
   isEmpty,
   isEqual,
@@ -22,6 +21,7 @@ import {
   isNull,
   isUndefined,
   keys,
+  merge,
   omitBy,
   pick,
   set,
@@ -726,11 +726,10 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
           case 'settings': {
             previousData['settings'] = pick(account.settings, keys(args.account.settings));
             newData['settings'] = args.account.settings;
-            // `defaultsDeep` merges arrays index by index. `AccountUpdateSettingsInput` has no typed array field, but
-            // `VAT` and `GST` are untyped JSON and may carry anything; `filterCollectiveSettings` (Collective `settings`
-            // setter) then reduces them to their known keys before saving. Revisit this merge before adding an array
-            // field to that input.
-            const settings = defaultsDeep(cloneDeep(args.account.settings), cloneDeep(account.settings));
+            // `merge` combines arrays index by index. `AccountUpdateSettingsInput` has no typed array field, but `VAT` and
+            // `GST` are untyped JSON and may carry anything; `filterCollectiveSettings` (Collective `settings` setter) then
+            // reduces them to their known keys before saving. Revisit this merge before adding an array field to that input.
+            const settings = merge({}, account.settings, args.account.settings);
             await assertSettingsChangeAllowed(req, account, account.settings, settings);
             updateParams.settings = settings;
             break;

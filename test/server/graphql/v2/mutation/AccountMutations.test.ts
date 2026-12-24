@@ -3244,6 +3244,27 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       });
     });
 
+    it('merges the settings with the existing ones', async () => {
+      const user = await fakeUser();
+      await user.collective!.update({ settings: { lang: 'fr', features: { updates: true } } as any });
+      const result = await graphqlQueryV2(
+        gql`
+          mutation EditSettings($account: AccountUpdateInput!) {
+            editAccount(account: $account) {
+              settings
+            }
+          }
+        `,
+        { account: { legacyId: user.CollectiveId, settings: { features: { publicProfile: true } } } },
+        user,
+      );
+      expect(result.errors).to.not.exist;
+      expect(result.data.editAccount.settings).to.deep.equal({
+        lang: 'fr',
+        features: { updates: true, publicProfile: true },
+      });
+    });
+
     describe('slug', () => {
       const editSlugMutation = gql`
         mutation EditAccountSlug($account: AccountUpdateInput!) {

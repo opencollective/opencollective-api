@@ -29,6 +29,7 @@ import {
   structuralLimitsTokenMiddleware,
   structuralLimitsValidationRule,
 } from './graphql/protection/structural-limits-plugin';
+import { uploadPlugin } from './graphql/protection/upload-plugin';
 import graphqlSchemaV1 from './graphql/v1/schema';
 import graphqlSchemaV2 from './graphql/v2/schema';
 import { apolloSlowRequestCachePlugin, apolloSlowResolverDebugPlugin, apolloStudioUsagePlugin } from './lib/apollo';
@@ -282,6 +283,7 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
     apolloSlowResolverDebugPlugin,
     apolloStudioUsagePlugin,
     queryCostPlugin, // Log-only by default, see opencollective/opencollective#9081
+    uploadPlugin,
   ];
 
   // /* GraphQL server generic options */
