@@ -735,6 +735,12 @@ const orderMutations = {
 
       // Update details (eg. amount, tier)
       if (haveDetailsChanged) {
+        // Same rule as for a new payment method: the user may not have a role on the account that owns it anymore
+        const paymentMethodAccount = await order.paymentMethod?.getCollective();
+        if (paymentMethodAccount && !req.remoteUser.isAdminOfCollective(paymentMethodAccount)) {
+          checkRemoteUserCanRoot(req, { rootOnlyMessage: "You don't have permission to use this payment method" });
+        }
+
         // When the tier is not provided, keep targeting the current one, or the pending one if an upgrade is waiting
         // for a payment (see `server/lib/order-tier-change.ts`).
         const tier =

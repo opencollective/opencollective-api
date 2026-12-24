@@ -4653,6 +4653,56 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(result.errors![0].message).to.match(/You don't have permission to use this payment method/);
       });
 
+      it('cannot change the amount of an order whose payment method they can no longer use', async () => {
+        const organization = await fakeOrganization({ admin: user });
+        const paymentMethodOfOrganization = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.CREDITCARD,
+          CollectiveId: organization.id,
+          saved: true,
+        });
+        const order = await fakeOrder(
+          {
+            CreatedByUserId: user.id,
+            FromCollectiveId: user.CollectiveId,
+            CollectiveId: collective.id,
+            PaymentMethodId: paymentMethodOfOrganization.id,
+            status: OrderStatuses.ACTIVE,
+            totalAmount: 1000,
+          },
+          { withSubscription: true },
+        );
+        const updateOrder = (params: Record<string, unknown>) =>
+          graphqlQueryV2(updateOrderMutation, { order: { id: idEncode(order.id, 'order') }, ...params }, user);
+
+        const result = await updateOrder({ amount: { value: 20 }, tier: null });
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+
+        // The user is not an admin of the organization anymore
+        await models.Member.destroy({
+          where: { CollectiveId: organization.id, MemberCollectiveId: user.CollectiveId, role: roles.ADMIN },
+        });
+        for (const params of [{ amount: { value: 30 }, tier: null }, { platformTipAmount: { value: 5 } }]) {
+          const result = await updateOrder(params);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.equal("You don't have permission to use this payment method");
+        }
+        await order.reload();
+        expect(order.totalAmount).to.eq(2000);
+
+        // They can still use a payment method of their own, then change the amount
+        const newPaymentMethodResult = await updateOrder({
+          paymentMethod: { id: idEncode(paymentMethod.id, 'paymentMethod') },
+        });
+        newPaymentMethodResult.errors && console.error(newPaymentMethodResult.errors);
+        expect(newPaymentMethodResult.errors).to.not.exist;
+        const newAmountResult = await updateOrder({ amount: { value: 30 }, tier: null });
+        newAmountResult.errors && console.error(newAmountResult.errors);
+        expect(newAmountResult.errors).to.not.exist;
+        expect(newAmountResult.data.updateOrder.amount.value).to.eq(30);
+      });
+
       it('cannot update an order with a payment method not valid for the host', async () => {
         const host = await fakeActiveHost();
         await fakeConnectedAccount({
@@ -5773,10 +5823,10 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
       });
 
       describe('pending contributions from hosted accounts', () => {
-        const markAsPaid = (pendingOrder: Order, user: User) =>
+        const markAsPaid = (pendingOrder: Order, user: User, edits: Record<string, unknown> = {}) =>
           graphqlQueryV2(
             processPendingOrderMutation,
-            { order: { id: idEncode(pendingOrder.id, 'order') }, action: 'MARK_AS_PAID' },
+            { order: { id: idEncode(pendingOrder.id, 'order'), ...edits }, action: 'MARK_AS_PAID' },
             user,
           );
 

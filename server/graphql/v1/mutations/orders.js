@@ -879,6 +879,12 @@ async function processOrderConfirmation(order, remoteUser) {
     accounts: [order.fromCollective],
   });
 
+  // The permissions of the user on the account that owns the payment method may have changed since the order was created
+  const paymentMethodAccount = await order.paymentMethod.getCollective();
+  if (paymentMethodAccount && !remoteUser.isAdminOfCollective(paymentMethodAccount)) {
+    throw new Forbidden("You don't have permission to use this payment method");
+  }
+
   try {
     // If it's a first order -> executeOrder
     // If it's a recurring subscription and not the initial order -> processOrder
