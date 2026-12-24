@@ -44,11 +44,33 @@ const currentCollectiveBalanceQuery = ({ column = '', condition = '' } = {}) => 
   )
 `;
 
+/**
+ * Replacing the view waits for the queries that read it, and every balance query would then queue behind it: give up after
+ * a short wait and retry instead.
+ */
+const replaceView = async ({ sequelize }: QueryInterface, query: string) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await sequelize.transaction(async transaction => {
+        await sequelize.query(`SET LOCAL lock_timeout = '2s'`, { transaction });
+        await sequelize.query(query, { transaction });
+      });
+    } catch (error) {
+      const isLockTimeout = (error as { original?: { code?: string } })?.original?.code === '55P03';
+      if (!isLockTimeout || attempt >= 10) {
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 10_000));
+    }
+  }
+};
+
 module.exports = {
   async up(queryInterface: QueryInterface) {
     // The checkpoint only has accounts with a single host currency: apply the same rule to the transactions added since.
     // The balance of the accounts left out is computed from all their transactions, with a conversion.
-    await queryInterface.sequelize.query(
+    await replaceView(
+      queryInterface,
       currentCollectiveBalanceQuery({
         column: `bool_or(t."hostCurrency" != cbc."hostCurrency") "hasOtherHostCurrency",`,
         condition: `WHERE t."hasOtherHostCurrency" IS NOT TRUE`,
@@ -57,6 +79,6 @@ module.exports = {
   },
 
   async down(queryInterface: QueryInterface) {
-    await queryInterface.sequelize.query(currentCollectiveBalanceQuery());
+    await replaceView(queryInterface, currentCollectiveBalanceQuery());
   },
 };
