@@ -3833,6 +3833,10 @@ const checkLockedFields = async (
         const user = await models.User.findOne({ where: { CollectiveId: updatedId }, transaction });
         assert(user && expectedPayee.email === user.email, new Forbidden('Payee cannot be edited'));
       }
+    } else {
+      // Older invitations only have the slug of the payee
+      const payee = await models.Collective.findBySlug(expectedPayee!.slug!, { transaction }, false);
+      assert(payee && payee.id === updatedPayeeId, new Forbidden('Payee cannot be edited'));
     }
   }
 

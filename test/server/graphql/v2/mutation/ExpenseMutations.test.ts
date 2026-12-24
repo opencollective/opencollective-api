@@ -5079,6 +5079,38 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           expect(result.errors).to.not.exist;
         });
 
+        it('cannot update PAYEE if the invitation only has its slug', async () => {
+          const payeeAdmin = await fakeUser();
+          const invitedOrganization = await fakeOrganization({ admin: payeeAdmin });
+          const expense = await fakeExpense({
+            data: { draftKey: 'fake-key', lockedFields: ['PAYEE'], payee: { slug: invitedOrganization.slug } },
+            status: expenseStatus.DRAFT,
+          });
+          const submitForPayee = (legacyId: number, user: User) =>
+            graphqlQueryV2(
+              editExpenseMutation,
+              {
+                expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), payee: { legacyId } },
+                draftKey: 'fake-key',
+              },
+              user,
+            );
+
+          const anotherUser = await fakeUser();
+          const result = await submitForPayee(anotherUser.CollectiveId, anotherUser);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.include('Payee cannot be edited');
+          await expense.reload();
+          expect(expense.status).to.equal(expenseStatus.DRAFT);
+
+          const payeeResult = await submitForPayee(invitedOrganization.id, payeeAdmin);
+          payeeResult.errors && console.error(payeeResult.errors);
+          expect(payeeResult.errors).to.not.exist;
+          await expense.reload();
+          expect(expense.status).to.equal(expenseStatus.PENDING);
+          expect(expense.FromCollectiveId).to.equal(invitedOrganization.id);
+        });
+
         it('cannot update DESCRIPTION or TYPE', async () => {
           const expense = await fakeExpense({
             type: 'INVOICE',
@@ -10741,6 +10773,28 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
 
       const [recipient] = email.args;
       expect(recipient).to.eq(existingUser.email);
+    });
+
+    it('keeps the invitation with the account given by slug when this account is renamed', async () => {
+      const payeeAdmin = await fakeUser();
+      const payee = await fakeOrganization({ admin: payeeAdmin });
+      const { slug } = payee;
+      const result = await graphqlQueryV2(
+        draftExpenseAndInviteUserMutation,
+        { expense: { ...invoice, payee: { slug } }, account: { legacyId: collective.id }, skipInvite: true },
+        await fakeUser(),
+      );
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+      const draft = (await models.Expense.findByPk(result.data.draftExpenseAndInviteUser.legacyId))!;
+      expect(draft.data.payee).to.include({ id: payee.id, slug, name: payee.name });
+
+      await payee.update({ slug: randStr('renamed-') });
+      const mutationParams = { expenseId: draft.id, action: 'DECLINE_INVITED_EXPENSE' };
+      const declineResult = await graphqlQueryV2(processExpenseMutation, mutationParams, payeeAdmin);
+      declineResult.errors && console.error(declineResult.errors);
+      expect(declineResult.errors).to.not.exist;
+      expect(declineResult.data.processExpense.status).to.eq('INVITE_DECLINED');
     });
 
     it('allows to skip email invitation', async () => {

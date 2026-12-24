@@ -819,7 +819,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         if (payeeAccount) {
           await assertCanUseAsPayee(payeeAccount);
         }
-        payee = expenseData.payee;
+        // Keep the id of the account, its slug can change before the invitation is submitted
+        payee = payeeAccount ? payeeAccount.minimal : expenseData.payee;
       }
 
       if (payee?.email) {
