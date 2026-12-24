@@ -795,6 +795,14 @@ describe('server/models/Collective', () => {
       expect(pendingCollective.HostCollectiveId).to.be.null;
     });
 
+    it('clears the approval of its inactive accounts when hosting is deactivated', async () => {
+      const host = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, isActive: false, approvedAt: new Date() });
+      await host.deactivateHosting();
+      await collective.reload();
+      expect(collective).to.include({ HostCollectiveId: null, approvedAt: null });
+    });
+
     it('deletes Stripe and Transferwise connected accounts when deactivateMoneyManagement is called', async () => {
       const host = await fakeHost({
         name: 'Host with connected accounts',

@@ -1317,7 +1317,7 @@ class Collective extends ModelWithPublicId<
       await Member.destroy({ where: { MemberCollectiveId: this.id, role: 'HOST' }, transaction });
 
       await Collective.update(
-        { HostCollectiveId: null },
+        { HostCollectiveId: null, approvedAt: null },
         { hooks: false, where: { HostCollectiveId: this.id, isActive: false }, transaction },
       );
 
