@@ -5564,7 +5564,7 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           hostAdminUser,
         );
 
-        expect(result.errors).to.exist;
+        expect(result.errors?.[0].message).to.eq('Recurring contributions cannot be marked as paid');
         await order.reload();
         expect(order.status).to.equal(OrderStatuses.EXPIRED);
         expect(await models.Transaction.count({ where: { OrderId: order.id } })).to.eq(0);

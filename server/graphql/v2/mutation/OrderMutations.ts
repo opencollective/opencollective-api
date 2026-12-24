@@ -1046,7 +1046,9 @@ const orderMutations = {
 
             if (!(await OrdersLib.canMarkAsPaid(req, order))) {
               throw new ValidationFailed(
-                `Only pending/expired contributions can be marked as paid, this one is ${order.status}`,
+                order.interval || order.SubscriptionId
+                  ? 'Recurring contributions cannot be marked as paid'
+                  : `Only pending/expired contributions can be marked as paid, this one is ${order.status}`,
               );
             }
 
