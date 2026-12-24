@@ -718,6 +718,28 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(emailSendMessageSpy.firstCall.args[2]).to.contain(`/permalink/${createdExpense.publicId}`);
     });
 
+    it('does not include the payout details in the email to the collective admins', async () => {
+      const user = await fakeUser();
+      const collectiveAdmin = await fakeUser();
+      const collective = await fakeCollective({ admin: collectiveAdmin });
+      const payoutMethod = { type: 'PAYPAL', data: { email: randEmail(), currency: 'USD' } };
+      const expenseData = { ...getValidExpenseData(), payoutMethod, payee: { legacyId: user.CollectiveId } };
+
+      const result = await graphqlQueryV2(
+        createExpenseMutation,
+        { expense: expenseData, account: { legacyId: collective.id } },
+        user,
+      );
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+
+      await waitForCondition(() => emailSendMessageSpy.callCount === 1);
+      const [recipient, subject, content] = emailSendMessageSpy.firstCall.args;
+      expect(recipient).to.equal(collectiveAdmin.email);
+      expect(subject).to.contain('New expense');
+      expect(content).to.not.contain(payoutMethod.data.email);
+    });
+
     it("use collective's location if not provided", async () => {
       const user = await fakeUser({}, { location: { address: '123 Potatoes Street', country: 'BE' } });
       const collective = await fakeCollective();
@@ -8134,6 +8156,62 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         );
         expect(await models.Transaction.count({ where: { ExpenseId: expense.id, kind: 'EXPENSE' } })).to.eq(2);
         expect(await testCollective.getBalance()).to.eq(4000);
+      });
+
+      describe('emails to the submitter', () => {
+        /** Approves and pays an expense, returns the content of the emails sent to its submitter */
+        const approveAndPay = async (payee: Collective, email: string) => {
+          const payoutMethod = await fakePayoutMethod({
+            CollectiveId: payee.id,
+            type: PayoutMethodTypes.PAYPAL,
+            data: { email, currency: 'USD' },
+          });
+          const expense = await fakeExpense({
+            amount: 1000,
+            CollectiveId: collective.id,
+            FromCollectiveId: payee.id,
+            status: 'PENDING',
+            PayoutMethodId: payoutMethod.id,
+          });
+          await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: expense.amount });
+
+          const contents: string[] = [];
+          for (const params of [
+            { action: 'APPROVE' },
+            { action: 'PAY', paymentParams: { forceManual: true, totalAmountPaidInHostCurrency: expense.amount } },
+          ]) {
+            emailSendMessageSpy.resetHistory();
+            const mutationParams = { expenseId: expense.id, ...params };
+            const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+            result.errors && console.error(result.errors);
+            expect(result.errors).to.not.exist;
+
+            // One for the submitter, one for the host admin
+            await waitForCondition(() => emailSendMessageSpy.callCount === 2);
+            contents.push(emailSendMessageSpy.args.find(([recipient]) => recipient === expense.User!.email)![2]);
+          }
+
+          expect(contents[0]).to.contain('has been approved');
+          expect(contents[1]).to.contain('has been paid');
+          return contents;
+        };
+
+        it('do not include the payout method saved by the host for a vendor', async () => {
+          const vendor = await fakeVendor({ ParentCollectiveId: host.id, HostCollectiveId: null, isActive: false });
+          const email = randEmail();
+          for (const content of await approveAndPay(vendor, email)) {
+            expect(content).to.not.contain(email);
+            expect(content).to.not.match(/payout method/i);
+          }
+        });
+
+        it('include the payout method of the other payees', async () => {
+          const payee = await fakeUser();
+          const email = randEmail();
+          for (const content of await approveAndPay(payee.collective!, email)) {
+            expect(content).to.contain(`PayPal (${email})`);
+          }
+        });
       });
 
       describe('With PayPal', () => {
