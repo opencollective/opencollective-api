@@ -1,4 +1,6 @@
 import { expect } from 'chai';
+import config from 'config';
+import { has } from 'lodash';
 import sinon, { SinonSandbox } from 'sinon';
 import { v4 as uuid } from 'uuid';
 
@@ -139,6 +141,43 @@ describe('server/paymentProviders/opencollective/prepaid', () => {
     await prepaid.refundTransaction(transaction, user);
     const balanceAfterRefund = await prepaid.getBalance(prepaidPm);
     expect(balanceAfterRefund.amount).to.be.equal(initialBalance.amount);
+  });
+
+  it('accepts only as many orders made at the same time as the balance covers', async function () {
+    if (!has(config, 'redis.serverUrl')) {
+      this.skip(); // The lock is held in Redis
+    }
+
+    const sandbox = sinon.createSandbox();
+    try {
+      // Hold each order until all of them have passed the balance check, if they can
+      const createTransaction = models.Transaction.createFromContributionPayload;
+      const createStub = sandbox.stub(models.Transaction, 'createFromContributionPayload').callsFake(async payload => {
+        await utils.waitForCondition(() => createStub.callCount === 3, { timeout: 300 }).catch(() => {});
+        return createTransaction.call(models.Transaction, payload);
+      });
+
+      const initialBalance = await prepaid.getBalance(prepaidPm);
+      const orderData = {
+        createdByUser: user,
+        fromCollective: user.collective,
+        FromCollectiveId: user.collective.id,
+        collective: targetCollective,
+        CollectiveId: targetCollective.id,
+        paymentMethod: prepaidPm,
+        totalAmount: initialBalance.amount / 2,
+        currency: 'USD',
+      };
+      const results = await Promise.allSettled([1, 2, 3].map(() => processOrder(prepaid, { ...orderData })));
+
+      expect(results.map(result => result.status).sort()).to.deep.equal(['fulfilled', 'fulfilled', 'rejected']);
+      const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
+      expect(rejected.reason.message).to.equal("This payment method doesn't have enough funds to complete this order");
+      const balance = await prepaid.getBalance(prepaidPm);
+      expect(balance.amount).to.be.equal(0);
+    } finally {
+      sandbox.restore();
+    }
   });
 });
 

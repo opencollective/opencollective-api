@@ -5,6 +5,7 @@ import type { SupportedCurrency } from '../../constants/currencies';
 import type { RefundKind } from '../../constants/refund-kind';
 import { TransactionKind } from '../../constants/transaction-kind';
 import * as currency from '../../lib/currency';
+import { lockUntilResolved } from '../../lib/mutex';
 import { createRefundTransaction, findPaymentMethodProvider, isProvider } from '../../lib/payments';
 import type { Order, PaymentMethod, Transaction, User } from '../../models';
 import models, { Op } from '../../models';
@@ -155,7 +156,8 @@ const paymentMethodProvider: OpenCollectivePaymentProvider = {
     waitToCharge: false,
   },
   getBalance,
-  processOrder,
+  // Orders paid with the same card are processed one at a time, as each one checks its balance
+  processOrder: order => lockUntilResolved(`payment-method-${order.paymentMethod!.id}`, () => processOrder(order)),
   refundTransaction,
 };
 

@@ -4,6 +4,7 @@ import type { SupportedCurrency } from '../../constants/currencies';
 import type { RefundKind } from '../../constants/refund-kind';
 import { TransactionTypes } from '../../constants/transactions';
 import { getFxRate, roundCentsAmount } from '../../lib/currency';
+import { lockUntilResolved } from '../../lib/mutex';
 import {
   createRefundTransaction,
   getHostFee,
@@ -168,7 +169,8 @@ const paymentMethodProvider: OpenCollectivePaymentProvider = {
     waitToCharge: false,
   },
   getBalance,
-  processOrder,
+  // Orders paid with the same card are processed one at a time, as each one checks its balance
+  processOrder: order => lockUntilResolved(`payment-method-${order.paymentMethod!.id}`, () => processOrder(order)),
   refundTransaction,
 };
 
