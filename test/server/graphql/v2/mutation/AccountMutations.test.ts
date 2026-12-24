@@ -14,6 +14,7 @@ import { PlatformSubscriptionTiers } from '../../../../../server/constants/plans
 import POLICIES from '../../../../../server/constants/policies';
 import MemberRoles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
+import VirtualCardProviders from '../../../../../server/constants/virtual-card-providers';
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
 import { crypto } from '../../../../../server/lib/encryption';
@@ -21,6 +22,8 @@ import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-fac
 import * as webauthn from '../../../../../server/lib/two-factor-authentication/webauthn';
 import * as yubikeyOtp from '../../../../../server/lib/two-factor-authentication/yubikey-otp';
 import models, { Collective, sequelize, User } from '../../../../../server/models';
+import { VirtualCardStatus } from '../../../../../server/models/VirtualCard';
+import * as stripeVirtualCardService from '../../../../../server/paymentProviders/stripe/virtual-cards';
 import {
   fakeActiveHost,
   fakeCollective,
@@ -38,6 +41,7 @@ import {
   fakeUser,
   fakeUserToken,
   fakeUserTwoFactorMethod,
+  fakeVirtualCard,
   randEmail,
   randStr,
 } from '../../../../test-helpers/fake-data';
@@ -3398,6 +3402,9 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
   });
 
   describe('archiveAccount / unarchiveAccount', () => {
+    const sandbox = createSandbox();
+    afterEach(sandbox.restore);
+
     const archiveAccountMutation = gql`
       mutation ArchiveAccount($account: AccountReferenceInput!) {
         archiveAccount(account: $account) {
@@ -3486,6 +3493,56 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       await order.reload();
       expect(order.status).to.equal(OrderStatuses.CANCELLED);
       expect(order.data.needsAsyncDeactivation).to.be.true;
+    });
+
+    it('cancels the virtual cards of its children and the pending reactivation of their contributions', async () => {
+      sandbox.stub(stripeVirtualCardService, 'deleteCard').resolves();
+      const admin = await fakeUser();
+      const parent = await fakeCollective({ admin });
+      const children = [
+        await fakeProject({ ParentCollectiveId: parent.id }),
+        await fakeEvent({ ParentCollectiveId: parent.id }),
+      ];
+      const virtualCards = await Promise.all(
+        children.map(({ id }) => fakeVirtualCard({ CollectiveId: id, provider: VirtualCardProviders.STRIPE })),
+      );
+      const pausedOrderValues = {
+        status: OrderStatuses.PAUSED,
+        subscription: { isActive: false },
+        data: { needsAsyncReactivation: true, pausedByFreezeOfHostId: parent.HostCollectiveId! },
+      };
+      const orders = await Promise.all(
+        children.map(({ id }) => fakeOrder({ CollectiveId: id, ...pausedOrderValues }, { withSubscription: true })),
+      );
+
+      const result = await graphqlQueryV2(archiveAccountMutation, { account: { legacyId: parent.id } }, admin);
+      expect(result.errors).to.not.exist;
+
+      for (const virtualCard of virtualCards) {
+        await virtualCard.reload();
+        expect(virtualCard.data.status).to.equal(VirtualCardStatus.CANCELED);
+      }
+      for (const order of orders) {
+        await order.reload();
+        expect(order.status).to.equal(OrderStatuses.PAUSED);
+        expect(order.data).to.not.have.any.keys('needsAsyncReactivation', 'pausedByFreezeOfHostId');
+      }
+    });
+
+    it('is not stopped by a virtual card of its children that cannot be canceled', async () => {
+      sandbox.stub(stripeVirtualCardService, 'deleteCard').rejects(new Error('Stripe is not available'));
+      const admin = await fakeUser();
+      const parent = await fakeCollective({ admin });
+      const project = await fakeProject({ ParentCollectiveId: parent.id });
+      await fakeVirtualCard({ CollectiveId: project.id, provider: VirtualCardProviders.STRIPE });
+
+      const result = await graphqlQueryV2(archiveAccountMutation, { account: { legacyId: parent.id } }, admin);
+      expect(result.errors).to.not.exist;
+      for (const account of [parent, project]) {
+        await account.reload();
+        expect(account.deactivatedAt).to.be.a('date');
+        expect(account.HostCollectiveId).to.be.null;
+      }
     });
 
     it('leaves the account and its contributions untouched when refused because of a processing expense', async () => {
@@ -3650,6 +3707,38 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(project.approvedAt).to.be.a('date');
     });
 
+    it('unarchives a project or an event with the host fee of its parent', async () => {
+      const admin = await fakeUser();
+      const parent = await fakeCollective({ admin, hostFeePercent: 7, data: { useCustomHostFee: true } });
+      for (const fakeChild of [fakeProject, fakeEvent]) {
+        const child = await fakeChild({ ParentCollectiveId: parent.id });
+        for (const mutation of [archiveAccountMutation, unarchiveAccountMutation]) {
+          const result = await graphqlQueryV2(mutation, { account: { legacyId: child.id } }, admin);
+          expect(result.errors).to.not.exist;
+        }
+
+        await child.reload();
+        expect(child.hostFeePercent).to.equal(7);
+        expect(child.data.useCustomHostFee).to.be.true;
+      }
+    });
+
+    it('unarchives a project with the host fee that its parent got in the meantime', async () => {
+      const admin = await fakeUser();
+      const parent = await fakeCollective({ admin, hostFeePercent: 7 });
+      const project = await fakeProject({ ParentCollectiveId: parent.id });
+      await graphqlQueryV2(archiveAccountMutation, { account: { legacyId: project.id } }, admin);
+      sandbox.stub(models.Expense, 'count').callsFake(async () => {
+        await parent.update({ hostFeePercent: 9 });
+        return 0;
+      });
+
+      const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+      expect(result.errors).to.not.exist;
+      await project.reload();
+      expect(project.hostFeePercent).to.equal(9);
+    });
+
     describe('unarchiving a child account with a balance', () => {
       const fakeArchivedChild = async (
         fakeChild: typeof fakeProject | typeof fakeEvent,
@@ -3732,6 +3821,21 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
           expect(child.HostCollectiveId).to.be.null;
         });
       }
+
+      it('cannot unarchive a project while a payout to it is in progress', async () => {
+        const admin = await fakeUser();
+        const parent = await fakeCollective({ admin });
+        const project = await fakeArchivedChild(fakeProject, parent);
+        await fakeExpense({ FromCollectiveId: project.id, status: 'SCHEDULED_FOR_PAYMENT' });
+
+        const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.equal('Cannot unarchive project with incoming payments in progress');
+
+        await project.reload();
+        expect(project.deactivatedAt).to.be.a('date');
+        expect(project.HostCollectiveId).to.be.null;
+      });
 
       it('unarchives a project whose transactions net to zero and attaches it to the host of its parent', async () => {
         const admin = await fakeUser();

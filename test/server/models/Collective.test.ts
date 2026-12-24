@@ -722,6 +722,19 @@ describe('server/models/Collective', () => {
       }
     });
 
+    it('keeps the first host when another one is added from an instance loaded before', async () => {
+      const [firstHost, secondHost] = await multiple(fakeHost, 2, { settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null });
+      const staleCollective = (await Collective.findByPk(collective.id))!;
+      await collective.addHost(firstHost, user2);
+
+      await expect(staleCollective.addHost(secondHost, user2)).to.be.rejectedWith('This collective already has a host');
+      await collective.reload();
+      expect(collective.HostCollectiveId).to.equal(firstHost.id);
+      const hostMembers = await Member.findAll({ where: { CollectiveId: collective.id, role: roles.HOST } });
+      expect(hostMembers.map(member => member.MemberCollectiveId)).to.deep.equal([firstHost.id]);
+    });
+
     it('fails to change host if there is a pending balance', async () => {
       try {
         await collective.changeHost(undefined, undefined, undefined);
@@ -780,6 +793,14 @@ describe('server/models/Collective', () => {
       expect(temporaryHost.hasMoneyManagement).to.be.false;
       await pendingCollective.reload();
       expect(pendingCollective.HostCollectiveId).to.be.null;
+    });
+
+    it('clears the approval of its inactive accounts when hosting is deactivated', async () => {
+      const host = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id, isActive: false, approvedAt: new Date() });
+      await host.deactivateHosting();
+      await collective.reload();
+      expect(collective).to.include({ HostCollectiveId: null, approvedAt: null });
     });
 
     it('deletes Stripe and Transferwise connected accounts when deactivateMoneyManagement is called', async () => {
@@ -983,6 +1004,22 @@ describe('server/models/Collective', () => {
       expect(activeProject.approvedAt).to.not.be.null;
     });
 
+    it('keeps an account and its projects inactive and not approved while the application is pending', async () => {
+      const host = await fakeHost({ settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null, isActive: false });
+      const projectValues = { ParentCollectiveId: collective.id, approvedAt: new Date() };
+      const activeProject = await fakeProject({ ...projectValues, isActive: true });
+      const archivedProject = await fakeProject({ ...projectValues, isActive: false, deactivatedAt: new Date() });
+      // The `collective` instance does not know about this change
+      await Collective.update({ isActive: true, approvedAt: new Date() }, { where: { id: collective.id } });
+
+      await collective.addHost(host, user2);
+      for (const account of [collective, activeProject, archivedProject]) {
+        await account.reload();
+        expect(account).to.include({ HostCollectiveId: host.id, isActive: false, approvedAt: null });
+      }
+    });
+
     it('updates hostFeePercent for collective and events when adding or changing host', async () => {
       const collective = await fakeCollective({ hostFeePercent: 0, HostCollectiveId: null });
       const event = await fakeEvent({
@@ -1077,6 +1114,81 @@ describe('server/models/Collective', () => {
         expect(collective.HostCollectiveId).to.eq(host.id);
         expect(project.HostCollectiveId).to.eq(host.id);
       });
+    });
+
+    it('cannot add a host while a payout to the account is in progress', async () => {
+      const host = await fakeHost({ settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null });
+      const expense = await fakeExpense({ FromCollectiveId: collective.id });
+      for (const values of [
+        { status: expenseStatus.SCHEDULED_FOR_PAYMENT },
+        { status: expenseStatus.PROCESSING },
+        { status: expenseStatus.APPROVED, data: { isLocked: true } },
+      ]) {
+        await expense.update(values);
+        await expect(collective.addHost(host, user2)).to.be.rejectedWith(
+          `Unable to add host: ${collective.name} has incoming payments in progress`,
+        );
+      }
+
+      await expense.update({ status: expenseStatus.APPROVED, data: { isLocked: false } });
+      await collective.addHost(host, user2);
+      expect(collective.HostCollectiveId).to.equal(host.id);
+    });
+
+    it('keeps its current host when a payout in progress prevents it from joining another one', async () => {
+      const [currentHost, newHost] = await multiple(fakeHost, 2, { settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null });
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
+      const nestedProject = await fakeProject({ ParentCollectiveId: project.id });
+      await collective.addHost(currentHost, user2);
+      const expense = await fakeExpense({ status: expenseStatus.PROCESSING });
+
+      for (const account of [collective, project, nestedProject]) {
+        await expense.update({ FromCollectiveId: account.id });
+        await expect(collective.changeHost(newHost.id, user2)).to.be.rejectedWith(
+          `Unable to change host: ${account.name} has incoming payments in progress`,
+        );
+        await account.reload();
+        expect(account.HostCollectiveId).to.equal(currentHost.id);
+        const hostMembers = await Member.findAll({ where: { CollectiveId: account.id, role: roles.HOST } });
+        expect(hostMembers.map(member => member.MemberCollectiveId)).to.deep.equal([currentHost.id]);
+      }
+    });
+
+    it('ignores the payouts that cannot be completed anymore', async () => {
+      const [payer, payee] = await multiple(fakeCollective, 2, {});
+      const expense = await fakeExpense({
+        CollectiveId: payer.id,
+        FromCollectiveId: payee.id,
+        status: expenseStatus.APPROVED,
+        data: { isLocked: true },
+      });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(1);
+
+      // The payment was interrupted, without releasing its lock
+      await sequelize.query(`UPDATE "Expenses" SET "updatedAt" = NOW() - INTERVAL '1 day' WHERE id = :id`, {
+        replacements: { id: expense.id },
+      });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(0);
+
+      await expense.update({ status: expenseStatus.SCHEDULED_FOR_PAYMENT });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(1);
+
+      // The payer left its host
+      await payer.update({ HostCollectiveId: null });
+      expect(await payee.countIncomingPayoutsInProgress()).to.equal(0);
+    });
+
+    it('cannot add a host to an account that hosts other accounts', async () => {
+      const host = await fakeHost({ settings: { apply: true } });
+      const organization = await fakeOrganization();
+      await fakeOrganization({ HostCollectiveId: organization.id });
+      await expect(organization.addHost(host, user2)).to.be.rejectedWith(
+        `Unable to add host: ${organization.name} still hosts other accounts`,
+      );
+      await organization.reload();
+      expect(organization.HostCollectiveId).to.be.null;
     });
 
     it('clears stale HostCollectiveId from unpaid expenses when changing host', async () => {

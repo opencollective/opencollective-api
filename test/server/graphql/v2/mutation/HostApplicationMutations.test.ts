@@ -4,7 +4,7 @@ import moment from 'moment';
 import { generateSecret, generateSync } from 'otplib';
 import { createSandbox, SinonSandbox, SinonSpy } from 'sinon';
 
-import { activities, roles } from '../../../../../server/constants';
+import { activities, expenseStatus, roles } from '../../../../../server/constants';
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../../../server/constants/platform';
@@ -28,6 +28,7 @@ import {
   fakeActiveHost,
   fakeCollective,
   fakeEvent,
+  fakeExpense,
   fakeHost,
   fakeHostApplication,
   fakeMember,
@@ -38,6 +39,7 @@ import {
   fakeTier,
   fakeTransaction,
   fakeUser,
+  fakeVendor,
   fakeVirtualCard,
 } from '../../../../test-helpers/fake-data';
 import {
@@ -631,7 +633,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         await waitForCondition(() => sendEmailSpy.callCount === 1);
       });
 
-      describe('with balances', () => {
+      describe('balances and hosted accounts', () => {
         const fakePendingApplicant = async () => {
           const applicant = await fakeCollective({
             HostCollectiveId: host.id,
@@ -714,6 +716,84 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
             }
           });
         }
+
+        it('cannot approve an applicant while a payout to one of its projects is in progress', async () => {
+          const { applicant } = await fakePendingApplicant();
+          const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
+          await fakeExpense({ FromCollectiveId: project.id, status: expenseStatus.PROCESSING });
+
+          const result = await approve(applicant);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(
+            `${project.name} (@${project.slug}) has incoming payments in progress`,
+          );
+          await applicant.reload();
+          expect(applicant.approvedAt).to.be.null;
+        });
+
+        it('cannot approve an applicant that was approved by another host in the meantime', async () => {
+          const { applicant } = await fakePendingApplicant();
+          const otherHost = await fakeActiveHost();
+          const countInvitations = sandbox.stub(models.MemberInvitation, 'count').callsFake(async () => {
+            const values = { HostCollectiveId: otherHost.id, isActive: true, approvedAt: new Date() };
+            await models.Collective.update(values, { where: { id: applicant.id } });
+            return 0;
+          });
+
+          const result = await approve(applicant);
+          countInvitations.restore();
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq('This collective application has already been approved');
+          await applicant.reload();
+          expect(applicant.HostCollectiveId).to.eq(otherHost.id);
+        });
+
+        it('cannot approve an applicant that withdrew its application in the meantime', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          const countInvitations = sandbox.stub(models.MemberInvitation, 'count').callsFake(async () => {
+            const account = await models.Collective.findByPk(applicant.id);
+            await account!.changeHost(null);
+            return 0;
+          });
+
+          const result = await approve(applicant);
+          countInvitations.restore();
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq('This application has changed in the meantime, please try again');
+          await Promise.all([applicant.reload(), application.reload()]);
+          expect(applicant).to.include({ HostCollectiveId: null, isActive: false, approvedAt: null });
+          expect(application.status).to.eq(HostApplicationStatus.EXPIRED);
+        });
+
+        it('cannot approve an applicant that hosts other accounts', async () => {
+          const { applicant } = await fakePendingApplicant();
+          await fakeCollective({ HostCollectiveId: applicant.id });
+
+          const result = await approve(applicant);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(`${applicant.name} (@${applicant.slug}) still hosts other accounts`);
+          await applicant.reload();
+          expect(applicant.approvedAt).to.be.null;
+        });
+
+        it('does not host the vendors of the applicant', async () => {
+          const { applicant } = await fakePendingApplicant();
+          const vendorValues = { ParentCollectiveId: applicant.id, HostCollectiveId: null, isActive: false };
+          const vendors = [
+            await fakeVendor(vendorValues),
+            await fakeVendor({ ...vendorValues, deactivatedAt: new Date() }),
+          ];
+
+          const result = await approve(applicant);
+          expect(result.errors).to.not.exist;
+          for (const vendor of vendors) {
+            await vendor.reload();
+            expect(vendor).to.include({ HostCollectiveId: null, isActive: false, approvedAt: null });
+          }
+
+          // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+          await waitForCondition(() => sendEmailSpy.callCount === 1);
+        });
 
         it('approves an applicant whose transactions net to zero', async () => {
           const { applicant, application } = await fakePendingApplicant();
@@ -1282,6 +1362,8 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         hasHosting: true,
         settings: { apply: true },
         admin: host1Admin,
+        hostFeePercent: 10,
+        platformFeePercent: 5,
       });
       const host2 = await fakeActiveHost({
         plan: 'start-plan-2021',
@@ -1289,9 +1371,12 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         hasHosting: true,
         settings: { apply: true },
         admin: host2Admin,
+        hostFeePercent: 0,
+        platformFeePercent: 0,
       });
       const collectiveAdmin = await fakeUser();
       const collective = await fakeCollective({ HostCollectiveId: null, admin: collectiveAdmin });
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
 
       // 1) Apply to host1 then host2 — we allow multiple applications (no guard).
       await graphqlQueryV2(
@@ -1350,6 +1435,12 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       await collective.reload();
       expect(collective.HostCollectiveId).to.eq(host1.id);
       expect(collective.approvedAt).to.not.be.null;
+
+      // The account and its project take the fees of the host that approved them
+      await project.reload();
+      for (const account of [collective, project]) {
+        expect(account).to.include({ hostFeePercent: 10, platformFeePercent: 5 });
+      }
     });
 
     it('marks other hosts pending HostApplications EXPIRED when approving', async () => {
@@ -2141,12 +2232,19 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       const host = await fakeActiveHost({ admin: hostAdmin });
       const collective = await fakeCollective({ HostCollectiveId: host.id });
 
-      const result = await graphqlQueryV2(REMOVE_HOST_MUTATION, { account: { legacyId: host.id } }, hostAdmin);
-
-      expect(result.errors).to.exist;
-      expect(result.errors![0].message).to.equal(
-        "You can't remove the host of a fiscal host that still hosts 1 other collectives. Unhost them first.",
-      );
+      for (const result of [
+        await graphqlQueryV2(REMOVE_HOST_MUTATION, { account: { legacyId: host.id } }, hostAdmin),
+        await graphqlQuery(
+          EDIT_COLLECTIVE_V1_MUTATION,
+          { collective: { id: host.id, HostCollectiveId: null } },
+          hostAdmin,
+        ),
+      ]) {
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.equal(
+          "You can't remove the host of a fiscal host that still hosts 1 other collectives. Unhost them first.",
+        );
+      }
 
       await host.reload();
       expect(host.HostCollectiveId).to.eq(host.id);

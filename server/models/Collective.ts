@@ -1204,6 +1204,13 @@ class Collective extends ModelWithPublicId<
     }
 
     const updateInTransaction = async (transaction: SequelizeTransaction) => {
+      const hostedAccountsCount = await this.countOtherHostedAccounts({ transaction });
+      if (hostedAccountsCount > 0) {
+        throw new Error(
+          `You can't deactivate money management while still hosting ${hostedAccountsCount} other accounts. Unhost them first.`,
+        );
+      }
+
       await this.deactivateBudget({ transaction });
 
       const settings = this.settings ? cloneDeep(this.settings) : {};
@@ -1310,7 +1317,7 @@ class Collective extends ModelWithPublicId<
       await Member.destroy({ where: { MemberCollectiveId: this.id, role: 'HOST' }, transaction });
 
       await Collective.update(
-        { HostCollectiveId: null },
+        { HostCollectiveId: null, approvedAt: null },
         { hooks: false, where: { HostCollectiveId: this.id, isActive: false }, transaction },
       );
 
@@ -1754,6 +1761,15 @@ class Collective extends ModelWithPublicId<
       ...query,
       where: { type: { [Op.ne]: CollectiveType.VENDOR }, ...query.where, ParentCollectiveId: this.id },
     });
+  };
+
+  /** This account followed by its children, at every depth */
+  getAccountWithAllChildren = async function (this: Collective): Promise<Collective[]> {
+    const accounts: Collective[] = [this];
+    for (let i = 0; i < accounts.length; i++) {
+      accounts.push(...(await accounts[i].getChildren()));
+    }
+    return accounts;
   };
 
   getEvents: (query?: FindOptions<InferAttributes<Collective>>) => Promise<Collective[]> = function (
@@ -2678,11 +2694,7 @@ class Collective extends ModelWithPublicId<
     }
 
     // Like when leaving a host, an account (or one of its children) cannot join one with a balance
-    const accounts: Collective[] = [this];
-    for (let i = 0; i < accounts.length; i++) {
-      accounts.push(...(await accounts[i].getChildren())); // Children at every depth, like the cascade below
-    }
-    for (const account of accounts) {
+    for (const account of await this.getAccountWithAllChildren()) {
       // Collectives and funds take the currency of the host below, events and projects keep theirs
       const currency = [CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(account.type)
         ? hostCollective.currency
@@ -2692,7 +2704,13 @@ class Collective extends ModelWithPublicId<
         throw new Error(
           `Unable to add host: ${account.name} still has a balance of ${formatCurrency(balance, currency)}`,
         );
+      } else if (await account.countIncomingPayoutsInProgress()) {
+        throw new Error(`Unable to add host: ${account.name} has incoming payments in progress`);
       }
+    }
+
+    if (await this.countOtherHostedAccounts()) {
+      throw new Error(`Unable to add host: ${this.name} still hosts other accounts`);
     }
 
     if (options?.message && options?.message.length > 3000) {
@@ -2752,6 +2770,23 @@ class Collective extends ModelWithPublicId<
     // events should take the currency of their parent collective, not necessarily the one from their host.
     if ([CollectiveType.COLLECTIVE, CollectiveType.FUND].includes(this.type)) {
       updatedValues.currency = hostCollective.currency;
+    }
+
+    // The checks above ran on an instance that may be stale: only take an account that still has no host, and write
+    // the approval state explicitly (`this.update` skips the attributes that did not change on the instance).
+    updatedValues.isActive = Boolean(updatedValues.isActive);
+    updatedValues.approvedAt = updatedValues.approvedAt ?? null;
+    const [claimedCount] = await Collective.update(
+      {
+        HostCollectiveId: hostCollective.id,
+        isActive: updatedValues.isActive,
+        approvedAt: updatedValues.approvedAt,
+      },
+      { where: { id: this.id, HostCollectiveId: null }, hooks: false },
+    );
+    if (!claimedCount) {
+      await this.reload();
+      throw new Error(`This collective already has a host (HostCollectiveId: ${this.HostCollectiveId})`);
     }
 
     const promises: Array<Promise<unknown>> = [Member.create(member), this.update(updatedValues)];
@@ -2935,6 +2970,16 @@ class Collective extends ModelWithPublicId<
       return this;
     }
 
+    // A fiscal host is its own host: removing it would strip hosting while it still hosts other accounts
+    if (this.id === this.HostCollectiveId) {
+      const hostedAccountsCount = await this.countOtherHostedAccounts();
+      if (hostedAccountsCount > 0) {
+        throw new Error(
+          `You can't remove the host of a fiscal host that still hosts ${hostedAccountsCount} other collectives. Unhost them first.`,
+        );
+      }
+    }
+
     // Pre-conditions checks
     const balance = await this.getBalance();
     if (balance > 0) {
@@ -2957,6 +3002,15 @@ class Collective extends ModelWithPublicId<
       throw new Error(`Unable to change host: there are still ${blockingExpensesCount} expenses in a processing state`);
     }
 
+    // `addHost` checks this too, but the previous host would already be removed
+    if (newHostCollectiveId) {
+      for (const account of await this.getAccountWithAllChildren()) {
+        if (await account.countIncomingPayoutsInProgress()) {
+          throw new Error(`Unable to change host: ${account.name} has incoming payments in progress`);
+        }
+      }
+    }
+
     // Proceed with host removal
     await Member.destroy({
       where: {
@@ -2976,8 +3030,9 @@ class Collective extends ModelWithPublicId<
       });
     }
 
-    // Deactivate/remove everything related to previous host
-    if (this.HostCollectiveId && this.approvedAt) {
+    // Deactivate/remove everything related to previous host. When their parent is archived, projects and events have
+    // already lost their `approvedAt` at this point (see `archiveCollective`).
+    if (this.HostCollectiveId && (this.approvedAt || this.deactivatedAt)) {
       // Pause or cancel all orders that cannot be transferred
       const newOrderStatus = pauseContributions ? OrderStatuses.PAUSED : OrderStatuses.CANCELLED;
       await Order.stopActiveSubscriptions(this.id, newOrderStatus, {
@@ -3005,8 +3060,9 @@ class Collective extends ModelWithPublicId<
           try {
             await virtualCard.delete();
           } catch (e) {
-            if (!virtualCard.isActive()) {
-              // If the virtual card is already inactive, we can ignore the error
+            if (!virtualCard.isActive() || this.deactivatedAt) {
+              // If the virtual card is already inactive, we can ignore the error. It must not stop the archive of the
+              // parent halfway either.
               reportErrorToSentry(e as Error, { extra: { virtualCard: virtualCard.info }, user: remoteUser });
               return;
             } else {
@@ -3692,6 +3748,44 @@ class Collective extends ModelWithPublicId<
     args: Parameters<typeof getCollectiveBackgroundImageUrl>[2] = {},
   ) {
     return getCollectiveBackgroundImageUrl(this.backgroundImage, this.slug, args);
+  };
+
+  /** How many other accounts this one hosts. Its own projects and events are not counted, nor are vendors. */
+  countOtherHostedAccounts = function (this: Collective, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+    return Collective.count({
+      where: {
+        id: { [Op.ne]: this.id },
+        type: { [Op.ne]: CollectiveType.VENDOR },
+        ParentCollectiveId: { [Op.or]: [null, { [Op.ne]: this.id }] },
+        HostCollectiveId: this.id,
+        isActive: true,
+        approvedAt: { [Op.ne]: null },
+      },
+      transaction,
+    });
+  };
+
+  /**
+   * How many payouts to this account are in progress. Its host must stay the same until they are confirmed and
+   * recorded.
+   */
+  countIncomingPayoutsInProgress = function (this: Collective) {
+    return Expense.count({
+      where: {
+        FromCollectiveId: this.id,
+        [Op.or]: [
+          { status: [expenseStatus.SCHEDULED_FOR_PAYMENT, expenseStatus.PROCESSING] },
+          // Locked during its payment. An old lock was left by a payment that got interrupted.
+          {
+            status: expenseStatus.APPROVED,
+            data: { isLocked: true },
+            updatedAt: { [Op.gt]: moment().subtract(1, 'hour').toDate() },
+          },
+        ],
+      },
+      // Without a host, the account that scheduled the expense can't pay it anymore
+      include: [{ association: 'collective', required: true, where: { HostCollectiveId: { [Op.not]: null } } }],
+    });
   };
 
   getHostedCollectivesCount = function (

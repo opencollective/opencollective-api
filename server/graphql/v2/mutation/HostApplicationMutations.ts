@@ -367,24 +367,6 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       const isPendingApplication = !account.approvedAt;
 
-      // A fiscal host is its own host: removing it would strip hosting while it still hosts other accounts
-      if (host.id === account.id) {
-        const hostedCollectivesCount = await models.Collective.count({
-          where: {
-            id: { [Op.ne]: account.id },
-            HostCollectiveId: account.id,
-            type: [CollectiveType.COLLECTIVE, CollectiveType.FUND],
-            isActive: true,
-            approvedAt: { [Op.ne]: null },
-          },
-        });
-        if (hostedCollectivesCount > 0) {
-          throw new ValidationFailed(
-            `You can't remove the host of a fiscal host that still hosts ${hostedCollectivesCount} other collectives. Unhost them first.`,
-          );
-        }
-      }
-
       const isHostAdmin = req.remoteUser.isAdminOfCollective(host);
       const isAccountAdmin = req.remoteUser.isAdminOfCollective(account);
       if (!isHostAdmin && !isAccountAdmin && !(req.remoteUser.isRoot() && checkScope(req, 'root'))) {
@@ -450,25 +432,46 @@ const approveApplication = async (host: Collective, collective: Collective, req:
   for (const account of [collective, ...(await collective.getChildren())]) {
     if ((await account.getBalance({ currency: host.currency })) > 0) {
       throw new ValidationFailed(`${account.name} (@${account.slug}) has a balance and cannot be approved`);
+    } else if (await account.countIncomingPayoutsInProgress()) {
+      throw new ValidationFailed(`${account.name} (@${account.slug}) has incoming payments in progress`);
     }
   }
+  if (await collective.countOtherHostedAccounts()) {
+    throw new ValidationFailed(`${collective.name} (@${collective.slug}) still hosts other accounts`);
+  }
+
   // Run updates in a transaction to make sure we don't end up approving half accounts if something goes wrong
   await sequelize.transaction(async transaction => {
+    // The account may have changed since it was loaded
+    const { HostCollectiveId } = collective;
+    await collective.reload({ lock: true, transaction });
+    if (collective.approvedAt) {
+      throw new ValidationFailed('This collective application has already been approved');
+    } else if (collective.HostCollectiveId !== HostCollectiveId) {
+      throw new ValidationFailed('This application has changed in the meantime, please try again');
+    }
+
     const newAccountData = {
       approvedAt: new Date(),
       HostCollectiveId: host.id,
       currency: host.currency,
+      hostFeePercent: host.hostFeePercent,
+      platformFeePercent: host.platformFeePercent,
       isActive: true,
     };
 
     // Approve all non-archived events and projects created by this collective
     await models.Collective.update(newAccountData, {
-      where: { ParentCollectiveId: collective.id, deactivatedAt: null },
+      where: { ParentCollectiveId: collective.id, type: { [Op.not]: CollectiveType.VENDOR }, deactivatedAt: null },
       hooks: false,
       transaction,
     });
     await models.Collective.update(omit(newAccountData, ['isActive']), {
-      where: { ParentCollectiveId: collective.id, deactivatedAt: { [Op.not]: null } },
+      where: {
+        ParentCollectiveId: collective.id,
+        type: { [Op.not]: CollectiveType.VENDOR },
+        deactivatedAt: { [Op.not]: null },
+      },
       hooks: false,
       transaction,
     });

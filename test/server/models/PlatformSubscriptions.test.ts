@@ -814,6 +814,25 @@ describe('server/models/PlatformSubscriptions', () => {
           await expect(collectiveWithCustomHostFee.reload()).to.eventually.have.property('hostFeePercent', 0);
         });
 
+        it('is NOT removed from a hosted account when its own plan loses the feature', async () => {
+          const admin = await fakeUser();
+          const collective = await fakeCollective({ admin, hostFeePercent: 10 });
+          await PlatformSubscription.createSubscription(
+            collective,
+            new Date(Date.UTC(2016, 0, 1, 22, 1, 22, 1)),
+            { title: 'A plan', features: { [FEATURE.CHARGE_HOSTING_FEES]: true } },
+            admin,
+          );
+          await PlatformSubscription.replaceCurrentSubscription(
+            collective,
+            new Date(),
+            { title: 'A new plan', features: { [FEATURE.CHARGE_HOSTING_FEES]: false } },
+            admin,
+          );
+
+          await expect(collective.reload()).to.eventually.have.property('hostFeePercent', 10);
+        });
+
         it('is NOT removed when upgrading to a plan that also has the feature', async () => {
           const admin = await fakeUser();
           const host = await fakeActiveHost({ admin, hostFeePercent: 10 });
