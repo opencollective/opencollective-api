@@ -9,9 +9,10 @@ import type express from 'express';
 import { assign } from 'lodash';
 
 import * as auth from '../../lib/auth';
+import type User from '../../models/User';
 import logger from '../logger';
 
-import model from './model';
+import model, { hasActiveGrant } from './model';
 
 const Request = OAuth2Server.Request;
 const Response = OAuth2Server.Response;
@@ -43,8 +44,35 @@ class CustomTokenHandler extends TokenHandler {
 }
 
 class CustomAuthorizeHandler extends AuthorizeHandler {
+  private isSilent = false;
+
   constructor(...args: unknown[]) {
     super(...args);
+  }
+
+  async handle(request: OAuth2Server.Request, response: OAuth2Server.Response) {
+    this.isSilent = request.query!.prompt === 'none';
+    return super.handle(request, response);
+  }
+
+  /**
+   * With `prompt=none`, the consent page approves an application without asking, because the user has already authorized
+   * it. `prompt` and `consent_required` come from OpenID Connect.
+   */
+  async saveAuthorizationCode(
+    code: string,
+    expiresAt: Date,
+    scope: string[],
+    client: OAuth2Server.Client,
+    redirectUri: string,
+    user: User,
+    ...pkce: unknown[]
+  ) {
+    if (this.isSilent && !(await hasActiveGrant(user, client, scope))) {
+      throw new OAuthError('The user has not authorized this application yet', { code: 400, name: 'consent_required' });
+    }
+
+    return super.saveAuthorizationCode(code, expiresAt, scope, client, redirectUri, user, ...pkce);
   }
 
   updateResponse = function (
