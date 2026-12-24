@@ -1227,6 +1227,9 @@ const orderMutations = {
             }
 
             try {
+              if (getOrderBaseAmount(order) <= 0) {
+                throw new ValidationFailed('Amount should be greater than 0');
+              }
               order = await order.markAsPaid(req.remoteUser);
             } catch (error) {
               // Only put the edits back if no payment was recorded: otherwise they match the ledger

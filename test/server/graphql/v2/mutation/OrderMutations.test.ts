@@ -6116,6 +6116,32 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(await collective.getBalance()).to.equal(balanceBefore);
       });
 
+      it('rejects a contribution without an amount, the platform tip does not count', async () => {
+        const markAsPaid = (edits: Record<string, unknown> = {}) =>
+          graphqlQueryV2(
+            processPendingOrderMutation,
+            { action: 'MARK_AS_PAID', order: { id: idEncode(order.id, 'order'), ...edits } },
+            hostAdminUser,
+          );
+        const expectRejected = async (result: Awaited<ReturnType<typeof markAsPaid>>, totalAmount: number) => {
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.equal('Amount should be greater than 0');
+          await order.reload();
+          expect(order.status).to.equal(OrderStatuses.PENDING);
+          expect(order.totalAmount).to.equal(totalAmount);
+          expect(await models.Transaction.count({ where: { OrderId: order.id } })).to.equal(0);
+        };
+
+        const amount = { valueInCents: 0, currency: order.currency };
+        const platformTip = { valueInCents: 500, currency: order.currency };
+        await expectRejected(await markAsPaid({ amount, platformTip }), 10000);
+        await expectRejected(await markAsPaid({ amount }), 10000);
+
+        // Without any change
+        await order.update({ totalAmount: 500, platformTipAmount: 500 });
+        await expectRejected(await markAsPaid(), 500);
+      });
+
       it('rejects a negative platform tip when marking as paid', async () => {
         const result = await graphqlQueryV2(
           processPendingOrderMutation,
