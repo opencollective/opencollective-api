@@ -486,6 +486,9 @@ const verifySubscription = async (order: Order, paypalSubscription: PayPalSubscr
   } else if (!isNil(paypalSubscription.quantity) && Number(paypalSubscription.quantity) !== 1) {
     // A missing quantity defaults to 1 on PayPal's side; anything else (including "" or a non-numeric value) is rejected
     throw new Error('PayPal subscription quantity must be 1');
+  } else if (Number(paypalSubscription.shipping_amount?.value ?? 0) !== 0) {
+    // PayPal charges it in addition to `plan.amount`
+    throw new Error('PayPal subscriptions with a shipping amount are not supported');
   }
 
   // The plan is created for the tier the contributor is moving to, which stays pending until PayPal charges it
@@ -514,6 +517,10 @@ const verifySubscription = async (order: Order, paypalSubscription: PayPalSubscr
     throw new Error(`PayPal plan does not match the subscription (#${paypalSubscription.id})`);
   } else if (plan.amount !== order.totalAmount) {
     throw new Error('The plan amount does not match the order amount');
+  } else if (plan.currency !== order.currency) {
+    throw new Error('The plan currency does not match the order currency');
+  } else if (plan.interval !== order.interval) {
+    throw new Error('The plan interval does not match the order interval');
   }
 };
 
