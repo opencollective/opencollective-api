@@ -440,6 +440,45 @@ describe('server/graphql/v2/query/ExpenseQuery', () => {
       expect(resultWithDeletedVendor.data.expense.payoutMethod.data).to.be.null;
     });
 
+    it('only returns the type of the payout method given in a draft to the team of the collective', async () => {
+      const { collective } = expense;
+      const collectiveAccountantUser = await fakeUser();
+      await collective.addUserWithRole(collectiveAccountantUser, roles.ACCOUNTANT);
+      const draftPayeeUser = await fakeUser();
+      const draftPayoutMethod = { type: 'OTHER', data: { content: 'Draft content' } };
+      const draftWithPayoutMethod = await fakeExpense({
+        UserId: ownerUser.id,
+        FromCollectiveId: ownerUser.collective.id,
+        CollectiveId: collective.id,
+        status: 'DRAFT',
+        data: {
+          draftKey: 'a-valid-draft-key',
+          payee: draftPayeeUser.collective.minimal,
+          payoutMethod: draftPayoutMethod,
+        },
+      });
+      const getDraftPayoutMethod = async (user: User | null, draftKey?: string) => {
+        const result = await graphqlQueryV2(expenseQuery, { id: draftWithPayoutMethod.id, draftKey }, user);
+        expectNoErrorsFromResult(result);
+        return result.data.expense.draft.payoutMethod;
+      };
+
+      expect(await getDraftPayoutMethod(randomUser)).to.not.exist;
+      for (const user of [collectiveAdminUser, collectiveAccountantUser]) {
+        expect(await getDraftPayoutMethod(user)).to.deep.equal({ type: 'OTHER' });
+      }
+      for (const user of [ownerUser, draftPayeeUser, hostAdminUser, hostAccountantUser]) {
+        expect(await getDraftPayoutMethod(user)).to.deep.equal(draftPayoutMethod);
+      }
+      expect(await getDraftPayoutMethod(null, 'a-valid-draft-key')).to.deep.equal(draftPayoutMethod);
+
+      // Same policy as for the payout method of a submitted expense
+      const policies = { [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true };
+      await collective.update({ data: { ...collective.data, policies } });
+      expect(await getDraftPayoutMethod(collectiveAdminUser)).to.deep.equal(draftPayoutMethod);
+      await collective.update({ data: { ...collective.data, policies: {} } });
+    });
+
     it('redacts taxes idNumber in draft for unauthorized viewers (singular read)', async () => {
       const draftPayeeUser = await fakeUser();
       const draftWithTaxes = await fakeExpense({

@@ -87,7 +87,7 @@ const EXPENSE_DRAFT_PRIVATE_FIELDS = [
   'recipientNote',
   'attachedFiles',
   'invoiceFile',
-  'payoutMethod',
+  'payoutMethod.type',
   'payeeLocation',
   'payee.email',
   'payee.legalName',
@@ -659,6 +659,9 @@ export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = 
             if (canSeeExpenseDraftPrivateDetails) {
               draftFields = [...draftFields, ...EXPENSE_DRAFT_PRIVATE_FIELDS];
               itemsFields = [...itemsFields, ...EXPENSE_DRAFT_ITEMS_PRIVATE_FIELDS];
+              if (await ExpenseLib.canSeeExpenseDraftPayoutMethod(req, expense)) {
+                draftFields.push('payoutMethod');
+              }
             }
 
             const draftData: Record<string, unknown> & { invoiceFile?: { url?: string } } = pick(

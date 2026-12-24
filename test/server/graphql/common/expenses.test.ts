@@ -35,6 +35,7 @@ import {
   canReject,
   canSeeDraftKey,
   canSeeExpenseAttachments,
+  canSeeExpenseDraftPayoutMethod,
   canSeeExpenseDraftPrivateDetails,
   canSeeExpenseInvoiceInfo,
   canSeeExpensePayeeLocation,
@@ -702,6 +703,27 @@ describe('server/graphql/common/expenses', () => {
         expense.id,
       );
       expect(await canSeeExpenseDraftPrivateDetails(withContextPermissions(req), expense)).to.be.true;
+    });
+  });
+
+  describe('canSeeExpenseDraftPayoutMethod', () => {
+    it('has the same rules as the payout method of a submitted expense', async () => {
+      await runForAllContexts(async context => {
+        const expectedPermissions = await checkAllPermissions(canSeeExpensePayoutMethodPrivateDetails, context);
+        expect(await checkAllPermissions(canSeeExpenseDraftPayoutMethod, context)).to.deep.equal(expectedPermissions);
+      });
+    });
+
+    it('can also be seen by the invited payee, and with the correct draft key', async () => {
+      const { req, expense } = await prepareContext();
+      const payee = await fakeUser();
+      await payee.populateRoles();
+      await expense.update({ status: 'DRAFT', data: { payee: payee.collective!.minimal } });
+      expect(await canSeeExpenseDraftPayoutMethod(makeRequest(payee), expense)).to.be.true;
+
+      expect(await canSeeExpenseDraftPayoutMethod(req.public, expense)).to.be.false;
+      allowContextPermission(req.public, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, expense.id);
+      expect(await canSeeExpenseDraftPayoutMethod(req.public, expense)).to.be.true;
     });
   });
 

@@ -695,6 +695,15 @@ export const canSeeExpenseDraftPrivateDetails: ExpensePermissionEvaluator = asyn
   }
 };
 
+/** The payout details pre-filled in a draft follow the rules of a submitted expense, plus the invited payee */
+export const canSeeExpenseDraftPayoutMethod: ExpensePermissionEvaluator = async (req, expense) => {
+  return (
+    getContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, expense.id) || // Correct draft key
+    (await canSeeExpensePayoutMethodPrivateDetails(req, expense)) ||
+    (await isDraftPayee(req, expense))
+  );
+};
+
 export const canSeeExpenseTransactionImportRow: ExpensePermissionEvaluator = async (req: express.Request, expense) => {
   if (!validateExpenseScope(req) || !req.remoteUser) {
     return false;
