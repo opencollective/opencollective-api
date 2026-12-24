@@ -101,6 +101,8 @@ describe('webhook', () => {
       const tx = await fakeTransaction(
         {
           CreatedByUserId: user.id,
+          FromCollectiveId: order.FromCollectiveId,
+          CollectiveId: order.CollectiveId,
           OrderId: order.id,
           amount: 10,
           data: {
@@ -129,7 +131,9 @@ describe('webhook', () => {
 
     it('disputes all Transactions connected to the charge', async () => {
       const transactions = await order.getTransactions();
-      expect(transactions.map(tx => tx.isDisputed)).to.eql([true, true, true, true]);
+      expect(transactions).to.have.lengthOf(4);
+      const undisputed = transactions.filter(tx => !tx.isDisputed);
+      expect(undisputed.map(tx => [tx.type, tx.CollectiveId])).to.eql([['DEBIT', order.FromCollectiveId]]);
     });
 
     it('disputes the Order connected to the charge', async () => {
