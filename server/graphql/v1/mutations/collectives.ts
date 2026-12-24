@@ -393,6 +393,10 @@ export async function unarchiveCollective(_, args, req) {
       isActive: parentCollective.isActive,
       HostCollectiveId: parentCollective.HostCollectiveId,
       approvedAt: parentCollective.approvedAt ? new Date() : null,
+      // Archiving clears the fees (see `changeHost`): take the ones of the parent, like `createProject`
+      hostFeePercent: parentCollective.hostFeePercent,
+      platformFeePercent: parentCollective.platformFeePercent,
+      data: { ...collective.data, useCustomHostFee: Boolean(parentCollective.data?.useCustomHostFee) },
     });
 
     // purge cache for parent to make sure the card gets updated on the collective page

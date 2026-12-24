@@ -3016,8 +3016,9 @@ class Collective extends ModelWithPublicId<
       });
     }
 
-    // Deactivate/remove everything related to previous host
-    if (this.HostCollectiveId && this.approvedAt) {
+    // Deactivate/remove everything related to previous host. When their parent is archived, projects and events have
+    // already lost their `approvedAt` at this point (see `archiveCollective`).
+    if (this.HostCollectiveId && (this.approvedAt || this.deactivatedAt)) {
       // Pause or cancel all orders that cannot be transferred
       const newOrderStatus = pauseContributions ? OrderStatuses.PAUSED : OrderStatuses.CANCELLED;
       await Order.stopActiveSubscriptions(this.id, newOrderStatus, {
@@ -3045,8 +3046,9 @@ class Collective extends ModelWithPublicId<
           try {
             await virtualCard.delete();
           } catch (e) {
-            if (!virtualCard.isActive()) {
-              // If the virtual card is already inactive, we can ignore the error
+            if (!virtualCard.isActive() || this.deactivatedAt) {
+              // If the virtual card is already inactive, we can ignore the error. It must not stop the archive of the
+              // parent halfway either.
               reportErrorToSentry(e as Error, { extra: { virtualCard: virtualCard.info }, user: remoteUser });
               return;
             } else {
