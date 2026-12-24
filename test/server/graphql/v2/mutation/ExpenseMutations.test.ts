@@ -8082,6 +8082,27 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(transactions.every(tx => tx.PayoutMethodId === expense.PayoutMethodId)).to.equal(true);
       });
 
+      it('Removes the reference to a previous PayPal payout when paying manually', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.PAYPAL });
+        const expense = await fakeExpense({
+          amount: 1000,
+          CollectiveId: collective.id,
+          status: 'ERROR',
+          PayoutMethodId: payoutMethod.id,
+          data: { payout_batch_id: 'fake-batch-id' }, // eslint-disable-line camelcase
+        });
+        await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: expense.amount });
+
+        const paymentParams = { forceManual: true, totalAmountPaidInHostCurrency: expense.amount };
+        const mutationParams = { expenseId: expense.id, action: 'PAY', paymentParams };
+        const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        await expense.reload();
+        expect(expense.status).to.eq('PAID');
+        expect(expense.data).to.not.have.property('payout_batch_id');
+      });
+
       it('does not pay twice if the status could not be updated after the payment', async () => {
         const testCollective = await fakeCollective({ HostCollectiveId: host.id, currency: 'USD' });
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });

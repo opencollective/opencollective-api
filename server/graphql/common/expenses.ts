@@ -96,7 +96,10 @@ import ExpenseItem, { ExpenseItemsDiff, sanitizeExpenseItemDescription } from '.
 import PayoutMethod, { PayoutMethodTypes } from '../../models/PayoutMethod';
 import User from '../../models/User';
 import paymentProviders from '../../paymentProviders';
-import { estimatePaypalPayoutFeeInExpenseCurrency } from '../../paymentProviders/paypal/payouts';
+import {
+  estimatePaypalPayoutFeeInExpenseCurrency,
+  PAYOUT_BATCH_DATA_KEYS,
+} from '../../paymentProviders/paypal/payouts';
 import { Location } from '../../types/Location';
 import { RecipientAccount as BankAccountPayoutMethodData } from '../../types/transferwise';
 import { createUser, sendLoginEmail } from '../common/user';
@@ -5590,7 +5593,7 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
         );
         await expense.update({
           // Remove all fields related to a previous automatic payment
-          data: omit(expense.data, ['transfer', 'quote', 'fund', 'recipient', 'paymentOption']),
+          data: omit(expense.data, ['transfer', 'quote', 'fund', 'recipient', 'paymentOption'], PAYOUT_BATCH_DATA_KEYS),
         });
       } else if (payoutMethodType === PayoutMethodTypes.PAYPAL) {
         await checkFeatureAccess(host, FEATURE.PAYPAL_PAYOUTS, { loaders: req.loaders });
@@ -5750,7 +5753,7 @@ export async function markExpenseAsUnpaid(
 
     await createRefundTransaction(transaction, refundedPaymentProcessorFeeAmount, null, expense.User);
 
-    const data = omit(expense.data, ['payout_batch_id', 'batch_status', 'sender_batch_header']);
+    const data = omit(expense.data, PAYOUT_BATCH_DATA_KEYS);
     await expense.update({ status: newExpenseStatus, lastEditedById: remoteUser.id, PaymentMethodId: null, data });
     return { expense, transaction };
   });
