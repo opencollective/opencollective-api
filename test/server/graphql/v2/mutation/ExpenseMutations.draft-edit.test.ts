@@ -282,6 +282,20 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
       expect(draft.data.items[0].currency).to.eq('EUR');
     });
 
+    it('stores only one of two edits made at the same time', async () => {
+      const draft = await createInviteDraft();
+      const results = await Promise.all(
+        ['Edit 1', 'Edit 2'].map(description => editDraft(draft, { description }, inviter)),
+      );
+      const failedIndex = results.findIndex(result => result.errors);
+      expect(results.filter(result => result.errors)).to.have.length(1);
+      expect(results[failedIndex].errors?.[0].message).to.eq(
+        'This draft was modified while you were editing it. Please reload the page and try again.',
+      );
+      await draft.reload();
+      expect(draft.description).to.eq(`Edit ${2 - failedIndex}`);
+    });
+
     it('rejects a currency change without the items', async () => {
       const draft = await createInviteDraft();
       const result = await editDraft(draft, { currency: 'EUR' }, inviter);

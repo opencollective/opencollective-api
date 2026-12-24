@@ -4130,10 +4130,21 @@ export async function editExpenseDraft(req: express.Request, expenseData: Expens
     draftValues.data.payoutMethod = null;
   }
 
-  await existingExpense.update({
-    ...newExpenseValues,
-    ...draftValues.values,
-    data: { ...existingExpense.data, ...newExpenseValues.data, ...draftValues.data },
+  // Lock the draft and check that it's still the same as above, like in `submitExpenseDraft`
+  const authorizedDraftUpdatedAt = existingExpense.updatedAt?.getTime();
+  await sequelize.transaction(async transaction => {
+    const draft = await models.Expense.findByPk(existingExpense.id, { lock: true, transaction });
+    if (!draft || draft.status !== ExpenseStatus.DRAFT || draft.updatedAt?.getTime() !== authorizedDraftUpdatedAt) {
+      throw new Forbidden('This draft was modified while you were editing it. Please reload the page and try again.');
+    }
+    await existingExpense.update(
+      {
+        ...newExpenseValues,
+        ...draftValues.values,
+        data: { ...existingExpense.data, ...newExpenseValues.data, ...draftValues.data },
+      },
+      { transaction },
+    );
   });
   existingExpense.createActivity(activities.COLLECTIVE_EXPENSE_UPDATED, req.remoteUser);
 
