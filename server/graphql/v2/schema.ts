@@ -1,3 +1,5 @@
+import '../protection/strict-json';
+
 import { GraphQLObjectType, GraphQLSchema } from 'graphql';
 
 import mutation from './mutation';

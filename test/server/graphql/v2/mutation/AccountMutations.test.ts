@@ -3244,6 +3244,35 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       });
     });
 
+    it('merges the settings with the existing ones', async () => {
+      const mutation = gql`
+        mutation EditSettings($account: AccountUpdateInput!) {
+          editAccount(account: $account) {
+            settings
+          }
+        }
+      `;
+      const VAT = { type: 'OWN', number: 'FRXX999999999' };
+      for (const [existing, submitted, expected] of [
+        [
+          { lang: 'fr', features: { updates: true, publicProfile: false } },
+          { features: { publicProfile: true } },
+          { lang: 'fr', features: { updates: true, publicProfile: true } },
+        ],
+        [{ features: [] }, { features: { publicProfile: false } }, { features: { publicProfile: false } }],
+        [{ VAT }, { VAT: [] }, { VAT }],
+        [{ VAT }, { VAT: { type: 'HOST' } }, { VAT: { ...VAT, type: 'HOST' } }],
+      ] as any[]) {
+        const user = await fakeUser();
+        await user.collective!.update({ settings: existing });
+        const account = { legacyId: user.CollectiveId, settings: submitted };
+        const result = await graphqlQueryV2(mutation, { account }, user);
+        expect(result.errors).to.not.exist;
+        await user.collective!.reload();
+        expect(user.collective!.settings).to.deep.equal(expected);
+      }
+    });
+
     describe('slug', () => {
       const editSlugMutation = gql`
         mutation EditAccountSlug($account: AccountUpdateInput!) {

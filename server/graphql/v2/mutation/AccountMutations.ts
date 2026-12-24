@@ -13,15 +13,16 @@ import {
 import { GraphQLJSON, GraphQLNonEmptyString } from 'graphql-scalars';
 import {
   cloneDeep,
-  defaultsDeep,
   get,
   isEmpty,
   isEqual,
   isFunction,
   isNil,
   isNull,
+  isPlainObject,
   isUndefined,
   keys,
+  mergeWith,
   omitBy,
   pick,
   set,
@@ -726,11 +727,20 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
           case 'settings': {
             previousData['settings'] = pick(account.settings, keys(args.account.settings));
             newData['settings'] = args.account.settings;
-            // `defaultsDeep` merges arrays index by index. `AccountUpdateSettingsInput` has no typed array field, but
-            // `VAT` and `GST` are untyped JSON and may carry anything; `filterCollectiveSettings` (Collective `settings`
-            // setter) then reduces them to their known keys before saving. Revisit this merge before adding an array
-            // field to that input.
-            const settings = defaultsDeep(cloneDeep(args.account.settings), cloneDeep(account.settings));
+            // `mergeWith` combines arrays index by index. `AccountUpdateSettingsInput` has no typed array field, but `VAT` and
+            // `GST` are untyped JSON and may carry anything; `filterCollectiveSettings` (Collective `settings` setter) then
+            // reduces them to their known keys before saving. Revisit this merge before adding an array field to that input.
+            const settings = mergeWith(
+              cloneDeep(account.settings ?? {}),
+              args.account.settings,
+              (stored, submitted) => {
+                if (Array.isArray(stored) && isPlainObject(submitted)) {
+                  return cloneDeep(submitted); // The properties added to an array would not be saved
+                } else if (isPlainObject(stored) && Array.isArray(submitted)) {
+                  return stored; // None of these settings is an array
+                }
+              },
+            );
             await assertSettingsChangeAllowed(req, account, account.settings, settings);
             updateParams.settings = settings;
             break;
