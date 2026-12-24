@@ -4800,6 +4800,79 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         paypalRequestStub.restore();
       });
 
+      describe('for a paused PayPal contribution', () => {
+        let paypalHost: Collective, paypalCollective: Collective, pausedOrder: FakeOrder;
+        let paypalSubscriptionId: string, paypalRequestStub: SinonStub;
+
+        beforeEach(async () => {
+          paypalSubscriptionId = randStr('I-');
+          paypalRequestStub = cancelOrderSandbox.stub(PaypalAPI, 'paypalRequest').resolves();
+          paypalHost = await fakeHost();
+          paypalCollective = await fakeCollective({ HostCollectiveId: paypalHost.id });
+          pausedOrder = await fakeOrder(
+            {
+              CollectiveId: paypalCollective.id,
+              FromCollectiveId: user.CollectiveId,
+              CreatedByUserId: user.id,
+              interval: 'month',
+              status: OrderStatuses.PAUSED,
+              subscription: { paypalSubscriptionId, isActive: false, isManagedExternally: true },
+            },
+            { withSubscription: true, withTransactions: true },
+          );
+        });
+
+        afterEach(() => paypalRequestStub.restore());
+
+        const cancel = async () => {
+          const variables = { order: { id: idEncode(pausedOrder.id, 'order') } };
+          const result = await graphqlQueryV2(cancelRecurringContributionMutation, variables, user);
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.cancelOrder.status).to.eq('CANCELLED');
+        };
+
+        it('cancels the subscription on the PayPal account of the host that was charging it', async () => {
+          await fakeConnectedAccount({
+            service: 'paypal',
+            clientId: randStr(),
+            token: randStr(),
+            CollectiveId: paypalHost.id,
+          });
+          await paypalCollective.update({ HostCollectiveId: (await fakeHost()).id }); // Moved to another host since
+          await cancel();
+
+          expect(paypalRequestStub).to.have.been.calledOnce;
+          const [path, , requestHost] = paypalRequestStub.firstCall.args;
+          expect(path).to.eq(`billing/subscriptions/${paypalSubscriptionId}/cancel`);
+          expect(requestHost.id).to.eq(paypalHost.id);
+        });
+
+        it('cancels the contribution when the host is not connected to PayPal anymore', async () => {
+          await cancel();
+          expect(paypalRequestStub).to.not.have.been.called;
+        });
+
+        it('cancels the contribution when the host has connected another PayPal account', async () => {
+          const connectedAccount = { service: 'paypal', clientId: randStr(), token: randStr() };
+          await fakeConnectedAccount({ ...connectedAccount, CollectiveId: paypalHost.id });
+          paypalRequestStub.rejects(Object.assign(new Error('Not found'), { metadata: { status: 404 } }));
+          await cancel();
+          expect(paypalRequestStub).to.have.been.calledOnce;
+        });
+
+        it('does not cancel the contribution when PayPal is not available', async () => {
+          const connectedAccount = { service: 'paypal', clientId: randStr(), token: randStr() };
+          await fakeConnectedAccount({ ...connectedAccount, CollectiveId: paypalHost.id });
+          paypalRequestStub.rejects(Object.assign(new Error('Server error'), { metadata: { status: 500 } }));
+          const variables = { order: { id: idEncode(pausedOrder.id, 'order') } };
+          const result = await graphqlQueryV2(cancelRecurringContributionMutation, variables, user);
+          expect(result.errors?.[0].message).to.equal('Server error');
+          await pausedOrder.reload();
+          expect(pausedOrder.status).to.equal(OrderStatuses.PAUSED);
+        });
+      });
+
       it('cannot cancel an already cancelled order', async () => {
         const result = await graphqlQueryV2(
           cancelRecurringContributionMutation,

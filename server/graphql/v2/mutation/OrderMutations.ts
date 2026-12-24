@@ -48,6 +48,7 @@ import {
   syncBackerMembershipTier,
 } from '../../../lib/order-tier-change';
 import { isBalanceOnlyCollectiveType } from '../../../lib/payments';
+import { getHostPaypalAccount } from '../../../lib/paypal';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../../lib/sanitize-html';
 import { checkGuestContribution, checkOrdersLimit } from '../../../lib/security/limit';
@@ -71,6 +72,7 @@ import {
   isPaypalSubscriptionPaymentMethod,
   updateSubscriptionWithPaypal,
 } from '../../../paymentProviders/paypal/subscription';
+import { getPaypalHostForOrder } from '../../../paymentProviders/paypal/subscription-host';
 import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
 import { checkReceiveFinancialContributions } from '../../common/features';
 import * as OrdersLib from '../../common/orders';
@@ -564,6 +566,17 @@ const orderMutations = {
         // `deactivate` can perform an external PayPal call. If it fails, the function will throw and the transaction will be rolled back.
         if (order.Subscription!.isActive) {
           await order.Subscription!.deactivate(isHostAdmin ? 'Cancelled by host admin' : undefined, host!, transaction);
+        } else if (previousStatus === OrderStatuses.PAUSED && order.Subscription!.paypalSubscriptionId) {
+          // Paused contributions are only suspended on PayPal, where they can be activated again: cancel them there too
+          const paypalHost = await getPaypalHostForOrder(order);
+          if (paypalHost && (await getHostPaypalAccount(paypalHost))) {
+            await order.Subscription!.deactivate('Cancelled while paused', paypalHost, transaction).catch(error => {
+              // Not found: the host has connected another PayPal account since
+              if (get(error, 'metadata.status') !== 404) {
+                throw error;
+              }
+            });
+          }
         }
       });
 
