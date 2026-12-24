@@ -39,6 +39,7 @@ import {
   fakeTier,
   fakeTransaction,
   fakeUser,
+  fakeVendor,
   fakeVirtualCard,
 } from '../../../../test-helpers/fake-data';
 import {
@@ -758,6 +759,25 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           expect(applicant.approvedAt).to.be.null;
         });
 
+        it('does not host the vendors of the applicant', async () => {
+          const { applicant } = await fakePendingApplicant();
+          const vendorValues = { ParentCollectiveId: applicant.id, HostCollectiveId: null, isActive: false };
+          const vendors = [
+            await fakeVendor(vendorValues),
+            await fakeVendor({ ...vendorValues, deactivatedAt: new Date() }),
+          ];
+
+          const result = await approve(applicant);
+          expect(result.errors).to.not.exist;
+          for (const vendor of vendors) {
+            await vendor.reload();
+            expect(vendor).to.include({ HostCollectiveId: null, isActive: false, approvedAt: null });
+          }
+
+          // Drain the async approval email fired by approveApplication before afterEach resets the shared spy
+          await waitForCondition(() => sendEmailSpy.callCount === 1);
+        });
+
         it('approves an applicant whose transactions net to zero', async () => {
           const { applicant, application } = await fakePendingApplicant();
           const project = await fakeProject({ ParentCollectiveId: applicant.id, isActive: false, approvedAt: null });
@@ -1325,6 +1345,8 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         hasHosting: true,
         settings: { apply: true },
         admin: host1Admin,
+        hostFeePercent: 10,
+        platformFeePercent: 5,
       });
       const host2 = await fakeActiveHost({
         plan: 'start-plan-2021',
@@ -1332,9 +1354,12 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         hasHosting: true,
         settings: { apply: true },
         admin: host2Admin,
+        hostFeePercent: 0,
+        platformFeePercent: 0,
       });
       const collectiveAdmin = await fakeUser();
       const collective = await fakeCollective({ HostCollectiveId: null, admin: collectiveAdmin });
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
 
       // 1) Apply to host1 then host2 — we allow multiple applications (no guard).
       await graphqlQueryV2(
@@ -1393,6 +1418,12 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       await collective.reload();
       expect(collective.HostCollectiveId).to.eq(host1.id);
       expect(collective.approvedAt).to.not.be.null;
+
+      // The account and its project take the fees of the host that approved them
+      await project.reload();
+      for (const account of [collective, project]) {
+        expect(account).to.include({ hostFeePercent: 10, platformFeePercent: 5 });
+      }
     });
 
     it('marks other hosts pending HostApplications EXPIRED when approving', async () => {

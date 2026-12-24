@@ -452,17 +452,23 @@ const approveApplication = async (host: Collective, collective: Collective, req:
       approvedAt: new Date(),
       HostCollectiveId: host.id,
       currency: host.currency,
+      hostFeePercent: host.hostFeePercent,
+      platformFeePercent: host.platformFeePercent,
       isActive: true,
     };
 
     // Approve all non-archived events and projects created by this collective
     await models.Collective.update(newAccountData, {
-      where: { ParentCollectiveId: collective.id, deactivatedAt: null },
+      where: { ParentCollectiveId: collective.id, type: { [Op.not]: CollectiveType.VENDOR }, deactivatedAt: null },
       hooks: false,
       transaction,
     });
     await models.Collective.update(omit(newAccountData, ['isActive']), {
-      where: { ParentCollectiveId: collective.id, deactivatedAt: { [Op.not]: null } },
+      where: {
+        ParentCollectiveId: collective.id,
+        type: { [Op.not]: CollectiveType.VENDOR },
+        deactivatedAt: { [Op.not]: null },
+      },
       hooks: false,
       transaction,
     });
