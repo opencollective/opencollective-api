@@ -689,6 +689,53 @@ describe('server/models/Transaction', () => {
     expect(credit).to.have.property('amount').equal(402);
   });
 
+  describe('getFxRate with a Stripe exchange rate', () => {
+    // Stripe gives the rate between the smallest units of the two currencies
+    const getRate = async (chargeCurrency: string, balanceCurrency: string, exchangeRate: number) => {
+      const transaction = Transaction.build({
+        currency: 'GBP',
+        hostCurrency: 'GBP',
+        hostCurrencyFxRate: 1,
+        data: {
+          charge: { currency: chargeCurrency.toLowerCase() } as Stripe.Charge,
+          balanceTransaction: {
+            currency: balanceCurrency.toLowerCase(),
+            exchange_rate: exchangeRate, // eslint-disable-line camelcase
+          } as Stripe.BalanceTransaction,
+        },
+      });
+      return {
+        direct: await Transaction.getFxRate(chargeCurrency as 'USD', balanceCurrency as 'USD', transaction),
+        inverse: await Transaction.getFxRate(balanceCurrency as 'USD', chargeCurrency as 'USD', transaction),
+      };
+    };
+
+    it('uses the rate as is between two currencies with cents', async () => {
+      const { direct, inverse } = await getRate('USD', 'EUR', 0.8);
+      expect(direct).to.equal(0.8);
+      expect(inverse).to.equal(1.25);
+    });
+
+    it('converts the rate from a zero-decimal currency', async () => {
+      // ¥10,000 (10000 for Stripe) = 62.00 EUR (6200 for Stripe)
+      const { direct, inverse } = await getRate('JPY', 'EUR', 0.62);
+      expect(direct).to.be.closeTo(0.0062, 1e-10);
+      expect(inverse).to.be.closeTo(1 / 0.0062, 1e-6);
+    });
+
+    it('converts the rate to a zero-decimal currency', async () => {
+      // 100.00 USD (10000 for Stripe) = ¥15,000 (15000 for Stripe)
+      const { direct, inverse } = await getRate('USD', 'JPY', 1.5);
+      expect(direct).to.be.closeTo(150, 1e-10);
+      expect(inverse).to.be.closeTo(1 / 150, 1e-10);
+    });
+
+    it('uses the rate as is between two zero-decimal currencies', async () => {
+      const { direct } = await getRate('JPY', 'KRW', 9);
+      expect(direct).to.be.closeTo(9, 1e-10);
+    });
+  });
+
   it('should use the FX rate of the new currency when converting to a currency other than the host one', async () => {
     const credit = Transaction.build({
       type: TransactionTypes.CREDIT,

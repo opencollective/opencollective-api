@@ -512,6 +512,25 @@ describe('server/lib/budget', () => {
       expect(balances[collective.id].value).to.eq(140e2);
       expect(balances[otherCollective.id].value).to.eq(130e2);
     });
+
+    it('sums correctly with new transactions in another host currency', async () => {
+      await createBalanceData(true);
+      await fakeTransaction({
+        type: 'CREDIT',
+        CollectiveId: otherCollective.id,
+        HostCollectiveId: otherCollective.host.id,
+        amount: 11e2,
+        currency: 'BRL',
+        hostCurrency: 'BRL',
+      });
+
+      const balance = await getBalanceAmount(otherCollective);
+      expect(balance).to.deep.eq({ value: 140e2, currency: 'USD' }); // 130 USD + 11 BRL
+
+      // The view only has accounts with a single host currency
+      const fastBalances = await getCurrentCollectiveBalances([collective.id, otherCollective.id]);
+      expect(Object.keys(fastBalances).map(Number)).to.deep.eq([collective.id]);
+    });
   });
 
   describe('getBalances with includeChildren', () => {

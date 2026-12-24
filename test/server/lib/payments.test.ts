@@ -30,7 +30,7 @@ import {
 import * as SentryLib from '../../../server/lib/sentry';
 import stripe from '../../../server/lib/stripe';
 import { createTransactionsFromPaidExpense, getHostPlatformTipsAccount } from '../../../server/lib/transactions';
-import type { ConnectedAccount, Order, PaymentMethod, Tier, User } from '../../../server/models';
+import type { ConnectedAccount, Order, PaymentMethod, Tier, Transaction, User } from '../../../server/models';
 import models, { Collective } from '../../../server/models';
 import type { TransactionData } from '../../../server/models/Transaction';
 import { TransactionSettlementStatus } from '../../../server/models/TransactionSettlement';
@@ -45,6 +45,7 @@ import {
   FakeOrder,
   fakeOrder,
   fakePaymentMethod,
+  fakeTransaction,
   fakeUser,
   randStr,
 } from '../../test-helpers/fake-data';
@@ -1150,6 +1151,25 @@ describe('server/lib/payments', () => {
       // TODO(LedgerRefactor)
     });
 
+    it('keeps the description of the refund within the length of the column', async () => {
+      const transaction = await fakeTransaction(
+        {
+          CollectiveId: collective.id,
+          FromCollectiveId: order.FromCollectiveId,
+          OrderId: order.id,
+          kind: TransactionKind.CONTRIBUTION,
+          description: '👨‍👩‍👧‍👦'.repeat(36), // 7 characters each for PostgreSQL
+        },
+        { createDoubleEntry: true },
+      );
+
+      const { RefundTransactionId } = await createRefundTransaction(transaction, 0, null, user);
+
+      const refund = (await models.Transaction.findByPk(RefundTransactionId))!;
+      expect(refund.description).to.match(/^Refund of ".+\.\.\."$/);
+      expect(Array.from(refund.description)).to.have.lengthOf(255);
+    });
+
     describe('processor fee report', () => {
       const createFeelessContribution = () =>
         models.Transaction.createFromContributionPayload({
@@ -1378,6 +1398,101 @@ describe('server/lib/payments', () => {
         expect(paymentProcessorCoverTransactions[1].type).to.equal('CREDIT');
         expect(paymentProcessorCoverTransactions[1].amount).to.equal(64); // (175 - 100) / 1.1
         expect(paymentProcessorCoverTransactions[1].CollectiveId).to.equal(collective.id);
+      });
+    });
+
+    describe('when the payer is hosted in another currency', () => {
+      let payer: Collective, payerHost: Collective, transaction: Transaction, getFxRate: SinonStub;
+
+      /** The rate stored on the entries has to be the one their amounts were converted with */
+      const validateRefunds = async () => {
+        const refunds = await models.Transaction.findAll({ where: { isRefund: true, kind: 'CONTRIBUTION' } });
+        expect(refunds).to.have.length(2);
+        await Promise.all(refunds.map(refund => models.Transaction.validate(refund)));
+      };
+
+      const getPayerEntries = async () => {
+        const entries = await models.Transaction.findAll({ where: { CollectiveId: payer.id }, order: [['id', 'ASC']] });
+        return entries.map(t => [
+          t.HostCollectiveId,
+          t.hostCurrency,
+          t.hostCurrencyFxRate,
+          t.amountInHostCurrency,
+          t.platformFeeInHostCurrency,
+        ]);
+      };
+
+      beforeEach(async () => {
+        payerHost = await fakeActiveHost({ currency: 'EUR' });
+        payer = await fakeCollective({ HostCollectiveId: payerHost.id, currency: 'EUR' });
+        getFxRate = sandbox.stub(models.Transaction, 'getFxRate');
+        getFxRate.callsFake(async (from, to) => (from === to ? 1 : 0.9));
+        transaction = await models.Transaction.createFromContributionPayload({
+          CreatedByUserId: user.id,
+          FromCollectiveId: payer.id,
+          CollectiveId: collective.id,
+          type: 'CREDIT',
+          OrderId: order.id,
+          amount: 5000,
+          currency: 'USD',
+          hostCurrency: 'USD',
+          amountInHostCurrency: 5000,
+          hostCurrencyFxRate: 1,
+          platformFeeInHostCurrency: 250,
+          description: 'Contribution',
+        });
+      });
+
+      it('uses the original rate for the payer', async () => {
+        getFxRate.callsFake(async (from, to) => (from === to ? 1 : 0.8));
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(await getPayerEntries()).to.deep.equal([
+          [payerHost.id, 'EUR', 0.9, -4275, -225],
+          [payerHost.id, 'EUR', 0.9, 4275, 225],
+        ]);
+        await validateRefunds();
+      });
+
+      it('uses the original rate if the payer has left its host', async () => {
+        await payer.update({ HostCollectiveId: null, isActive: false });
+        getFxRate.callsFake(async (from, to) => (from === to ? 1 : 0.8));
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(await getPayerEntries()).to.deep.equal([
+          [payerHost.id, 'EUR', 0.9, -4275, -225],
+          [payerHost.id, 'EUR', 0.9, 4275, 225],
+        ]);
+        await validateRefunds();
+      });
+
+      it('uses the original host and currency if the payer moved to a host in another currency', async () => {
+        const newHost = await fakeActiveHost({ currency: 'GBP' });
+        await payer.update({ HostCollectiveId: newHost.id });
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(await getPayerEntries()).to.deep.equal([
+          [payerHost.id, 'EUR', 0.9, -4275, -225],
+          [payerHost.id, 'EUR', 0.9, 4275, 225],
+        ]);
+      });
+
+      it('uses the current rate if the original one was not recorded', async () => {
+        await models.Transaction.update(
+          { hostCurrencyFxRate: null as never },
+          { where: { CollectiveId: payer.id }, validate: false },
+        );
+        getFxRate.callsFake(async (from, to) => (from === to ? 1 : 0.8));
+
+        await createRefundTransaction(transaction, 0, null, user);
+
+        expect(await getPayerEntries()).to.deep.equal([
+          [payerHost.id, 'EUR', null, -4275, -225],
+          [payerHost.id, 'EUR', 0.8, 3800, 200],
+        ]);
       });
     });
   }); /* createRefundTransaction */

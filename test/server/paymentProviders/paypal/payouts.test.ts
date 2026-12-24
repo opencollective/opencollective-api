@@ -431,6 +431,83 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
       );
     });
 
+    it('ignores the PayPal rate when the payout was funded from a balance in another currency than the host', async () => {
+      // Here expense=USD, collective=USD, host=USD and PayPal took the money from the JPY balance of the host
+      const expense = await fakeExpense({
+        status: status.PROCESSING,
+        amount: 100000,
+        CollectiveId: collective.id,
+        currency: 'USD',
+        PayoutMethodId: payoutMethod.id,
+        type: 'INVOICE',
+        data: { payout_batch_id: 'fake-batch-id-jpy' },
+      });
+      expense.collective = collective;
+
+      stubOf(paypalLib.getBatchInfo).resolves({
+        items: [
+          {
+            transaction_status: 'SUCCESS',
+            payout_item: { sender_item_id: expense.id.toString() },
+            payout_batch_id: 'fake-batch-id-jpy',
+            payout_item_fee: { currency: 'USD', value: '20.00' },
+            currency_conversion: {
+              to_amount: { value: '1000.00', currency: 'USD' },
+              from_amount: { value: '156250', currency: 'JPY' },
+              exchange_rate: '0.0064',
+            },
+          },
+        ],
+      });
+
+      await paypalPayouts.checkBatchStatus([expense]);
+      const [transaction] = await expense.getTransactions({ where: { type: 'DEBIT' } });
+
+      expect(expense).to.have.property('status', 'PAID');
+      expect(transaction).to.have.property('amount', -100000);
+      expect(transaction).to.have.property('amountInHostCurrency', -100000);
+      expect(transaction).to.have.property('hostCurrencyFxRate', 1);
+      expect(transaction).to.have.property('paymentProcessorFeeInHostCurrency', -2000);
+    });
+
+    it('uses the internal FX rate for a cross-currency expense funded from a balance in a third currency', async () => {
+      // Here expense=EUR, collective=USD, host=USD and PayPal took the money from the JPY balance of the host
+      const expense = await fakeExpense({
+        status: status.PROCESSING,
+        amount: 10000,
+        CollectiveId: collective.id,
+        currency: 'EUR',
+        PayoutMethodId: payoutMethod.id,
+        type: 'INVOICE',
+        data: { payout_batch_id: 'fake-batch-id-jpy' },
+      });
+      expense.collective = collective;
+      sandbox.stub(libCurrency, 'getFxRate').callsFake(async (from, to) => (from === to ? 1 : 1.1));
+
+      stubOf(paypalLib.getBatchInfo).resolves({
+        items: [
+          {
+            transaction_status: 'SUCCESS',
+            payout_item: { sender_item_id: expense.id.toString() },
+            payout_batch_id: 'fake-batch-id-jpy',
+            payout_item_fee: { currency: 'EUR', value: '2.00' },
+            currency_conversion: {
+              to_amount: { value: '100.00', currency: 'EUR' },
+              from_amount: { value: '16129', currency: 'JPY' },
+              exchange_rate: '0.0062',
+            },
+          },
+        ],
+      });
+
+      await paypalPayouts.checkBatchStatus([expense]);
+      const [transaction] = await expense.getTransactions({ where: { type: 'DEBIT' } });
+
+      expect(expense).to.have.property('status', 'PAID');
+      expect(transaction).to.have.property('amountInHostCurrency', -11000);
+      expect(transaction).to.have.property('paymentProcessorFeeInHostCurrency', -220);
+    });
+
     it('uses the internal FX rate for a cross-currency expense paid without PayPal conversion', async () => {
       // Here expense=EUR, collective=USD, host=USD and the host paid from its EUR PayPal balance
       const expense = await fakeExpense({

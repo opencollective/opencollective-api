@@ -369,6 +369,18 @@ describe('server/paymentProviders/transferwise/webhook', () => {
       expect(credit).to.have.property('amountInHostCurrency', 10000);
       expect(credit).to.have.property('amount', 10000);
     });
+
+    it('converts the amounts of a quote made in another currency than the current one of the host', async () => {
+      const paymentOption = { ...expense.data.paymentOption, sourceCurrency: 'EUR' } as QuoteV3PaymentOption;
+      await expense.update({ amount: 11900, data: { ...expense.data, paymentOption } });
+
+      await api.post('/webhooks/transferwise').send(event).expect(200);
+
+      const [debit] = await expense.getTransactions({ where: { type: 'DEBIT' } });
+      expect(debit).to.have.property('hostCurrency', 'USD');
+      expect(debit).to.have.property('amountInHostCurrency', -11900);
+      expect(debit).to.have.property('paymentProcessorFeeInHostCurrency', -1190);
+    });
   });
 
   describe('handleTransferRefund', () => {

@@ -5,6 +5,7 @@ import { activities } from '../../../constants';
 import orderStatus from '../../../constants/order-status';
 import { RefundKind } from '../../../constants/refund-kind';
 import { purgeCacheForCollective } from '../../../lib/cache';
+import { toStorableText } from '../../../lib/string-utils';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
 import models from '../../../models';
 import Transaction from '../../../models/Transaction';
@@ -113,7 +114,7 @@ const transactionMutations = {
 
       const toAccount = await req.loaders.Collective.byId.load(transaction.CollectiveId);
       const rejectionReason =
-        args.message ||
+        (args.message && toStorableText(args.message)) ||
         `An administrator of ${toAccount.name} manually rejected your contribution without providing a specific reason.`;
 
       /** refund transaction and set status - - if the transaction has already been

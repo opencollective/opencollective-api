@@ -3,7 +3,7 @@
 import * as Sentry from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
-import { cloneDeep, set } from 'lodash';
+import { cloneDeep, has, set } from 'lodash';
 import sinon, { assert, createSandbox, type SinonSandbox, type SinonSpy, type SinonStub } from 'sinon';
 import Stripe from 'stripe';
 
@@ -24,6 +24,7 @@ import * as transactions from '../../../../server/lib/transactions';
 import models, { Collective, Expense, PaymentMethod, Transaction, User } from '../../../../server/models';
 import { PayoutMethodTypes } from '../../../../server/models/PayoutMethod';
 import * as common from '../../../../server/paymentProviders/stripe/common';
+import creditcard from '../../../../server/paymentProviders/stripe/creditcard';
 import * as webhook from '../../../../server/paymentProviders/stripe/webhook';
 import stripeMocks from '../../../mocks/stripe';
 import {
@@ -101,6 +102,8 @@ describe('webhook', () => {
       const tx = await fakeTransaction(
         {
           CreatedByUserId: user.id,
+          FromCollectiveId: order.FromCollectiveId,
+          CollectiveId: order.CollectiveId,
           OrderId: order.id,
           amount: 10,
           data: {
@@ -127,9 +130,11 @@ describe('webhook', () => {
       expect(user.data.features![FEATURE.ORDER]).to.eq(false);
     });
 
-    it('disputes all Transactions connected to the charge', async () => {
+    it('disputes all Transactions connected to the charge, except the debit of the payer', async () => {
       const transactions = await order.getTransactions();
-      expect(transactions.map(tx => tx.isDisputed)).to.eql([true, true, true, true]);
+      expect(transactions).to.have.lengthOf(4);
+      const undisputed = transactions.filter(tx => !tx.isDisputed);
+      expect(undisputed.map(tx => [tx.type, tx.CollectiveId])).to.eql([['DEBIT', order.FromCollectiveId]]);
     });
 
     it('disputes the Order connected to the charge', async () => {
@@ -1086,6 +1091,51 @@ describe('webhook', () => {
         await webhook.stripePaymentIntentSucceeded(event);
 
         assert.calledOnceWithMatch(reportStub, sinon.match('Could not find Order for succeeded Payment Intent'));
+      });
+
+      describe('when the event comes before the response to the synchronous confirmation', () => {
+        let pWebhook: Promise<unknown> | undefined;
+
+        beforeEach(async function () {
+          if (!has(config, 'redis.serverUrl')) {
+            this.skip(); // The mutex is held in Redis
+          }
+
+          set(event, 'data.object.status', 'succeeded');
+          await order.update({
+            data: { stripePaymentIntent: { ...event.data.object, status: 'requires_confirmation' } },
+          });
+          sandbox.stub(common, 'resolvePaymentMethodForOrder').resolves({ id: randStr('pm_'), customer: 'cus_test' });
+          sandbox
+            .stub(common, 'createChargeTransactions')
+            .resolves({ clearedAt: new Date() } as Awaited<ReturnType<typeof common.createChargeTransactions>>);
+          sandbox.stub(libPayments, 'sendEmailNotifications').resolves();
+          sandbox.stub(stripe.paymentIntents, 'confirm').callsFake((async () => {
+            pWebhook = webhook.stripePaymentIntentSucceeded(event);
+            await utils.sleep(300);
+            return event.data.object;
+          }) as unknown as typeof stripe.paymentIntents.confirm);
+        });
+
+        it('waits for the confirmation, which records the charge', async () => {
+          await creditcard.processOrder(order);
+          await pWebhook;
+
+          assert.calledOnce(stubOf(stripe.paymentIntents.confirm));
+          assert.calledOnce(stubOf(common.createChargeTransactions));
+        });
+
+        it('records the charge if the confirmation could not', async () => {
+          stubOf(common.createChargeTransactions).onFirstCall().rejects(new Error('Connection error'));
+
+          await expect(creditcard.processOrder(order)).to.be.rejected;
+          await pWebhook;
+
+          assert.calledOnce(stubOf(stripe.paymentIntents.confirm));
+          assert.calledTwice(stubOf(common.createChargeTransactions));
+          await order.reload();
+          expect(order.status).to.equal(OrderStatuses.PAID);
+        });
       });
 
       it('returns if no order is found', async () => {

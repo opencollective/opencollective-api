@@ -2252,5 +2252,20 @@ describe('server/models/Collective', () => {
         expect(paymentMethods.map(pm => pm.currency)).to.deep.eq(['EUR']);
       }
     });
+
+    it('refuses a new currency for an account with transactions as a host in another one', async () => {
+      const organization = await fakeOrganization({ currency: 'USD' });
+      await organization.activateMoneyManagement({ silent: true });
+      await fakeTransaction({ HostCollectiveId: organization.id, hostCurrency: 'USD' });
+      const expectedError = 'You cannot change the currency of an Host with transactions';
+      await expect(organization.setCurrency('EUR')).to.be.rejectedWith(expectedError);
+
+      // Money management can be turned on again
+      await organization.deactivateMoneyManagement({ silent: true });
+      await expect(organization.setCurrency('EUR')).to.be.rejectedWith(expectedError);
+
+      await organization.reload();
+      expect(organization.currency).to.eq('USD');
+    });
   });
 });

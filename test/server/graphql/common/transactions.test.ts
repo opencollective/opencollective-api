@@ -292,6 +292,27 @@ describe('server/graphql/common/transactions', () => {
       expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.false;
       expect(await canRefund(credit, undefined, makeRequest(hostBAdmin))).to.be.false;
       expect(await canRefund(credit, undefined, makeRequest(rootUser))).to.be.true;
+
+      // Same thing if the fund comes back to its first host
+      await moveToHost(fund, hostA);
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.false;
+    });
+
+    it('hosts cannot refund a contribution made before the contributing account joined its current host', async () => {
+      const fund = await fakeCollective({ HostCollectiveId: null, approvedAt: null, isActive: false });
+      const collective = await fakeCollective({ HostCollectiveId: hostA.id });
+      const credit = (await fakeContribution(collective.id, fund.id))!;
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.true;
+
+      await moveToHost(fund, hostB);
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.false;
+      expect(await canRefund(credit, undefined, makeRequest(rootUser))).to.be.true;
+      const newCredit = (await fakeContribution(collective.id, fund.id))!;
+      expect(await canRefund(newCredit, undefined, makeRequest(hostAAdmin))).to.be.true;
+
+      // Not checked for an account that is its own host
+      await moveToHost(fund, fund);
+      expect(await canRefund(credit, undefined, makeRequest(hostAAdmin))).to.be.true;
     });
 
     it('collective admins follow the policy of the host that received the contribution', async () => {

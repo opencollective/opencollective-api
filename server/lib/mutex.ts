@@ -58,7 +58,7 @@ export async function lockUntilResolved<T>(
     debug(`Waiting for lock ${_key}`);
     await sleep(retryDelayMs);
     lockAcquired = await lock();
-    if (Date.now() - start > lockAcquireTimeoutMs) {
+    if (!lockAcquired && Date.now() - start > lockAcquireTimeoutMs) {
       debug(`Timeouted waiting for lock ${_key}`);
       throw new MutexLockError(`Timeout to acquire lock for key ${_key}`);
     }
@@ -67,7 +67,8 @@ export async function lockUntilResolved<T>(
   const release = () => redis.del(_key);
   debug(`Acquired lock ${_key}`);
   return until(release).finally(async () => {
-    await release();
+    // The lock expires by itself: failing to release it must not replace the result
+    await release().catch(error => logger.error(`Failed to release lock ${_key}`, error));
     debug(`Released lock ${_key}`);
   });
 }

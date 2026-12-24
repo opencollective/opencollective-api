@@ -13,6 +13,7 @@ import { getApprovedHost } from '../../lib/expenses';
 import { calcFee, executeOrder } from '../../lib/payments';
 import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../lib/sanitize-html';
+import { toStorableText } from '../../lib/string-utils';
 import { formatCurrency } from '../../lib/utils';
 import models, { AccountingCategory, Collective, sequelize, Tier, TransactionsImportRow } from '../../models';
 import { AccountingCategoryAppliesTo } from '../../models/AccountingCategory';
@@ -56,7 +57,7 @@ export const sanitizeMessageForContributor = (messageForContributor?: string | n
     );
   }
 
-  const sanitized = sanitizeHTML(messageForContributor, optsSanitizeHtmlForSimplified).trim();
+  const sanitized = toStorableText(sanitizeHTML(messageForContributor, optsSanitizeHtmlForSimplified)).trim();
   if (sanitized.length > MESSAGE_FOR_CONTRIBUTOR_MAX_LENGTH) {
     throw new ValidationFailed(
       `messageForContributor must be at most ${MESSAGE_FOR_CONTRIBUTOR_MAX_LENGTH} characters`,

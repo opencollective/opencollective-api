@@ -31,6 +31,7 @@ import { EntityShortIdPrefix } from '../lib/permalink/entity-map';
 import { stripHTML } from '../lib/sanitize-html';
 import { reportErrorToSentry, reportMessageToSentry } from '../lib/sentry';
 import sequelize, { DataTypes, Op } from '../lib/sequelize';
+import { convertFromStripeExchangeRate } from '../lib/stripe';
 import { getOrCreateHostPlatformTipsAccount, getPaymentProcessorFeeVendor, getTaxVendor } from '../lib/transactions';
 import { exportToCSV, parseToBoolean } from '../lib/utils';
 import type { PaypalCapture, PaypalRefund, PaypalSale, PaypalTransaction } from '../types/paypal';
@@ -425,7 +426,14 @@ class Transaction extends ModelWithPublicId<
    */
   static async createDoubleEntry(
     transaction: TransactionCreationAttributes,
-    { sequelizeTransaction }: { sequelizeTransaction?: SequelizeTransaction } = {},
+    {
+      sequelizeTransaction,
+      originalOppositeTransaction,
+    }: {
+      sequelizeTransaction?: SequelizeTransaction;
+      /** For refunds: the original entry on the other account, whose host currency and rate must be reversed as they were */
+      originalOppositeTransaction?: Transaction | null;
+    } = {},
   ): Promise<Transaction> {
     const runInTransaction = async (sequelizeTransaction: SequelizeTransaction) => {
       // Force transaction type based on amount sign
@@ -646,6 +654,33 @@ class Transaction extends ModelWithPublicId<
             }
           }
         }
+      }
+
+      // Some old transactions have no rate
+      if (
+        originalOppositeTransaction?.hostCurrencyFxRate &&
+        originalOppositeTransaction.currency === transaction.currency
+      ) {
+        const { HostCollectiveId, hostCurrency, hostCurrencyFxRate } = originalOppositeTransaction;
+        const feeRate =
+          hostCurrency === transaction.hostCurrency ? 1 : hostCurrencyFxRate / transaction.hostCurrencyFxRate!;
+        const convertFee = (value: number) => roundCentsAmount((value || 0) * feeRate, hostCurrency!);
+        oppositeTransaction = {
+          ...oppositeTransaction,
+          // A different host currency means the current state of the payer is not the one the original was written in
+          ...(hostCurrency !== oppositeTransaction.hostCurrency && { HostCollectiveId }),
+          hostCurrency,
+          hostCurrencyFxRate,
+          amountInHostCurrency: roundCentsAmount(
+            -transaction.netAmountInCollectiveCurrency! * hostCurrencyFxRate,
+            hostCurrency!,
+          ),
+          hostFeeInHostCurrency: convertFee(transaction.hostFeeInHostCurrency!),
+          platformFeeInHostCurrency: convertFee(transaction.platformFeeInHostCurrency!),
+          paymentProcessorFeeInHostCurrency: convertFee(transaction.paymentProcessorFeeInHostCurrency!),
+          data: { ...oppositeTransaction.data, oppositeTransactionHostCurrencyFxRate: feeRate },
+        };
+        transaction.data = { ...transaction.data, oppositeTransactionHostCurrencyFxRate: 1 / feeRate };
       }
 
       debug('createDoubleEntry', transaction, 'opposite', oppositeTransaction);
@@ -1532,13 +1567,20 @@ class Transaction extends ModelWithPublicId<
         transaction.data.charge?.['currency'] === fromCurrency.toLowerCase() &&
         transaction.data.balanceTransaction['currency'] === toCurrency.toLowerCase()
       ) {
-        return transaction.data.balanceTransaction['exchange_rate'];
+        return convertFromStripeExchangeRate(
+          fromCurrency,
+          toCurrency,
+          transaction.data.balanceTransaction['exchange_rate'],
+        );
       }
       if (
         transaction.data?.charge?.['currency'] === toCurrency.toLowerCase() &&
         transaction.data?.balanceTransaction?.['currency'] === fromCurrency.toLowerCase()
       ) {
-        return 1 / transaction.data.balanceTransaction['exchange_rate'];
+        return (
+          1 /
+          convertFromStripeExchangeRate(toCurrency, fromCurrency, transaction.data.balanceTransaction['exchange_rate'])
+        );
       }
     }
 

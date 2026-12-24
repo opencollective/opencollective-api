@@ -1,8 +1,15 @@
 import { expect } from 'chai';
 
-import { containsProtectedBrandName, normalizeSlug } from '../../../server/lib/string-utils';
+import { containsProtectedBrandName, normalizeSlug, toStorableText } from '../../../server/lib/string-utils';
 
 describe('server/lib/string-utils', () => {
+  describe('toStorableText', () => {
+    it('only changes the characters that cannot be stored', () => {
+      expect(toStorableText('Merci à tous 🎉\n')).to.eq('Merci à tous 🎉\n');
+      expect(toStorableText('No\0 thank you \ud83d')).to.eq('No thank you \ufffd');
+    });
+  });
+
   describe('normalizeSlug', () => {
     it('trims, lowercases, turns spaces into hyphens and removes dots', () => {
       expect(normalizeSlug('patchwork')).to.eq('patchwork');

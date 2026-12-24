@@ -53,6 +53,7 @@ import {
   createChargeTransactions,
   createPaymentMethod,
   getPaymentIntentCharge,
+  paymentIntentLockKey,
   UNKNOWN_ERROR_MSG,
   userFriendlyErrorMessage,
 } from './common';
@@ -346,9 +347,6 @@ export const mandateUpdated = async (event: Stripe.Event) => {
     return;
   });
 };
-
-const paymentIntentLockKey = (stripePaymentIntent: Stripe.PaymentIntent) =>
-  `stripe-payment-intent-${stripePaymentIntent.id}`;
 
 export async function stripePaymentIntentSucceeded(event: Stripe.Event) {
   const stripePaymentIntent = event.data.object as Stripe.PaymentIntent;
@@ -1129,8 +1127,12 @@ export const chargeDisputeCreated = async (event: Stripe.Event) => {
 
   await Promise.all(
     transactions.map(async transaction => {
-      await transaction.update({ isDisputed: true });
       const order = transaction.Order!;
+      // The flag leaves a transaction out of the balance with blocked funds. It's for the amount received, not for what the
+      // payer was debited.
+      if (transaction.type !== TransactionTypes.DEBIT || transaction.CollectiveId !== order.FromCollectiveId) {
+        await transaction.update({ isDisputed: true });
+      }
       if (order.status !== OrderStatuses.DISPUTED) {
         // Keep the previous status so `chargeDisputeClosed` can restore it
         await order.update({

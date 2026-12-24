@@ -7,6 +7,9 @@ export const removeDiacritics = (str: string) => {
   return str.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 };
 
+/** Null characters and halves of surrogate pairs can't be stored in the JSON columns of PostgreSQL */
+export const toStorableText = (str: string): string => str.replace(/\0/g, '').toWellFormed();
+
 /**
  * Converts common number substitutions to their letter equivalent, concretely converting
  * 1773 speak to English.

@@ -4,6 +4,7 @@ import type Stripe from 'stripe';
 
 import { BadRequest } from '../../graphql/errors';
 import logger from '../../lib/logger';
+import { lockUntilResolved } from '../../lib/mutex';
 import { getApplicationFee } from '../../lib/payments';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertToStripeAmount } from '../../lib/stripe';
@@ -18,6 +19,7 @@ import {
   attachCardToPlatformCustomer,
   createChargeTransactions,
   getPaymentIntentCharge,
+  paymentIntentLockKey,
   refundTransaction,
   refundTransactionOnlyInDatabase,
   resolvePaymentMethodForOrder,
@@ -131,6 +133,10 @@ const createChargeAndTransactions = async (
     throw new Error(UNKNOWN_ERROR_MSG);
   }
 
+  // The payment intent stays on the order until the charge is recorded: if this fails, the webhook can still do it
+  const charge = getPaymentIntentCharge(stripePaymentIntent);
+  const transaction = await createChargeTransactions(charge, { order });
+
   const previousStripePaymentIntents = [...(order.data.previousStripePaymentIntents ?? []), stripePaymentIntent];
   await order.update({
     data: {
@@ -138,9 +144,6 @@ const createChargeAndTransactions = async (
       previousStripePaymentIntents,
     },
   });
-
-  const charge = getPaymentIntentCharge(stripePaymentIntent);
-  const transaction = await createChargeTransactions(charge, { order });
   if (order.SubscriptionId) {
     const subscription = await models.Subscription.findByPk(order.SubscriptionId);
     await subscription.update({ lastChargedAt: transaction.clearedAt });
@@ -200,10 +203,12 @@ export default {
     let transactions;
     try {
       const stripePaymentMethod = await resolvePaymentMethodForOrder(hostStripeAccount.username, order);
-      transactions = await createChargeAndTransactions(hostStripeAccount, {
-        order,
-        stripePaymentMethod,
-      });
+      const charge = () => createChargeAndTransactions(hostStripeAccount, { order, stripePaymentMethod });
+      // The webhook also records the charge of the payment intent stored on the order: only one of us must do it
+      const storedPaymentIntent = order.data?.stripePaymentIntent;
+      transactions = await (storedPaymentIntent
+        ? lockUntilResolved(paymentIntentLockKey(storedPaymentIntent), charge)
+        : charge());
     } catch (error) {
       const stripeError = error as { type?: string; decline_code?: string; code?: string };
       // Here, we check strictly the error message

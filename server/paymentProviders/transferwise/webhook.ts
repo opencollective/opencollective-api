@@ -6,6 +6,7 @@ import { omit, pick, toString } from 'lodash';
 
 import activities from '../../constants/activities';
 import { Service } from '../../constants/connected-account';
+import type { SupportedCurrency } from '../../constants/currencies';
 import expenseStatus from '../../constants/expense-status';
 import FEATURE from '../../constants/feature';
 import { TransactionKind } from '../../constants/transaction-kind';
@@ -146,22 +147,26 @@ export async function handleTransferStateChange(event: TransferStateChangeEvent)
         }
       }
 
+      // Wise amounts are in the currency of the quote, which can differ from the host's if it changed since the payment
+      const quoteCurrency = (paymentOption.sourceCurrency || expense.host!.currency) as SupportedCurrency;
+      const quoteToHostFxRate = await models.Transaction.getFxRate(quoteCurrency, expense.host!.currency);
+
       if (expense.host?.settings?.transferwise?.ignorePaymentProcessorFees) {
         // TODO: We should not just ignore fees, they should be recorded as a transaction from the host to the collective
         // See https://github.com/opencollective/opencollective/issues/5113
         feesInHostCurrency.paymentProcessorFeeInHostCurrency = 0;
       } else {
-        // This is simplified because we enforce sourceCurrency to be the same as hostCurrency
         feesInHostCurrency.paymentProcessorFeeInHostCurrency = roundCentsAmount(
-          paymentOption.fee.total * 100,
+          paymentOption.fee.total * 100 * quoteToHostFxRate,
           expense.host!.currency,
         );
       }
 
       const hostAmount =
-        expense.feesPayer === 'PAYEE'
+        quoteToHostFxRate *
+        (expense.feesPayer === 'PAYEE'
           ? paymentOption.sourceAmount
-          : paymentOption.sourceAmount - paymentOption.fee.total;
+          : paymentOption.sourceAmount - paymentOption.fee.total);
       assert(hostAmount, 'Expense is missing paymentOption information');
       const expenseToHostRate = hostAmount ? (hostAmount * 100) / expense.amount : 'auto';
 

@@ -257,6 +257,24 @@ describe('server/paymentProviders/transferwise/index', () => {
       expect(createQuote.callCount).to.be.equal(1);
     });
 
+    it('should create a new quote if the amount or the currency of the expense changes', async () => {
+      for (const [values, targetAmount] of [
+        [{ amount: 20000 }, 180.88],
+        [{ currency: 'GBP' }, 180.88],
+        [{ amount: 10000, currency: 'USD' }, 90.44],
+      ] as const) {
+        createQuote.resetHistory();
+        await expense.update(values);
+        await transferwise.quoteExpense(connectedAccount, payoutMethod, expense, '123');
+        expect(createQuote.callCount).to.be.equal(1);
+        expect(createQuote.firstCall.args[1]).to.have.property('targetAmount', targetAmount);
+
+        // The new quote is used after that
+        await transferwise.quoteExpense(connectedAccount, payoutMethod, expense, '123');
+        expect(createQuote.callCount).to.be.equal(1);
+      }
+    });
+
     describe('existing quote expiration', () => {
       const setExistingQuoteExpiration = async (expirationTime: moment.Moment) => {
         await expense.reload();

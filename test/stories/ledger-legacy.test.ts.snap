@@ -233,7 +233,7 @@ exports[`test/stories/ledger-legacy Level 6: Disputed Transactions 1. Dispute is
 | kind                | type   | amount | paymentFee | To     | From   | Host | Settlement | isRefund | isDisputed |
 | ------------------- | ------ | ------ | ---------- | ------ | ------ | ---- | ---------- | -------- | ---------- |
 | CONTRIBUTION        | CREDIT | 10000  | 0          | ESLint | Ben    | OSC  |            | false    | true       |
-| CONTRIBUTION        | DEBIT  | -10000 | 0          | Ben    | ESLint | OSC  |            | false    | true       |
+| CONTRIBUTION        | DEBIT  | -10000 | 0          | Ben    | ESLint | OSC  |            | false    | false      |
 | HOST_FEE_SHARE_DEBT | CREDIT | 75     | 0          | OSC    | OC Inc | OSC  | OWED       | false    | true       |
 | HOST_FEE_SHARE_DEBT | DEBIT  | -75    | 0          | OC Inc | OSC    | OSC  | OWED       | false    | true       |
 | HOST_FEE_SHARE      | CREDIT | 75     | 0          | OC Inc | OSC    | OSC  |            | false    | true       |
