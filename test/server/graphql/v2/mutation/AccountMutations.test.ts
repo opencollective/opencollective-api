@@ -3723,6 +3723,22 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       }
     });
 
+    it('unarchives a project with the host fee that its parent got in the meantime', async () => {
+      const admin = await fakeUser();
+      const parent = await fakeCollective({ admin, hostFeePercent: 7 });
+      const project = await fakeProject({ ParentCollectiveId: parent.id });
+      await graphqlQueryV2(archiveAccountMutation, { account: { legacyId: project.id } }, admin);
+      sandbox.stub(models.Expense, 'count').callsFake(async () => {
+        await parent.update({ hostFeePercent: 9 });
+        return 0;
+      });
+
+      const result = await graphqlQueryV2(unarchiveAccountMutation, { account: { legacyId: project.id } }, admin);
+      expect(result.errors).to.not.exist;
+      await project.reload();
+      expect(project.hostFeePercent).to.equal(9);
+    });
+
     describe('unarchiving a child account with a balance', () => {
       const fakeArchivedChild = async (
         fakeChild: typeof fakeProject | typeof fakeEvent,

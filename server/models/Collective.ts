@@ -2997,6 +2997,15 @@ class Collective extends ModelWithPublicId<
       throw new Error(`Unable to change host: there are still ${blockingExpensesCount} expenses in a processing state`);
     }
 
+    // `addHost` checks this too, but the previous host would already be removed
+    if (newHostCollectiveId) {
+      for (const account of [this, ...(await this.getChildren())]) {
+        if (await account.countIncomingPayoutsInProgress()) {
+          throw new Error(`Unable to change host: ${account.name} has incoming payments in progress`);
+        }
+      }
+    }
+
     // Proceed with host removal
     await Member.destroy({
       where: {

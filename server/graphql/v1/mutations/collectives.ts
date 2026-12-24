@@ -388,15 +388,22 @@ export async function unarchiveCollective(_, args, req) {
       throw new Error(`Cannot unarchive ${collective.type.toLowerCase()} with incoming payments in progress`);
     }
 
-    const updatedCollective = await collective.update({
-      deactivatedAt: null,
-      isActive: parentCollective.isActive,
-      HostCollectiveId: parentCollective.HostCollectiveId,
-      approvedAt: parentCollective.approvedAt ? new Date() : null,
-      // Archiving clears the fees (see `changeHost`): take the ones of the parent, like `createProject`
-      hostFeePercent: parentCollective.hostFeePercent,
-      platformFeePercent: parentCollective.platformFeePercent,
-      data: { ...collective.data, useCustomHostFee: Boolean(parentCollective.data?.useCustomHostFee) },
+    const updatedCollective = await sequelize.transaction(async transaction => {
+      // The host and the fees of the parent may have changed since it was loaded
+      await parentCollective.reload({ lock: true, transaction });
+      return collective.update(
+        {
+          deactivatedAt: null,
+          isActive: parentCollective.isActive,
+          HostCollectiveId: parentCollective.HostCollectiveId,
+          approvedAt: parentCollective.approvedAt ? new Date() : null,
+          // Archiving clears the fees (see `changeHost`): take the ones of the parent, like `createProject`
+          hostFeePercent: parentCollective.hostFeePercent,
+          platformFeePercent: parentCollective.platformFeePercent,
+          data: { ...collective.data, useCustomHostFee: Boolean(parentCollective.data?.useCustomHostFee) },
+        },
+        { transaction },
+      );
     });
 
     // purge cache for parent to make sure the card gets updated on the collective page

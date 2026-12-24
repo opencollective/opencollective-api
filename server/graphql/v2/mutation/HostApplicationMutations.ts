@@ -443,9 +443,12 @@ const approveApplication = async (host: Collective, collective: Collective, req:
   // Run updates in a transaction to make sure we don't end up approving half accounts if something goes wrong
   await sequelize.transaction(async transaction => {
     // The account may have changed since it was loaded
+    const { HostCollectiveId } = collective;
     await collective.reload({ lock: true, transaction });
     if (collective.approvedAt) {
       throw new ValidationFailed('This collective application has already been approved');
+    } else if (collective.HostCollectiveId !== HostCollectiveId) {
+      throw new ValidationFailed('This application has changed in the meantime, please try again');
     }
 
     const newAccountData = {

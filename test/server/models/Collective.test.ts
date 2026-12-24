@@ -1136,6 +1136,25 @@ describe('server/models/Collective', () => {
       expect(collective.HostCollectiveId).to.equal(host.id);
     });
 
+    it('keeps its current host when a payout in progress prevents it from joining another one', async () => {
+      const [currentHost, newHost] = await multiple(fakeHost, 2, { settings: { apply: true } });
+      const collective = await fakeCollective({ HostCollectiveId: null });
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
+      await collective.addHost(currentHost, user2);
+      const expense = await fakeExpense({ status: expenseStatus.PROCESSING });
+
+      for (const account of [collective, project]) {
+        await expense.update({ FromCollectiveId: account.id });
+        await expect(collective.changeHost(newHost.id, user2)).to.be.rejectedWith(
+          `Unable to change host: ${account.name} has incoming payments in progress`,
+        );
+        await account.reload();
+        expect(account.HostCollectiveId).to.equal(currentHost.id);
+        const hostMembers = await Member.findAll({ where: { CollectiveId: account.id, role: roles.HOST } });
+        expect(hostMembers.map(member => member.MemberCollectiveId)).to.deep.equal([currentHost.id]);
+      }
+    });
+
     it('ignores the payouts that cannot be completed anymore', async () => {
       const [payer, payee] = await multiple(fakeCollective, 2, {});
       const expense = await fakeExpense({

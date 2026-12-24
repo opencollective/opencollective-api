@@ -748,6 +748,23 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           expect(applicant.HostCollectiveId).to.eq(otherHost.id);
         });
 
+        it('cannot approve an applicant that withdrew its application in the meantime', async () => {
+          const { applicant, application } = await fakePendingApplicant();
+          const countInvitations = sandbox.stub(models.MemberInvitation, 'count').callsFake(async () => {
+            const account = await models.Collective.findByPk(applicant.id);
+            await account!.changeHost(null);
+            return 0;
+          });
+
+          const result = await approve(applicant);
+          countInvitations.restore();
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq('This application has changed in the meantime, please try again');
+          await Promise.all([applicant.reload(), application.reload()]);
+          expect(applicant).to.include({ HostCollectiveId: null, isActive: false, approvedAt: null });
+          expect(application.status).to.eq(HostApplicationStatus.EXPIRED);
+        });
+
         it('cannot approve an applicant that hosts other accounts', async () => {
           const { applicant } = await fakePendingApplicant();
           await fakeCollective({ HostCollectiveId: applicant.id });
