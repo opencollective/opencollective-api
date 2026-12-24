@@ -14,7 +14,7 @@ import ExpenseTypes from '../../../../../server/constants/expense-type';
 import FEATURE from '../../../../../server/constants/feature';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import emailLib from '../../../../../server/lib/email';
-import models, { Collective, Expense, User } from '../../../../../server/models';
+import models, { Collective, Expense, sequelize, User } from '../../../../../server/models';
 import type AccountingCategory from '../../../../../server/models/AccountingCategory';
 import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import { RecurringExpenseIntervals } from '../../../../../server/models/RecurringExpense';
@@ -284,9 +284,19 @@ describe('server/graphql/v2/mutation/ExpenseMutations (draft edits)', () => {
 
     it('stores only one of two edits made at the same time', async () => {
       const draft = await createInviteDraft();
+      // Both edits read the draft before one of them is stored
+      const startTransaction = sequelize.transaction.bind(sequelize);
+      const bothReady = Promise.withResolvers<void>();
+      const transactionStub = sandbox.stub(sequelize, 'transaction').callsFake(async (...args) => {
+        if (transactionStub.callCount === 2) {
+          bothReady.resolve();
+        }
+        await bothReady.promise;
+        return startTransaction(...args);
+      });
       const results = await Promise.all(
         ['Edit 1', 'Edit 2'].map(description => editDraft(draft, { description }, inviter)),
-      );
+      ).finally(() => transactionStub.restore());
       const failedIndex = results.findIndex(result => result.errors);
       expect(results.filter(result => result.errors)).to.have.length(1);
       expect(results[failedIndex].errors?.[0].message).to.eq(
