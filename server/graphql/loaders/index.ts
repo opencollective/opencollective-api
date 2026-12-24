@@ -1,6 +1,8 @@
 import DataLoader from 'dataloader';
 import { createContext } from 'dataloader-sequelize';
-import { get, groupBy, isNil } from 'lodash';
+import type express from 'express';
+import type { GraphQLFieldConfigMap } from 'graphql';
+import { get, groupBy, isNil, mapValues } from 'lodash';
 import moment from 'moment';
 import { OrderItem, QueryTypes, Sequelize } from 'sequelize';
 
@@ -1515,3 +1517,25 @@ export function loadersMiddleware(req, res, next) {
   req.loaders = generateLoaders(req);
   next();
 }
+
+const requestsWithMutations = new WeakSet<express.Request>();
+
+/**
+ * The root fields of a mutation run one after the other on the same request. Each of them starts with the loaders and roles
+ * that it would have in a request of its own.
+ */
+export const withFreshRequestState = (
+  mutations: GraphQLFieldConfigMap<void, express.Request>,
+): GraphQLFieldConfigMap<void, express.Request> =>
+  mapValues(mutations, mutation => ({
+    ...mutation,
+    resolve: async (root, args, req, info) => {
+      if (requestsWithMutations.has(req)) {
+        req.loaders = generateLoaders(req);
+        await req.remoteUser?.populateRoles({ force: true });
+      }
+
+      requestsWithMutations.add(req);
+      return mutation.resolve!(root, args, req, info);
+    },
+  }));
