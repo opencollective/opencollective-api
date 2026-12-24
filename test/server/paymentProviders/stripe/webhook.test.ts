@@ -1333,6 +1333,7 @@ describe('webhook', () => {
       });
 
       it('updates chargeNumber, resets chargeRetryCount, and bumps next dates on recurring success', async () => {
+        sandbox.useFakeTimers({ now: new Date('2026-03-21 0:0'), toFake: ['Date'] });
         sandbox.stub(common, 'createChargeTransactions').resolves(
           fakeTransaction(
             {
