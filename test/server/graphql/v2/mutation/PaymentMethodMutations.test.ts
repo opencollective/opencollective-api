@@ -321,4 +321,139 @@ describe('server/graphql/v2/mutation/PaymentMethodMutations', () => {
       });
     });
   });
+
+  describe('addStripePaymentMethodFromSetupIntent', () => {
+    let sandbox, adminUser: User, host, hostStripeAccountId: string, setupIntentCount: number;
+
+    const callCreateSetupIntent = () =>
+      graphqlQueryV2(
+        createSetupIntentMutation,
+        { host: { legacyId: host.id }, account: { legacyId: adminUser.CollectiveId } },
+        adminUser,
+      );
+
+    const callAddFromSetupIntent = (setupIntentId: string) =>
+      graphqlQueryV2(
+        addStripePaymentMethodFromSetupIntentMutation,
+        {
+          setupIntent: { id: setupIntentId, stripeAccount: hostStripeAccountId },
+          account: { legacyId: adminUser.CollectiveId },
+        },
+        adminUser,
+      );
+
+    // Stripe payment method ids must look like `pm_` followed by 24 alphanumeric chars
+    const getStripePaymentMethodId = (setupIntentId: string) =>
+      `pm_${setupIntentId.replace(/[^a-zA-Z0-9]/g, '').padStart(24, '0')}`;
+
+    const getStripeCustomerAccount = () => adminUser.collective.getCustomerStripeAccount(hostStripeAccountId);
+
+    before(async () => {
+      await resetTestDB();
+      adminUser = await fakeUser();
+      host = await fakeActiveHost();
+      hostStripeAccountId = randStr('acct_');
+      await host.createConnectedAccount({
+        service: 'stripe',
+        token: randStr('sk_test_'),
+        username: hostStripeAccountId,
+        data: { publishableKey: randStr('pk_test_') },
+      });
+    });
+
+    beforeEach(() => {
+      setupIntentCount = 0;
+      sandbox = createSandbox();
+      sandbox.stub(stripe.customers, 'create').resolves({ id: randStr('cus_') } as never);
+      sandbox.stub(stripe.setupIntents, 'create').callsFake(async () => {
+        setupIntentCount++;
+        // eslint-disable-next-line camelcase
+        return { id: randStr('seti_'), client_secret: 'secret' } as never;
+      });
+      sandbox.stub(stripe.setupIntents, 'retrieve').callsFake(async (id: string) => {
+        const stripeCustomerAccount = await getStripeCustomerAccount();
+        return {
+          id,
+          customer: stripeCustomerAccount.username,
+          status: 'succeeded',
+          usage: 'off_session',
+          // eslint-disable-next-line camelcase
+          payment_method: { id: getStripePaymentMethodId(id) },
+        } as never;
+      });
+      sandbox.stub(stripe.paymentMethods, 'retrieve').callsFake(
+        async (id: string) =>
+          ({
+            id,
+            type: 'card',
+            card: { brand: 'visa', last4: '4242', exp_month: 11, exp_year: 2030 }, // eslint-disable-line camelcase
+          }) as never,
+      );
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+    });
+
+    it('accepts a setup intent created by the platform for this account', async () => {
+      const createResult = await callCreateSetupIntent();
+      expect(createResult.errors).to.not.exist;
+      const setupIntentId = createResult.data.createSetupIntent.id;
+
+      const result = await callAddFromSetupIntent(setupIntentId);
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+
+      const paymentMethod = await models.PaymentMethod.findOne({
+        where: { data: { stripePaymentMethodId: getStripePaymentMethodId(setupIntentId) } },
+      });
+      expect(paymentMethod).to.exist;
+      expect(paymentMethod.CollectiveId).to.equal(adminUser.CollectiveId);
+      expect(result.data.addStripePaymentMethodFromSetupIntent.id).to.exist;
+
+      // Retrieving the same setup intent again returns the same payment method
+      const secondResult = await callAddFromSetupIntent(setupIntentId);
+      expect(secondResult.errors).to.not.exist;
+      expect(secondResult.data.addStripePaymentMethodFromSetupIntent.id).to.equal(
+        result.data.addStripePaymentMethodFromSetupIntent.id,
+      );
+    });
+
+    it('only accepts setup intents created by the platform for this account', async () => {
+      // Make sure the Stripe customer exists, with a setup intent recorded
+      const createResult = await callCreateSetupIntent();
+      expect(createResult.errors).to.not.exist;
+
+      const unknownSetupIntentId = randStr('seti_');
+      const result = await callAddFromSetupIntent(unknownSetupIntentId);
+      expect(result.errors).to.exist;
+      expect(result.errors[0].message).to.equal('Setup intent not found');
+      expect(stripe.setupIntents.retrieve).to.not.have.been.called;
+
+      const paymentMethod = await models.PaymentMethod.findOne({
+        where: { data: { stripePaymentMethodId: getStripePaymentMethodId(unknownSetupIntentId) } },
+      });
+      expect(paymentMethod).to.not.exist;
+    });
+
+    it('keeps the most recent setup intents created for the account', async () => {
+      const createdIds = [];
+      for (let i = 0; i < 22; i++) {
+        const result = await callCreateSetupIntent();
+        expect(result.errors).to.not.exist;
+        createdIds.push(result.data.createSetupIntent.id);
+      }
+
+      expect(setupIntentCount).to.equal(22);
+      const stripeCustomerAccount = await getStripeCustomerAccount();
+      expect(stripeCustomerAccount.data.setupIntentIds).to.deep.equal(createdIds.slice(-20));
+
+      const oldestResult = await callAddFromSetupIntent(createdIds[0]);
+      expect(oldestResult.errors).to.exist;
+      expect(oldestResult.errors[0].message).to.equal('Setup intent not found');
+
+      const latestResult = await callAddFromSetupIntent(createdIds[21]);
+      expect(latestResult.errors).to.not.exist;
+    });
+  });
 });
