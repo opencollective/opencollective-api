@@ -323,7 +323,13 @@ export async function createOrder(order, req) {
 
   const receiveOrdersStatus = await checkReceiveFinancialContributions(collective, req, { ignoreActive: true });
 
-  if (!['ACTIVE', 'AVAILABLE'].includes(receiveOrdersStatus) && !order.isBalanceTransfer) {
+  // The balance of an account can still be sent to an account that does not accept contributions
+  const isBalanceTransfer =
+    order.isBalanceTransfer &&
+    !order.tier &&
+    order.paymentMethod?.type === PAYMENT_METHOD_TYPE.COLLECTIVE &&
+    !order.paymentMethod.stripePaymentIntentId;
+  if (!['ACTIVE', 'AVAILABLE'].includes(receiveOrdersStatus) && !isBalanceTransfer) {
     throw new Forbidden('This collective cannot receive financial contributions');
   }
 

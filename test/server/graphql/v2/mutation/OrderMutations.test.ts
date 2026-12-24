@@ -4,7 +4,7 @@ import gql from 'fake-tag';
 import { cloneDeep, set } from 'lodash';
 import moment from 'moment';
 import type { InferCreationAttributes } from 'sequelize';
-import { createSandbox, SinonFakeTimers, SinonSandbox, SinonSpy, useFakeTimers } from 'sinon';
+import { createSandbox, SinonFakeTimers, SinonSandbox, SinonSpy, SinonStub, useFakeTimers } from 'sinon';
 import type Stripe from 'stripe';
 
 import { run as runBatchSubscriptionsUpdateCron } from '../../../../../cron/10mn/00-handle-batch-subscriptions-update';
@@ -1456,15 +1456,52 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
             approvedAt: new Date(),
             isActive: true,
           });
+          const project = await fakeProject({ ParentCollectiveId: collective.id, HostCollectiveId: host.id });
+          await fakeTransaction({ CollectiveId: project.id, HostCollectiveId: host.id, amount: 5000 });
           const orderData = {
-            ...validOrderParams,
             toAccount: { legacyId: collective.id },
-            fromAccount: { legacyId: fromUser.CollectiveId },
+            fromAccount: { legacyId: project.id },
+            amount: { valueInCents: 5000 },
+            frequency: 'ONETIME',
             isBalanceTransfer: true,
           };
           const result = await callCreateOrder({ order: orderData }, fromUser);
           result.errors && console.error(result.errors);
           expect(result.errors).to.not.exist;
+          expect(result.data.createOrder.order.status).to.equal(OrderStatuses.PAID);
+        });
+
+        it('requires contributions to be enabled when a balance transfer is paid with a card', async () => {
+          const collective = await fakeCollective({ HostCollectiveId: host.id, data: { features: { ALL: false } } });
+          const orderData = { ...validOrderParams, toAccount: { legacyId: collective.id }, isBalanceTransfer: true };
+          const result = await callCreateOrder({ order: orderData }, fromUser);
+          expect(result.errors?.[0].message).to.equal('This collective cannot receive financial contributions');
+        });
+
+        it('requires contributions to be enabled when a balance transfer comes with a payment intent', async () => {
+          const collective = await fakeCollective({ HostCollectiveId: host.id, data: { features: { ALL: false } } });
+          const paymentMethod = { service: 'STRIPE', type: 'COLLECTIVE', stripePaymentIntentId: randStr('pi_') };
+          const orderData = { ...validOrderParams, toAccount: { legacyId: collective.id }, isBalanceTransfer: true };
+          const result = await callCreateOrder({ order: { ...orderData, paymentMethod } }, fromUser);
+          expect(result.errors?.[0].message).to.equal('This collective cannot receive financial contributions');
+        });
+
+        it('requires contributions to be enabled when a balance transfer is for a free ticket', async () => {
+          const event = await fakeEvent({ HostCollectiveId: host.id, endsAt: moment().subtract(3, 'days').toDate() });
+          const tier = await fakeTier({ CollectiveId: event.id, type: 'TICKET', amountType: 'FIXED', amount: 0 });
+          const orderData = {
+            toAccount: { legacyId: event.id },
+            fromAccount: { legacyId: fromUser.CollectiveId },
+            tier: { legacyId: tier.id },
+            amount: { valueInCents: 0 },
+            frequency: 'ONETIME',
+            isBalanceTransfer: true,
+          };
+          const result = await callCreateOrder({ order: orderData }, fromUser);
+          expect(result.errors?.[0].message).to.equal('This collective cannot receive financial contributions');
+          expect(await models.Member.count({ where: { CollectiveId: event.id, role: MemberRoles.ATTENDEE } })).to.equal(
+            0,
+          );
         });
       });
 
