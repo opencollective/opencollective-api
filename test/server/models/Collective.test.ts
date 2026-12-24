@@ -1888,6 +1888,17 @@ describe('server/models/Collective', () => {
           policy: '<div>Keep your <strong>receipts</strong><ul><li>All</li></ul></div>',
         });
       });
+
+      it('accepts a value that is not a string', async () => {
+        const collective = await fakeCollective();
+        for (const [policy, expected] of [
+          [{}, '[object Object]'],
+          [['<strong>All</strong><style>* { color: red }</style>'], '<strong>All</strong>'],
+        ]) {
+          await collective.update({ settings: { ...collective.settings, virtualcards: { policy } } as any }); // eslint-disable-line @typescript-eslint/no-explicit-any
+          expect(collective.settings.virtualcards?.policy).to.eq(expected);
+        }
+      });
     });
   });
 

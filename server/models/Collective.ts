@@ -333,7 +333,7 @@ const sanitizeSettingsValue = (
     value.customEmailMessage = sanitizeHTML(value.customEmailMessage, customMessageSanitizeOptions);
   }
   if (value?.virtualcards?.policy) {
-    value.virtualcards.policy = sanitizeHTML(value.virtualcards.policy, optsSanitizeHtmlForSimplified);
+    value.virtualcards.policy = sanitizeHTML(String(value.virtualcards.policy), optsSanitizeHtmlForSimplified);
   }
   return value;
 };
