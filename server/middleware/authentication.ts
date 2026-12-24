@@ -72,7 +72,8 @@ const parseJwt = (req: Request) => {
   const body = req.body || {};
   let token: string | null | undefined = params.access_token || body.access_token;
   if (!token) {
-    token = getBearerTokenFromRequestHeaders(req) || getBearerTokenFromCookie(req);
+    // The `Authorization` header comes first: the cookies are only read without it, whatever it holds
+    token = isNil(req.headers.authorization) ? getBearerTokenFromCookie(req) : getBearerTokenFromRequestHeaders(req);
   }
 
   if (token) {

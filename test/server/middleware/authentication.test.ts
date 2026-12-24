@@ -86,6 +86,21 @@ describe('server/middleware/authentication', () => {
       expect(response.body.authenticated).to.be.false;
     });
 
+    it('should only use the session cookies without an Authorization header, whatever it holds', async () => {
+      const user = await fakeUser();
+      const [header, payload, signature] = user.jwt({ scope: 'session' }).split('.');
+      const cookie = `accessTokenPayload=${header}.${payload}; accessTokenSignature=${signature}`;
+      const withCookies = () => request(expressApp).get('/status').set('Cookie', cookie);
+
+      const response = await withCookies().expect(200);
+      expect(response.body.authenticated).to.be.true;
+
+      for (const authorization of ['Basic YTpi', 'Bearer', 'Bearer  x.y.z', 'Bearer invalid-token', 'x', '']) {
+        const response = await withCookies().set('Authorization', authorization).expect(200);
+        expect(response.body.authenticated, `Authorization: ${authorization}`).to.be.false;
+      }
+    });
+
     it('should allow requests without tokens (optional auth)', async () => {
       const response = await request(expressApp).get('/status').expect(200);
 
