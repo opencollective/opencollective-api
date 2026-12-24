@@ -84,9 +84,15 @@ describe('lockUntilResolved', () => {
     });
 
     it('throws if it fails to acquire a lock', async () => {
-      lockUntilResolved('test3', async () => sleep(100));
+      lockUntilResolved('test3', async () => sleep(300));
       const pSecond = lockUntilResolved('test3', async () => sleep(1), { lockAcquireTimeoutMs: 50 });
       await expect(pSecond).to.be.rejectedWith(MutexLockError, /Timeout to acquire lock for key lock:test3/);
+    });
+
+    it('keeps a lock obtained on the last attempt', async () => {
+      lockUntilResolved('test', async () => sleep(50));
+      const second = await lockUntilResolved('test', async () => 'second', { lockAcquireTimeoutMs: 10 });
+      assert.equal(second, 'second');
     });
 
     it('automatically releases the lock after expiring', async () => {

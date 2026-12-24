@@ -58,7 +58,7 @@ export async function lockUntilResolved<T>(
     debug(`Waiting for lock ${_key}`);
     await sleep(retryDelayMs);
     lockAcquired = await lock();
-    if (Date.now() - start > lockAcquireTimeoutMs) {
+    if (!lockAcquired && Date.now() - start > lockAcquireTimeoutMs) {
       debug(`Timeouted waiting for lock ${_key}`);
       throw new MutexLockError(`Timeout to acquire lock for key ${_key}`);
     }

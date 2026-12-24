@@ -39,6 +39,10 @@ export const getPaymentIntentCharge = (paymentIntent: Stripe.PaymentIntent): Str
   return legacyCharges?.data?.[0];
 };
 
+/** Key of the mutex to hold while recording the outcome of a payment intent */
+export const paymentIntentLockKey = (stripePaymentIntent: Pick<Stripe.PaymentIntent, 'id'>) =>
+  `stripe-payment-intent-${stripePaymentIntent.id}`;
+
 /** Refund a given transaction */
 export const refundTransaction: BasePaymentProviderService['refundTransaction'] = async (
   transaction: Transaction,

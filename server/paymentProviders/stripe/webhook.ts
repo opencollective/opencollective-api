@@ -53,6 +53,7 @@ import {
   createChargeTransactions,
   createPaymentMethod,
   getPaymentIntentCharge,
+  paymentIntentLockKey,
   UNKNOWN_ERROR_MSG,
   userFriendlyErrorMessage,
 } from './common';
@@ -346,9 +347,6 @@ export const mandateUpdated = async (event: Stripe.Event) => {
     return;
   });
 };
-
-const paymentIntentLockKey = (stripePaymentIntent: Stripe.PaymentIntent) =>
-  `stripe-payment-intent-${stripePaymentIntent.id}`;
 
 export async function stripePaymentIntentSucceeded(event: Stripe.Event) {
   const stripePaymentIntent = event.data.object as Stripe.PaymentIntent;
