@@ -410,7 +410,12 @@ export default async (app: express.Application & { oauth?: typeof oauth }) => {
       return authentication.authenticateService(req, res, next);
     },
   );
-  app.get('/connected-accounts/:service/verify', noCache, connectedAccounts.verify);
+  app.get('/connected-accounts/:service/verify', noCache, (req, res, next) => {
+    if (!oauthServiceAllowlist.has(req.params.service)) {
+      return next(new errors.NotFound('Service not supported'));
+    }
+    return connectedAccounts.verify(req, res, next);
+  });
 
   /* TransferWise OTT Request Endpoint */
   app.post(

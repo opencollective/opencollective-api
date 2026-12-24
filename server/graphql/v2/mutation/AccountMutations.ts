@@ -14,8 +14,10 @@ import { GraphQLJSON, GraphQLNonEmptyString } from 'graphql-scalars';
 import {
   cloneDeep,
   defaultsDeep,
+  get,
   isEmpty,
   isEqual,
+  isFunction,
   isNil,
   isNull,
   isUndefined,
@@ -23,6 +25,7 @@ import {
   omitBy,
   pick,
   set,
+  toPath,
   truncate,
   union,
 } from 'lodash';
@@ -180,6 +183,13 @@ const accountMutations: GraphQLFieldConfigMap<void, express.Request> = {
         // Enforce 2FA if trying to change payout 2FA settings while it's already enabled
         const previousSettings = account.settings ? account.settings : {};
         const settings = cloneDeep(previousSettings);
+
+        // Keys must point to plain settings
+        const path = toPath(args.key);
+        if (path.some((segment, i) => segment in Object.prototype || isFunction(get(settings, path.slice(0, i + 1))))) {
+          throw new ValidationFailed(`Not a valid setting key: ${args.key}`);
+        }
+
         set(settings, args.key, args.value);
 
         await assertSettingsChangeAllowed(req, account, previousSettings, settings);

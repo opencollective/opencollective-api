@@ -303,6 +303,42 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       });
     });
 
+    it('refuses invalid keys', async () => {
+      const settings = { goals: [{ amount: 1 }] } as any;
+      await collective.update({ settings });
+      for (const key of ['features.constructor', 'goals.map']) {
+        const params = { account: { legacyId: collective.id }, key, value: 1 };
+        const result = await graphqlQueryV2(editSettingsMutation, params, adminUser);
+        expect(result.errors?.[0].message).to.equal(`Not a valid setting key: ${key}`);
+      }
+
+      await collective.reload();
+      expect(collective.settings).to.deep.equal(settings);
+    });
+
+    it('accepts nested keys, in objects and arrays', async () => {
+      await collective.update({ settings: { goals: [{ amount: 1 }] } as any });
+      const presets = 'exportedTransactionsFieldSets';
+      for (const [key, value] of [
+        ['goals.0.amount', 2],
+        ['goals.1', { amount: 3 }],
+        ['collectivePage.background.crop', { x: 1 }],
+        [`${presets}.map`, { name: 'Map' }], // Named by the user
+        [`${presets}.map.fields`, ['id']],
+      ]) {
+        const params = { account: { legacyId: collective.id }, key, value };
+        const result = await graphqlQueryV2(editSettingsMutation, params, adminUser);
+        expect(result.errors, key as string).to.not.exist;
+      }
+
+      await collective.reload();
+      expect(collective.settings).to.deep.equal({
+        goals: [{ amount: 2 }, { amount: 3 }],
+        collectivePage: { background: { crop: { x: 1 } } },
+        [presets]: { map: { name: 'Map', fields: ['id'] } },
+      });
+    });
+
     it('asynchronous mutations are properly supported', async () => {
       const keys = ['lang', 'apply'];
       const baseParams = { account: { legacyId: collective.id } };

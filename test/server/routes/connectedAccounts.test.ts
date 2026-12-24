@@ -19,6 +19,15 @@ describe('server/routes/connectedAccounts', () => {
 
   beforeEach(() => utils.resetTestDB());
 
+  describe('WHEN calling /connected-accounts/:service/verify', () => {
+    it('only looks for the supported services', async () => {
+      for (const service of ['paypal', 'unknown']) {
+        await request(expressApp).get(`/connected-accounts/${service}/verify`).expect(404);
+      }
+      await request(expressApp).get('/connected-accounts/github/verify').expect(401);
+    });
+  });
+
   describe('WHEN calling /connected-accounts/github/oauthUrl', () => {
     beforeEach(async () => {
       user = await models.User.createUserWithCollective(utils.data('user1'));
