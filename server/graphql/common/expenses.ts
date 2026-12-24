@@ -500,6 +500,15 @@ export async function assertExpenseAccessibleForPrivateCollective(
   throw new Forbidden('You are not allowed to see this expense.');
 }
 
+/** Whether the payout method was saved by a host for one of its vendors */
+export const isVendorPayoutMethod = async (
+  req: express.Request,
+  payoutMethod: PayoutMethod | null | undefined,
+): Promise<boolean> => {
+  const owner = payoutMethod && (await req.loaders.Collective.byId.load(payoutMethod.CollectiveId));
+  return owner?.type === CollectiveType.VENDOR;
+};
+
 /** Checks if the user can see expense's payout method private details (account number, PayPal email, ...etc) */
 export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator = async (
   req,
@@ -527,12 +536,14 @@ export const canSeeExpensePayoutMethodPrivateDetails: ExpensePermissionEvaluator
     isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated, // Virtual cards are created by the collective admins, but manually created ones are managed by host admins
   ];
 
-  // Submitter can see own information until the expense is paid
-  if (expense.status === expenseStatus.PAID && payoutMethodId) {
-    const payoutMethod = await req.loaders.PayoutMethod.byId.load(payoutMethodId);
-    if (payoutMethod && !payoutMethod.isSaved) {
-      allowedRoles = allowedRoles.filter(role => role !== isOwner && role !== isOwnerAccountant);
-    }
+  const payoutMethod = payoutMethodId ? await req.loaders.PayoutMethod.byId.load(payoutMethodId) : null;
+  if (await isVendorPayoutMethod(req, payoutMethod)) {
+    // The host manages the payout methods of its vendors: the roles of the payee and of the card holder don't apply
+    const rolesOfPayee = [isOwner, isOwnerAccountant, isAdminOfCollectiveAndExpenseIsAVirtualCardButNotManuallyCreated];
+    allowedRoles = allowedRoles.filter(role => !rolesOfPayee.includes(role));
+  } else if (expense.status === expenseStatus.PAID && payoutMethod && !payoutMethod.isSaved) {
+    // Submitter can see own information until the expense is paid
+    allowedRoles = allowedRoles.filter(role => role !== isOwner && role !== isOwnerAccountant);
   }
 
   return remoteUserMeetsOneCondition(req, expense, allowedRoles);

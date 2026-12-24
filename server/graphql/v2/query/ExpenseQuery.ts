@@ -3,7 +3,7 @@ import { GraphQLString } from 'graphql';
 
 import expenseStatus from '../../../constants/expense-status';
 import { allowContextPermission, PERMISSION_TYPE } from '../../common/context-permissions';
-import { assertExpenseAccessibleForPrivateCollective } from '../../common/expenses';
+import { assertExpenseAccessibleForPrivateCollective, isVendorPayoutMethod } from '../../common/expenses';
 import { BadRequest } from '../../errors';
 import {
   type ExpenseReferenceInputFields,
@@ -60,8 +60,10 @@ const ExpenseQuery = {
         return null;
       } else {
         allowContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, expense.id);
-        if (expense.PayoutMethodId) {
-          allowContextPermission(req, PERMISSION_TYPE.SEE_PAYOUT_METHOD_DETAILS, expense.PayoutMethodId);
+        const payoutMethod =
+          expense.PayoutMethodId && (await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId));
+        if (payoutMethod && !(await isVendorPayoutMethod(req, payoutMethod))) {
+          allowContextPermission(req, PERMISSION_TYPE.SEE_PAYOUT_METHOD_DETAILS, payoutMethod.id);
         }
       }
     }

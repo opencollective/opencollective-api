@@ -449,6 +449,32 @@ describe('server/graphql/common/expenses', () => {
     });
   });
 
+  describe('canSeeExpensePayoutMethodPrivateDetails: payout method of a vendor', () => {
+    it('is visible to the host only, for all the types of expenses', async () => {
+      const [hostAdmin, collectiveAdmin, submitter] = await Promise.all([fakeUser(), fakeUser(), fakeUser()]);
+      const host = await fakeHost({ admin: hostAdmin });
+      const collective = await fakeCollective({ HostCollectiveId: host.id, admin: collectiveAdmin });
+      const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+      await Promise.all([hostAdmin.populateRoles(), collectiveAdmin.populateRoles(), submitter.populateRoles()]);
+
+      for (const type of ['INVOICE', 'CHARGE'] as const) {
+        // Until the payee submits it, a draft has its author as `FromCollectiveId`
+        const draft = await fakeExpense({
+          status: expenseStatus.DRAFT,
+          type,
+          CollectiveId: collective.id,
+          UserId: submitter.id,
+          FromCollectiveId: submitter.CollectiveId,
+          PayoutMethodId: payoutMethod.id,
+        });
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(submitter), draft)).to.be.false;
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(collectiveAdmin), draft)).to.be.false;
+        expect(await canSeeExpensePayoutMethodPrivateDetails(makeRequest(hostAdmin), draft)).to.be.true;
+      }
+    });
+  });
+
   describe('canSeeExpensePayoutMethodPrivateDetails: COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS policy', () => {
     const policyData = { policies: { [POLICIES.COLLECTIVE_ADMINS_CAN_SEE_PAYOUT_METHODS]: true } };
 
