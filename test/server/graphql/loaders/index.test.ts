@@ -1,18 +1,97 @@
 import { expect } from 'chai';
+import type express from 'express';
+import { default as gql, default as gqlV1 } from 'fake-tag';
+import { GraphQLBoolean, type GraphQLResolveInfo } from 'graphql';
 import nock from 'nock';
+import sinon from 'sinon';
 
 import OrderStatuses from '../../../../server/constants/order-status';
 import { TransactionKind } from '../../../../server/constants/transaction-kind';
 import { TransactionTypes } from '../../../../server/constants/transactions';
+import { withFreshRequestState } from '../../../../server/graphql/loaders';
 import { createSubscription } from '../../../../server/lib/payments';
-import { Collective } from '../../../../server/models';
-import { fakeCollective, fakeOrder, fakeProject, fakeTier, fakeTransaction } from '../../../test-helpers/fake-data';
-import { makeRequest, nockFixerRates, resetCaches, resetTestDB } from '../../../utils';
+import models, { Collective } from '../../../../server/models';
+import {
+  fakeCollective,
+  fakeOrder,
+  fakeProject,
+  fakeTier,
+  fakeTransaction,
+  fakeUser,
+} from '../../../test-helpers/fake-data';
+import { graphqlQuery, graphqlQueryV2, makeRequest, nockFixerRates, resetCaches, resetTestDB } from '../../../utils';
 
 describe('server/graphql/loaders/index', () => {
   beforeEach(async () => {
     await resetTestDB();
     await resetCaches();
+  });
+
+  describe('withFreshRequestState', () => {
+    it('starts each root field, after the first one, with new loaders and the current roles', async () => {
+      const user = await fakeUser();
+      const collective = await fakeCollective({ admin: user });
+      await user.populateRoles();
+      const req = makeRequest(user) as unknown as express.Request;
+      const initialLoaders = req.loaders;
+      const readState = async () => {
+        const { name } = await req.loaders.Collective.byId.load(collective.id);
+        return { name, isAdmin: user.isAdmin(collective.id), hasInitialLoaders: req.loaders === initialLoaders };
+      };
+
+      const { field } = withFreshRequestState({ field: { type: GraphQLBoolean, resolve: readState } });
+      const resolveField = () => field.resolve!(undefined, {}, req, {} as GraphQLResolveInfo);
+      expect(await resolveField()).to.deep.equal({ name: collective.name, isAdmin: true, hasInitialLoaders: true });
+
+      await models.Collective.update({ name: 'New name' }, { where: { id: collective.id } });
+      await models.Member.destroy({ where: { CollectiveId: collective.id, MemberCollectiveId: user.CollectiveId } });
+      expect(await resolveField()).to.deep.equal({ name: 'New name', isAdmin: false, hasInitialLoaders: false });
+    });
+
+    it('is used by the two versions of the API, when several mutations are sent together', async () => {
+      const admin = await fakeUser();
+      const collective = await fakeCollective({ admin });
+      const populateRoles = sinon.spy(admin, 'populateRoles');
+
+      const resultV2 = await graphqlQueryV2(
+        gql`
+          mutation SaveSettings($account: AccountReferenceInput!) {
+            first: editAccountSetting(account: $account, key: "tos", value: "https://opencollective.com/tos") {
+              id
+            }
+            second: editAccountSetting(account: $account, key: "disableCustomContributions", value: true) {
+              id
+            }
+          }
+        `,
+        { account: { legacyId: collective.id } },
+        admin,
+      );
+      expect(resultV2.errors).to.not.exist;
+      await collective.reload();
+      expect(collective.settings).to.include({
+        tos: 'https://opencollective.com/tos',
+        disableCustomContributions: true,
+      });
+      expect(populateRoles.withArgs({ force: true }).callCount).to.equal(1);
+
+      const resultV1 = await graphqlQuery(
+        gqlV1 /* GraphQL */ `
+          mutation EditTwice($id: Int!) {
+            first: editCollective(collective: { id: $id }) {
+              id
+            }
+            second: editCollective(collective: { id: $id }) {
+              id
+            }
+          }
+        `,
+        { id: collective.id },
+        admin,
+      );
+      expect(resultV1.errors).to.not.exist;
+      expect(populateRoles.withArgs({ force: true }).callCount).to.equal(2);
+    });
   });
 
   describe('Transaction.totalAmountDonatedFromTo', () => {

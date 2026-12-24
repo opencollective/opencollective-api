@@ -2,6 +2,8 @@ import '../protection/strict-json';
 
 import { GraphQLObjectType, GraphQLSchema } from 'graphql';
 
+import { withFreshRequestState } from '../loaders';
+
 import mutation from './mutation';
 import query from './query';
 import types from './types';
@@ -18,7 +20,7 @@ const Mutation = new GraphQLObjectType({
   name: 'Mutation',
   description: 'This is the root mutation',
   fields: () => {
-    return mutation;
+    return withFreshRequestState(mutation);
   },
 });
 
