@@ -138,8 +138,8 @@ const getApprovedHostId = async (req: Express.Request, collectiveId: number): Pr
 
 /**
  * A refund writes on both accounts of the transaction. It's only possible when the hosts recorded on the
- * transaction are still the approved hosts of these accounts. Contributors without a host (users, organizations,
- * card payments) are not checked.
+ * transaction are still the approved hosts of these accounts. Contributors without a host (users, organizations)
+ * are not checked.
  */
 const isRecordedHostStillCurrent = async (req: Express.Request, transaction: Transaction): Promise<boolean> => {
   if ((await getApprovedHostId(req, transaction.CollectiveId)) !== transaction.HostCollectiveId) {
@@ -154,11 +154,14 @@ const isRecordedHostStillCurrent = async (req: Express.Request, transaction: Tra
       !t.isDebt &&
       t.CollectiveId === transaction.FromCollectiveId,
   );
-  if (oppositeTransaction?.HostCollectiveId) {
-    return (await getApprovedHostId(req, transaction.FromCollectiveId)) === oppositeTransaction.HostCollectiveId;
+  const payerHostId = await getApprovedHostId(req, transaction.FromCollectiveId);
+  if (oppositeTransaction?.HostCollectiveId && payerHostId !== oppositeTransaction.HostCollectiveId) {
+    return false;
   }
 
-  return true;
+  // The payer must have stayed with its host since the payment. Leaving it and coming back also changes `approvedAt`.
+  const payer = await req.loaders.Collective.byId.load(transaction.FromCollectiveId);
+  return !(payerHostId && payerHostId !== payer.id && payer.approvedAt && payer.approvedAt > transaction.createdAt);
 };
 
 /**
