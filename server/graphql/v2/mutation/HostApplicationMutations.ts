@@ -367,24 +367,6 @@ const HostApplicationMutations: GraphQLFieldConfigMap<void, express.Request> = {
 
       const isPendingApplication = !account.approvedAt;
 
-      // A fiscal host is its own host: removing it would strip hosting while it still hosts other accounts
-      if (host.id === account.id) {
-        const hostedCollectivesCount = await models.Collective.count({
-          where: {
-            id: { [Op.ne]: account.id },
-            HostCollectiveId: account.id,
-            type: [CollectiveType.COLLECTIVE, CollectiveType.FUND],
-            isActive: true,
-            approvedAt: { [Op.ne]: null },
-          },
-        });
-        if (hostedCollectivesCount > 0) {
-          throw new ValidationFailed(
-            `You can't remove the host of a fiscal host that still hosts ${hostedCollectivesCount} other collectives. Unhost them first.`,
-          );
-        }
-      }
-
       const isHostAdmin = req.remoteUser.isAdminOfCollective(host);
       const isAccountAdmin = req.remoteUser.isAdminOfCollective(account);
       if (!isHostAdmin && !isAccountAdmin && !(req.remoteUser.isRoot() && checkScope(req, 'root'))) {
@@ -452,6 +434,10 @@ const approveApplication = async (host: Collective, collective: Collective, req:
       throw new ValidationFailed(`${account.name} (@${account.slug}) has a balance and cannot be approved`);
     }
   }
+  if (await collective.countOtherHostedAccounts()) {
+    throw new ValidationFailed(`${collective.name} (@${collective.slug}) still hosts other accounts`);
+  }
+
   // Run updates in a transaction to make sure we don't end up approving half accounts if something goes wrong
   await sequelize.transaction(async transaction => {
     // The account may have changed since it was loaded

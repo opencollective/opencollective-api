@@ -631,7 +631,7 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
         await waitForCondition(() => sendEmailSpy.callCount === 1);
       });
 
-      describe('with balances', () => {
+      describe('balances and hosted accounts', () => {
         const fakePendingApplicant = async () => {
           const applicant = await fakeCollective({
             HostCollectiveId: host.id,
@@ -730,6 +730,17 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
           expect(result.errors![0].message).to.eq('This collective application has already been approved');
           await applicant.reload();
           expect(applicant.HostCollectiveId).to.eq(otherHost.id);
+        });
+
+        it('cannot approve an applicant that hosts other accounts', async () => {
+          const { applicant } = await fakePendingApplicant();
+          await fakeCollective({ HostCollectiveId: applicant.id });
+
+          const result = await approve(applicant);
+          expect(result.errors).to.exist;
+          expect(result.errors![0].message).to.eq(`${applicant.name} (@${applicant.slug}) still hosts other accounts`);
+          await applicant.reload();
+          expect(applicant.approvedAt).to.be.null;
         });
 
         it('approves an applicant whose transactions net to zero', async () => {
@@ -2158,12 +2169,19 @@ describe('server/graphql/v2/mutation/HostApplicationMutations', () => {
       const host = await fakeActiveHost({ admin: hostAdmin });
       const collective = await fakeCollective({ HostCollectiveId: host.id });
 
-      const result = await graphqlQueryV2(REMOVE_HOST_MUTATION, { account: { legacyId: host.id } }, hostAdmin);
-
-      expect(result.errors).to.exist;
-      expect(result.errors![0].message).to.equal(
-        "You can't remove the host of a fiscal host that still hosts 1 other collectives. Unhost them first.",
-      );
+      for (const result of [
+        await graphqlQueryV2(REMOVE_HOST_MUTATION, { account: { legacyId: host.id } }, hostAdmin),
+        await graphqlQuery(
+          EDIT_COLLECTIVE_V1_MUTATION,
+          { collective: { id: host.id, HostCollectiveId: null } },
+          hostAdmin,
+        ),
+      ]) {
+        expect(result.errors).to.exist;
+        expect(result.errors![0].message).to.equal(
+          "You can't remove the host of a fiscal host that still hosts 1 other collectives. Unhost them first.",
+        );
+      }
 
       await host.reload();
       expect(host.HostCollectiveId).to.eq(host.id);

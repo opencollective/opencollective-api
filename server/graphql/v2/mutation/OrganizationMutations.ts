@@ -270,6 +270,8 @@ export default {
         throw new Error('Organization should not have Money Management activated.');
       } else if ((await organization.getBalance()) !== 0) {
         throw new Error('Organization should have a zero balance.');
+      } else if (await organization.countOtherHostedAccounts()) {
+        throw new Error('Organization should not host other accounts.');
       }
 
       await twoFactorAuthLib.enforceForAccount(req, organization, { alwaysAskForToken: true });

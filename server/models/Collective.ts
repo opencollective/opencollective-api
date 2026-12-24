@@ -1204,6 +1204,13 @@ class Collective extends ModelWithPublicId<
     }
 
     const updateInTransaction = async (transaction: SequelizeTransaction) => {
+      const hostedAccountsCount = await this.countOtherHostedAccounts({ transaction });
+      if (hostedAccountsCount > 0) {
+        throw new Error(
+          `You can't deactivate money management while still hosting ${hostedAccountsCount} other accounts. Unhost them first.`,
+        );
+      }
+
       await this.deactivateBudget({ transaction });
 
       const settings = this.settings ? cloneDeep(this.settings) : {};
@@ -2695,6 +2702,10 @@ class Collective extends ModelWithPublicId<
       }
     }
 
+    if (await this.countOtherHostedAccounts()) {
+      throw new Error(`Unable to add host: ${this.name} still hosts other accounts`);
+    }
+
     if (options?.message && options?.message.length > 3000) {
       throw new Error('The message is too long');
     }
@@ -2950,6 +2961,16 @@ class Collective extends ModelWithPublicId<
     // Skip if the host is the same
     if (this.HostCollectiveId === newHostCollectiveId) {
       return this;
+    }
+
+    // A fiscal host is its own host: removing it would strip hosting while it still hosts other accounts
+    if (this.id === this.HostCollectiveId) {
+      const hostedAccountsCount = await this.countOtherHostedAccounts();
+      if (hostedAccountsCount > 0) {
+        throw new Error(
+          `You can't remove the host of a fiscal host that still hosts ${hostedAccountsCount} other collectives. Unhost them first.`,
+        );
+      }
     }
 
     // Pre-conditions checks
@@ -3709,6 +3730,21 @@ class Collective extends ModelWithPublicId<
     args: Parameters<typeof getCollectiveBackgroundImageUrl>[2] = {},
   ) {
     return getCollectiveBackgroundImageUrl(this.backgroundImage, this.slug, args);
+  };
+
+  /** How many other accounts this one hosts. Its own projects and events are not counted, nor are vendors. */
+  countOtherHostedAccounts = function (this: Collective, { transaction }: { transaction?: SequelizeTransaction } = {}) {
+    return Collective.count({
+      where: {
+        id: { [Op.ne]: this.id },
+        type: { [Op.ne]: CollectiveType.VENDOR },
+        ParentCollectiveId: { [Op.or]: [null, { [Op.ne]: this.id }] },
+        HostCollectiveId: this.id,
+        isActive: true,
+        approvedAt: { [Op.ne]: null },
+      },
+      transaction,
+    });
   };
 
   getHostedCollectivesCount = function (

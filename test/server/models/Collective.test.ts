@@ -1108,6 +1108,17 @@ describe('server/models/Collective', () => {
       });
     });
 
+    it('cannot add a host to an account that hosts other accounts', async () => {
+      const host = await fakeHost({ settings: { apply: true } });
+      const organization = await fakeOrganization();
+      await fakeOrganization({ HostCollectiveId: organization.id });
+      await expect(organization.addHost(host, user2)).to.be.rejectedWith(
+        `Unable to add host: ${organization.name} still hosts other accounts`,
+      );
+      await organization.reload();
+      expect(organization.HostCollectiveId).to.be.null;
+    });
+
     it('clears stale HostCollectiveId from unpaid expenses when changing host', async () => {
       const oldHost = await fakeActiveHost({ currency: 'USD' });
       const newHost = await fakeHost({ settings: { apply: true } });

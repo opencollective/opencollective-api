@@ -16,7 +16,15 @@ import * as sentryLib from '../../../../../server/lib/sentry';
 import { TwoFactorAuthenticationHeader } from '../../../../../server/lib/two-factor-authentication/lib';
 import models, { Collective, PlatformSubscription, User } from '../../../../../server/models';
 import { randEmail } from '../../../../stores';
-import { fakeCollective, fakePlatformSubscription, fakeUser, randStr } from '../../../../test-helpers/fake-data';
+import {
+  fakeCollective,
+  fakeOrganization,
+  fakePlatformSubscription,
+  fakeProject,
+  fakeUser,
+  fakeVendor,
+  randStr,
+} from '../../../../test-helpers/fake-data';
 import * as utils from '../../../../utils';
 
 const createOrgMutation = gql`
@@ -555,6 +563,25 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
       expect(result.errors![0].message).to.match(/Can't deactive money management/);
     });
 
+    it('fails to deactivate money management while still hosting other accounts', async () => {
+      await orgWithAdmin.activateMoneyManagement({ remoteUser: adminUser });
+      await fakeProject({ ParentCollectiveId: orgWithAdmin.id }); // Not counted: it belongs to the organization
+      const hostedCollective = await fakeCollective({ HostCollectiveId: orgWithAdmin.id });
+      await fakeVendor({ ParentCollectiveId: hostedCollective.id, HostCollectiveId: orgWithAdmin.id }); // Not counted
+      const variables = { organization: { legacyId: orgWithAdmin.id }, hasMoneyManagement: false };
+
+      const refusedResult = await utils.graphqlQueryV2(mutation, variables, adminUser);
+      expect(refusedResult.errors).to.exist;
+      expect(refusedResult.errors![0].message).to.equal(
+        "You can't deactivate money management while still hosting 1 other accounts. Unhost them first.",
+      );
+
+      await hostedCollective.changeHost(null);
+      const result = await utils.graphqlQueryV2(mutation, variables, adminUser);
+      expect(result.errors).to.not.exist;
+      expect(result.data.editOrganizationMoneyManagementAndHosting.hasMoneyManagement).to.be.false;
+    });
+
     it('fails to deactivate hosting while still hosting collectives', async () => {
       // Activate money management & hosting
       const totp1 = generateSync({ secret: secretFor2FA });
@@ -885,6 +912,21 @@ describe('server/graphql/v2/mutation/OrganizationMutations', () => {
 
       expect(result.errors).to.exist;
       expect(result.errors![0].message).to.match(/Organization should not have Money Management activated/);
+    });
+
+    it('rejects conversion if organization hosts other accounts', async () => {
+      const user = await fakeUser();
+      const organization = await fakeOrganization({ admin: user });
+      await fakeCollective({ HostCollectiveId: organization.id });
+
+      const result = await utils.graphqlQueryV2(
+        convertOrganizationToCollectiveMutation,
+        { organization: { legacyId: organization.id } },
+        user,
+      );
+
+      expect(result.errors).to.exist;
+      expect(result.errors![0].message).to.match(/Organization should not host other accounts/);
     });
 
     it('enforces 2FA when enabled on account', async () => {
