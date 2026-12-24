@@ -2215,6 +2215,11 @@ const checkCanRecordManualPaymentToPayee = async (
     return;
   }
 
+  // Archived projects and events have no host until they're unarchived
+  if (payee?.deactivatedAt && payee.ParentCollectiveId) {
+    throw new Forbidden('This payee is archived: unarchive it before recording a payment.');
+  }
+
   const payeeHost = payee ? await payee.getHostCollective({ loaders: req.loaders }) : null;
   if (payeeHost && payeeHost.id !== payee!.id && payeeHost.id !== host.id) {
     throw new Forbidden(
