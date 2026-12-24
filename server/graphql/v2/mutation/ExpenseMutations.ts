@@ -54,6 +54,7 @@ import {
   getDraftExpenseValues,
   holdExpense,
   isDraftPayee,
+  isHostAdmin,
   markAsPaidWithStripe,
   markExpenseAsIncomplete,
   markExpenseAsSpam,
@@ -424,7 +425,9 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         throw new Unauthorized('You can only move expenses within the same collective');
       }
 
-      const [movedExpense] = await moveExpenses(req, [expense], destinationAccount);
+      // The destination account has to approve the expense
+      const resetApproval = expense.status === expenseStatus.INCOMPLETE && !(await isHostAdmin(req, expense));
+      const [movedExpense] = await moveExpenses(req, [expense], destinationAccount, { resetApproval });
       return movedExpense;
     },
   },

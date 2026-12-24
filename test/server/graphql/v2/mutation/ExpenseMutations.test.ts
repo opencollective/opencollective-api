@@ -7002,6 +7002,42 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       expect(expense.CollectiveId).to.equal(project.id);
     });
 
+    it('goes back to PENDING when someone other than a host admin moves an INCOMPLETE expense', async () => {
+      const hostAdmin = await fakeUser();
+      const host = await fakeHost({ admin: hostAdmin });
+      const parentCollective = await fakeCollective({ HostCollectiveId: host.id });
+      const project = await fakeProject({ ParentCollectiveId: parentCollective.id, HostCollectiveId: host.id });
+      const moveIncompleteExpense = async (getUser: (expense: Expense) => User) => {
+        const expense = await fakeExpense({ CollectiveId: parentCollective.id, status: 'INCOMPLETE' });
+        const mutationParams = {
+          expense: { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE) },
+          destinationAccount: { legacyId: project.id },
+        };
+        const result = await graphqlQueryV2(moveExpenseMutation, mutationParams, getUser(expense));
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        await expense.reload();
+        expect(expense.CollectiveId).to.equal(project.id);
+        expect(result.data.moveExpense.status).to.equal(expense.status);
+        return expense;
+      };
+
+      // The project has to approve the expense
+      const expenseMovedByOwner = await moveIncompleteExpense(expense => expense.User!);
+      expect(expenseMovedByOwner.status).to.equal('PENDING');
+      const editResult = await graphqlQueryV2(
+        editExpenseMutation,
+        { expense: { id: idEncode(expenseMovedByOwner.id, IDENTIFIER_TYPES.EXPENSE), description: 'Completed' } },
+        expenseMovedByOwner.User,
+      );
+      editResult.errors && console.error(editResult.errors);
+      expect(editResult.errors).to.not.exist;
+      expect(editResult.data.editExpense.status).to.equal('PENDING');
+
+      const expenseMovedByHost = await moveIncompleteExpense(() => hostAdmin);
+      expect(expenseMovedByHost.status).to.equal('INCOMPLETE');
+    });
+
     it('does not allow collective admin to move APPROVED expense', async () => {
       const collectiveAdmin = await fakeUser();
       const host = await fakeHost();

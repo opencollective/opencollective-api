@@ -5875,7 +5875,12 @@ export const getExpenseAmountInDifferentCurrency = async (
  * Move expenses to destination account
  * @param expenses the list of models.Expense, with the collective association preloaded
  */
-export const moveExpenses = async (req: express.Request, expenses: Expense[], destinationAccount: Collective) => {
+export const moveExpenses = async (
+  req: express.Request,
+  expenses: Expense[],
+  destinationAccount: Collective,
+  { resetApproval = false }: { resetApproval?: boolean } = {},
+) => {
   if (!expenses.length) {
     return [];
   } else if (destinationAccount.type === CollectiveType.USER) {
@@ -5909,7 +5914,7 @@ export const moveExpenses = async (req: express.Request, expenses: Expense[], de
 
     // Moving associated models
     const [, updatedExpenses] = await models.Expense.update(
-      { CollectiveId: destinationAccount.id },
+      { CollectiveId: destinationAccount.id, ...(resetApproval && { status: ExpenseStatus.PENDING }) },
       {
         transaction: dbTransaction,
         returning: true,
