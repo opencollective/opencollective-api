@@ -3387,7 +3387,17 @@ export const changesRequireStatusUpdate = (
   // it (Stripe, bank transfer...): switching it is not a change the payer has to approve again
   const isPlatformExpense = [ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expense.type);
   const hasPayoutChangesToReview = hasPayoutChanges && !isPlatformExpense;
-  return hasItemsChanges || hasAmountChanges || hasPayoutChangesToReview || hasCurrencyChanges;
+  const { fromCollective, type } = newExpenseData;
+  const hasPayeeChanges = Boolean(fromCollective && fromCollective.id !== expense.FromCollectiveId);
+  const hasTypeChanges = Boolean(type && type !== expense.type);
+  return (
+    hasItemsChanges ||
+    hasAmountChanges ||
+    hasPayoutChangesToReview ||
+    hasCurrencyChanges ||
+    hasPayeeChanges ||
+    hasTypeChanges
+  );
 };
 
 /** Returns infos about the changes made to items */
@@ -4699,6 +4709,10 @@ export async function editExpense(
     !isApprovedHostPayoutMethod(fromCollective!, payoutMethod)
   ) {
     payoutMethod = null;
+  }
+  // As in `createExpense`, vendors are only paid with their own payout method: don't keep the one of the previous payee
+  if (isChangingPayee && !isPaidChargeExpense && fromCollective!.type === CollectiveType.VENDOR) {
+    payoutMethod = first(await fromCollective!.getPayoutMethods({ where: { isSaved: true } }));
   }
   let feesPayer = expense.feesPayer;
   const previousStatus = expense.status;
