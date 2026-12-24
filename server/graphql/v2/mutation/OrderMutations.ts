@@ -1186,6 +1186,17 @@ const orderMutations = {
                 ),
               );
 
+              // Same rule as for adding funds from this account, as its balance is held by its own host
+              if (
+                order.totalAmount > originalOrderValues.totalAmount &&
+                (await fromAccount.getHostCollective()) &&
+                !OrdersLib.canAddFundsFromAccount(fromAccount, host, req)
+              ) {
+                throw new ValidationFailed(
+                  'The total cannot be higher than the one chosen by this contributor, whose balance is held by another fiscal host',
+                );
+              }
+
               // The payment processor fee is taken from the contribution, it cannot be higher than it
               if ((order.data?.paymentProcessorFee as number) > order.totalAmount - (order.platformTipAmount || 0)) {
                 throw new ValidationFailed('Payment processor fee cannot be higher than the contribution amount');

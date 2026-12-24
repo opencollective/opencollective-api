@@ -6303,6 +6303,72 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(pendingOrder.status).to.eq(OrderStatuses.PAID);
         });
 
+        describe('when the contributor is an organization that manages its own money', () => {
+          let pendingOrder: Order;
+
+          beforeEach(async () => {
+            const organizationAdmin = await fakeUser();
+            const organization = await fakeActiveHost({ currency: 'USD', hasHosting: false, admin: organizationAdmin });
+            pendingOrder = await fakeOrder({
+              CreatedByUserId: organizationAdmin.id,
+              FromCollectiveId: organization.id,
+              CollectiveId: collective.id,
+              status: OrderStatuses.PENDING,
+              frequency: 'ONETIME',
+              totalAmount: 10000,
+              currency: 'USD',
+            } as any);
+          });
+
+          for (const [name, edits] of Object.entries({
+            amount: { amount: { valueInCents: 10001, currency: 'USD' } },
+            'platform tip': { platformTip: { valueInCents: 500, currency: 'USD' } },
+            tax: { tax: { type: 'VAT', rate: 0.2 } },
+          })) {
+            it(`does not mark the contribution as paid if a new ${name} raises its total`, async () => {
+              const result = await markAsPaid(pendingOrder, hostAdminUser, edits);
+              expect(result.errors).to.exist;
+              expect(result.errors![0].message).to.eq(
+                'The total cannot be higher than the one chosen by this contributor, whose balance is held by another fiscal host',
+              );
+              await pendingOrder.reload();
+              expect(pendingOrder.status).to.eq(OrderStatuses.PENDING);
+              expect(pendingOrder.totalAmount).to.eq(10000);
+              expect(await models.Transaction.count({ where: { OrderId: pendingOrder.id } })).to.eq(0);
+            });
+          }
+
+          for (const valueInCents of [10000, 9000]) {
+            it(`marks the contribution as paid with ${valueInCents === 10000 ? 'the same' : 'a lower'} amount`, async () => {
+              const result = await markAsPaid(pendingOrder, hostAdminUser, {
+                amount: { valueInCents, currency: 'USD' },
+                paymentProcessorFee: { valueInCents: 100, currency: 'USD' },
+              });
+              result.errors && console.error(result.errors);
+              expect(result.errors).to.not.exist;
+              await pendingOrder.reload();
+              expect(pendingOrder.status).to.eq(OrderStatuses.PAID);
+              expect(pendingOrder.totalAmount).to.eq(valueInCents);
+            });
+          }
+
+          it('marks the contribution as paid with a higher amount if the host can add funds from all accounts', async () => {
+            const previousData = host!.data;
+            await host!.update({ data: { ...previousData, allowAddFundsFromAllAccounts: true } });
+            try {
+              const amount = { valueInCents: 20000, currency: 'USD' };
+              const result = await markAsPaid(pendingOrder, hostAdminUser, { amount });
+              result.errors && console.error(result.errors);
+              expect(result.errors).to.not.exist;
+              await pendingOrder.reload();
+              expect(pendingOrder.status).to.eq(OrderStatuses.PAID);
+              expect(pendingOrder.totalAmount).to.eq(20000);
+            } finally {
+              await host!.update({ data: previousData });
+            }
+          });
+        });
+
         for (const type of [CollectiveType.COLLECTIVE, CollectiveType.ORGANIZATION]) {
           it(`only root can mark as paid a pending contribution from a ${type} that left the host`, async () => {
             const source = await fakeCollective({ type, HostCollectiveId: host!.id, currency: 'USD' });
