@@ -10113,6 +10113,53 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
         expect(activities).to.have.length(1);
       });
 
+      it('unschedules two expenses of the same batch at the same time', async () => {
+        const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
+        const batchGroup = { id: 'unschedule-twice-batch', version: 3 } as BatchGroup;
+        const expenses = await multiple(fakeExpense, 2, {
+          amount: 1000,
+          CollectiveId: wiseCollective.id,
+          status: 'SCHEDULED_FOR_PAYMENT',
+          PayoutMethodId: payoutMethod.id,
+          data: { batchGroup, quote: { id: 'fake-quote' } },
+        });
+
+        // Both requests lock their expense before the batch is loaded, and the second one completes while the first one
+        // is still waiting for Wise
+        const bothStarted = Promise.withResolvers<void>();
+        const oneCompleted = Promise.withResolvers<void>();
+        const getBatchGroup = sandbox.stub(transferwiseLib, 'getBatchGroup').callsFake(async () => {
+          getBatchGroup.callCount === 2 && bothStarted.resolve();
+          await bothStarted.promise;
+          return batchGroup;
+        });
+        const cancelBatchGroup = sandbox.stub(transferwiseLib, 'cancelBatchGroup').callsFake(async () => {
+          cancelBatchGroup.callCount === 1 && (await oneCompleted.promise);
+          return { ...batchGroup, status: 'MARKED_FOR_CANCELLATION' };
+        });
+
+        const results = await Promise.all(
+          expenses.map(async ({ id }) => {
+            const mutationParams = { expenseId: id, action: 'UNSCHEDULE_PAYMENT' };
+            const result = await graphqlQueryV2(processExpenseMutation, mutationParams, wiseHostAdmin);
+            oneCompleted.resolve();
+            return result;
+          }),
+        );
+
+        for (const result of results) {
+          result.errors && console.error(result.errors);
+          expect(result.errors).to.not.exist;
+          expect(result.data.processExpense.status).to.eq('APPROVED');
+        }
+        for (const expense of expenses) {
+          await expense.reload();
+          expect(expense.status).to.eq('APPROVED');
+          expect(expense.data.isLocked).to.be.false;
+          expect(expense.data).to.not.have.property('batchGroup');
+        }
+      });
+
       it('does not call Wise if the expense changed since it was loaded', async () => {
         const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.BANK_ACCOUNT });
         const expense = await fakeExpense({

@@ -617,13 +617,13 @@ async function unscheduleExpenseForPayment(expense: Expense): Promise<void> {
 
   logger.warn(`Wise: canceling batchGroup ${batchGroup.id} with ${expensesInBatch.length} for host ${host.slug}`);
   await transferwise.cancelBatchGroup(connectedAccount, batchGroup.id, batchGroup.version);
-  await Promise.all(
-    expensesInBatch.map(expense => {
-      return expense.update({
-        data: omit(expense.data, ['batchGroup', 'quote', 'transfer', 'paymentOption']),
-        status: status.APPROVED,
-      });
-    }),
+  // Update the current rows: these expenses can be locked, unlocked or processed while Wise is called above
+  await Expense.update(
+    {
+      data: sequelize.literal(`"data" - 'batchGroup' - 'quote' - 'transfer' - 'paymentOption'`),
+      status: status.APPROVED,
+    },
+    { where: { id: expensesInBatch.map(e => e.id), status: status.SCHEDULED_FOR_PAYMENT } },
   );
 }
 

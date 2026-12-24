@@ -830,6 +830,33 @@ describe('server/paymentProviders/transferwise/index', () => {
         expect(expense).to.have.property('status', 'SCHEDULED_FOR_PAYMENT');
       });
     });
+
+    it('keeps the changes made to the expenses of the batch while Wise cancels it', async () => {
+      const batchGroup = { id: 'changedBatchId', version: 6 };
+      const [expense, lockedExpense, processingExpense] = await multiple(fakeExpense, 3, {
+        PayoutMethodId: payoutMethod.id,
+        status: 'SCHEDULED_FOR_PAYMENT',
+        CollectiveId: collective.id,
+        currency: 'USD',
+        type: 'INVOICE',
+        data: { batchGroup, quote: true },
+      });
+      getBatchGroup.resolves(batchGroup);
+      cancelBatchGroup.callsFake(async () => {
+        await lockedExpense.update({ data: { ...lockedExpense.data, isLocked: true } });
+        await processingExpense.update({ status: 'PROCESSING' });
+        return { ...batchGroup, status: 'MARKED_FOR_CANCELLATION' };
+      });
+
+      await transferwise.unscheduleExpenseForPayment(expense);
+      await Promise.all([expense, lockedExpense, processingExpense].map(e => e.reload()));
+      expect(expense.status).to.equal('APPROVED');
+      expect(expense.data).to.deep.equal({});
+      expect(lockedExpense.status).to.equal('APPROVED');
+      expect(lockedExpense.data).to.deep.equal({ isLocked: true });
+      expect(processingExpense.status).to.equal('PROCESSING');
+      expect(processingExpense.data).to.deep.equal({ batchGroup, quote: true });
+    });
   });
 
   describe('payExpensesBatchGroup', () => {
