@@ -2555,19 +2555,21 @@ class Collective extends ModelWithPublicId<
     }
 
     const updateInTransaction = async (transaction: SequelizeTransaction) => {
+      // We only expect currency change at the beginning of the history of the Host. Also checked while money management is
+      // off, since it can be turned on again.
+      // We're however good with it if currency is already recorded as hostCurrency in the ledger
+      const transactionCount = await Transaction.count({
+        where: { HostCollectiveId: this.id, hostCurrency: { [Op.not]: currency } },
+        transaction,
+      });
+      if (transactionCount > 0) {
+        throw new Error(
+          'You cannot change the currency of an Host with transactions. Please contact support@opencollective.com.',
+        );
+      }
+
       const isHost = await this.isHost({ transaction });
       if (isHost) {
-        // We only expect currency change at the beginning of the history of the Host
-        // We're however good with it if currency is already recorded as hostCurrency in the ledger
-        const transactionCount = await Transaction.count({
-          where: { HostCollectiveId: this.id, hostCurrency: { [Op.not]: currency } },
-          transaction,
-        });
-        if (transactionCount > 0) {
-          throw new Error(
-            'You cannot change the currency of an Host with transactions. Please contact support@opencollective.com.',
-          );
-        }
         let collectives = <Array<Collective>>await this.getHostedCollectives({ transaction });
         collectives = collectives.filter(collective => collective.id !== this.id);
         // We use setCurrency so that it will cascade to Tiers
