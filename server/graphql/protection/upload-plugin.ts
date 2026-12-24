@@ -1,4 +1,5 @@
 import type { ApolloServerPlugin } from '@apollo/server';
+import type express from 'express';
 import { getNamedType, type GraphQLInputType, isInputObjectType, typeFromAST } from 'graphql';
 import GraphQLUpload from 'graphql-upload/GraphQLUpload.mjs';
 import Upload from 'graphql-upload/Upload.mjs';
@@ -26,10 +27,14 @@ const hasMisplacedUpload = (value: unknown, type: GraphQLInputType | undefined):
 };
 
 /** Only accepts files where the operation expects an `Upload` */
-export const uploadPlugin: ApolloServerPlugin<Express.Request> = {
+export const uploadPlugin: ApolloServerPlugin<express.Request> = {
   async requestDidStart() {
     return {
-      async didResolveOperation({ request: { variables }, operation, schema }) {
+      async didResolveOperation({ request: { variables }, contextValue, operation, schema }) {
+        if (!contextValue.is('multipart/form-data')) {
+          return; // `graphqlUploadExpress` only adds files to these requests
+        }
+
         const isMisplaced = ([name, value]: [string, unknown]) => {
           const definition = operation.variableDefinitions?.find(({ variable }) => variable.name.value === name);
           return hasMisplacedUpload(value, definition && (typeFromAST(schema, definition.type) as GraphQLInputType));
