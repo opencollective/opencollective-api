@@ -156,12 +156,24 @@ async function getTemporaryQuote(
 async function createRecipient(
   connectedAccount: ConnectedAccount,
   payoutMethod: PayoutMethod,
-): Promise<RecipientAccount & { payoutMethodId: number }> {
+): Promise<RecipientAccount & { payoutMethodId: number; payoutMethodUpdatedAt: string }> {
   const recipient = await transferwise.createRecipientAccount(connectedAccount, {
     ...(<RecipientAccount>payoutMethod.data),
   });
 
-  return { ...recipient, payoutMethodId: payoutMethod.id };
+  return { ...recipient, payoutMethodId: payoutMethod.id, payoutMethodUpdatedAt: payoutMethod.updatedAt.toISOString() };
+}
+
+/** Uses the recipient saved on the expense, unless its payout method was replaced or edited since then */
+async function getOrCreateRecipient(
+  connectedAccount: ConnectedAccount,
+  payoutMethod: PayoutMethod,
+  expense: Expense,
+): Promise<RecipientAccount> {
+  return get(expense.data, 'recipient.payoutMethodId') === payoutMethod.id &&
+    get(expense.data, 'recipient.payoutMethodUpdatedAt') === payoutMethod.updatedAt.toISOString()
+    ? (expense.data.recipient as RecipientAccount)
+    : createRecipient(connectedAccount, payoutMethod);
 }
 
 async function quoteExpense(
@@ -259,11 +271,7 @@ async function validateTransferRequirements(
   if (!payoutMethod) {
     payoutMethod = await expense.getPayoutMethod();
   }
-  const recipient =
-    get(expense.data, 'recipient.payoutMethodId') === payoutMethod.id
-      ? (expense.data.recipient as RecipientAccount)
-      : await createRecipient(connectedAccount, payoutMethod);
-
+  const recipient = await getOrCreateRecipient(connectedAccount, payoutMethod, expense);
   await expense.update({ data: { ...expense.data, recipient } });
   const quote = await quoteExpense(connectedAccount, payoutMethod, expense, recipient.id);
   return await transferwise.validateTransferRequirements(connectedAccount, {
@@ -316,11 +324,7 @@ async function createTransfer(
     payoutMethod = await expense.getPayoutMethod();
   }
 
-  const recipient =
-    get(expense.data, 'recipient.payoutMethodId') === payoutMethod.id
-      ? (expense.data.recipient as RecipientAccount)
-      : await createRecipient(connectedAccount, payoutMethod);
-
+  const recipient = await getOrCreateRecipient(connectedAccount, payoutMethod, expense);
   const transferNature = options?.details?.transferNature;
   const quote = await quoteExpense(connectedAccount, payoutMethod, expense, recipient.id, transferNature);
   const paymentOption = quote['paymentOption'];
