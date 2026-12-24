@@ -218,7 +218,12 @@ class Expense extends ModelWithPublicId<
   ) {
     const submittedByUser = await this.getSubmitterUser();
     const submittedByUserCollective = await Collective.findByPk(submittedByUser!.CollectiveId);
-    const fromCollective = this.fromCollective || (await Collective.findByPk(this.FromCollectiveId));
+    // `this.fromCollective` is stale when the payee changed after it was loaded (e.g. `editExpense` loads it, then
+    // moves an invite draft to the invited payee on submission): only reuse it if it still matches `FromCollectiveId`
+    const fromCollective =
+      this.fromCollective?.id === this.FromCollectiveId
+        ? this.fromCollective
+        : await Collective.findByPk(this.FromCollectiveId);
     if (!this.collective) {
       this.collective = await this.getCollective();
     }
