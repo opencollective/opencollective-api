@@ -17,7 +17,6 @@ import MemberRoles, { MemberRolesForPrivateAccounts } from '../../constants/role
 import { hasFeature } from '../../lib/allowed-features';
 import { isCollectiveDeletable } from '../../lib/collectivelib';
 import { filterContributors } from '../../lib/contributors';
-import { getSupportedExpenseTypes } from '../../lib/expenses';
 import logger from '../../lib/logger';
 import { canSeePrivateAccount } from '../../lib/private-accounts';
 import { canSeeLegalName } from '../../lib/user-permissions';
@@ -40,7 +39,6 @@ import {
   MemberType,
   OrderStatusType,
   OrderType,
-  PaymentMethodType,
   TierType,
 } from './types';
 
@@ -63,54 +61,8 @@ const BackersStatsType = new GraphQLObjectType({
           return stats.all;
         },
       },
-      users: {
-        description: 'Number of individuals that have given money to this collective',
-        type: GraphQLInt,
-        resolve(stats) {
-          return stats.USER || 0;
-        },
-      },
-      organizations: {
-        description: 'Number of organizations that have given money to this collective',
-        type: GraphQLInt,
-        resolve(stats) {
-          return stats.ORGANIZATION || 0;
-        },
-      },
     };
   },
-});
-
-const PlanType = new GraphQLObjectType({
-  name: 'PlanType',
-  description: 'The name of the current plan and its characteristics.',
-  fields: () => ({
-    // We always have to return an id for apollo's caching
-    id: {
-      type: GraphQLInt,
-      resolve(collective) {
-        return collective.id;
-      },
-    },
-    name: {
-      type: GraphQLString,
-    },
-    hostedCollectives: {
-      type: GraphQLInt,
-    },
-    hostDashboard: {
-      type: GraphQLBoolean,
-    },
-    manualPayments: {
-      type: GraphQLBoolean,
-    },
-    hostFees: {
-      type: GraphQLBoolean,
-    },
-    hostFeeSharePercent: {
-      type: GraphQLFloat,
-    },
-  }),
 });
 
 export const CollectiveStatsType = new GraphQLObjectType({
@@ -198,7 +150,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
       company: { type: GraphQLString },
       description: { type: GraphQLString },
       longDescription: { type: GraphQLString },
-      expensePolicy: { type: GraphQLString },
       tags: { type: new GraphQLList(GraphQLString) },
       location: {
         type: LocationType,
@@ -209,7 +160,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
       endsAt: { type: DateString },
       timezone: { type: GraphQLString },
       hostFeePercent: { type: GraphQLFloat },
-      platformFeePercent: { type: GraphQLFloat },
       currency: { type: GraphQLString },
       image: { type: GraphQLString },
       imageUrl: {
@@ -231,9 +181,7 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
         description: 'Private instructions related to an event',
       },
       slug: { type: GraphQLString },
-      path: { type: GraphQLString },
       isHost: { type: GraphQLBoolean },
-      isTrustedHost: { type: new GraphQLNonNull(GraphQLBoolean) },
       isFirstPartyHost: { type: new GraphQLNonNull(GraphQLBoolean) },
       isVerified: { type: new GraphQLNonNull(GraphQLBoolean) },
       isIncognito: { type: GraphQLBoolean },
@@ -241,7 +189,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
       isFrozen: { type: new GraphQLNonNull(GraphQLBoolean), description: 'Whether this account is frozen' },
       isSuspended: { type: new GraphQLNonNull(GraphQLBoolean), description: 'Whether this account is suspended' },
       isGuest: { type: GraphQLBoolean },
-      canApply: { type: GraphQLBoolean },
       canContact: { type: new GraphQLNonNull(GraphQLBoolean) },
       isArchived: { type: GraphQLBoolean },
       isApproved: { type: GraphQLBoolean },
@@ -299,10 +246,6 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
         type: CollectiveStatsType,
         deprecationReason: '2025-07-10: Please use GraphQL V2',
       },
-      supportedExpenseTypes: {
-        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLString))),
-        description: 'The list of expense types supported by this account',
-      },
       twitterHandle: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
       repositoryUrl: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
       website: { type: GraphQLString, deprecationReason: '2023-01-16: Please use socialLinks' },
@@ -331,31 +274,12 @@ export const CollectiveInterfaceType = new GraphQLInterfaceType({
           limit: { type: GraphQLInt },
         },
       },
-      paymentMethods: {
-        type: new GraphQLList(PaymentMethodType),
-        args: {
-          limit: { type: GraphQLInt },
-          hasBalanceAboveZero: { type: GraphQLBoolean },
-          type: {
-            type: new GraphQLList(GraphQLString),
-            description: 'Filter on given types  (creditcard, giftcard, etc.)',
-          },
-        },
-      },
       connectedAccounts: { type: new GraphQLList(ConnectedAccountType) },
       features: {
         type: new GraphQLNonNull(GraphQLCollectiveFeatures),
         description: 'Describes the features enabled and available for this collective',
       },
-      plan: {
-        type: PlanType,
-        deprecationReason: '2026-04-02: Replaced by new pricing',
-      },
       contributionPolicy: { type: GraphQLString },
-      categories: {
-        type: new GraphQLNonNull(new GraphQLList(GraphQLString)),
-        description: 'Categories set by Open Collective to help moderation.',
-      },
       policies: {
         type: new GraphQLNonNull(GraphQLPolicies),
         description:
@@ -484,12 +408,6 @@ const CollectiveFields = () => {
         return collective.longDescription;
       },
     },
-    expensePolicy: {
-      type: GraphQLString,
-      resolve(collective) {
-        return collective.expensePolicy;
-      },
-    },
     tags: {
       type: new GraphQLList(GraphQLString),
       resolve(collective) {
@@ -547,12 +465,6 @@ const CollectiveFields = () => {
       type: GraphQLFloat,
       resolve(collective) {
         return collective.hostFeePercent;
-      },
-    },
-    platformFeePercent: {
-      type: GraphQLFloat,
-      resolve(collective) {
-        return collective.platformFeePercent;
       },
     },
     currency: {
@@ -628,23 +540,12 @@ const CollectiveFields = () => {
         return collective.slug;
       },
     },
-    path: {
-      type: GraphQLString,
-      async resolve(collective) {
-        return await collective.getUrlPath();
-      },
-    },
     isHost: {
       description: 'Returns whether this collective can host other collectives (ie. has a Stripe Account connected)',
       type: GraphQLBoolean,
       resolve(collective) {
         return collective.isHost();
       },
-    },
-    isTrustedHost: {
-      type: new GraphQLNonNull(GraphQLBoolean),
-      description: 'Returns whether this host is trusted or not',
-      resolve: collective => Boolean(get(collective, 'data.isTrustedHost')),
     },
     isFirstPartyHost: {
       type: new GraphQLNonNull(GraphQLBoolean),
@@ -656,13 +557,6 @@ const CollectiveFields = () => {
       description: 'Whether the account is verified',
       resolve(collective) {
         return get(collective, 'data.isVerified') || false;
-      },
-    },
-    canApply: {
-      description: 'Returns whether this host accepts applications for new collectives',
-      type: GraphQLBoolean,
-      resolve(collective) {
-        return collective.canApply();
       },
     },
     canContact: {
@@ -926,13 +820,6 @@ const CollectiveFields = () => {
         });
       },
     },
-    supportedExpenseTypes: {
-      type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(GraphQLString))),
-      description: 'The list of expense types supported by this account',
-      resolve(collective, _, req) {
-        return getSupportedExpenseTypes(collective, { loaders: req.loaders });
-      },
-    },
     twitterHandle: {
       type: GraphQLString,
       deprecationReason: '2023-01-16: Please use socialLinks',
@@ -1018,53 +905,6 @@ const CollectiveFields = () => {
         });
       },
     },
-    paymentMethods: {
-      type: new GraphQLList(PaymentMethodType),
-      args: {
-        limit: { type: GraphQLInt },
-        hasBalanceAboveZero: { type: GraphQLBoolean },
-        type: { type: new GraphQLList(GraphQLString) },
-      },
-      async resolve(collective, args, req) {
-        if (!req.remoteUser || !req.remoteUser.isAdminOfCollective(collective)) {
-          return [];
-        }
-        let paymentMethods = await req.loaders.PaymentMethod.findByCollectiveId.load(collective.id);
-        // Filter Payment Methods used by Hosts for "Add Funds"
-        if (collective.type === 'ORGANIZATION' || collective.type === 'USER') {
-          paymentMethods = paymentMethods.filter(pm => !(pm.service === 'opencollective' && pm.type === 'host'));
-        }
-        // Filter only "saved" stripe Payment Methods
-        // In the future we should only return the "saved" whatever the service
-        paymentMethods = paymentMethods.filter(pm => pm.service !== 'stripe' || pm.saved);
-
-        paymentMethods = paymentMethods.filter(pm => !(pm.data && pm.data.hidden));
-
-        if (args.type) {
-          paymentMethods = paymentMethods.filter(pm => args.type.map(t => t.toLowerCase()).includes(pm.type));
-        }
-        paymentMethods = paymentMethods.filter(pm => pm.isConfirmed());
-        if (args.hasBalanceAboveZero) {
-          const filteredArray = [];
-          for (const paymentMethod of paymentMethods) {
-            const balance = await paymentMethod.getBalanceForUser(req.remoteUser);
-            if (balance.amount > 0) {
-              filteredArray.push(paymentMethod);
-            }
-            if (args.limit && filteredArray.length >= args.limit) {
-              break;
-            }
-          }
-          paymentMethods = filteredArray;
-        }
-        if (args.limit) {
-          paymentMethods = paymentMethods.slice(0, args.limit);
-        }
-
-        const now = new Date();
-        return paymentMethods.filter(pm => !pm.expiryDate || pm.expiryDate > now);
-      },
-    },
     connectedAccounts: {
       type: new GraphQLList(ConnectedAccountType),
       description: 'The list of connected accounts (Stripe, PayPal, etc ...). Admin only. Scope: "connectedAccounts".',
@@ -1082,13 +922,6 @@ const CollectiveFields = () => {
       description: 'Describes the features enabled and available for this collective',
       resolve: collective => collective,
     },
-    plan: {
-      type: PlanType,
-      deprecationReason: '2026-04-02: Replaced by new pricing',
-      resolve(collective) {
-        return collective.getLegacyPlan();
-      },
-    },
     stats: {
       type: CollectiveStatsType,
       deprecationReason: '2025-07-10: Please use GraphQL V2',
@@ -1100,12 +933,6 @@ const CollectiveFields = () => {
       type: GraphQLString,
       resolve(collective) {
         return collective.contributionPolicy;
-      },
-    },
-    categories: {
-      type: new GraphQLNonNull(new GraphQLList(GraphQLString)),
-      resolve(collective) {
-        return get(collective.data, 'categories', []);
       },
     },
     policies: {
