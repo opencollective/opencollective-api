@@ -2228,7 +2228,7 @@ const checkCanRecordManualPaymentToPayee = async (
   }
 
   // Archived projects and events have no host until they're unarchived
-  if (payee?.deactivatedAt && payee.ParentCollectiveId) {
+  if (payee?.deactivatedAt && [CollectiveType.PROJECT, CollectiveType.EVENT].includes(payee.type)) {
     throw new Forbidden('This payee is archived: unarchive it before recording a payment.');
   }
 

@@ -8628,6 +8628,32 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
           expect(await expense.reload()).to.have.property('status', 'APPROVED');
           expect(await models.Transaction.count({ where: { ExpenseId: expense.id } })).to.eq(0);
         });
+
+        it('Records a manual payment to an archived vendor', async () => {
+          const payee = await fakeVendor({
+            ParentCollectiveId: host.id,
+            HostCollectiveId: null,
+            isActive: false,
+            deactivatedAt: new Date(),
+          });
+          const expense = await fakeExpense({
+            amount: 1000,
+            currency: collective.currency,
+            FromCollectiveId: payee.id,
+            CollectiveId: collective.id,
+            status: 'APPROVED',
+          });
+          await fakeTransaction({ type: 'CREDIT', CollectiveId: collective.id, amount: 1000 });
+          const mutationParams = {
+            expenseId: expense.id,
+            action: 'PAY',
+            paymentParams: { totalAmountPaidInHostCurrency: 1000, forceManual: true },
+          };
+          const result = await graphqlQueryV2(processExpenseMutation, mutationParams, hostAdmin);
+
+          expect(result.errors).to.not.exist;
+          expect(result.data.processExpense.status).to.eq('PAID');
+        });
       });
 
       describe('Taxes', () => {
