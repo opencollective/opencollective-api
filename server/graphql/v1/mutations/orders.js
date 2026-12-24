@@ -409,11 +409,11 @@ export async function createOrder(order, req) {
       if (tier.data?.singleTicket) {
         if (order.quantity > 1) {
           throw new Error('Cannot order more than 1 ticket per account');
-        } else if (order.fromCollective) {
+        } else if (order.fromCollective || remoteUser) {
           const existingTicket = await models.Order.findOne({
             where: {
               TierId: tier.id,
-              FromCollectiveId: order.fromCollective.id,
+              FromCollectiveId: order.fromCollective?.id ?? remoteUser.CollectiveId,
               status: { [Op.not]: [status.ERROR, status.EXPIRED, status.NEW] },
             },
           });

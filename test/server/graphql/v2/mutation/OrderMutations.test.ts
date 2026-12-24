@@ -1571,6 +1571,46 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
           expect(result.errors).to.exist;
           expect(result.errors![0].message).to.equal('No more tickets left for My Tier');
         });
+
+        it('is limited to one ticket per account when the tier says so, with or without a contributing account', async () => {
+          const tier = await fakeTier({
+            CollectiveId: toCollective.id,
+            type: 'TICKET',
+            amount: 0,
+            amountType: 'FIXED',
+            data: { singleTicket: true },
+          });
+          const user = await fakeUser();
+          const orderTicket = (params: Record<string, unknown>) =>
+            callCreateOrder(
+              {
+                order: {
+                  tier: { legacyId: tier.id },
+                  toAccount: { legacyId: toCollective.id },
+                  amount: { valueInCents: 0 },
+                  frequency: 'ONETIME',
+                  ...params,
+                },
+              },
+              user,
+            );
+
+          const firstResult = await orderTicket({});
+          firstResult.errors && console.error(firstResult.errors);
+          expect(firstResult.errors).to.not.exist;
+          for (const params of [{}, { fromAccount: { legacyId: user.CollectiveId } }]) {
+            const result = await orderTicket(params);
+            expect(result.errors).to.exist;
+            expect(result.errors![0].message).to.equal('Cannot order more than 1 ticket per account');
+          }
+          expect(await models.Order.count({ where: { TierId: tier.id } })).to.eq(1);
+
+          // Another account can still get its own ticket
+          const organization = await fakeOrganization({ admin: user });
+          const organizationResult = await orderTicket({ fromAccount: { legacyId: organization.id } });
+          organizationResult.errors && console.error(organizationResult.errors);
+          expect(organizationResult.errors).to.not.exist;
+        });
       });
 
       describe('Contributor info requirements (CONTRIBUTOR_INFO_THRESHOLDS)', () => {
