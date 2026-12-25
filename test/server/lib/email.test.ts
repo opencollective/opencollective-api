@@ -263,6 +263,7 @@ describe('server/lib/email', () => {
   describe('generateFromEmailHeader', () => {
     it('sanitizes invalid characters', () => {
       expect(emailLib.generateFromEmailHeader('Hello World')).to.equal('"Hello World" <no-reply@opencollective.com>');
+      expect(emailLib.generateFromEmailHeader('Acme \\ Lab')).to.equal('"Acme \\\\ Lab" <no-reply@opencollective.com>');
       expect(emailLib.generateFromEmailHeader('Hello World <NOPE>')).to.equal(
         '"Hello World <NOPE>" <no-reply@opencollective.com>',
       );
@@ -276,6 +277,18 @@ describe('server/lib/email', () => {
           “World“     <NOPE>`,
         ),
       ).to.equal('"Hello “World“ <NOPE>" <no-reply@opencollective.com>');
+    });
+
+    it('keeps the envelope sender when the account name ends in a backslash', async () => {
+      const transport = nodemailer.createTransport({ streamTransport: true, buffer: true });
+      const info = await transport.sendMail({
+        from: emailLib.generateFromEmailHeader('Acme \\'),
+        to: 'recipient@example.com',
+        subject: 'Receipt',
+        text: 'Thank you!',
+      });
+
+      expect(info.envelope.from).to.equal('no-reply@opencollective.com');
     });
 
     it('can customize the email address', () => {
