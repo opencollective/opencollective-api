@@ -461,6 +461,11 @@ export function getNextChargeAndPeriodStartDates(status: string, order: Order): 
       nextChargeDate.add(1, 'years');
     }
 
+    // Periods that went by without a charge (e.g. contributor blocked by the host) are skipped, not charged one by one
+    while (status === 'success' && order.Subscription!.interval && nextChargeDate.isBefore(moment())) {
+      nextChargeDate.add(1, order.Subscription!.interval);
+    }
+
     // Set the next charge date to 2 months time if the subscription was made after 15th of the month.
     if (status === 'new' && order.Subscription!.interval === intervals.MONTH && nextChargeDate.date() > 15) {
       nextChargeDate.add(1, 'months');

@@ -1,8 +1,10 @@
 import { expect } from 'chai';
 import config from 'config';
+import { has } from 'lodash';
 import { createSandbox, SinonSpy, type SinonStub } from 'sinon';
 import type Stripe from 'stripe';
 
+import ExpenseStatus from '../../../../server/constants/expense-status';
 import PlatformConstants from '../../../../server/constants/platform';
 import VirtualCardProviders from '../../../../server/constants/virtual-card-providers';
 import * as budget from '../../../../server/lib/budget';
@@ -102,6 +104,116 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
     expect(body).to.contain('A card attached to Open Collective was charged $1.00.');
     expect(body).to.contain(`<a href="${config.host.website}/permalink/${expense.publicId}"`);
   });
+  describe('authorizations', () => {
+    let approve: SinonStub, decline: SinonStub;
+
+    const authorize = (id: string, amount: number) =>
+      processAuthorization({
+        data: {
+          object: {
+            id,
+            card: { id: 'card_purchases' },
+            /* eslint-disable camelcase */
+            pending_request: { currency: 'usd', amount },
+            merchant_data: { network_id: '3433223', name: 'Store' },
+            /* eslint-enable camelcase */
+            created: Math.floor(Date.now() / 1000),
+          },
+        },
+      } as Stripe.Event);
+
+    const countHolds = () =>
+      models.Expense.count({ where: { VirtualCardId: 'card_purchases', status: ExpenseStatus.PROCESSING } });
+
+    beforeEach(async () => {
+      approve = stripe.issuing.authorizations.approve as SinonStub;
+      decline = sandbox.stub(stripe.issuing.authorizations, 'decline').resolves();
+      await fakeVirtualCard({
+        id: 'card_purchases',
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        provider: VirtualCardProviders.STRIPE,
+        UserId: user.id,
+      });
+      (budget.getBalanceAmount as SinonStub).restore();
+      await fakeTransaction({ CollectiveId: collective.id, HostCollectiveId: host.id, amount: 10000 });
+    });
+
+    it('approves a purchase of the whole balance, and declines the next one', async () => {
+      const expense = await authorize('iauth_1', 10000);
+      expect(expense.status).to.equal(ExpenseStatus.PROCESSING);
+      await expect(authorize('iauth_2', 100)).to.be.rejectedWith('Balance not sufficient');
+
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      // eslint-disable-next-line camelcase
+      expect(decline).to.have.been.calledOnceWith('iauth_2', { metadata: { oc_decline_code: 'collective_balance' } });
+      expect(await countHolds()).to.equal(1);
+    });
+
+    it('approves the checks of a card, made with an amount of 0', async () => {
+      await authorize('iauth_1', 0);
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      expect(await countHolds()).to.equal(0);
+    });
+
+    it('keeps the expense of an approved purchase when its activity cannot be created', async () => {
+      sandbox.stub(models.Activity, 'create').rejects(new Error('Test error'));
+      await expect(authorize('iauth_1', 10000)).to.be.rejectedWith('Test error');
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      expect(await countHolds()).to.equal(1);
+    });
+
+    it('never approves more than the balance when two purchases are made at the same time', async () => {
+      const { getBalanceAmount } = budget;
+      let nbReads = 0;
+      sandbox.stub(budget, 'getBalanceAmount').callsFake(async (...args) => {
+        const balance = await getBalanceAmount(...args);
+        nbReads += 1;
+        await testUtils.waitForCondition(() => nbReads === 2); // Wait until both purchases have read the balance
+        return balance;
+      });
+      await Promise.allSettled([authorize('iauth_1', 10000), authorize('iauth_2', 10000)]);
+      expect(approve.callCount + decline.callCount).to.equal(2);
+      expect(approve.callCount).to.be.at.most(1);
+      expect(await countHolds()).to.equal(approve.callCount); // A declined purchase doesn't hold any funds
+    });
+
+    it('keeps the funds of a purchase on hold without a cardholder profile', async () => {
+      await user.destroy();
+      await authorize('iauth_1', 10000);
+      await expect(authorize('iauth_2', 10000)).to.be.rejectedWith('Balance not sufficient');
+
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      expect(await countHolds()).to.equal(1);
+    });
+
+    it('declines the purchases of a frozen account, but still records those approved before', async () => {
+      await authorize('iauth_1', 4000);
+      await collective.freeze('Please contact us', false);
+      await expect(authorize('iauth_2', 1000)).to.be.rejectedWith('This account is frozen');
+      expect(approve).to.have.been.calledOnceWith('iauth_1');
+      // eslint-disable-next-line camelcase
+      expect(decline).to.have.been.calledOnceWith('iauth_2', { metadata: { oc_decline_code: 'collective_frozen' } });
+
+      const charge = await processTransaction({
+        id: 'ipi_1',
+        card: 'card_purchases',
+        amount: -4000,
+        currency: 'usd',
+        type: 'capture',
+        authorization: 'iauth_1',
+        /* eslint-disable-next-line camelcase */
+        merchant_data: { network_id: '3433223', name: 'Store' },
+        created: Math.floor(Date.now() / 1000),
+      } as unknown as Stripe.Issuing.Transaction);
+      expect(charge.status).to.equal(ExpenseStatus.PAID);
+
+      await collective.unfreeze('Thank you', '');
+      await authorize('iauth_3', 1000);
+      expect(approve).to.have.been.calledWith('iauth_3');
+    });
+  });
+
   describe('zero-decimal currencies (JPY)', () => {
     let jpyCollective, virtualCard: VirtualCard;
 
@@ -132,10 +244,13 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
         currency: 'JPY',
       });
       // ¥1,000 balance, stored in cents
-      (budget.getBalanceAmount as SinonStub).resolves({
+      (budget.getBalanceAmount as SinonStub).restore();
+      await fakeTransaction({
         CollectiveId: jpyCollective.id,
+        HostCollectiveId: host.id,
+        amount: 100000,
         currency: 'JPY',
-        value: 100000,
+        hostCurrency: 'JPY',
       });
     });
 
@@ -237,6 +352,28 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       expect(credits.map(t => t.amount)).to.deep.equal([1500, 1500]);
     });
 
+    it('records a refund only once when it is processed twice at the same time', async function () {
+      if (!has(config, 'redis.serverUrl')) {
+        this.skip(); // The lock is held in Redis
+      }
+
+      const { createDoubleEntry } = models.Transaction;
+      const createStub = sandbox.stub(models.Transaction, 'createDoubleEntry').callsFake(async payload => {
+        // Wait for the other call, unless the lock holds it
+        await testUtils.waitForCondition(() => createStub.callCount === 2, { timeout: 300 }).catch(() => {});
+        return createDoubleEntry.call(models.Transaction, payload);
+      });
+      await Promise.all([
+        processTransaction(makeRefund('ipi_refund_1')),
+        processTransaction(makeRefund('ipi_refund_1')),
+      ]);
+
+      const credits = await models.Transaction.findAll({
+        where: { CollectiveId: collective.id, type: 'CREDIT', isRefund: true },
+      });
+      expect(credits.map(t => t.amount)).to.deep.equal([1500]);
+    });
+
     it('finds the same refund transactions as the former JSON path query, through the indexed expression', async () => {
       const otherCollective = await fakeCollective({ HostCollectiveId: host.id });
       const matching = await fakeTransaction({ CollectiveId: collective.id, data: { refundTransactionId: 'ipi_a' } });
@@ -294,6 +431,31 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       await virtualCard.reload();
       expect(virtualCard.spendingLimitAmount).to.be.null;
       expect(virtualCard.spendingLimitInterval).to.be.null;
+    });
+  });
+
+  describe('paused cards', () => {
+    it('keep the reason of the pause until Stripe reports them as active', async () => {
+      const pause = { pauseReason: 'MANUAL', frozenByHostBlock: '2026-03-21T00:00:00.000Z' };
+      const virtualCard = await fakeVirtualCard({
+        id: 'card_paused',
+        CollectiveId: collective.id,
+        HostCollectiveId: host.id,
+        provider: VirtualCardProviders.STRIPE,
+        data: { status: 'inactive', ...pause },
+      });
+      const receiveUpdate = async (status: string) => {
+        await processCardUpdate({
+          data: { object: { id: 'card_paused', currency: 'usd', status } },
+        } as unknown as Stripe.Event);
+        await virtualCard.reload();
+      };
+
+      await receiveUpdate('inactive');
+      expect(virtualCard.data).to.deep.equal({ id: 'card_paused', currency: 'usd', status: 'inactive', ...pause });
+
+      await receiveUpdate('active');
+      expect(virtualCard.data).to.deep.equal({ id: 'card_paused', currency: 'usd', status: 'active' });
     });
   });
 

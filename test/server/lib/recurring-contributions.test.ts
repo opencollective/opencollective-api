@@ -166,13 +166,41 @@ describe('server/lib/recurring-contributions', () => {
         },
       };
 
+      // And given that we freeze time
+      const clock = useFakeTimers({ now: new Date('2018-01-28 0:0').getTime(), toFake: ['Date'] });
+
       // When dates are updated with success
       const updatedDates = getNextChargeAndPeriodStartDates('success', mockOrder(order));
 
-      // Then both dates should be updated based on nextPeriodStart
-      // rather than nextChargeDate
-      expect(updatedDates.nextPeriodStart.getTime()).to.equal(new Date('2018-02-20 0:0').getTime());
-      expect(updatedDates.nextChargeDate.getTime()).to.equal(new Date('2018-02-20 0:0').getTime());
+      try {
+        // Then both dates should be updated based on nextPeriodStart
+        // rather than nextChargeDate
+        expect(updatedDates.nextPeriodStart.getTime()).to.equal(new Date('2018-02-20 0:0').getTime());
+        expect(updatedDates.nextChargeDate.getTime()).to.equal(new Date('2018-02-20 0:0').getTime());
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('should skip the periods that went by without a charge after success', () => {
+      const clock = useFakeTimers({ now: new Date('2018-06-10 0:0').getTime(), toFake: ['Date'] });
+      const getNextDates = (interval: Subscription['interval'], date: string) =>
+        getNextChargeAndPeriodStartDates(
+          'success',
+          mockOrder({ Subscription: { interval, nextPeriodStart: new Date(date), nextChargeDate: new Date(date) } }),
+        );
+
+      try {
+        const monthlyDates = getNextDates('month', '2018-01-20 0:0');
+        expect(monthlyDates.nextPeriodStart).to.deep.equal(new Date('2018-06-20 0:0'));
+        expect(monthlyDates.nextChargeDate).to.deep.equal(new Date('2018-06-20 0:0'));
+
+        const yearlyDates = getNextDates('year', '2015-01-20 0:0');
+        expect(yearlyDates.nextPeriodStart).to.deep.equal(new Date('2019-01-20 0:0'));
+        expect(yearlyDates.nextChargeDate).to.deep.equal(new Date('2019-01-20 0:0'));
+      } finally {
+        clock.restore();
+      }
     });
 
     it('should use the createdAt field when `nextChargeDate` is null', () => {
@@ -493,6 +521,8 @@ describe('server/lib/recurring-contributions', () => {
       });
 
       it('should update dates after successfully processing monthly ', async () => {
+        sandbox.useFakeTimers({ now: new Date('2018-01-28 0:0'), toFake: ['Date'] });
+
         // Given an order with a subscription
         const { order } = await createOrderWithSubscription('month', '2018-01-27');
         const transaction = await fakeTransaction({ OrderId: order.id });
@@ -594,6 +624,8 @@ describe('server/lib/recurring-contributions', () => {
       });
 
       it('should update dates after successfully processing yearly', async () => {
+        sandbox.useFakeTimers({ now: new Date('2018-01-28 0:0'), toFake: ['Date'] });
+
         // Given an order with a subscription
         const { order } = await createOrderWithSubscription('year', '2018-01-27');
         const transaction = await fakeTransaction({ OrderId: order.id });

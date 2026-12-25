@@ -12,6 +12,7 @@ import VirtualCardProviders from '../../constants/virtual-card-providers';
 import { VirtualCardLimitIntervals } from '../../constants/virtual-cards';
 import { isSupportedCurrency } from '../../lib/currency';
 import logger from '../../lib/logger';
+import { lockUntilResolved } from '../../lib/mutex';
 import { reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, StripeCustomToken } from '../../lib/stripe';
 import models from '../../models';
@@ -193,20 +194,9 @@ export const processAuthorization = async (event: Stripe.Event) => {
 
   const amount = convertFromStripeAmount(currency, Math.abs(stripeAuthorization.pending_request!.amount));
   const collective = virtualCard.collective!;
-  const balance = await collective.getBalanceAmount({ currency, withBlockedFunds: true });
   const stripe = await getStripeClient(host);
   if (!stripe) {
     throw new Error('Stripe not connected for Host');
-  }
-
-  if (balance.value >= amount) {
-    await stripe.issuing.authorizations.approve(stripeAuthorization.id);
-  } else {
-    await stripe.issuing.authorizations.decline(stripeAuthorization.id, {
-      // eslint-disable-next-line camelcase
-      metadata: { oc_decline_code: 'collective_balance' },
-    });
-    throw new Error('Balance not sufficient');
   }
 
   const vendor = await getOrCreateVendor(
@@ -221,21 +211,43 @@ export const processAuthorization = async (event: Stripe.Event) => {
   let expense;
 
   try {
-    expense = await models.Expense.create({
-      UserId,
-      CollectiveId: collective.id,
-      FromCollectiveId: vendor.id,
-      currency,
-      amount,
-      description,
-      VirtualCardId: virtualCard.id,
-      lastEditedById: UserId,
-      status: ExpenseStatus.PROCESSING,
-      type: ExpenseType.CHARGE,
-      incurredAt,
-      data: { authorizationId: stripeAuthorization.id },
-    });
+    // Merchants can check a card with an amount of 0, which leaves nothing to hold
+    if (amount > 0) {
+      expense = await models.Expense.create({
+        UserId,
+        CollectiveId: collective.id,
+        FromCollectiveId: vendor.id,
+        currency,
+        amount,
+        description,
+        VirtualCardId: virtualCard.id,
+        lastEditedById: UserId,
+        status: ExpenseStatus.PROCESSING,
+        type: ExpenseType.CHARGE,
+        incurredAt,
+        data: { authorizationId: stripeAuthorization.id },
+      });
+    }
 
+    // Check the balance once the expense blocks the funds, to count the other authorizations being processed
+    const isFrozen = collective.isFrozen();
+    const balance = await collective.getBalanceAmount({ currency, withBlockedFunds: true });
+    if (!isFrozen && balance.value >= 0) {
+      await stripe.issuing.authorizations.approve(stripeAuthorization.id);
+    } else {
+      await stripe.issuing.authorizations.decline(stripeAuthorization.id, {
+        // eslint-disable-next-line camelcase
+        metadata: { oc_decline_code: isFrozen ? 'collective_frozen' : 'collective_balance' },
+      });
+      throw new Error(isFrozen ? 'This account is frozen' : 'Balance not sufficient');
+    }
+  } catch (error) {
+    await expense?.destroy();
+    throw error;
+  }
+
+  // The purchase is approved: its expense must stay, even if something fails from here
+  if (expense) {
     await models.ExpenseItem.create({
       ExpenseId: expense.id,
       incurredAt,
@@ -245,12 +257,10 @@ export const processAuthorization = async (event: Stripe.Event) => {
       description: vendor.name,
     });
 
-    const user = virtualCard.user;
-
     await models.Activity.create({
       type: activities.VIRTUAL_CARD_PURCHASE,
       CollectiveId: collective.id,
-      UserId: user.id,
+      UserId,
       ExpenseId: expense.id,
       data: {
         VirtualCardId: virtualCard.id,
@@ -260,12 +270,6 @@ export const processAuthorization = async (event: Stripe.Event) => {
         currency,
       },
     });
-  } catch (error) {
-    if (expense) {
-      await models.ExpenseItem.destroy({ where: { ExpenseId: expense.id } });
-      await expense.destroy();
-    }
-    throw error;
   }
 
   return expense;
@@ -334,18 +338,21 @@ export const processTransaction = async (stripeTransaction: Stripe.Issuing.Trans
   const isRefund = stripeTransaction.type === 'refund';
   const clearedAt = moment.unix(stripeTransaction.created).toDate();
 
-  return persistVirtualCardTransaction(virtualCard, {
-    id: stripeTransaction.id,
-    amount,
-    currency,
-    vendorProviderId: stripeTransaction['merchant_data']['network_id'],
-    vendorName: stripeTransaction['merchant_data']['name'],
-    clearedAt,
-    incurredAt: clearedAt,
-    isRefund,
-    fromAuthorizationId: stripeTransaction.authorization,
-    data: { transaction: stripeTransaction },
-  });
+  // The webhook and `cron/hourly/80-reconcile-virtualcard-transactions` can process the same transaction concurrently
+  return lockUntilResolved(`stripe-issuing-transaction-${stripeTransaction.id}`, () =>
+    persistVirtualCardTransaction(virtualCard, {
+      id: stripeTransaction.id,
+      amount,
+      currency,
+      vendorProviderId: stripeTransaction['merchant_data']['network_id'],
+      vendorName: stripeTransaction['merchant_data']['name'],
+      clearedAt,
+      incurredAt: clearedAt,
+      isRefund,
+      fromAuthorizationId: stripeTransaction.authorization,
+      data: { transaction: stripeTransaction },
+    }),
+  );
 };
 
 export const processUpdatedTransaction = async (event: Stripe.Event) => {
@@ -429,7 +436,11 @@ export const processCardUpdate = async (event: Stripe.Event) => {
   }
 
   await virtualCard.update({
-    data: omit(stripeCard, ['number', 'cvc', 'exp_year', 'exp_month']),
+    data: {
+      ...omit(stripeCard, ['number', 'cvc', 'exp_year', 'exp_month']),
+      // Stripe doesn't know why we paused the card
+      ...(stripeCard.status === 'inactive' && pick(virtualCard.data, ['pauseReason', 'frozenByHostBlock'])),
+    },
     ...getSpendingLimitFromStripeCard(stripeCard),
   });
 

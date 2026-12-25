@@ -48,6 +48,7 @@ import {
   syncBackerMembershipTier,
 } from '../../../lib/order-tier-change';
 import { isBalanceOnlyCollectiveType } from '../../../lib/payments';
+import { getHostPaypalAccount } from '../../../lib/paypal';
 import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import { optsSanitizeHtmlForSimplified, sanitizeHTML } from '../../../lib/sanitize-html';
 import { checkGuestContribution, checkOrdersLimit } from '../../../lib/security/limit';
@@ -71,6 +72,7 @@ import {
   isPaypalSubscriptionPaymentMethod,
   updateSubscriptionWithPaypal,
 } from '../../../paymentProviders/paypal/subscription';
+import { getPaypalHostForOrder } from '../../../paymentProviders/paypal/subscription-host';
 import { checkIsValidBalanceAccountingCategory } from '../../common/balance-accounting-categories';
 import { checkReceiveFinancialContributions } from '../../common/features';
 import * as OrdersLib from '../../common/orders';
@@ -407,6 +409,9 @@ const orderMutations = {
 
       let paymentMethod;
       if (order.isBalanceTransfer && !order.paymentMethod) {
+        if (!req.remoteUser?.isAdminOfCollectiveOrHost(fromCollective)) {
+          throw new Forbidden("You don't have permission to transfer the balance of this account");
+        }
         const internalTransferPaymentMethod = await fromCollective!.getOrCreateInternalPaymentMethod();
         paymentMethod = internalTransferPaymentMethod;
       } else {
@@ -561,6 +566,17 @@ const orderMutations = {
         // `deactivate` can perform an external PayPal call. If it fails, the function will throw and the transaction will be rolled back.
         if (order.Subscription!.isActive) {
           await order.Subscription!.deactivate(isHostAdmin ? 'Cancelled by host admin' : undefined, host!, transaction);
+        } else if (previousStatus === OrderStatuses.PAUSED && order.Subscription!.paypalSubscriptionId) {
+          // Paused contributions are only suspended on PayPal, where they can be activated again: cancel them there too
+          const paypalHost = await getPaypalHostForOrder(order);
+          if (paypalHost && (await getHostPaypalAccount(paypalHost))) {
+            await order.Subscription!.deactivate('Cancelled while paused', paypalHost, transaction).catch(error => {
+              // Not found: the host has connected another PayPal account since
+              if (get(error, 'metadata.status') !== 404) {
+                throw error;
+              }
+            });
+          }
         }
       });
 
@@ -735,6 +751,12 @@ const orderMutations = {
 
       // Update details (eg. amount, tier)
       if (haveDetailsChanged) {
+        // Same rule as for a new payment method: the user may not have a role on the account that owns it anymore
+        const paymentMethodAccount = await order.paymentMethod?.getCollective();
+        if (paymentMethodAccount && !req.remoteUser.isAdminOfCollective(paymentMethodAccount)) {
+          checkRemoteUserCanRoot(req, { rootOnlyMessage: "You don't have permission to use this payment method" });
+        }
+
         // When the tier is not provided, keep targeting the current one, or the pending one if an upgrade is waiting
         // for a payment (see `server/lib/order-tier-change.ts`).
         const tier =
@@ -1164,6 +1186,17 @@ const orderMutations = {
                 ),
               );
 
+              // Same rule as for adding funds from this account, as its balance is held by its own host
+              if (
+                order.totalAmount > originalOrderValues.totalAmount &&
+                (await fromAccount.getHostCollective()) &&
+                !OrdersLib.canAddFundsFromAccount(fromAccount, host, req)
+              ) {
+                throw new ValidationFailed(
+                  'The total cannot be higher than the one chosen by this contributor, whose balance is held by another fiscal host',
+                );
+              }
+
               // The payment processor fee is taken from the contribution, it cannot be higher than it
               if ((order.data?.paymentProcessorFee as number) > order.totalAmount - (order.platformTipAmount || 0)) {
                 throw new ValidationFailed('Payment processor fee cannot be higher than the contribution amount');
@@ -1221,6 +1254,9 @@ const orderMutations = {
             }
 
             try {
+              if (getOrderBaseAmount(order) <= 0) {
+                throw new ValidationFailed('Amount should be greater than 0');
+              }
               order = await order.markAsPaid(req.remoteUser);
             } catch (error) {
               // Only put the edits back if no payment was recorded: otherwise they match the ledger

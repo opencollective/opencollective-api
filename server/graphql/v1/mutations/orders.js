@@ -279,6 +279,14 @@ export const assertCanSeeOrderRecipient = async (req, collective, { fromCollecti
   }
 };
 
+/** Payment methods charged with the payment intent made by `createStripePaymentIntent` (see `stripe/payment-intent.ts`) */
+const PAYMENT_INTENT_METHOD_TYPES = [
+  PAYMENT_METHOD_TYPE.PAYMENT_INTENT,
+  PAYMENT_METHOD_TYPE.US_BANK_ACCOUNT,
+  PAYMENT_METHOD_TYPE.SEPA_DEBIT,
+  PAYMENT_METHOD_TYPE.LINK,
+];
+
 export async function createOrder(order, req) {
   debug('Beginning creation of order', order);
   const { loaders, ip: reqIp, mask: reqMask } = req;
@@ -315,7 +323,13 @@ export async function createOrder(order, req) {
 
   const receiveOrdersStatus = await checkReceiveFinancialContributions(collective, req, { ignoreActive: true });
 
-  if (!['ACTIVE', 'AVAILABLE'].includes(receiveOrdersStatus) && !order.isBalanceTransfer) {
+  // The balance of an account can still be sent to an account that does not accept contributions
+  const isBalanceTransfer =
+    order.isBalanceTransfer &&
+    !order.tier &&
+    order.paymentMethod?.type === PAYMENT_METHOD_TYPE.COLLECTIVE &&
+    !order.paymentMethod.stripePaymentIntentId;
+  if (!['ACTIVE', 'AVAILABLE'].includes(receiveOrdersStatus) && !isBalanceTransfer) {
     throw new Forbidden('This collective cannot receive financial contributions');
   }
 
@@ -329,7 +343,7 @@ export async function createOrder(order, req) {
     throw new ValidationFailed('Subscriptions cannot be free');
   }
 
-  if (order.paymentMethod?.type === PAYMENT_METHOD_TYPE.PAYMENT_INTENT && order.paymentMethod?.stripePaymentIntentId) {
+  if (order.paymentMethod?.stripePaymentIntentId) {
     const stripePaymentIntentId = order.paymentMethod.stripePaymentIntentId;
     const existingOrder = await Order.findOne({
       where: {
@@ -342,21 +356,12 @@ export async function createOrder(order, req) {
     }
   }
 
-  await checkOrdersLimit(order, reqIp, reqMask);
   if (order.paymentMethod?.type === PAYMENT_METHOD_TYPE.MANUAL) {
     await checkManualOrdersLimit(remoteUser, reqIp);
   }
   // Persisted on the order so the Stripe webhook can release them for Payment Intent orders, which are confirmed
   // asynchronously (other payment methods are released by `cleanOrdersLimit` below, once the order is processed)
   const ordersLimitKeys = getOrdersLimitKeys(order, reqIp, reqMask);
-  await orderFraudProtection(req, order).catch(error => {
-    reportErrorToSentry(error, { transactionName: 'orderFraudProtection', user: req.remoteUser });
-    throw new ValidationFailed(
-      "There's something wrong with the payment, please contact support@opencollective.com.",
-      undefined,
-      { includeId: true },
-    );
-  });
 
   let orderCreated, isGuest, guestToken;
   try {
@@ -382,6 +387,11 @@ export async function createOrder(order, req) {
         throw new Error(
           `This tier (#${tier.id}) doesn't belong to the given Collective (${collective.name} #${collective.id})`,
         );
+      } else if (
+        host?.settings?.disabledTierTypes?.includes(tier.type) &&
+        !models.Tier.getAllowedTierTypes(collective, host).includes(tier.type)
+      ) {
+        throw new ValidationFailed('This tier type is not allowed by the fiscal host of this account');
       }
     }
 
@@ -404,11 +414,11 @@ export async function createOrder(order, req) {
       if (tier.data?.singleTicket) {
         if (order.quantity > 1) {
           throw new Error('Cannot order more than 1 ticket per account');
-        } else if (order.fromCollective) {
+        } else if (order.fromCollective || remoteUser) {
           const existingTicket = await models.Order.findOne({
             where: {
               TierId: tier.id,
-              FromCollectiveId: order.fromCollective.id,
+              FromCollectiveId: order.fromCollective?.id ?? remoteUser.CollectiveId,
               status: { [Op.not]: [status.ERROR, status.EXPIRED, status.NEW] },
             },
           });
@@ -465,6 +475,17 @@ export async function createOrder(order, req) {
       throw new Error(`Invalid currency. Expected ${currency}.`);
     }
 
+    // Counted on the contributing account: only once we know that the user can contribute from it
+    await checkOrdersLimit(order, reqIp, reqMask);
+    await orderFraudProtection(req, order).catch(error => {
+      reportErrorToSentry(error, { transactionName: 'orderFraudProtection', user: req.remoteUser });
+      throw new ValidationFailed(
+        "There's something wrong with the payment, please contact support@opencollective.com.",
+        undefined,
+        { includeId: true },
+      );
+    });
+
     // Guest contribution
     let captchaResponse;
     if (!fromCollective) {
@@ -488,7 +509,8 @@ export async function createOrder(order, req) {
         location: undefined,
         currency: order.currency,
       };
-      const guestOptions = { throwIfAVerifiedAccountExists: !host.data?.isTrustedHost };
+      // Free tickets: sign in when the email has an account
+      const guestOptions = { throwIfAVerifiedAccountExists: !host.data?.isTrustedHost || !paymentRequired };
       const guestProfile = await getOrCreateGuestProfile(guestInfoInput, creationRequest, guestOptions);
       if (!canUseFeature(guestProfile.user, FEATURE.ORDER)) {
         throw new FeatureNotAllowedForUser();
@@ -652,7 +674,8 @@ export async function createOrder(order, req) {
         isGuest,
         isBalanceTransfer: order.isBalanceTransfer,
         fromAccountInfo: order.fromAccountInfo,
-        ...(order.paymentMethod?.stripePaymentIntentId
+        // The other types of payment methods never charge this intent
+        ...(order.paymentMethod?.stripePaymentIntentId && PAYMENT_INTENT_METHOD_TYPES.includes(order.paymentMethod.type)
           ? {
               stripePaymentIntent: {
                 id: order.paymentMethod.stripePaymentIntentId,
@@ -712,7 +735,9 @@ export async function createOrder(order, req) {
     } else if (collective.type === CollectiveType.EVENT) {
       // Free ticket, mark as processed and add user as an ATTENDEE
       await orderCreated.update({ status: 'PAID', processedAt: new Date() });
-      await collective.addUserWithRole(remoteUser, roles.ATTENDEE, { TierId: tier?.id }, { order: orderCreated });
+      // Like for paid tickets, the attendee is the account of the order: it can be an incognito profile or an organization
+      const attendee = { id: remoteUser.id, CollectiveId: fromCollective.id };
+      await collective.addUserWithRole(attendee, roles.ATTENDEE, { TierId: tier?.id }, { order: orderCreated });
       await models.Activity.create({
         type: activities.TICKET_CONFIRMED,
         CollectiveId: collective.id,
@@ -863,12 +888,21 @@ async function processOrderConfirmation(order, remoteUser) {
     // As August 2020, we're transitionning from PENDING to REQUIRE_CLIENT_CONFIRMATION
     // PENDING can be safely removed after a few days (it will be dedicated for "Manual" payments)
     throw new Error('Order can only be confirmed if its status is ERROR, PENDING or REQUIRE_CLIENT_CONFIRMATION.');
+  } else if (order.status === status.ERROR && !order.processedAt) {
+    // Its first payment was refused: trying again takes a new contribution
+    throw new Error('The payment for this contribution failed. Please make a new contribution.');
   }
 
   await assertNotBlockedByHost(order.collective.HostCollectiveId, {
     user: remoteUser,
     accounts: [order.fromCollective],
   });
+
+  // The permissions of the user on the account that owns the payment method may have changed since the order was created
+  const paymentMethodAccount = await order.paymentMethod.getCollective();
+  if (paymentMethodAccount && !remoteUser.isAdminOfCollective(paymentMethodAccount)) {
+    throw new Forbidden("You don't have permission to use this payment method");
+  }
 
   try {
     // If it's a first order -> executeOrder

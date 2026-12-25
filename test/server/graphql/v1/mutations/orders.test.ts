@@ -4,6 +4,7 @@ import { createSandbox } from 'sinon';
 
 import OrderStatuses from '../../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../../server/constants/paymentMethods';
+import roles from '../../../../../server/constants/roles';
 import { TransactionKind } from '../../../../../server/constants/transaction-kind';
 import { idEncode } from '../../../../../server/graphql/v2/identifiers';
 import { sleep } from '../../../../../server/lib/utils';
@@ -14,6 +15,7 @@ import {
   fakeActiveHost,
   fakeCollective,
   fakeOrder,
+  fakeOrganization,
   fakePaymentMethod,
   fakeTransaction,
   fakeUser,
@@ -71,8 +73,9 @@ describe('server/graphql/v1/mutations/orders', () => {
       service = PAYMENT_METHOD_SERVICE.STRIPE,
       type = PAYMENT_METHOD_TYPE.CREDITCARD,
       recurring = false,
+      paymentMethodAccountId = user.CollectiveId,
     } = {}) => {
-      const paymentMethod = await fakePaymentMethod({ service, type, CollectiveId: user.CollectiveId });
+      const paymentMethod = await fakePaymentMethod({ service, type, CollectiveId: paymentMethodAccountId });
       const order = await fakeOrder(
         {
           CreatedByUserId: user.id,
@@ -149,6 +152,54 @@ describe('server/graphql/v1/mutations/orders', () => {
       await order.reload();
       expect(order.status).to.eq(OrderStatuses.ACTIVE);
       expect(order.data?.lockedAt).to.not.exist;
+    });
+
+    it('does not charge a contribution whose first payment failed', async () => {
+      const processOrder = stubCharge(creditcard);
+      const order = await createOrderToConfirm();
+      await order.update({ status: OrderStatuses.ERROR });
+
+      const result = await confirm(order);
+      expect(result.errors[0].message).to.eq(
+        'The payment for this contribution failed. Please make a new contribution.',
+      );
+      expect(processOrder.callCount).to.eq(0);
+      await order.reload();
+      expect(order.status).to.eq(OrderStatuses.ERROR);
+    });
+
+    for (const recurring of [false, true]) {
+      it(`only confirms a ${recurring ? 'failed recurring' : 'one-time'} contribution if the user can still use its payment method`, async () => {
+        const processOrder = stubCharge(creditcard);
+        const organization = await fakeOrganization({ admin: user });
+        const order = await createOrderToConfirm({ recurring, paymentMethodAccountId: organization.id });
+
+        // The user is not an admin of the organization anymore
+        await models.Member.destroy({
+          where: { CollectiveId: organization.id, MemberCollectiveId: user.CollectiveId, role: roles.ADMIN },
+        });
+        const result = await confirm(order);
+        expect(result.errors[0].message).to.match(/You don't have (enough )?permissions? to use this payment method/);
+        expect(processOrder.callCount).to.eq(0);
+
+        // The user is back in the organization
+        await organization.addUserWithRole(user, roles.ADMIN);
+        const secondResult = await confirm(order);
+        expect(secondResult.errors).to.not.exist;
+        expect(processOrder.callCount).to.eq(1);
+      });
+    }
+
+    it('confirms a contribution after the expiry date that was recorded for its card', async () => {
+      const processOrder = stubCharge(creditcard);
+      const order = await createOrderToConfirm({ recurring: true });
+      // Banks can renew a card, but the date that we recorded does not change
+      const expiryDate = new Date('2020-01-31');
+      await models.PaymentMethod.update({ expiryDate }, { where: { id: order.PaymentMethodId! } });
+
+      const result = await confirm(order);
+      expect(result.errors).to.not.exist;
+      expect(processOrder.callCount).to.eq(1);
     });
 
     it('returns a coded error when the contribution stays locked by another process', async function () {

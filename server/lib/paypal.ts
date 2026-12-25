@@ -1,5 +1,6 @@
 /* eslint-disable camelcase */
 import paypal from '@paypal/payouts-sdk';
+import { TokenCache } from '@paypal/payouts-sdk/lib/core/token_cache';
 import config from 'config';
 import express from 'express';
 import { difference, find } from 'lodash';
@@ -20,6 +21,7 @@ import {
 } from '../types/paypal';
 
 import { floatAmountToCents } from './currency';
+import { crypto } from './encryption';
 import logger from './logger';
 
 const getPaypalWebhookUrl = (host: Collective) => {
@@ -50,7 +52,10 @@ const getPayPalClient = ({
       ? new paypal.core.LiveEnvironment(clientId, token)
       : new paypal.core.SandboxEnvironment(clientId, token);
 
-  return new paypal.core.PayPalHttpClient(environment);
+  const client = new paypal.core.PayPalHttpClient(environment);
+  // One access token per client ID and secret
+  client._cache = TokenCache.cacheForEnvironment({ clientId: `${clientId}_${crypto.hash(token!)}` });
+  return client;
 };
 
 const executeRequest = async <T>(
