@@ -129,6 +129,22 @@ describe('cron/weekly/send-platform-billing-overdue-notifications', () => {
     expect(sendEmailSpy.called).to.be.false;
   });
 
+  it('should not send notifications to archived accounts', async () => {
+    const collective = await fakeCollective({ admin: await fakeUser(), deactivatedAt: new Date() });
+    const pastDueDate = moment().subtract(7, 'days').toDate();
+    await fakeExpense({
+      createdAt: pastDueDate,
+      CollectiveId: collective.id,
+      type: ExpenseType.PLATFORM_BILLING,
+      status: ExpenseStatus.APPROVED,
+      data: { bill: fakePlatformBill({ dueDate: pastDueDate }) },
+    });
+
+    await run();
+    await sleep(50);
+    expect(sendEmailSpy.called).to.be.false;
+  });
+
   it('should not send duplicate notifications within a week', async () => {
     // Create test data
     const admin = await fakeUser();

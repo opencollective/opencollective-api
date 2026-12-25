@@ -4,7 +4,7 @@ import * as SentrySdk from '@sentry/node';
 import { expect } from 'chai';
 import config from 'config';
 import type { SinonStub } from 'sinon';
-import { assert, createSandbox } from 'sinon';
+import { assert, createSandbox, match } from 'sinon';
 
 import status from '../../../../server/constants/expense-status';
 import * as libCurrency from '../../../../server/lib/currency';
@@ -305,6 +305,60 @@ describe('server/paymentProviders/paypal/payouts.js', () => {
           time_processed: '2024-08-15T10:30:00Z',
         },
       });
+    });
+
+    it('does not record the payment again if the status could not be updated', async () => {
+      stubOf(paypalLib.getBatchInfo).resolves({
+        items: [
+          {
+            transaction_status: 'SUCCESS',
+            payout_item: { sender_item_id: expense.id.toString() },
+            payout_batch_id: 'fake-batch-id',
+          },
+        ],
+      });
+      sandbox
+        .stub(Expense.prototype, 'update')
+        .callThrough()
+        .withArgs(match({ status: 'PAID' }))
+        .onFirstCall()
+        .rejects(new Error('Connection terminated'));
+
+      await paypalPayouts.checkBatchStatus([expense]);
+      expect((await expense.reload()).status).to.equal('PROCESSING');
+      await paypalPayouts.checkBatchStatus([expense]);
+      expect((await expense.reload()).status).to.equal('PAID');
+      expect(await expense.getTransactions({ where: { kind: 'EXPENSE' } })).to.have.length(2);
+    });
+
+    it('refunds the transactions when the money is returned after a SUCCESS', async () => {
+      const initialBalance = await collective.getBalance();
+      const checkBatchWithStatus = async (transactionStatus: string) => {
+        stubOf(paypalLib.getBatchInfo).resolves({
+          items: [
+            {
+              transaction_status: transactionStatus,
+              payout_item: { sender_item_id: expense.id.toString() },
+              payout_batch_id: 'fake-batch-id',
+              payout_item_fee: { currency: 'USD', value: '1.23' },
+              errors: { message: 'A message from PayPal' },
+            },
+          ],
+        });
+        await paypalPayouts.checkBatchStatus([expense]);
+        await expense.reload();
+      };
+
+      await checkBatchWithStatus('SUCCESS');
+      expect(expense.status).to.equal('PAID');
+      expect(await collective.getBalance()).to.equal(initialBalance - 10123);
+
+      await checkBatchWithStatus('RETURNED');
+      expect(expense.status).to.equal('ERROR');
+      expect(await collective.getBalance()).to.equal(initialBalance);
+      const payments = await expense.getTransactions({ where: { kind: 'EXPENSE', isRefund: false } });
+      expect(payments).to.have.length(2);
+      expect(payments.every(payment => payment.RefundTransactionId)).to.be.true;
     });
 
     it('records a successful payment outcome metric when the payout item succeeds', async () => {

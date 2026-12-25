@@ -10,12 +10,16 @@ import { SupportedCurrency } from '../../../server/constants/currencies';
 import models, { Collective } from '../../../server/models';
 import Expense from '../../../server/models/Expense';
 import {
+  fakeActiveHost,
   fakeCollective,
   fakeExpense,
   fakeExpenseItem,
   fakePaidExpense,
+  fakePayoutMethod,
+  fakeProject,
   fakeTransaction,
   fakeUser,
+  fakeVendor,
 } from '../../test-helpers/fake-data';
 import { resetTestDB, seedDefaultVendors } from '../../utils';
 
@@ -243,6 +247,23 @@ describe('test/server/models/Expense', () => {
     });
   });
 
+  describe('markAsPaid', () => {
+    it('records the host that paid, also for a project that uses the host of its parent', async () => {
+      const host = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const project = await fakeProject({ ParentCollectiveId: collective.id });
+      await project.update({ HostCollectiveId: null });
+
+      for (const account of [collective, project]) {
+        const expense = await fakeExpense({ CollectiveId: account.id, status: expenseStatus.APPROVED });
+        await expense.markAsPaid({ skipActivity: true });
+        await expense.reload();
+        expect(expense.status).to.eq(expenseStatus.PAID);
+        expect(expense.HostCollectiveId).to.eq(host.id);
+      }
+    });
+  });
+
   describe('createActivity', () => {
     it('includes the pre-tax gross amount when items are not loaded on the expense', async () => {
       const expense = await fakeExpense({
@@ -262,6 +283,28 @@ describe('test/server/models/Expense', () => {
       expect(activity.data.items.map(item => item.amount)).to.deep.eq([10000]);
       expect(activity.data.expense.amount).to.eq(12000);
       expect(activity.data.expense.grossAmount).to.eq(10000);
+    });
+
+    it('only includes the payout details of a vendor for the host of this vendor', async () => {
+      const host = await fakeActiveHost();
+      const otherHost = await fakeActiveHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      for (const { id: ParentCollectiveId } of [host, otherHost]) {
+        const vendor = await fakeVendor({ ParentCollectiveId, HostCollectiveId: null, isActive: false });
+        const payoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id });
+        const expense = await fakeExpense({
+          CollectiveId: collective.id,
+          FromCollectiveId: vendor.id,
+          PayoutMethodId: payoutMethod.id,
+        });
+
+        const activity = await expense.createActivity(ActivityTypes.COLLECTIVE_EXPENSE_APPROVED, {
+          id: expense.UserId,
+        });
+        const { id, type, data } = payoutMethod;
+        const expectedData = ParentCollectiveId === host.id ? data : null;
+        expect(activity.data.payoutMethod).to.deep.eq({ id, type, data: expectedData });
+      }
     });
   });
 });

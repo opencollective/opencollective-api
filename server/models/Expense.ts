@@ -15,6 +15,7 @@ import Stripe from 'stripe';
 import validator from 'validator';
 
 import ActivityTypes from '../constants/activities';
+import { CollectiveType } from '../constants/collectives';
 import { SupportedCurrency } from '../constants/currencies';
 import ExpenseStatus from '../constants/expense-status';
 import ExpenseType from '../constants/expense-type';
@@ -224,6 +225,9 @@ class Expense extends ModelWithPublicId<
     }
     const host = await this.collective.getHostCollective(); // may be null
     const payoutMethod = await this.getPayoutMethod();
+    // The payout details of a vendor are only for its host, which the account may have left
+    const isVendorOfAnotherHost =
+      fromCollective!.type === CollectiveType.VENDOR && fromCollective!.ParentCollectiveId !== host?.id;
     const items = (this.items || this.data?.items || (await this.getItems())) as ExpenseActivityItem[];
 
     let transaction;
@@ -285,7 +289,10 @@ class Expense extends ModelWithPublicId<
       expense: { ...this.info, grossAmount: Expense.computeTotalAmountForExpense(items || [], []) },
       transaction: transaction?.info,
       amountInHostCurrency: Math.abs(transaction?.info?.amountInHostCurrency),
-      payoutMethod: payoutMethod && pick(payoutMethod.dataValues, ['id', 'type', 'data']),
+      payoutMethod: payoutMethod && {
+        ...pick(payoutMethod.dataValues, ['id', 'type', 'data']),
+        ...(isVendorOfAnotherHost && { data: null }),
+      },
       items:
         !isEmpty(items) &&
         items.map(item => ({
@@ -376,7 +383,7 @@ class Expense extends ModelWithPublicId<
     await this.update({
       status: ExpenseStatus.PAID,
       lastEditedById,
-      HostCollectiveId: collective.HostCollectiveId,
+      HostCollectiveId: collective.HostCollectiveId || (await collective.getHostCollectiveId()),
       paidAt,
       onHold: false,
     });

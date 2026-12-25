@@ -96,7 +96,10 @@ import ExpenseItem, { ExpenseItemsDiff, sanitizeExpenseItemDescription } from '.
 import PayoutMethod, { PayoutMethodTypes } from '../../models/PayoutMethod';
 import User from '../../models/User';
 import paymentProviders from '../../paymentProviders';
-import { estimatePaypalPayoutFeeInExpenseCurrency } from '../../paymentProviders/paypal/payouts';
+import {
+  estimatePaypalPayoutFeeInExpenseCurrency,
+  PAYOUT_BATCH_DATA_KEYS,
+} from '../../paymentProviders/paypal/payouts';
 import { Location } from '../../types/Location';
 import { RecipientAccount as BankAccountPayoutMethodData } from '../../types/transferwise';
 import { createUser, sendLoginEmail } from '../common/user';
@@ -479,7 +482,7 @@ export const isManagedByRemoteUser = async (req: express.Request, expense: Expen
 export async function assertExpenseAccessibleForPrivateCollective(
   req: express.Request,
   expense: Expense,
-  options: { draftKey?: string } = {},
+  options: { draftKey?: string; allowPayee?: boolean } = {},
 ): Promise<void> {
   const loaderResults = await req.loaders.Collective.byId.loadMany([expense.CollectiveId, expense.FromCollectiveId]);
   const collectives = loaderResults.filter((result): result is Collective => result instanceof Collective);
@@ -494,6 +497,8 @@ export async function assertExpenseAccessibleForPrivateCollective(
     options.draftKey &&
     expense.data?.draftKey === options.draftKey
   ) {
+    return;
+  } else if (options.allowPayee && ((await isOwner(req, expense)) || (await isDraftPayee(req, expense)))) {
     return;
   }
 
@@ -688,6 +693,15 @@ export const canSeeExpenseDraftPrivateDetails: ExpensePermissionEvaluator = asyn
       isOwnerAccountant,
     ]);
   }
+};
+
+/** The payout details pre-filled in a draft follow the rules of a submitted expense, plus the invited payee */
+export const canSeeExpenseDraftPayoutMethod: ExpensePermissionEvaluator = async (req, expense) => {
+  return (
+    getContextPermission(req, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, expense.id) || // Correct draft key
+    (await canSeeExpensePayoutMethodPrivateDetails(req, expense)) ||
+    (await isDraftPayee(req, expense))
+  );
 };
 
 export const canSeeExpenseTransactionImportRow: ExpensePermissionEvaluator = async (req: express.Request, expense) => {
@@ -1074,15 +1088,18 @@ export const canPayExpense: ExpensePermissionEvaluator = async (
     // Can never pay charges, even manually created ones. Charges are meant to represent a payment that happened elsewhere
     // already, so it makes no sense to pay them again.
     return false;
-  } else {
-    return true;
   }
+
+  // Only the host that manages a vendor can send payments to its payout methods
+  const payoutMethod = expense.PayoutMethodId ? await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId) : null;
+  const vendor = await getVendorOfPayoutMethod(req, payoutMethod);
+  return !vendor || vendor.ParentCollectiveId === (await loadHostForExpense(req, expense))?.id;
 };
 
 /**
  * Whether use can mark the expense as paid, adding a transaction in the ledger WITHOUT triggering
- * and actual payment on 3rd party provider. This matches canPayExpense's permissions, with one exception:
- * host admins can mark as paid manually created virtual card charges.
+ * and actual payment on 3rd party provider. This matches canPayExpense's permissions, with two exceptions:
+ * host admins can mark as paid manually created virtual card charges, and expenses to a vendor of another host.
  */
 export const canMarkAsPaid: ExpensePermissionEvaluator = async (
   req: express.Request,
@@ -1777,6 +1794,14 @@ const assertExpenseStatusUnchanged = (
   }
 };
 
+/** Refuses if the accounts, the payout method or the amount changed since `expense` was loaded */
+const assertExpenseContentUnchanged = (currentExpense: Expense, expense: Expense): void => {
+  const fields = ['CollectiveId', 'FromCollectiveId', 'PayoutMethodId', 'amount', 'currency'] as const;
+  if (fields.some(field => currentExpense[field] !== expense[field])) {
+    throw new ValidationFailed('This expense changed while processing the request, please refresh and try again');
+  }
+};
+
 /**
  * For transitions that call a payment provider before writing the new status (scheduling, unscheduling): hold the
  * processing soft lock (see `lockExpense`) for the whole operation, so that no other status transition or payment can
@@ -1833,6 +1858,7 @@ const updateExpenseStatusWithLock = async (
     }
 
     assertExpenseStatusUnchanged(lockedExpense, expectedStatus, { ownsSoftLock });
+    assertExpenseContentUnchanged(lockedExpense!, expense);
     const valuesToWrite = mergeData ? { ...values, data: { ...lockedExpense!.data, ...mergeData } } : values;
     return { expense: await expense.update(valuesToWrite, { transaction }), updated: true };
   });
@@ -2240,6 +2266,16 @@ const checkCanRecordManualPaymentToPayee = async (
   }
 };
 
+/** If an expense could not be marked as paid after its transactions were created, it was already paid */
+const checkHasNoRecordedPayment = async (expense: Expense): Promise<void> => {
+  const existingPayment = await models.Transaction.findOne({
+    where: { ExpenseId: expense.id, kind: TransactionKind.EXPENSE, isRefund: false, RefundTransactionId: null },
+  });
+  if (existingPayment) {
+    throw new Forbidden('A payment is already recorded for this expense. Please contact support to fix its status.');
+  }
+};
+
 export const scheduleExpenseForPayment = async (
   req: express.Request,
   expense: Expense,
@@ -2254,6 +2290,7 @@ export const scheduleExpenseForPayment = async (
   // The Wise provider reloads `expense`, so keep the status the permission checks above were made against
   const statusBeforeScheduling = expense.status;
   return withExpenseLockedForProviderCall(expense, async () => {
+    await checkHasNoRecordedPayment(expense);
     const host = await getPayingHost(req, expense);
     if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
       throw new Forbidden('Multi-currency expenses are not enabled for this collective');
@@ -3184,7 +3221,10 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
     (expenseData.payeeLocation?.address || expenseData.payeeLocation?.structured) &&
     (!existingLocation?.address || !existingLocation?.structured)
   ) {
-    await fromCollective.setLocation(expenseData.payeeLocation);
+    // Some submitters can use a vendor without being an admin of it
+    if (remoteUser.isAdminOfCollective(fromCollective)) {
+      await fromCollective.setLocation(expenseData.payeeLocation);
+    }
 
     // Create formatted address if it does not exist
     const address =
@@ -3247,6 +3287,8 @@ export async function createExpense(req: express.Request, expenseData: ExpenseDa
       throw new ValidationFailed('The collective must have a host to import expenses');
     } else if (!remoteUser.isAdminOfCollective(collective.host)) {
       throw new Forbidden('You need to be an admin of the collective to import expenses');
+    } else if (isBlockedForUnpaidPlatformBilling(collective.host)) {
+      throw new Forbidden('Host cannot pay expenses');
     } else if (expenseData.transactionsImportRow.isProcessed()) {
       throw new ValidationFailed('This transaction has already been processed');
     } else if (expenseCurrency !== collective.host.currency) {
@@ -3387,7 +3429,17 @@ export const changesRequireStatusUpdate = (
   // it (Stripe, bank transfer...): switching it is not a change the payer has to approve again
   const isPlatformExpense = [ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING].includes(expense.type);
   const hasPayoutChangesToReview = hasPayoutChanges && !isPlatformExpense;
-  return hasItemsChanges || hasAmountChanges || hasPayoutChangesToReview || hasCurrencyChanges;
+  const { fromCollective, type } = newExpenseData;
+  const hasPayeeChanges = Boolean(fromCollective && fromCollective.id !== expense.FromCollectiveId);
+  const hasTypeChanges = Boolean(type && type !== expense.type);
+  return (
+    hasItemsChanges ||
+    hasAmountChanges ||
+    hasPayoutChangesToReview ||
+    hasCurrencyChanges ||
+    hasPayeeChanges ||
+    hasTypeChanges
+  );
 };
 
 /** Returns infos about the changes made to items */
@@ -3689,6 +3741,10 @@ export async function submitExpenseDraft(
 
       invitee = user;
       expenseData.fromCollective = organization || user.collective;
+      // The account is new: use the payout method for this expense only, without saving it for the next ones
+      if (expenseData.payoutMethod) {
+        expenseData.payoutMethod = { ...expenseData.payoutMethod, isSaved: false };
+      }
       options.overrideRemoteUser = user;
       options.skipPermissionCheck = true;
       return updateSubmittedExpense(draft, transaction, queueSideEffect);
@@ -3812,6 +3868,10 @@ const checkLockedFields = async (
         const user = await models.User.findOne({ where: { CollectiveId: updatedId }, transaction });
         assert(user && expectedPayee.email === user.email, new Forbidden('Payee cannot be edited'));
       }
+    } else {
+      // Older invitations only have the slug of the payee
+      const payee = await models.Collective.findBySlug(expectedPayee!.slug!, { transaction }, false);
+      assert(payee && payee.id === updatedPayeeId, new Forbidden('Payee cannot be edited'));
     }
   }
 
@@ -4483,6 +4543,11 @@ export async function editExpense(
 
   const { collective } = expense;
   const { host } = collective!;
+  // The host of an unpaid expense is the current host of its account
+  if (expense.status !== ExpenseStatus.PAID && host && host.id !== expense.HostCollectiveId) {
+    expense.host = null;
+  }
+
   const expenseType = expenseData.type || expense.type;
   const isPaidChargeExpense = isPaidCharge(expense);
 
@@ -4632,6 +4697,7 @@ export async function editExpense(
   // Let's take the opportunity to update collective's location
   const existingLocation = await fromCollective!.getLocation({ transaction: options.transaction });
   if (
+    (options?.skipPermissionCheck || remoteUser.isAdminOfCollective(fromCollective!)) &&
     (expenseData.payeeLocation?.address || expenseData.payeeLocation?.structured) &&
     (!existingLocation?.address || !existingLocation?.structured)
   ) {
@@ -4700,6 +4766,10 @@ export async function editExpense(
   ) {
     payoutMethod = null;
   }
+  // As in `createExpense`, vendors are only paid with their own payout method: don't keep the one of the previous payee
+  if (isChangingPayee && !isPaidChargeExpense && fromCollective!.type === CollectiveType.VENDOR) {
+    payoutMethod = first(await fromCollective!.getPayoutMethods({ where: { isSaved: true } }));
+  }
   let feesPayer = expense.feesPayer;
   const previousStatus = expense.status;
 
@@ -4747,6 +4817,11 @@ export async function editExpense(
           .then(payoutMethods => first(payoutMethods));
         assert(payoutMethod, 'The vendor payee must have a saved payout method');
       } else {
+        // The submitter or a host admin may edit this expense without being an admin of the payee
+        const canEditPayee = options?.skipPermissionCheck || remoteUser.isAdminOfCollectiveOrHost(fromCollective!);
+        if (expenseData.payoutMethod && !expenseData.payoutMethod.id && !canEditPayee) {
+          throw new Forbidden("You don't have permission to add a payout method to this account");
+        }
         payoutMethod = await getPayoutMethodFromExpenseData(
           expenseData,
           remoteUser,
@@ -5455,6 +5530,9 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
     if (!(await permissionFn(req, expense))) {
       throw new Forbidden("You don't have permission to pay this expense");
     }
+
+    await checkHasNoRecordedPayment(expense);
+
     const host = await getPayingHost(req, expense);
     if (expense.currency !== expense.collective!.currency && !hasMultiCurrency(expense.collective!, host)) {
       throw new Forbidden('Multi-currency expenses are not enabled for this collective');
@@ -5538,7 +5616,7 @@ export async function payExpense(req: express.Request, args: PayExpenseArgs): Pr
         );
         await expense.update({
           // Remove all fields related to a previous automatic payment
-          data: omit(expense.data, ['transfer', 'quote', 'fund', 'recipient', 'paymentOption']),
+          data: omit(expense.data, ['transfer', 'quote', 'fund', 'recipient', 'paymentOption'], PAYOUT_BATCH_DATA_KEYS),
         });
       } else if (payoutMethodType === PayoutMethodTypes.PAYPAL) {
         await checkFeatureAccess(host, FEATURE.PAYPAL_PAYOUTS, { loaders: req.loaders });
@@ -5698,7 +5776,7 @@ export async function markExpenseAsUnpaid(
 
     await createRefundTransaction(transaction, refundedPaymentProcessorFeeAmount, null, expense.User);
 
-    const data = omit(expense.data, ['payout_batch_id', 'batch_status', 'sender_batch_header']);
+    const data = omit(expense.data, PAYOUT_BATCH_DATA_KEYS);
     await expense.update({ status: newExpenseStatus, lastEditedById: remoteUser.id, PaymentMethodId: null, data });
     return { expense, transaction };
   });
@@ -5852,7 +5930,12 @@ export const getExpenseAmountInDifferentCurrency = async (
  * Move expenses to destination account
  * @param expenses the list of models.Expense, with the collective association preloaded
  */
-export const moveExpenses = async (req: express.Request, expenses: Expense[], destinationAccount: Collective) => {
+export const moveExpenses = async (
+  req: express.Request,
+  expenses: Expense[],
+  destinationAccount: Collective,
+  { resetApproval = false }: { resetApproval?: boolean } = {},
+) => {
   if (!expenses.length) {
     return [];
   } else if (destinationAccount.type === CollectiveType.USER) {
@@ -5869,6 +5952,12 @@ export const moveExpenses = async (req: express.Request, expenses: Expense[], de
   const expenseIds: number[] = uniq(expenses.map(expense => expense.id));
   const recurringExpenseIds: number[] = uniq(expenses.map(expense => expense.RecurringExpenseId).filter(Boolean));
   const result = await sequelize.transaction(async dbTransaction => {
+    for (const expense of expenses) {
+      const lockedExpense = await models.Expense.findByPk(expense.id, { lock: true, transaction: dbTransaction });
+      assertExpenseStatusUnchanged(lockedExpense, expense.status);
+      assertExpenseContentUnchanged(lockedExpense!, expense);
+    }
+
     const associatedTransactionsCount = await models.Transaction.count({
       where: { ExpenseId: expenseIds },
       transaction: dbTransaction,
@@ -5880,7 +5969,7 @@ export const moveExpenses = async (req: express.Request, expenses: Expense[], de
 
     // Moving associated models
     const [, updatedExpenses] = await models.Expense.update(
-      { CollectiveId: destinationAccount.id },
+      { CollectiveId: destinationAccount.id, ...(resetApproval && { status: ExpenseStatus.PENDING }) },
       {
         transaction: dbTransaction,
         returning: true,

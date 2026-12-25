@@ -156,12 +156,24 @@ async function getTemporaryQuote(
 async function createRecipient(
   connectedAccount: ConnectedAccount,
   payoutMethod: PayoutMethod,
-): Promise<RecipientAccount & { payoutMethodId: number }> {
+): Promise<RecipientAccount & { payoutMethodId: number; payoutMethodUpdatedAt: string }> {
   const recipient = await transferwise.createRecipientAccount(connectedAccount, {
     ...(<RecipientAccount>payoutMethod.data),
   });
 
-  return { ...recipient, payoutMethodId: payoutMethod.id };
+  return { ...recipient, payoutMethodId: payoutMethod.id, payoutMethodUpdatedAt: payoutMethod.updatedAt.toISOString() };
+}
+
+/** Uses the recipient saved on the expense, unless its payout method was replaced or edited since then */
+async function getOrCreateRecipient(
+  connectedAccount: ConnectedAccount,
+  payoutMethod: PayoutMethod,
+  expense: Expense,
+): Promise<RecipientAccount> {
+  return get(expense.data, 'recipient.payoutMethodId') === payoutMethod.id &&
+    get(expense.data, 'recipient.payoutMethodUpdatedAt') === payoutMethod.updatedAt.toISOString()
+    ? (expense.data.recipient as RecipientAccount)
+    : createRecipient(connectedAccount, payoutMethod);
 }
 
 async function quoteExpense(
@@ -259,11 +271,7 @@ async function validateTransferRequirements(
   if (!payoutMethod) {
     payoutMethod = await expense.getPayoutMethod();
   }
-  const recipient =
-    get(expense.data, 'recipient.payoutMethodId') === payoutMethod.id
-      ? (expense.data.recipient as RecipientAccount)
-      : await createRecipient(connectedAccount, payoutMethod);
-
+  const recipient = await getOrCreateRecipient(connectedAccount, payoutMethod, expense);
   await expense.update({ data: { ...expense.data, recipient } });
   const quote = await quoteExpense(connectedAccount, payoutMethod, expense, recipient.id);
   return await transferwise.validateTransferRequirements(connectedAccount, {
@@ -316,11 +324,7 @@ async function createTransfer(
     payoutMethod = await expense.getPayoutMethod();
   }
 
-  const recipient =
-    get(expense.data, 'recipient.payoutMethodId') === payoutMethod.id
-      ? (expense.data.recipient as RecipientAccount)
-      : await createRecipient(connectedAccount, payoutMethod);
-
+  const recipient = await getOrCreateRecipient(connectedAccount, payoutMethod, expense);
   const transferNature = options?.details?.transferNature;
   const quote = await quoteExpense(connectedAccount, payoutMethod, expense, recipient.id, transferNature);
   const paymentOption = quote['paymentOption'];
@@ -613,13 +617,13 @@ async function unscheduleExpenseForPayment(expense: Expense): Promise<void> {
 
   logger.warn(`Wise: canceling batchGroup ${batchGroup.id} with ${expensesInBatch.length} for host ${host.slug}`);
   await transferwise.cancelBatchGroup(connectedAccount, batchGroup.id, batchGroup.version);
-  await Promise.all(
-    expensesInBatch.map(expense => {
-      return expense.update({
-        data: omit(expense.data, ['batchGroup', 'quote', 'transfer', 'paymentOption']),
-        status: status.APPROVED,
-      });
-    }),
+  // Update the current rows: these expenses can be locked, unlocked or processed while Wise is called above
+  await Expense.update(
+    {
+      data: sequelize.literal(`"data" - 'batchGroup' - 'quote' - 'transfer' - 'paymentOption'`),
+      status: status.APPROVED,
+    },
+    { where: { id: expensesInBatch.map(e => e.id), status: status.SCHEDULED_FOR_PAYMENT } },
   );
 }
 

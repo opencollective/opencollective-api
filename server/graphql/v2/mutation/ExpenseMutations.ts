@@ -38,6 +38,7 @@ import { createComment } from '../../common/comment';
 import {
   approveExpense,
   assertCanUseAsDraftPayee,
+  assertExpenseAccessibleForPrivateCollective,
   canDeleteExpense,
   canEditExpenseAccountingCategory,
   canEditPaidBy,
@@ -54,6 +55,7 @@ import {
   getDraftExpenseValues,
   holdExpense,
   isDraftPayee,
+  isHostAdmin,
   markAsPaidWithStripe,
   markExpenseAsIncomplete,
   markExpenseAsSpam,
@@ -250,6 +252,10 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         loaders: req.loaders,
         throwIfMissing: true,
       }))!;
+      await assertExpenseAccessibleForPrivateCollective(req, existingExpense, {
+        draftKey: args.draftKey,
+        allowPayee: true,
+      });
       const requestedPayee =
         isExistingAccountReference(expense.payee) &&
         (await fetchAccountWithReference(expense.payee, { throwIfMissing: false }));
@@ -424,7 +430,9 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         throw new Unauthorized('You can only move expenses within the same collective');
       }
 
-      const [movedExpense] = await moveExpenses(req, [expense], destinationAccount);
+      // The destination account has to approve the expense
+      const resetApproval = expense.status === expenseStatus.INCOMPLETE && !(await isHostAdmin(req, expense));
+      const [movedExpense] = await moveExpenses(req, [expense], destinationAccount, { resetApproval });
       return movedExpense;
     },
   },
@@ -621,6 +629,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       }
 
       let expense = (await fetchExpenseWithReference(args.expense, { loaders: req.loaders, throwIfMissing: true }))!;
+      await assertExpenseAccessibleForPrivateCollective(req, expense, { draftKey: args.draftKey, allowPayee: true });
       expense.collective = await expense.getCollective();
       expense.collective.host = await expense.collective.getHostCollective({ loaders: req.loaders });
 
@@ -810,7 +819,8 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         if (payeeAccount) {
           await assertCanUseAsPayee(payeeAccount);
         }
-        payee = expenseData.payee;
+        // Keep the id of the account, its slug can change before the invitation is submitted
+        payee = payeeAccount ? payeeAccount.minimal : expenseData.payee;
       }
 
       if (payee?.email) {
