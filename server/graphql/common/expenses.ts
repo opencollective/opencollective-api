@@ -1088,15 +1088,18 @@ export const canPayExpense: ExpensePermissionEvaluator = async (
     // Can never pay charges, even manually created ones. Charges are meant to represent a payment that happened elsewhere
     // already, so it makes no sense to pay them again.
     return false;
-  } else {
-    return true;
   }
+
+  // Only the host that manages a vendor can send payments to its payout methods
+  const payoutMethod = expense.PayoutMethodId ? await req.loaders.PayoutMethod.byId.load(expense.PayoutMethodId) : null;
+  const vendor = await getVendorOfPayoutMethod(req, payoutMethod);
+  return !vendor || vendor.ParentCollectiveId === (await loadHostForExpense(req, expense))?.id;
 };
 
 /**
  * Whether use can mark the expense as paid, adding a transaction in the ledger WITHOUT triggering
- * and actual payment on 3rd party provider. This matches canPayExpense's permissions, with one exception:
- * host admins can mark as paid manually created virtual card charges.
+ * and actual payment on 3rd party provider. This matches canPayExpense's permissions, with two exceptions:
+ * host admins can mark as paid manually created virtual card charges, and expenses to a vendor of another host.
  */
 export const canMarkAsPaid: ExpensePermissionEvaluator = async (
   req: express.Request,

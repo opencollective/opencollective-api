@@ -1692,6 +1692,29 @@ describe('server/graphql/common/expenses', () => {
         });
       });
     });
+
+    it('only by the host that manages the payee if it is a vendor, the other hosts can record a payment', async () => {
+      const [hostAdmin, otherHostAdmin] = await Promise.all([fakeUser(), fakeUser()]);
+      const host = await fakeHost({ admin: hostAdmin });
+      const otherHost = await fakeHost({ admin: otherHostAdmin });
+      const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+      const [expense, otherHostExpense] = await Promise.all(
+        [host, otherHost].map(async ({ id }) =>
+          fakeExpense({
+            CollectiveId: (await fakeCollective({ HostCollectiveId: id })).id,
+            FromCollectiveId: vendor.id,
+            PayoutMethodId: payoutMethod.id,
+            status: 'APPROVED',
+          }),
+        ),
+      );
+      await Promise.all([hostAdmin.populateRoles(), otherHostAdmin.populateRoles()]);
+
+      expect(await canPayExpense(makeRequest(hostAdmin), expense)).to.be.true;
+      expect(await canPayExpense(makeRequest(otherHostAdmin), otherHostExpense)).to.be.false;
+      expect(await canMarkAsPaid(makeRequest(otherHostAdmin), otherHostExpense)).to.be.true;
+    });
   });
 
   describe('canMarkAsPaid', () => {
