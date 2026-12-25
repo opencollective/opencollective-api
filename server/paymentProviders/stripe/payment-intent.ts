@@ -79,6 +79,10 @@ async function processNewOrder(order: Order) {
     const stripePaymentIntent = await stripe.paymentIntents.update(storedPaymentIntent.id, paymentIntentParams, {
       stripeAccount: hostStripeAccount.username,
     });
+    // An update without a fee keeps the one that was set for a previous order
+    if (stripePaymentIntent.application_fee_amount && !paymentIntentParams.application_fee_amount) {
+      throw new Error('Payment intent already used for another order');
+    }
     await order.update({ data: { ...order.data, stripePaymentIntent: stripePaymentIntent } });
   } catch (e) {
     const sanitizedError = pick(e, ['code', 'message', 'requestId', 'statusCode']);
