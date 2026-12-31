@@ -160,7 +160,7 @@ describe('server/paymentProviders/stripe/virtual-cards', () => {
       sandbox.stub(models.ExpenseItem, 'create').rejects(new Error('Test error'));
       await expect(authorize('iauth_1', 10000)).to.be.rejectedWith('Test error');
       expect(approve).to.not.have.been.called;
-      expect(await countHolds()).to.equal(0);
+      expect(await models.Expense.count({ where: { VirtualCardId: 'card_purchases' }, paranoid: false })).to.equal(0);
     });
 
     it('keeps the expense of an approved purchase when its activity cannot be created', async () => {

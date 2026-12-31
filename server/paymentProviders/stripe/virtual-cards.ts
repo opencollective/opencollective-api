@@ -15,7 +15,7 @@ import logger from '../../lib/logger';
 import { lockUntilResolved } from '../../lib/mutex';
 import { reportMessageToSentry } from '../../lib/sentry';
 import stripe, { convertFromStripeAmount, convertToStripeAmount, StripeCustomToken } from '../../lib/stripe';
-import models from '../../models';
+import models, { sequelize } from '../../models';
 import type Collective from '../../models/Collective';
 import VirtualCard from '../../models/VirtualCard';
 import { getOrCreateVendor, getVirtualCardForTransaction, persistVirtualCardTransaction } from '../utils';
@@ -213,28 +213,38 @@ export const processAuthorization = async (event: Stripe.Event) => {
   try {
     // Merchants can check a card with an amount of 0, which leaves nothing to hold
     if (amount > 0) {
-      expense = await models.Expense.create({
-        UserId,
-        CollectiveId: collective.id,
-        FromCollectiveId: vendor.id,
-        currency,
-        amount,
-        description,
-        VirtualCardId: virtualCard.id,
-        lastEditedById: UserId,
-        status: ExpenseStatus.PROCESSING,
-        type: ExpenseType.CHARGE,
-        incurredAt,
-        data: { authorizationId: stripeAuthorization.id },
-      });
+      expense = await sequelize.transaction(async transaction => {
+        const createdExpense = await models.Expense.create(
+          {
+            UserId,
+            CollectiveId: collective.id,
+            FromCollectiveId: vendor.id,
+            currency,
+            amount,
+            description,
+            VirtualCardId: virtualCard.id,
+            lastEditedById: UserId,
+            status: ExpenseStatus.PROCESSING,
+            type: ExpenseType.CHARGE,
+            incurredAt,
+            data: { authorizationId: stripeAuthorization.id },
+          },
+          { transaction },
+        );
 
-      await models.ExpenseItem.create({
-        ExpenseId: expense.id,
-        incurredAt,
-        CreatedByUserId: UserId,
-        amount,
-        currency,
-        description: vendor.name,
+        await models.ExpenseItem.create(
+          {
+            ExpenseId: createdExpense.id,
+            incurredAt,
+            CreatedByUserId: UserId,
+            amount,
+            currency,
+            description: vendor.name,
+          },
+          { transaction },
+        );
+
+        return createdExpense;
       });
     }
 
