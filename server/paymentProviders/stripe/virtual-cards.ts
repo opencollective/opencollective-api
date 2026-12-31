@@ -227,6 +227,15 @@ export const processAuthorization = async (event: Stripe.Event) => {
         incurredAt,
         data: { authorizationId: stripeAuthorization.id },
       });
+
+      await models.ExpenseItem.create({
+        ExpenseId: expense.id,
+        incurredAt,
+        CreatedByUserId: UserId,
+        amount,
+        currency,
+        description: vendor.name,
+      });
     }
 
     // Check the balance once the expense blocks the funds, to count the other authorizations being processed
@@ -242,21 +251,15 @@ export const processAuthorization = async (event: Stripe.Event) => {
       throw new Error(isFrozen ? 'This account is frozen' : 'Balance not sufficient');
     }
   } catch (error) {
-    await expense?.destroy();
+    if (expense) {
+      await models.ExpenseItem.destroy({ where: { ExpenseId: expense.id } });
+      await expense.destroy();
+    }
     throw error;
   }
 
   // The purchase is approved: its expense must stay, even if something fails from here
   if (expense) {
-    await models.ExpenseItem.create({
-      ExpenseId: expense.id,
-      incurredAt,
-      CreatedByUserId: UserId,
-      amount,
-      currency,
-      description: vendor.name,
-    });
-
     await models.Activity.create({
       type: activities.VIRTUAL_CARD_PURCHASE,
       CollectiveId: collective.id,
