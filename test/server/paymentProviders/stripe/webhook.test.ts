@@ -7,6 +7,7 @@ import { cloneDeep, has, set } from 'lodash';
 import sinon, { assert, createSandbox, type SinonSandbox, type SinonSpy, type SinonStub } from 'sinon';
 import Stripe from 'stripe';
 
+import { run as runBatchSubscriptionsUpdate } from '../../../../cron/10mn/00-handle-batch-subscriptions-update';
 import ActivityTypes from '../../../../server/constants/activities';
 import { Service } from '../../../../server/constants/connected-account';
 import ExpenseStatuses from '../../../../server/constants/expense-status';
@@ -731,6 +732,25 @@ describe('webhook', () => {
         await order.reload();
         expect(order.status).to.eql(OrderStatuses.PAUSED);
         expect((await order.getSubscription()).isActive).to.eql(false);
+      });
+
+      it('waits for the end of the review to resume a recurring contribution to an unfrozen account', async () => {
+        const getState = async () => {
+          await order.reload();
+          return { status: order.status, isActive: (await order.getSubscription()).isActive };
+        };
+
+        await webhook.reviewOpened(stripeMocks.webhook_review_opened);
+        await order.collective!.freeze('Please contact us', true);
+        await runBatchSubscriptionsUpdate();
+        expect(await getState()).to.eql({ status: OrderStatuses.PAUSED, isActive: false });
+
+        await order.collective!.unfreeze('Thank you', '');
+        await runBatchSubscriptionsUpdate();
+        expect(await getState()).to.eql({ status: OrderStatuses.IN_REVIEW, isActive: false });
+
+        await webhook.reviewClosed(stripeMocks.webhook_review_closed_approved);
+        expect(await getState()).to.eql({ status: OrderStatuses.ACTIVE, isActive: true });
       });
 
       it('stops retries of a recurring contribution in ERROR during the review, then resumes it', async () => {
