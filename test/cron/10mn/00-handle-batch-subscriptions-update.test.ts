@@ -446,6 +446,24 @@ describe('cron/10mn/00-handle-batch-subscriptions-update', () => {
       expect(stripeOrder.Subscription.isActive).to.be.true;
       expect(stripeOrder.data.needsAsyncReactivation).to.be.undefined;
     });
+
+    it('resumes a contribution billed by PayPal while a charge of its previous card is in review', async () => {
+      sandbox.stub(PaypalAPI, 'paypalRequest').resolves();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const order = await fakePayPalSubscriptionOrder(collective);
+
+      await collective.freeze('We are freezing you', true, '');
+      await runCronJob();
+      await models.Transaction.update({ isInReview: true }, { where: { OrderId: order.id } });
+      await collective.unfreeze('Welcome back!', '');
+      await runCronJob();
+
+      // PayPal resumed the subscription, the contribution must follow
+      await order.reload();
+      await order.Subscription.reload();
+      expect(order.status).to.eq(OrderStatuses.ACTIVE);
+      expect(order.Subscription.isActive).to.be.true;
+    });
   });
 
   it('does nothing if there is no order to cancel', async () => {
