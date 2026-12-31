@@ -190,6 +190,17 @@ describe('server/graphql/v1/mutations/orders', () => {
       });
     }
 
+    it('confirms a contribution paid with the card of an account that the user hosts', async () => {
+      const processOrder = stubCharge(creditcard);
+      const userHost = await fakeActiveHost({ admin: user });
+      const hostedAccount = await fakeCollective({ HostCollectiveId: userHost.id });
+      const order = await createOrderToConfirm({ paymentMethodAccountId: hostedAccount.id });
+
+      const result = await confirm(order);
+      expect(result.errors).to.not.exist;
+      expect(processOrder.callCount).to.eq(1);
+    });
+
     it('confirms a contribution after the expiry date that was recorded for its card', async () => {
       const processOrder = stubCharge(creditcard);
       const order = await createOrderToConfirm({ recurring: true });

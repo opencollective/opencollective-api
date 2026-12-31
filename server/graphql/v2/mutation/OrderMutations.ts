@@ -751,9 +751,9 @@ const orderMutations = {
 
       // Update details (eg. amount, tier)
       if (haveDetailsChanged) {
-        // Same rule as for a new payment method: the user may not have a role on the account that owns it anymore
+        // The permissions of the user on the account that owns the payment method may have changed since the order was created
         const paymentMethodAccount = await order.paymentMethod?.getCollective();
-        if (paymentMethodAccount && !req.remoteUser.isAdminOfCollective(paymentMethodAccount)) {
+        if (paymentMethodAccount && !req.remoteUser.isAdminOfCollectiveOrHost(paymentMethodAccount)) {
           checkRemoteUserCanRoot(req, { rootOnlyMessage: "You don't have permission to use this payment method" });
         }
 

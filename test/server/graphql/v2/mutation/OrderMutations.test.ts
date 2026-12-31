@@ -5031,6 +5031,36 @@ describe('server/graphql/v2/mutation/OrderMutations', () => {
         expect(newAmountResult.data.updateOrder.amount.value).to.eq(30);
       });
 
+      it('can change the amount of an order paid with the card of an account that they host', async () => {
+        const hostedAccount = await fakeCollective({ HostCollectiveId: (await fakeActiveHost({ admin: user })).id });
+        const paymentMethodOfHostedAccount = await fakePaymentMethod({
+          service: PAYMENT_METHOD_SERVICE.STRIPE,
+          type: PAYMENT_METHOD_TYPE.CREDITCARD,
+          CollectiveId: hostedAccount.id,
+          saved: true,
+        });
+        const order = await fakeOrder(
+          {
+            CreatedByUserId: user.id,
+            FromCollectiveId: user.CollectiveId,
+            CollectiveId: collective.id,
+            PaymentMethodId: paymentMethodOfHostedAccount.id,
+            status: OrderStatuses.ACTIVE,
+            totalAmount: 1000,
+          },
+          { withSubscription: true },
+        );
+
+        const result = await graphqlQueryV2(
+          updateOrderMutation,
+          { order: { id: idEncode(order.id, 'order') }, amount: { value: 20 }, tier: null },
+          user,
+        );
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        expect(result.data.updateOrder.amount.value).to.eq(20);
+      });
+
       it('cannot update an order with a payment method not valid for the host', async () => {
         const host = await fakeActiveHost();
         await fakeConnectedAccount({

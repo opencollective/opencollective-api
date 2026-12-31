@@ -900,7 +900,7 @@ async function processOrderConfirmation(order, remoteUser) {
 
   // The permissions of the user on the account that owns the payment method may have changed since the order was created
   const paymentMethodAccount = await order.paymentMethod.getCollective();
-  if (paymentMethodAccount && !remoteUser.isAdminOfCollective(paymentMethodAccount)) {
+  if (paymentMethodAccount && !remoteUser.isAdminOfCollectiveOrHost(paymentMethodAccount)) {
     throw new Forbidden("You don't have permission to use this payment method");
   }
 
