@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import v8 from 'v8';
 
 import config from 'config';
@@ -18,17 +19,29 @@ type RunningRequest = { req: Request; res: Response; startedAt: number };
 
 const getUsedHeapInMB = () => v8.getHeapStatistics().used_heap_size / 1024 / 1024;
 
+// For client-controlled values: keeps them on one line and unable to close the quotes around them
+const sanitize = (value: string, length: number): string =>
+  truncate(value.replace(/"/g, '').replace(/[\s\p{Cc}]+/gu, ' '), { length });
+
 /**
- * Describes a request without its variables, query string or API key (which can be part of the GraphQL path).
+ * Describes a request without its query text, variables, query string, API key (which can be part of the
+ * GraphQL path) or the email and token of unsubscribe links.
  */
 const describeRequest = ({ req, res, startedAt }: RunningRequest, now: number): string => {
   const path = req.originalUrl.split('?')[0];
-  let label = `${req.method} ${truncate(path, { length: 100 })}`;
+  const maskedPath = path.replace(/^(\/services\/email\/unsubscribe\/).+/i, '$1***');
+  let label = `${req.method} ${truncate(maskedPath, { length: 100 })}`;
+  let queryHash: string | undefined;
   if (req.isGraphQL || path.startsWith('/graphql')) {
     const version = path.startsWith('/graphql/v1') ? 'v1' : 'v2';
     const operationName = req.body?.operationName;
-    label = `GraphQL ${version} ${typeof operationName === 'string' ? truncate(operationName, { length: 50 }) : 'Unknown'}`;
+    label = `GraphQL ${version} ${typeof operationName === 'string' ? sanitize(operationName, 80) : 'Unknown'}`;
+    const query = req.body?.query || req.query?.query;
+    if (typeof query === 'string') {
+      queryHash = createHash('sha256').update(query).digest('hex').slice(0, 8);
+    }
   }
+  const userAgent = req.get('user-agent');
 
   return [
     label,
@@ -36,6 +49,8 @@ const describeRequest = ({ req, res, startedAt }: RunningRequest, now: number): 
     req.service && `service:${req.service.name}`,
     req.remoteUser && `user:${req.remoteUser.id}`,
     req.personalToken && `token:${req.personalToken.id}`,
+    userAgent && `agent:"${sanitize(userAgent, 60)}"`,
+    queryHash && `query:${queryHash}`,
     res.destroyed && 'connection closed',
   ]
     .filter(Boolean)
