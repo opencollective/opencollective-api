@@ -4841,14 +4841,6 @@ export async function editExpense(
       ) {
         throw new ValidationFailed('Stripe payout method can only be used with settlement expenses.');
       }
-
-      // Reset fees payer when changing the payout method and the new one doesn't support it
-      if (
-        feesPayer === ExpenseFeesPayer.PAYEE &&
-        !models.PayoutMethod.typeSupportsFeesPayer(payoutMethod?.type as PayoutMethodTypes)
-      ) {
-        feesPayer = ExpenseFeesPayer.COLLECTIVE;
-      }
     }
 
     // Update items
@@ -4893,6 +4885,17 @@ export async function editExpense(
     hasPayoutMethodChanges = PayoutMethodId !== expense.PayoutMethodId;
     newPayoutMethodId = PayoutMethodId;
     oldPayoutMethodId = expense.PayoutMethodId;
+
+    // Reset fees payer when changing the payout method and the new one doesn't support it
+    if (
+      payoutMethod &&
+      hasPayoutMethodChanges &&
+      feesPayer === ExpenseFeesPayer.PAYEE &&
+      !models.PayoutMethod.typeSupportsFeesPayer(payoutMethod.type)
+    ) {
+      feesPayer = ExpenseFeesPayer.COLLECTIVE;
+    }
+
     const newAmount = models.Expense.computeTotalAmountForExpense(expense.items!, taxes);
     const expenseDataForStatusUpdate = { ...expenseData, amount: newAmount };
     const shouldUpdateStatus = changesRequireStatusUpdate(
@@ -4984,6 +4987,7 @@ export async function editExpense(
       status,
       FromCollectiveId: fromCollective!.id,
       PayoutMethodId: PayoutMethodId,
+      feesPayer,
       legacyPayoutMethod: models.Expense.getLegacyPayoutMethodTypeFromPayoutMethod(payoutMethod as PayoutMethod | null),
       tags: cleanExpenseData.tags,
     };

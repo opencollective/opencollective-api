@@ -3811,6 +3811,43 @@ describe('server/graphql/v2/mutation/ExpenseMutations', () => {
       });
     });
 
+    it('resets the fees payer when the new payout method does not support it', async () => {
+      const submitter = await fakeUser();
+      const host = await fakeHost({ data: { policies: { USE_VENDOR_POLICY: UseVendorPolicyValue.ALL_SUBMITTERS } } });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const vendor = await fakeVendor({ ParentCollectiveId: host.id, isActive: false });
+      const fakeSavedPayoutMethod = (CollectiveId, type) => fakePayoutMethod({ CollectiveId, type, isSaved: true });
+      const [bankAccount, otherBankAccount, paypal] = await Promise.all([
+        fakeSavedPayoutMethod(submitter.CollectiveId, PayoutMethodTypes.BANK_ACCOUNT),
+        fakeSavedPayoutMethod(submitter.CollectiveId, PayoutMethodTypes.BANK_ACCOUNT),
+        fakeSavedPayoutMethod(submitter.CollectiveId, PayoutMethodTypes.PAYPAL),
+        fakeSavedPayoutMethod(vendor.id, PayoutMethodTypes.PAYPAL),
+      ]);
+      const getFeesPayerAfterEdit = async values => {
+        const expense = await fakeExpense({
+          status: 'APPROVED',
+          feesPayer: 'PAYEE',
+          CollectiveId: collective.id,
+          UserId: submitter.id,
+          PayoutMethodId: bankAccount.id,
+        });
+        const newExpenseData = { id: idEncode(expense.id, IDENTIFIER_TYPES.EXPENSE), ...values };
+        const result = await graphqlQueryV2(editExpenseMutation, { expense: newExpenseData }, submitter);
+        result.errors && console.error(result.errors);
+        expect(result.errors).to.not.exist;
+        await expense.reload();
+        return expense.feesPayer;
+      };
+
+      const getPayoutMethodInput = ({ id }) => ({ payoutMethod: { id: idEncode(id, IDENTIFIER_TYPES.PAYOUT_METHOD) } });
+      expect(await getFeesPayerAfterEdit(getPayoutMethodInput(paypal))).to.equal('COLLECTIVE');
+      expect(await getFeesPayerAfterEdit({ payee: { legacyId: vendor.id } })).to.equal('COLLECTIVE');
+
+      // It does not change otherwise
+      expect(await getFeesPayerAfterEdit(getPayoutMethodInput(otherBankAccount))).to.equal('PAYEE');
+      expect(await getFeesPayerAfterEdit({ description: 'New description' })).to.equal('PAYEE');
+    });
+
     describe('editOnlyTagsAndAccountingCategory', () => {
       it('can update the tags as admin (even if the expense is PAID)', async () => {
         const adminUser = await fakeUser();
