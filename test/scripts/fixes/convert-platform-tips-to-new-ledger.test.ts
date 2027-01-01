@@ -23,19 +23,17 @@ import { resetTestDB, seedDefaultVendors } from '../../utils';
 // getFxRate returns (1.1 when Fixer is unconfigured, a real rate when a key is present locally).
 const TIP_EUR = 300e2;
 
-// Exclusive upper bound of the conversion window. The tips are recorded at the current time, so the window must
-// end after today rather than on a fixed date.
-const TO = moment.utc().add(1, 'day').format('YYYY-MM-DD');
-
 describe('scripts/fixes/convert-platform-tips-to-new-ledger', () => {
   let eurHost: Collective, platformTipsAccount: Collective | null, tipCredit, transactionGroup: string;
   // Pre-conversion snapshot of the legacy credit (captured before the conversion runs).
   let before;
   let conversionStats: { converted: number; applicationFee: number; owed: number; skipped: number };
 
-  // With `TO`, a window bracketing "now" (markAsPaid stamps the tip at the current time), comfortably
-  // after the 2024-10-01 platform-account cutoff the script enforces.
+  // Wide window bracketing "now" (markAsPaid stamps the tip at the current time), comfortably
+  // after the 2024-10-01 platform-account cutoff the script enforces. Two days ahead, so that a run that
+  // crosses midnight stays inside the window.
   const FROM = '2026-01-01';
+  const TO = moment.utc().add(2, 'days').format('YYYY-MM-DD');
 
   beforeEach(async () => {
     await resetTestDB();
@@ -163,6 +161,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
   // settlement.
   const TIP_USD = 10e2;
   const FROM = '2026-01-01';
+  const TO = moment.utc().add(2, 'days').format('YYYY-MM-DD');
 
   let host: Collective,
     platformTipsAccount: Collective | null,
@@ -274,6 +273,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (cross-host attribut
   let receivingHost: Collective, contributorHost: Collective;
 
   const FROM = '2026-01-01';
+  const TO = moment.utc().add(2, 'days').format('YYYY-MM-DD');
 
   before(async () => {
     await resetTestDB();
