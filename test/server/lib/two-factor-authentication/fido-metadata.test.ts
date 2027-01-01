@@ -12,10 +12,10 @@ describe('server/lib/two-factor-authentication/fido-metadata', () => {
 
   beforeEach(() => {
     sandbox = sinon.createSandbox();
-    // Far enough in the future for the bundled metadata to be due for an update, and for any backoff set by
-    // an earlier test (or by the server startup) to be over
+    // Far enough in the future for the metadata to be due for an update, even when an earlier test downloaded
+    // the live one (next update about a month away), and for any backoff set by an earlier test to be over
     const oneDay = 24 * 60 * 60 * 1000;
-    clock = sinon.useFakeTimers({ now: Date.now() + (30 + testIndex++) * oneDay, toFake: ['Date'] });
+    clock = sinon.useFakeTimers({ now: Date.now() + (365 + testIndex++) * oneDay, toFake: ['Date'] });
   });
 
   afterEach(() => {

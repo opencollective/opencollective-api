@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import moment from 'moment';
 
 import { convertPlatformTipsToNewLedger } from '../../../scripts/fixes/convert-platform-tips-to-new-ledger';
 import OrderStatuses from '../../../server/constants/order-status';
@@ -31,7 +32,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger', () => {
   // Wide window bracketing "now" (markAsPaid stamps the tip at the current time), comfortably
   // after the 2024-10-01 platform-account cutoff the script enforces.
   const FROM = '2026-01-01';
-  const TO = '2027-01-01';
+  const TO = moment.utc().add(1, 'day').format('YYYY-MM-DD');
 
   beforeEach(async () => {
     await resetTestDB();
@@ -159,7 +160,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (application-fee tip
   // settlement.
   const TIP_USD = 10e2;
   const FROM = '2026-01-01';
-  const TO = '2027-01-01';
+  const TO = moment.utc().add(1, 'day').format('YYYY-MM-DD');
 
   let host: Collective,
     platformTipsAccount: Collective | null,
@@ -271,7 +272,7 @@ describe('scripts/fixes/convert-platform-tips-to-new-ledger (cross-host attribut
   let receivingHost: Collective, contributorHost: Collective;
 
   const FROM = '2026-01-01';
-  const TO = '2027-01-01';
+  const TO = moment.utc().add(1, 'day').format('YYYY-MM-DD');
 
   before(async () => {
     await resetTestDB();
