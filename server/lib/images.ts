@@ -2,6 +2,7 @@ import config from 'config';
 import { isEmpty } from 'lodash';
 
 import { getHostname } from './url-utils';
+import { parseToBoolean } from './utils';
 
 const TRUSTED_IMAGE_PROVIDERS = [
   'gravatar.com',
@@ -11,6 +12,24 @@ const TRUSTED_IMAGE_PROVIDERS = [
   'abs.twimg.com',
   'secure.meetupstatic.com',
 ];
+
+/** Origin of our bucket on AWS (virtual-hosted style), where production files live */
+const getAWSBucketOrigin = (bucket: string): string => `https://${bucket}.s3.us-west-1.amazonaws.com`;
+
+/**
+ * The start of every URL of a file in our bucket, as `UploadedFile` stores them (see `getS3URL`): path-style
+ * (`<endpoint>/<bucket>/`) with a local S3 server, virtual-hosted otherwise. `null` when no bucket is configured.
+ */
+export const getOpenCollectiveS3BucketURLPrefix = (): string | null => {
+  const { bucket, endpoint, forcePathStyle } = config.aws.s3;
+  if (!bucket) {
+    return null;
+  } else if (endpoint && parseToBoolean(forcePathStyle)) {
+    return `${endpoint}/${bucket}/`;
+  } else {
+    return `${getAWSBucketOrigin(bucket)}/`;
+  }
+};
 
 export const isOpenCollectiveS3BucketURL = (url: string): boolean => {
   if (isOpenCollectiveProtectedS3BucketURL(url)) {
@@ -33,7 +52,7 @@ export const isOpenCollectiveS3BucketURL = (url: string): boolean => {
     return false;
   }
 
-  const endpoint = config.aws.s3.endpoint || `https://${config.aws.s3.bucket}.s3.us-west-1.amazonaws.com`;
+  const endpoint = config.aws.s3.endpoint || getAWSBucketOrigin(config.aws.s3.bucket);
   const searchParams = parsedURL.searchParams;
   searchParams.delete('draftKey');
   searchParams.delete('expenseId');

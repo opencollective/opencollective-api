@@ -1,89 +1,101 @@
 /**
- * This script will mark all files from fields like "ExpenseItem.url", "Update.html", etc. as deleted
- * when their corresponding record is marked as deleted.
+ * Soft-deletes the uploaded files that nothing uses anymore: files of our bucket created more than `--olderThan` days
+ * ago, with no reference (any place of `FILE_REFERENCE_SOURCES` in `server/lib/uploaded-files.ts`, whatever the kind of
+ * the file and the spelling of its URL there) that is live or was deleted less than `--olderThan` days ago. They are
+ * marked with `data.deletedByTrashLegacyFilesInDbAt`.
+ *
+ * Dry run by default, run with `DRY_RUN=false` to delete.
  */
 
 import '../../server/env';
 
 import { Command, InvalidArgumentError } from 'commander';
-import { toPath } from 'lodash';
+import { groupBy } from 'lodash';
 import moment from 'moment';
 import { QueryTypes } from 'sequelize';
 
+import { FileKind, SUPPORTED_FILE_KINDS } from '../../server/constants/file-kind';
 import logger from '../../server/lib/logger';
-import { FileFieldsDefinition } from '../../server/lib/uploaded-files';
-import { parseToBoolean } from '../../server/lib/utils';
+import {
+  createFileReferencesTable,
+  FILE_REFERENCES_TABLE,
+  getBucketURLLikePattern,
+  sqlIsFileReferenceInUse,
+} from '../../server/lib/uploaded-files';
 import { sequelize } from '../../server/models';
 
-const DRY_RUN = process.env.DRY_RUN ? parseToBoolean(process.env.DRY_RUN) : true;
+/** Files that go with their agreement or transactions import, never deleted by this script */
+const IGNORED_KINDS: readonly FileKind[] = ['AGREEMENT_ATTACHMENT', 'TRANSACTIONS_IMPORT'];
 
-/**
- * /!\ `fieldName` is not escaped, make sure it's not user input.
- *
- * Formats the field name to be used in SQL queries, handling nested JSON fields.
- * Examples:
- * - "url" will be converted to "url"
- * - "Collective.settings.customEmailMessage" will be converted to "settings"->>'customEmailMessage'
- * - "Collective.settings.nested.message" will be converted to "settings"->'nested'->>'message'
- */
-const prepareFieldNameForSQL = (fieldName: string): string => {
-  const [column, ...path] = toPath(fieldName);
-  return !path.length ? `"${column}"` : `"${column}"#>>'{${path.join(',')}}'`;
-};
+type UnusedFile = { id: number; kind: FileKind; url: string };
 
-const main = async (options: { olderThan: number }) => {
-  const olderThanDate = moment().subtract(options.olderThan, 'days');
+export const main = async ({ olderThan, dryRun }: { olderThan: number; dryRun: boolean }): Promise<UnusedFile[]> => {
+  const olderThanDate = moment().subtract(olderThan, 'days').toDate();
+  const replacements = {
+    olderThanDate,
+    kinds: SUPPORTED_FILE_KINDS.filter(kind => !IGNORED_KINDS.includes(kind)),
+    bucketURLLike: getBucketURLLikePattern(),
+  };
 
-  for (const [kind, definition] of Object.entries(FileFieldsDefinition)) {
-    logger.info(`Processing ${kind}...`);
-    const allFields = Array.isArray(definition.field) ? definition.field : [definition.field];
-    for (const fieldStr of allFields) {
-      const cleanField = prepareFieldNameForSQL(fieldStr);
-      const hasSoftDelete = Boolean(definition.model['options']['paranoid']);
-      const timeLabel = `Performance for analyzing ${kind}`;
-      console.time(timeLabel);
-      const result = await sequelize.query<{ id: number; url: string }>(
+  // Files outside our bucket are left alone: their references are not collected
+  const unusedFilesSQL = `
+    SELECT candidate."id"
+    FROM "UploadedFiles" candidate
+    WHERE candidate."deletedAt" IS NULL
+    AND candidate."createdAt" < :olderThanDate
+    AND candidate."kind" IN (:kinds)
+    AND candidate."url" LIKE :bucketURLLike
+    AND NOT EXISTS (
+      SELECT 1
+      FROM "${FILE_REFERENCES_TABLE}" ref
+      WHERE ref."url" = candidate."url"
+      AND ${sqlIsFileReferenceInUse('ref', 'olderThanDate')}
+    )
+  `;
+
+  const startTime = Date.now();
+  const transaction = await sequelize.transaction();
+  let files: UnusedFile[];
+  try {
+    await createFileReferencesTable(transaction);
+    const [{ count }] = await sequelize.query<{ count: number }>(
+      `SELECT COUNT(*)::integer AS "count" FROM "${FILE_REFERENCES_TABLE}"`,
+      { type: QueryTypes.SELECT, transaction },
+    );
+    logger.info(`Found ${count} references to files of our bucket`);
+    files = await sequelize.query<UnusedFile>(
+      dryRun
+        ? `
+          SELECT uf."id", uf."kind", uf."url"
+          FROM "UploadedFiles" uf
+          WHERE uf."id" IN (${unusedFilesSQL})
+          ORDER BY uf."id"
         `
-          ${DRY_RUN ? 'BEGIN;' : ''}
-          -- Pre-extract all links from the field as it makes the query way faster for rich text
-          WITH all_links_from_content AS (
-            SELECT
-              ${
-                definition.fieldType === 'url'
-                  ? `${cleanField}`
-                  : `(regexp_matches(${cleanField}, 'src="(https://opencollective-production\.s3\.us-west-1\.amazonaws\.com/[^"]+)', 'g'))[1]`
-              } AS "url"
-            FROM "${definition.model['tableName']}"
-            WHERE ${cleanField} IS NOT NULL
-            ${hasSoftDelete ? `AND ("deletedAt" IS NULL OR "deletedAt" < :olderThanDate)` : ''}
-          ), files_to_delete AS (
-            SELECT id
-            FROM "UploadedFiles" uf
-            WHERE uf."deletedAt" IS NULL
-            AND uf."createdAt" < :olderThanDate -- No need to look at files newer than the oldest file to delete
-            AND "kind" = :kind
-            AND NOT EXISTS (
-              SELECT 1 FROM all_links_from_content
-              WHERE uf."url" = all_links_from_content."url"
-            )
-          ) UPDATE "UploadedFiles" uf
+        : `
+          UPDATE "UploadedFiles" uf
           SET
             "deletedAt" = NOW(),
-            "data" = JSONB_SET(COALESCE("data", '{}'::jsonb), '{deletedByTrashLegacyFilesInDbAt}', to_jsonb(NOW()))
-          FROM files_to_delete
-          WHERE uf."id" = files_to_delete."id"
-          RETURNING uf.id, uf.url;
-          ${DRY_RUN ? 'ROLLBACK;' : ''}
+            "data" = JSONB_SET(COALESCE(uf."data", '{}'::jsonb), '{deletedByTrashLegacyFilesInDbAt}', to_jsonb(NOW()))
+          WHERE uf."id" IN (${unusedFilesSQL})
+          RETURNING uf."id", uf."kind", uf."url"
         `,
-        {
-          type: QueryTypes.SELECT,
-          replacements: { kind, olderThanDate: olderThanDate.toDate() },
-        },
-      );
-      console.timeEnd(timeLabel);
-      logger.info(`${DRY_RUN ? '[DRY RUN]' : ''} Deleted ${result.length} files in ${kind} ${result.map(r => r.id)}`);
-    }
+      { type: QueryTypes.SELECT, replacements, transaction },
+    );
+  } catch (e) {
+    await transaction.rollback();
+    throw e;
   }
+
+  // In dry run, this only drops the temporary table
+  await (dryRun ? transaction.rollback() : transaction.commit());
+
+  logger.info(`Looked for unused files in ${Math.round((Date.now() - startTime) / 1000)}s`);
+  const action = dryRun ? '[DRY RUN] Would delete' : 'Deleted';
+  for (const [kind, filesOfKind] of Object.entries(groupBy(files, 'kind'))) {
+    logger.info(`${action} ${filesOfKind.length} files in ${kind}: ${filesOfKind.map(file => file.id).join(', ')}`);
+  }
+  logger.info(`${action} ${files.length} files`);
+  return files;
 };
 
 const parseDays = (value: string): number => {
@@ -95,10 +107,19 @@ const parseDays = (value: string): number => {
 };
 
 export const getProgram = () =>
-  new Command().option('--olderThan <days>', 'Only delete files removed since more than X days', parseDays, 60);
+  new Command()
+    .description('Soft-deletes the uploaded files that nothing uses anymore. Dry run unless DRY_RUN=false.')
+    .option(
+      '--olderThan <days>',
+      'Only delete files created more than X days ago, whose references were all deleted more than X days ago',
+      parseDays,
+      60,
+    );
 
 if (require.main === module) {
-  main(getProgram().parse(process.argv).opts())
+  const { olderThan } = getProgram().parse(process.argv).opts();
+  const dryRun = process.env.DRY_RUN !== 'false'; // Any other value, a typo included, keeps the dry run
+  main({ olderThan, dryRun })
     .then(() => {
       process.exit(0);
     })
