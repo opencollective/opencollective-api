@@ -1,6 +1,8 @@
 import { expect } from 'chai';
+import sinon from 'sinon';
 
 import { formatAddress } from '../../../server/lib/format-address';
+import * as sentryLib from '../../../server/lib/sentry';
 
 describe('server/lib/format-address', () => {
   describe('formatAddress', () => {
@@ -346,6 +348,25 @@ describe('server/lib/format-address', () => {
 
     describe('fallback formatting when the address is not valid for the country', () => {
       const sanFrancisco = { address1: '123 Main Street', city: 'San Francisco', zone: 'CA' };
+      let sandbox: sinon.SinonSandbox;
+
+      beforeEach(() => {
+        sandbox = sinon.createSandbox();
+        sandbox.stub(sentryLib, 'reportErrorToSentry');
+      });
+
+      afterEach(() => {
+        sandbox.restore();
+      });
+
+      it('falls back without reporting to Sentry when a required state is missing', async () => {
+        const result = await formatAddress({
+          country: 'IN',
+          structured: { address1: '12 MG Road', city: 'Bengaluru', postalCode: '560001' },
+        });
+        expect(result).to.equal('12 MG Road, Bengaluru 560001');
+        expect(sentryLib.reportErrorToSentry).to.not.have.been.called;
+      });
 
       it('falls back when the zip does not match the country format', async () => {
         const result = await formatAddress({ country: 'US', structured: { ...sanFrancisco, postalCode: 'ABC' } });
@@ -371,6 +392,7 @@ describe('server/lib/format-address', () => {
           structured: { address1: '1 Nowhere Lane', city: 'Atlantis', postalCode: '12345' },
         });
         expect(result).to.equal('1 Nowhere Lane, Atlantis 12345');
+        expect(sentryLib.reportErrorToSentry).to.have.been.calledOnce;
       });
     });
   });
