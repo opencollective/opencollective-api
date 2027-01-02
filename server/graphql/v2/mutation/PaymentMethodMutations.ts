@@ -11,7 +11,7 @@ import { assertCanSeeAccount } from '../../../lib/private-accounts';
 import RateLimit, { ONE_HOUR_IN_SECONDS } from '../../../lib/rate-limit';
 import stripe, { sanitizeStripeError } from '../../../lib/stripe';
 import twoFactorAuthLib from '../../../lib/two-factor-authentication';
-import models, { Op } from '../../../models';
+import models, { Op, sequelize } from '../../../models';
 import { createOrRetrievePaymentMethodFromSetupIntent } from '../../../paymentProviders/stripe/common';
 import { setupCreditCard } from '../../../paymentProviders/stripe/creditcard';
 import { checkCanUsePaymentMethods } from '../../common/features';
@@ -33,6 +33,9 @@ import GraphQLSetupIntent from '../object/SetupIntent';
 import { GraphQLStripeError } from '../object/StripeError';
 
 type PaymentMethodReference = Parameters<typeof fetchPaymentMethodWithReference>[0];
+
+/** How many of the most recent setup intents created for a Stripe customer are kept, see `createSetupIntent` */
+const MAX_RECORDED_SETUP_INTENTS = 20;
 
 type AddCreditCardArgs = {
   creditCardInfo: { token: string };
@@ -285,6 +288,36 @@ const paymentMethodMutations = {
         stripeRequestOptions,
       );
 
+      // Record the setup intent on the customer, so that `addStripePaymentMethodFromSetupIntent` only accepts
+      // setup intents created by the platform for this account. Atomic update that keeps the most recent ids.
+      await sequelize.query(
+        `UPDATE "ConnectedAccounts"
+         SET "data" = jsonb_set(
+               COALESCE("data", '{}'::jsonb),
+               '{setupIntentIds}',
+               (
+                 SELECT COALESCE(jsonb_agg(recent.value ORDER BY recent.position), '[]'::jsonb)
+                 FROM (
+                   SELECT ids.value, ids.position
+                   FROM jsonb_array_elements(
+                     COALESCE("data" -> 'setupIntentIds', '[]'::jsonb) || jsonb_build_array(:setupIntentId::text)
+                   ) WITH ORDINALITY AS ids(value, position)
+                   ORDER BY ids.position DESC
+                   LIMIT :maxSetupIntents
+                 ) AS recent
+               )
+             ),
+             "updatedAt" = NOW()
+         WHERE id = :id`,
+        {
+          replacements: {
+            id: stripeCustomerAccount.id,
+            setupIntentId: setupIntent.id,
+            maxSetupIntents: MAX_RECORDED_SETUP_INTENTS,
+          },
+        },
+      );
+
       return {
         id: setupIntent.id,
         setupIntentClientSecret: setupIntent.client_secret,
@@ -320,6 +353,12 @@ const paymentMethodMutations = {
       const stripeCustomerAccount = await account.getCustomerStripeAccount(args.setupIntent.stripeAccount);
       if (!stripeCustomerAccount) {
         throw new NotFound('Stripe customer account not found');
+      }
+
+      // Only accept setup intents created by the platform for this account (see `createSetupIntent`)
+      const recordedSetupIntentIds = stripeCustomerAccount.data?.setupIntentIds;
+      if (!Array.isArray(recordedSetupIntentIds) || !recordedSetupIntentIds.includes(args.setupIntent.id)) {
+        throw new NotFound('Setup intent not found');
       }
 
       const stripeRequestOptions =
