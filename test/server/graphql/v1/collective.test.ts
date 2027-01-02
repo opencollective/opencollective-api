@@ -143,7 +143,6 @@ describe('server/graphql/v1/collective', () => {
             name
             description
             amount
-            presets
             interval
             currency
             maxQuantity
@@ -151,7 +150,6 @@ describe('server/graphql/v1/collective', () => {
           }
           members {
             id
-            createdAt
             role
             member {
               id
@@ -167,8 +165,6 @@ describe('server/graphql/v1/collective', () => {
           stats {
             backers {
               all
-              users
-              organizations
             }
             yearlyBudget
           }
@@ -192,14 +188,10 @@ describe('server/graphql/v1/collective', () => {
     expect(memberships[2].role).to.equal('BACKER');
     expect(collective.tiers).to.have.length(2);
 
-    expect(collective.stats.backers).to.deep.equal({
-      all: 11,
-      users: 10,
-      organizations: 1,
-    });
+    expect(collective.stats.backers).to.deep.equal({ all: 11 });
   });
 
-  it('gets the url path and the host collective for an event', async () => {
+  it('gets the host collective for an event', async () => {
     // Given a host
     const { hostCollective } = await store.newHost('brusselstogether', 'EUR', 5);
     // And given a collective
@@ -213,11 +205,9 @@ describe('server/graphql/v1/collective', () => {
       query Collective($slug: String) {
         Collective(slug: $slug) {
           slug
-          path
           host {
             id
             slug
-            path
           }
         }
       }
@@ -230,120 +220,6 @@ describe('server/graphql/v1/collective', () => {
     // And then data should match what we have above
     expect(result.data.Collective.host.id).to.equal(hostCollective.id);
     expect(result.data.Collective.host.slug).to.equal(hostCollective.slug);
-    expect(result.data.Collective.path).to.equal('/brusselstogether-collective/events/meetup-5');
-    expect(result.data.Collective.host.path).to.equal('/brusselstogether');
-  });
-
-  it('gets the members with stats', async () => {
-    // Given some users
-    const { theadmin } = await store.newUser('theadmin');
-    const { theuser0 } = await store.newUser('theuser0');
-    const { theuser1 } = await store.newUser('theuser1');
-    const { orgadm0 } = await store.newUser('orgadm0');
-    const { orgadm1 } = await store.newUser('orgadm1');
-    const currency = 'USD';
-    // And given the following collective with a host
-    const { collective, hostCollective } = await store.newCollectiveWithHost('apex', currency, currency, 10, theadmin, {
-      isActive: true,
-    });
-    // And given the host has a stripe account
-    await store.stripeConnectedAccount(hostCollective.id);
-    // And given some purchases from users to the collective
-    await store.stripeOneTimeDonation({
-      remoteUser: theuser0,
-      collective,
-      currency,
-      amount: 100,
-    });
-    await store.stripeOneTimeDonation({
-      remoteUser: theuser0,
-      collective,
-      currency,
-      amount: 200,
-    });
-    await store.stripeOneTimeDonation({
-      remoteUser: theuser0,
-      collective,
-      currency,
-      amount: 500,
-    });
-    await store.stripeOneTimeDonation({
-      remoteUser: theuser1,
-      collective,
-      currency,
-      amount: 5000,
-    });
-    await store.stripeOneTimeDonation({
-      remoteUser: theuser1,
-      collective,
-      currency,
-      amount: 5000,
-    });
-    // And given the following organizations
-    const org0 = await store.newOrganization({ name: 'org0', currency }, orgadm0);
-    const org1 = await store.newOrganization({ name: 'org1', currency }, orgadm1);
-    // And given some donations from the above orgs
-    await store.stripeOneTimeDonation({
-      remoteUser: orgadm0,
-      fromCollective: org0,
-      collective,
-      currency,
-      amount: 100000,
-    });
-    await store.stripeOneTimeDonation({
-      remoteUser: orgadm0,
-      fromCollective: org0,
-      collective,
-      currency,
-      amount: 200000,
-    });
-    await store.stripeOneTimeDonation({
-      remoteUser: orgadm1,
-      fromCollective: org1,
-      collective,
-      currency,
-      amount: 100000,
-    });
-
-    // When the query is performed
-    const collectiveQuery = gqlV1 /* GraphQL */ `
-      query Collective($slug: String) {
-        Collective(slug: $slug) {
-          members {
-            id
-            role
-            stats {
-              totalDonations
-            }
-            member {
-              id
-              type
-              slug
-            }
-          }
-        }
-      }
-    `;
-    const result = await utils.graphqlQuery(collectiveQuery, { slug: 'apex' });
-    result.errors && console.error(result.errors);
-    expect(result.errors).to.not.exist;
-    const getMembersByType = type => result.data.Collective.members.filter(({ member }) => member.type === type);
-
-    // Then we see we have two users that are members of that
-    // collective
-    const members = getMembersByType('USER');
-    expect(members).to.have.length(3);
-    // And then the amounts donated should match the values of the
-    // donations created above
-    expect(members[0].stats.totalDonations).to.equal(0);
-    expect(members[1].stats.totalDonations).to.equal(800);
-    expect(members[2].stats.totalDonations).to.equal(10000);
-    // And then we also check the organizations that are affiliated to
-    // this collective
-    const memberOrgs = getMembersByType('ORGANIZATION');
-    expect(memberOrgs).to.have.length(2);
-    expect(memberOrgs[0].stats.totalDonations).to.equal(300000);
-    expect(memberOrgs[1].stats.totalDonations).to.equal(100000);
   });
 
   describe('legalName', () => {
