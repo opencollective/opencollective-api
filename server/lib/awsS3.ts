@@ -93,6 +93,8 @@ export const uploadToS3 = async (
     );
     return { url: `file://${filePath}` };
   }
+
+  throw new Error('S3 is not configured');
 };
 
 export const streamToS3 = (

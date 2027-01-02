@@ -120,4 +120,33 @@ describe('/server/lib/awss3', () => {
       expect(await corsRules()).to.deep.equal([anyOriginRule]);
     });
   });
+
+  describe('uploadToS3 without S3 configured', () => {
+    const modulePath = require.resolve('../../../server/lib/awsS3.ts');
+    let sandbox: sinon.SinonSandbox, cachedModule: NodeJS.Module | undefined;
+
+    beforeEach(() => {
+      sandbox = sinon.createSandbox();
+      cachedModule = require.cache[modulePath];
+      delete require.cache[modulePath];
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+      if (cachedModule) {
+        require.cache[modulePath] = cachedModule;
+      }
+    });
+
+    it('throws an explicit error outside of development', async () => {
+      sandbox.stub(config.aws.s3, 'key').value(undefined);
+      sandbox.stub(config, 'env').value('staging');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const freshLib: typeof import('../../../server/lib/awsS3') = require(modulePath);
+      expect(freshLib.checkS3Configured()).to.be.false;
+      await expect(freshLib.uploadToS3({ Bucket: 'b', Key: 'k', Body: Buffer.from('x') })).to.be.rejectedWith(
+        'S3 is not configured',
+      );
+    });
+  });
 });
