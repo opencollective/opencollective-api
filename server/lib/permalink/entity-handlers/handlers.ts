@@ -5,7 +5,7 @@ import { CollectiveType } from '../../../constants/collectives';
 import models, { type Collective } from '../../../models';
 import { canSeeAllPrivateAccounts, canSeePrivateAccount } from '../../private-accounts';
 
-import { handleAccessDenied, handleNotFound, handleUnauthorized } from './common';
+import { handleAccessDenied, handleNotFound, handleUnauthorized, preserveTargetedComment } from './common';
 import { getCollectivePageRoute, getDashboardRoute, type Handler, redirect } from './utils';
 
 /**
@@ -291,7 +291,8 @@ export const handleUpdate: Handler = async (req, res) => {
     return redirect(res, `${await getCollectivePageRoute(update.collective!)}/updates/${update.slug}`);
   }
 
-  if (req.remoteUser.isAdmin(update.collective!.id)) {
+  // The dashboard update view does not display comments, so targeting a comment requires the public update page
+  if (req.remoteUser.isAdmin(update.collective!.id) && !req.query?.commentId) {
     return redirect(res, getDashboardRoute(update.collective, `updates/${update.publicId}`));
   }
 
@@ -541,7 +542,10 @@ export const handleExpense: Handler = async (req, res) => {
   } else if (
     await blockUnlessCanSeePrivateCollective(req, res, expense.collective, {
       customUnauthorizedHandler: async (req, res) => {
-        const permalink = preserveExpensePagePermalinkParameters(`/permalink/${req.params.id}`, req.query);
+        const permalink = preserveTargetedComment(
+          preserveExpensePagePermalinkParameters(`/permalink/${req.params.id}`, req.query),
+          req.query,
+        );
         return redirect(res, `/signin?next=${encodeURIComponent(permalink)}`);
       },
     })

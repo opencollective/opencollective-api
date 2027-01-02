@@ -8,6 +8,22 @@ export const notFound = (res: express.Response) => res.redirect(302, '/not-found
 export const redirect = (res: express.Response, url: string) => res.redirect(302, url);
 export const accessDenied = (res: express.Response) => res.redirect(302, '/access-denied');
 
+/** Redirections to these routes are errors or auth prompts: they must not carry the hash of the target entity */
+const ROUTES_WITHOUT_HASH = ['/not-found', '/access-denied', '/signin'];
+
+/**
+ * Returns a response whose redirections append `#hash` to the target URL, so that a handler can delegate
+ * to the handler of a parent entity while still pointing at a specific element of the page (e.g. a comment).
+ */
+export const withUrlHash = (res: express.Response, hash: string): express.Response => {
+  const wrapped = Object.create(res);
+  wrapped.redirect = (status: number, url: string) => {
+    const shouldAppendHash = !ROUTES_WITHOUT_HASH.some(route => url === route || url.startsWith(`${route}?`));
+    return res.redirect(status, shouldAppendHash ? `${url.split('#')[0]}#${hash}` : url);
+  };
+  return wrapped;
+};
+
 export const getDashboardRoute = (
   account: { slug?: string | null } | null | undefined,
   section: string | null = null,
