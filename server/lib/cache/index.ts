@@ -20,6 +20,7 @@ export const PROVIDER_TYPES = {
 const debugCache = debug('cache');
 
 const oneDayInSeconds = 60 * 60 * 24;
+const memoizeWriteTimeoutInMs = 10_000;
 
 export const getProvider = async (providerType: string, instanceType = RedisInstanceType.DEFAULT) => {
   switch (providerType) {
@@ -103,7 +104,7 @@ const buildCache = (instanceType = RedisInstanceType.DEFAULT) => ({
     try {
       debugCache(`set ${key} ttl:${expirationInSeconds}s`);
       const provider = await getDefaultProvider(instanceType);
-      return provider.set(key, value, expirationInSeconds, options);
+      return await provider.set(key, value, expirationInSeconds, options);
     } catch (err) {
       logger.warn(`Error while writing to cache: ${(err as Error).message}`);
     }
@@ -189,22 +190,63 @@ export function memoize<Args extends unknown[], Result>(
     return args.length ? `${key}_${md5(JSON.stringify(args))}` : key;
   };
 
+  const pending = new Map<string, Promise<Result>>();
+  const generations = new Map<string, number>();
+  const invalidate = (cacheKey: string) => {
+    const generation = (generations.get(cacheKey) || 0) + 1;
+    generations.set(cacheKey, generation);
+    pending.delete(cacheKey);
+    return generation;
+  };
+
   const memoizedFunction = async function (...args: Args): Promise<Result> {
-    let value = (await cache.get(cacheKey(args), { unserialize })) as Result | undefined;
-    if (value === undefined) {
-      value = await func(...args);
-      cache.set(cacheKey(args), value, maxAge, { serialize: serialize as CacheSetOptions['serialize'] });
+    const k = cacheKey(args);
+    const existing = pending.get(k);
+    if (existing) {
+      return existing;
     }
-    return value;
+
+    const generation = generations.get(k) || 0;
+    const request = (async () => {
+      let value = (await cache.get(k, { unserialize })) as Result | undefined;
+      if (value === undefined) {
+        value = await func(...args);
+        // An earlier computation must not repopulate the cache after clear/refresh.
+        if ((generations.get(k) || 0) === generation) {
+          await cache.set(k, value, maxAge, {
+            serialize: serialize as CacheSetOptions['serialize'],
+            timeoutInMs: memoizeWriteTimeoutInMs,
+          });
+        }
+      }
+      return value;
+    })();
+    pending.set(k, request);
+    try {
+      return await request;
+    } finally {
+      if (pending.get(k) === request) {
+        pending.delete(k);
+      }
+    }
   };
 
   memoizedFunction.refresh = async function (...args: Args) {
+    const k = cacheKey(args);
+    const generation = invalidate(k);
     const value = await func(...args);
-    cache.set(cacheKey(args), value, maxAge, { serialize: serialize as CacheSetOptions['serialize'] });
+    if (generations.get(k) === generation) {
+      await cache.set(k, value, maxAge, {
+        serialize: serialize as CacheSetOptions['serialize'],
+        timeoutInMs: memoizeWriteTimeoutInMs,
+      });
+    }
   };
 
   memoizedFunction.clear = async function (...args: Args) {
-    cache.delete(cacheKey(args));
+    const k = cacheKey(args);
+    invalidate(k);
+    await cache.delete(k);
   };
 
   return memoizedFunction;

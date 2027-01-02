@@ -4,7 +4,7 @@ import { createRedisClient, RedisInstanceType } from '../redis';
 
 /** Cached values are arbitrary JSON: `get` keeps returning what `JSON.parse` returns, as before */
 export type CacheGetOptions = { unserialize?: typeof JSON.parse };
-export type CacheSetOptions = { serialize?: (value: unknown) => string };
+export type CacheSetOptions = { serialize?: (value: unknown) => string; timeoutInMs?: number };
 
 /**
  * Increments a counter and returns its new value. The expiry is only set when the key has none, so it runs from the
@@ -73,13 +73,16 @@ const makeRedisProvider = async (instanceType = RedisInstanceType.DEFAULT) => {
       key: string,
       value: unknown,
       expirationInSeconds?: number,
-      { serialize = JSON.stringify }: CacheSetOptions = {},
+      { serialize = JSON.stringify, timeoutInMs }: CacheSetOptions = {},
     ) => {
       if (value !== undefined) {
+        const client = timeoutInMs
+          ? redisClient?.withCommandOptions({ timeout: timeoutInMs, rejectInFlight: true })
+          : redisClient;
         if (expirationInSeconds) {
-          return redisClient?.set(key, serialize(value), { EX: expirationInSeconds });
+          return client?.set(key, serialize(value), { EX: expirationInSeconds });
         } else {
-          return redisClient?.set(key, serialize(value));
+          return client?.set(key, serialize(value));
         }
       }
     },
