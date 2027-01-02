@@ -413,8 +413,8 @@ const generateEmailFromTemplateAndSend = async (
 };
 
 const generateFromEmailHeader = (name: string, email = 'no-reply@opencollective.com') => {
-  // Remove extra spaces/newlines and replace `"` by another quote character to avoid errors
-  const sanitizedName = name.replace(/\s+/g, ' ').trim().replaceAll('"', '“');
+  // Escape backslashes so a trailing one can't escape the display name's closing quote.
+  const sanitizedName = name.replace(/\s+/g, ' ').trim().replaceAll('\\', '\\\\').replaceAll('"', '“');
   return `"${sanitizedName}" <${email}>`;
 };
 
