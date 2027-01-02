@@ -288,6 +288,22 @@ describe('server/lib/utils', () => {
     it('formats a date as YYYY-MM-DD', () => {
       expect(toIsoDateStr(new Date(Date.UTC(2024, 0, 5, 12, 0, 0)))).to.equal('2024-01-05');
     });
+
+    it('uses UTC for every part of the date, regardless of the process timezone', () => {
+      const originalTz = process.env.TZ;
+      try {
+        process.env.TZ = 'America/Los_Angeles';
+        expect(toIsoDateStr(new Date(Date.UTC(2024, 1, 1, 7, 30)))).to.equal('2024-02-01');
+        process.env.TZ = 'Pacific/Auckland';
+        expect(toIsoDateStr(new Date(Date.UTC(2024, 1, 29, 23, 30)))).to.equal('2024-02-29');
+      } finally {
+        if (originalTz === undefined) {
+          delete process.env.TZ;
+        } else {
+          process.env.TZ = originalTz;
+        }
+      }
+    });
   });
 
   describe('getBearerTokenFromRequestHeaders', () => {
