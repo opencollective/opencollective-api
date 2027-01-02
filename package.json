@@ -48,7 +48,7 @@
     "@sentry/profiling-node": "11.30.0",
     "@simplewebauthn/server": "14.2.1",
     "async-mutex": "0.5.0",
-    "axios": "1.22.0",
+    "axios": "1.23.0",
     "babel-plugin-add-module-exports": "1.0.4",
     "bayes": "1.0.0",
     "bcrypt": "6.0.0",
