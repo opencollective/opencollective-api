@@ -841,6 +841,17 @@ describe('server/graphql/v2/mutation/TransactionMutations', () => {
       expect(refundTransactionSpy.notCalled).to.be.true;
     });
 
+    it('returns not found for an unknown transaction', async () => {
+      const result = await graphqlQueryV2(
+        rejectTransactionMutation,
+        { transaction: { legacyId: 999999999 } },
+        collectiveAdminUser,
+      );
+      expect(result.errors).to.exist;
+      expect(result.errors![0].extensions.code).to.equal('NotFound');
+      expect(result.errors![0].message).to.equal('Transaction not found');
+    });
+
     it('does not allow random user to reject', async () => {
       const result = await graphqlQueryV2(
         rejectTransactionMutation,

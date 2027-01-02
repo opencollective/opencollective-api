@@ -19,7 +19,7 @@ import VirtualCardRequest, { VirtualCardRequestStatus } from '../../../models/Vi
 import * as stripe from '../../../paymentProviders/stripe/virtual-cards';
 import { checkCanRequestVirtualCards } from '../../common/features';
 import { checkRemoteUserCanUseVirtualCards } from '../../common/scope-check';
-import { BadRequest, NotFound, Unauthorized } from '../../errors';
+import { BadRequest, NotFound, Unauthorized, ValidationFailed } from '../../errors';
 import { GraphQLVirtualCardLimitInterval } from '../enum/VirtualCardLimitInterval';
 import {
   type AccountReferenceInput,
@@ -188,7 +188,12 @@ const virtualCardMutations = {
       checkRemoteUserCanUseVirtualCards(req);
 
       const collective = await fetchAccountWithReference(args.account, { loaders: req.loaders, throwIfMissing: true });
-      const host = (await collective.getHostCollective({ loaders: req.loaders }))!;
+      const host = await collective.getHostCollective({ loaders: req.loaders });
+      if (!host) {
+        throw new ValidationFailed('This account does not have an active host');
+      } else if (!req.remoteUser.isAdminOfCollective(host)) {
+        throw new Unauthorized("You don't have permission to edit this collective");
+      }
 
       const limitAmountInCents = getValueInCentsFromAmountInput(args.limitAmount, {
         expectedCurrency: host.currency,
@@ -210,10 +215,6 @@ const virtualCardMutations = {
             limitAmount: `Limit for interval should not exceed ${maximumLimitForIntervalInCents / 100} ${host.currency}`,
           },
         );
-      }
-
-      if (!req.remoteUser.isAdminOfCollective(host)) {
-        throw new Unauthorized("You don't have permission to edit this collective");
       }
 
       // Enforce 2FA

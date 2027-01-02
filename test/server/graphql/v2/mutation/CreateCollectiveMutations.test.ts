@@ -514,6 +514,23 @@ describe('server/graphql/v2/mutation/CreateCollectiveMutations', () => {
       expect(result.errors![0].message).to.equal("We could not verify that you're admin of the GitHub repository");
     });
 
+    it('rejects a repository URL that is not on GitHub', async () => {
+      const result = await utils.graphqlQueryV2(
+        createCollectiveMutation,
+        {
+          collective: { ...backYourStackCollectiveData, githubHandle: undefined },
+          host: { slug: host.slug },
+          applicationData: {
+            useGithubValidation: true,
+            repositoryUrl: 'https://gitlab.com/backyourstack/backyourstack',
+          },
+        },
+        await fakeUser(),
+      );
+      expect(result.errors).to.have.length(1);
+      expect(result.errors![0].message).to.equal('A GitHub repository or organization URL is required');
+    });
+
     it('succeeds if user is admin', async () => {
       const user = await models.User.createUserWithCollective(utils.data('user2'));
       await models.ConnectedAccount.create({
