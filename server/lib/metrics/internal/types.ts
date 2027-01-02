@@ -10,9 +10,10 @@ type ScalarDimensionKind = Exclude<DimensionKind, 'enumValues'>;
 /** A declared enum value: a GraphQL-name-safe token + an optional human description (schema docs). */
 export type EnumValueDef = { value: string; description?: string };
 
-export type SqlExpressionFn<R extends keyof DatabaseWithViews> = (
-  eb: ExpressionBuilder<DatabaseWithViews, R>,
-) => Expression<unknown>;
+// Method syntax keeps the parameter bivariant, so sources typed for one relation stay assignable to the erased `MetricSource` (Kysely 0.29.10 made `ExpressionBuilder<DB, never>` incompatible).
+export type SqlExpressionFn<R extends keyof DatabaseWithViews> = {
+  bivarianceHack(eb: ExpressionBuilder<DatabaseWithViews, R>): Expression<unknown>;
+}['bivarianceHack'];
 export type Dimension = RelationDimension<never>;
 export type Measure = RelationMeasure<never>;
 
