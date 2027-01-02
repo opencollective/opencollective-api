@@ -6,9 +6,17 @@ import { run as runBatchSubscriptionsUpdate } from '../../../cron/10mn/00-handle
 import { run as runChargeRecurringContributions } from '../../../cron/hourly/00-charge-recurring-contributions';
 import OrderStatuses from '../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../server/constants/paymentMethods';
+import { blockAccount, unblockAccount } from '../../../server/lib/moderation/blocked-accounts';
 import * as PaymentsLib from '../../../server/lib/payments';
 import { Collective, Order } from '../../../server/models';
-import { fakeCollective, fakeHost, fakeOrder, fakePaymentMethod, fakeTransaction } from '../../test-helpers/fake-data';
+import {
+  fakeCollective,
+  fakeHost,
+  fakeOrder,
+  fakePaymentMethod,
+  fakeTransaction,
+  fakeUser,
+} from '../../test-helpers/fake-data';
 import { resetTestDB } from '../../utils';
 
 const CHARGE_CRON_OPTIONS = { dryRun: false, limit: 500, concurrency: 1, simulate: false, orderIds: undefined };
@@ -135,6 +143,23 @@ describe('cron/hourly/00-charge-recurring-contributions (freeze and unfreeze)', 
 
     await runChargeJobHourly(8);
     expect(chargedOrderIds()).to.deep.equal([order.id]);
+  });
+
+  it('charges once after the host blocked the contributor for several months', async () => {
+    const hostAdmin = await fakeUser();
+    const order = await fakeMonthlyOrder(moment().subtract(5, 'months').startOf('month').toDate());
+    const contributor = await Collective.findByPk(order.FromCollectiveId);
+
+    await blockAccount(host, contributor!, 'Reason', hostAdmin);
+    await runChargeJobHourly(2);
+    expect(processOrderStub.callCount).to.equal(0);
+
+    await unblockAccount(host, contributor!, hostAdmin);
+    await runChargeJobHourly(8);
+    expect(chargedOrderIds()).to.deep.equal([order.id]);
+
+    await reload(order);
+    expect(moment(order.Subscription!.nextChargeDate).isAfter(moment())).to.be.true;
   });
 
   it('does not resume anything when the freeze did not pause the contributions', async () => {

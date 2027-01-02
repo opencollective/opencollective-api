@@ -86,6 +86,7 @@ describe('server/paymentProviders/paypal/subscription', () => {
       id: randStr(),
       status: 'APPROVED',
       plan_id: plan.id,
+      shipping_amount: { currency_code: 'USD', value: '0.0' },
       subscriber: {
         email_address: randEmail(),
       },
@@ -104,6 +105,7 @@ describe('server/paymentProviders/paypal/subscription', () => {
         status: OrderStatuses.NEW,
         TierId: null,
         totalAmount: 1000,
+        interval: INTERVALS.MONTH,
       });
       const paypalRequestStub = sandbox.stub(PaypalAPI, 'paypalRequest');
       const subscriptionUrl = `billing/subscriptions/${paymentMethod.token}`;
@@ -123,6 +125,7 @@ describe('server/paymentProviders/paypal/subscription', () => {
         status: OrderStatuses.NEW,
         TierId: null,
         totalAmount: 1000,
+        interval: INTERVALS.MONTH,
         PaymentMethodId: paymentMethod.id,
       });
       const paypalRequestStub = sandbox.stub(PaypalAPI, 'paypalRequest');
@@ -199,6 +202,48 @@ describe('server/paymentProviders/paypal/subscription', () => {
         assert.calledOnce(paypalRequestStub); // We only fetch the subscription, not approving it
       });
 
+      for (const { field, orderParams } of [
+        { field: 'interval', orderParams: { interval: INTERVALS.YEAR, currency: 'USD' } },
+        { field: 'currency', orderParams: { interval: INTERVALS.MONTH, currency: 'EUR' } },
+      ] as const) {
+        it(`must have a plan that match ${field}`, async () => {
+          const paymentMethod = await fakePaypalSubscriptionPm(validSubscriptionParams);
+          const order = await fakeOrder({
+            CollectiveId: host.id,
+            status: OrderStatuses.NEW,
+            TierId: null,
+            totalAmount: 1000,
+            ...orderParams,
+          });
+          const paypalRequestStub = sandbox.stub(PaypalAPI, 'paypalRequest');
+          const subscriptionUrl = `billing/subscriptions/${paymentMethod.token}`;
+          paypalRequestStub.withArgs(subscriptionUrl).returns(validSubscriptionParams);
+          const error = await setupPaypalSubscriptionForOrder(order, paymentMethod).catch(e => e);
+          expect(error['rootException'].message).to.eq(`The plan ${field} does not match the order ${field}`);
+          assert.calledOnce(paypalRequestStub); // We only fetch the subscription, not approving it
+        });
+      }
+
+      it('must not have a shipping amount', async () => {
+        const paymentMethod = await fakePaypalSubscriptionPm(validSubscriptionParams);
+        const order = await fakeOrder({
+          CollectiveId: host.id,
+          status: OrderStatuses.NEW,
+          TierId: null,
+          totalAmount: 1000,
+          interval: INTERVALS.MONTH,
+        });
+        const paypalRequestStub = sandbox.stub(PaypalAPI, 'paypalRequest');
+        const subscriptionUrl = `billing/subscriptions/${paymentMethod.token}`;
+        const shippingAmount = { currency_code: 'USD', value: '5.0' };
+        paypalRequestStub
+          .withArgs(subscriptionUrl)
+          .returns({ ...validSubscriptionParams, shipping_amount: shippingAmount });
+        const error = await setupPaypalSubscriptionForOrder(order, paymentMethod).catch(e => e);
+        expect(error['rootException'].message).to.eq('PayPal subscriptions with a shipping amount are not supported');
+        assert.calledOnce(paypalRequestStub); // We only fetch the subscription, not approving it
+      });
+
       it('must not override the plan', async () => {
         const paymentMethod = await fakePaypalSubscriptionPm(validSubscriptionParams);
         const order = await fakeOrder({
@@ -223,6 +268,7 @@ describe('server/paymentProviders/paypal/subscription', () => {
             status: OrderStatuses.NEW,
             TierId: null,
             totalAmount: 1000,
+            interval: INTERVALS.MONTH,
           });
           const paypalRequestStub = sandbox.stub(PaypalAPI, 'paypalRequest');
           const subscriptionUrl = `billing/subscriptions/${paymentMethod.token}`;
@@ -262,6 +308,7 @@ describe('server/paymentProviders/paypal/subscription', () => {
             status: OrderStatuses.NEW,
             TierId: null,
             totalAmount: 1000,
+            interval: INTERVALS.MONTH,
             subscription: { paypalSubscriptionId, isActive: true },
             PaymentMethodId: paymentMethod.id,
           },
@@ -323,6 +370,7 @@ describe('server/paymentProviders/paypal/subscription', () => {
             status: OrderStatuses.ACTIVE,
             TierId: null,
             totalAmount: 1000,
+            interval: INTERVALS.MONTH,
             subscription: { isActive: true, isManagedExternally: false, paypalSubscriptionId: null },
             PaymentMethodId: cardPm.id,
           },

@@ -130,6 +130,15 @@ describe('stripe/payment-intent', () => {
         expect(orderJSON).to.have.property('status', OrderStatuses.NEW);
       });
 
+      it('destroys the order if the paymentIntent has the applicationFee of another order', async () => {
+        stubOf(stripe.paymentIntents.update).callsFake((id, intent) =>
+          Promise.resolve({ id, application_fee_amount: 100, ...intent }),
+        );
+        const processOrder = paymentIntent.processOrder(order);
+        await expect(processOrder).to.be.rejectedWith('Payment intent already used for another order');
+        expect(await models.Order.findByPk(order.id, { paranoid: false })).to.be.null;
+      });
+
       it('destroys the order if something goes wrong', async () => {
         (stripe.paymentIntents.update as any).throws();
         const processOrder = paymentIntent.processOrder(order);

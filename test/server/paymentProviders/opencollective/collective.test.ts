@@ -361,6 +361,27 @@ describe('server/paymentProviders/opencollective/collective', () => {
       });
     });
 
+    describe('When the paying Collective is frozen', () => {
+      before('Create initial data', async () => {
+        await setupHostAndCollectives('USD');
+        await fundCollective(fromCollective, 10000);
+      });
+
+      it('Refuses the payment until the Collective is unfrozen', async () => {
+        const balance = await fromCollective.getBalance();
+        const order = await createOrder(fromCollective, toCollective, 4000);
+        await fromCollective.freeze('Please contact us', false);
+        await expect(processOrder(collectivePaymentProvider, order)).to.be.rejectedWith(
+          'This account is frozen and cannot make contributions at this time.',
+        );
+        expect(await fromCollective.getBalance()).to.eq(balance);
+
+        await fromCollective.unfreeze('Thank you', '');
+        await processOrder(collectivePaymentProvider, order);
+        expect(await fromCollective.getBalance()).to.eq(balance - 4000);
+      });
+    });
+
     describe('With a payment method in a different currency than the order', () => {
       let sandbox: SinonSandbox;
 

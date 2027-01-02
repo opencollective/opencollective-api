@@ -1,6 +1,7 @@
 /* eslint-disable camelcase */
 import paypalPayoutsSDK from '@paypal/payouts-sdk';
 import { expect } from 'chai';
+import nock from 'nock';
 import { createSandbox, SinonStub } from 'sinon';
 
 import {
@@ -159,6 +160,39 @@ describe('lib/paypal', () => {
       }
 
       expect(caught).to.equal(error);
+    });
+  });
+
+  describe('access tokens', () => {
+    const PAYPAL_URL = 'https://api.sandbox.paypal.com';
+
+    afterEach(() => nock.cleanAll());
+
+    it('are reused for the payouts of an account, but not for an account with another secret', async () => {
+      const clientId = randStr('client-');
+      const mockTokenRequest = (secret: string) =>
+        nock(PAYPAL_URL).post('/v1/oauth2/token').basicAuth({ user: clientId, pass: secret });
+      mockTokenRequest('valid').reply(200, { access_token: 'token', token_type: 'Bearer', expires_in: 3600 });
+      mockTokenRequest('expired').times(2).reply(401, { error: 'invalid_client' });
+      nock(PAYPAL_URL, { reqheaders: { authorization: 'Bearer token' } })
+        .post('/v1/payments/payouts')
+        .times(3)
+        .reply(201, { batch_header: { payout_batch_id: 'batch' } });
+
+      const pay = (secret: string) =>
+        executePayouts({ clientId, token: secret } as ConnectedAccount, {
+          sender_batch_header: {
+            recipient_type: 'EMAIL',
+            email_message: 'Message',
+            email_subject: 'Subject',
+            sender_batch_id: 'batch-1',
+          },
+          items: [],
+        });
+
+      expect(await pay('valid')).to.have.property('batch_header');
+      expect(await pay('valid')).to.have.property('batch_header');
+      expect(await pay('expired')).to.deep.equal({ error: 'invalid_client' });
     });
   });
 

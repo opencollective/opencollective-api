@@ -269,6 +269,16 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, virtual cards', (
       expect(await models.Activity.count({ where: { type: ActivityTypes.COLLECTIVE_VIRTUAL_CARD_RESUMED } })).to.eq(1);
     });
 
+    it('resumes the cards that the block froze even if Stripe sent an update of the card since', async () => {
+      const virtualCard = await card();
+      await block();
+      const stripeCard = { id: virtualCard.id, status: 'inactive', currency: 'usd' };
+      await stripeVirtualCards.processCardUpdate({ data: { object: stripeCard } } as any);
+
+      await unblock();
+      expect(await status(virtualCard)).to.eq(VirtualCardStatus.ACTIVE);
+    });
+
     it('puts back a card whose pause failed after it took effect', async () => {
       const virtualCard = await card();
       const pause = models.VirtualCard.prototype.pause;

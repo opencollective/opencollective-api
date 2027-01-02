@@ -403,6 +403,14 @@ const handleOrderPaymentIntentSucceeded = async (event: Stripe.Event) => {
     return;
   }
 
+  // Only the intents that we created pay for an order
+  if (!isPaymentIntentFromThisDeployment(stripePaymentIntent)) {
+    const message = `Stripe Webhook: PaymentIntent ${stripePaymentIntent.id} of order ${order.id} was not created by this deployment`;
+    logger.error(message);
+    reportMessageToSentry(message, { extra: { paymentIntentId: stripePaymentIntent.id, orderId: order.id } });
+    return;
+  }
+
   const expectedAmount = convertToStripeAmount(order.currency, order.totalAmount);
   const expectedCurrency = order.currency.toLowerCase();
   if (

@@ -7,6 +7,7 @@ import { cloneDeep, has, set } from 'lodash';
 import sinon, { assert, createSandbox, type SinonSandbox, type SinonSpy, type SinonStub } from 'sinon';
 import Stripe from 'stripe';
 
+import { run as runBatchSubscriptionsUpdate } from '../../../../cron/10mn/00-handle-batch-subscriptions-update';
 import ActivityTypes from '../../../../server/constants/activities';
 import { Service } from '../../../../server/constants/connected-account';
 import ExpenseStatuses from '../../../../server/constants/expense-status';
@@ -723,6 +724,35 @@ describe('webhook', () => {
         expect(order.status).to.eql(OrderStatuses.PAUSED);
       });
 
+      it('does not resume a recurring contribution whose collective left its host during the review', async () => {
+        await webhook.reviewOpened(stripeMocks.webhook_review_opened);
+        await order.collective!.changeHost(null);
+        await webhook.reviewClosed(stripeMocks.webhook_review_closed_approved);
+
+        await order.reload();
+        expect(order.status).to.eql(OrderStatuses.PAUSED);
+        expect((await order.getSubscription()).isActive).to.eql(false);
+      });
+
+      it('waits for the end of the review to resume a recurring contribution to an unfrozen account', async () => {
+        const getState = async () => {
+          await order.reload();
+          return { status: order.status, isActive: (await order.getSubscription()).isActive };
+        };
+
+        await webhook.reviewOpened(stripeMocks.webhook_review_opened);
+        await order.collective!.freeze('Please contact us', true);
+        await runBatchSubscriptionsUpdate();
+        expect(await getState()).to.eql({ status: OrderStatuses.PAUSED, isActive: false });
+
+        await order.collective!.unfreeze('Thank you', '');
+        await runBatchSubscriptionsUpdate();
+        expect(await getState()).to.eql({ status: OrderStatuses.IN_REVIEW, isActive: false });
+
+        await webhook.reviewClosed(stripeMocks.webhook_review_closed_approved);
+        expect(await getState()).to.eql({ status: OrderStatuses.ACTIVE, isActive: true });
+      });
+
       it('stops retries of a recurring contribution in ERROR during the review, then resumes it', async () => {
         await order.update({ status: OrderStatuses.ERROR });
 
@@ -1006,6 +1036,7 @@ describe('webhook', () => {
             id: order.data.stripePaymentIntent.id,
             amount: 100e2,
             currency: 'usd',
+            metadata: { to: `${config.host.website}/${order.collective!.slug}` },
             charges: {
               data: [
                 {
@@ -1052,6 +1083,7 @@ describe('webhook', () => {
       it('does not report unmatched payment intents that were not created by us', async () => {
         const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
         set(event, 'data.object.id', randStr('pi_foreign'));
+        set(event, 'data.object.metadata', {});
         await webhook.stripePaymentIntentSucceeded(event);
 
         assert.notCalled(reportStub);
@@ -1200,6 +1232,23 @@ describe('webhook', () => {
         assert.notCalled(stubOf(common.createChargeTransactions));
       });
 
+      for (const [label, metadata] of [
+        ['has other metadata', { to: 'https://shop.example.com/checkout' }],
+        ['has no metadata', {}],
+      ]) {
+        it(`does not process the order when PaymentIntent ${label}`, async () => {
+          const reportStub = sandbox.stub(SentryLib, 'reportMessageToSentry');
+          sandbox.stub(common, 'createChargeTransactions').throws();
+          set(event, 'data.object.metadata', metadata);
+          await webhook.stripePaymentIntentSucceeded(event);
+
+          await order.reload();
+          expect(order.status).to.equal(OrderStatuses.PROCESSING);
+          assert.notCalled(stubOf(common.createChargeTransactions));
+          assert.calledOnceWithMatch(reportStub, sinon.match('was not created by this deployment'));
+        });
+      }
+
       it('calls applyContributionAccountingCategoryRules after processing stripe order', async () => {
         const applyContributionAccountingCategoryRulesSpy = sandbox.spy(
           applyContributionAccountingCategoryRules,
@@ -1304,6 +1353,7 @@ describe('webhook', () => {
       });
 
       it('updates chargeNumber, resets chargeRetryCount, and bumps next dates on recurring success', async () => {
+        sandbox.useFakeTimers({ now: new Date('2026-03-21 0:0'), toFake: ['Date'] });
         sandbox.stub(common, 'createChargeTransactions').resolves(
           fakeTransaction(
             {

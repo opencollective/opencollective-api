@@ -28,6 +28,8 @@ const paymentMethodProvider: BasePaymentProviderService = {
   processOrder: async order => {
     if (!order.fromCollective!.isActive) {
       throw new Error('Cannot use the Open Collective payment method if not active.');
+    } else if (order.fromCollective!.isFrozen()) {
+      throw new Error('This account is frozen and cannot make contributions at this time.');
     } else if (!order.paymentMethod) {
       throw new Error('No payment method set on this order');
     } else if (order.paymentMethod.CollectiveId !== order.fromCollective!.id) {

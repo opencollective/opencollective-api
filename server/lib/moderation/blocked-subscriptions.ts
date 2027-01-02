@@ -105,7 +105,7 @@ export const pausePaypalSubscriptions = async (
 };
 
 /** The orders among these that a block paused and that are still paused by the host */
-export const findOrdersPausedByHost = async (orderIds: number[]): Promise<Order[]> => {
+export const findOrdersPausedByHost = async (hostId: number, orderIds: number[]): Promise<Order[]> => {
   const orders = orderIds.length
     ? await Order.findAll({
         where: { id: orderIds, status: OrderStatuses.PAUSED },
@@ -113,7 +113,8 @@ export const findOrdersPausedByHost = async (orderIds: number[]): Promise<Order[
       })
     : [];
 
-  return orders.filter(order => order.data?.pausedBy === 'HOST');
+  // Once an account has left the host, only the contributors can resume their contributions to it (see `changeHost`)
+  return orders.filter(order => order.data?.pausedBy === 'HOST' && order.collective!.HostCollectiveId === hostId);
 };
 
 /** Returns false if PayPal could not resume it */

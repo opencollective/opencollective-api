@@ -811,6 +811,52 @@ describe('server/paymentProviders/paypal/webhook', () => {
       expect(refundTransaction.data.paypalCaptureId).to.equal(captureId);
     });
 
+    it('does not record a partial refund, then records the refund once the capture is refunded in full', async () => {
+      const host = await fakeHost();
+      await fakeConnectedAccount({ CollectiveId: host.id, service: 'paypal', token: 'xxxxxx' });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const paymentMethod = await fakePaymentMethod({
+        service: PAYMENT_METHOD_SERVICE.PAYPAL,
+        type: PAYMENT_METHOD_TYPE.PAYMENT,
+      });
+      const order = await fakeOrder({ CollectiveId: collective.id, PaymentMethodId: paymentMethod.id });
+      const captureId = 'CAPTURE-PARTIAL-001';
+      const originalTransaction = await fakeTransaction(
+        {
+          type: TransactionTypes.CREDIT,
+          kind: TransactionKind.CONTRIBUTION,
+          isRefund: false,
+          RefundTransactionId: null,
+          OrderId: order.id,
+          CollectiveId: collective.id,
+          HostCollectiveId: host.id,
+          PaymentMethodId: paymentMethod.id,
+          amount: 1500,
+          data: { paypalCaptureId: captureId },
+        },
+        { createDoubleEntry: true },
+      );
+
+      const receiveRefund = async (refundId: string, captureStatus: string) => {
+        const resource = makeReversalResource(refundId, captureId);
+        paypalRequestStub.withArgs(`payments/refunds/${refundId}`).resolves(resource);
+        paypalRequestStub.withArgs(`payments/captures/${captureId}`).resolves({ id: captureId, status: captureStatus });
+        await callPayPalWebhook(host.id, { event_type: 'PAYMENT.CAPTURE.REFUNDED', resource });
+        await originalTransaction.reload();
+      };
+
+      sandbox.stub(PaypalLib, 'validateWebhookEvent').resolves();
+      const paypalRequestStub = sandbox.stub(PaypalApi, 'paypalRequestV2');
+
+      await receiveRefund('REFUND-PARTIAL-001', 'PARTIALLY_REFUNDED');
+      expect(originalTransaction.RefundTransactionId).to.be.null;
+
+      await receiveRefund('REFUND-PARTIAL-002', 'REFUNDED');
+      const refundTransaction = await models.Transaction.findByPk(originalTransaction.RefundTransactionId!);
+      expect(refundTransaction!.amount).to.equal(-1500);
+      expect(refundTransaction!.data.paypalRefundId).to.equal('REFUND-PARTIAL-002');
+    });
+
     it('converts the refunded PayPal fee from the capture currency to the host currency', async () => {
       await seedDefaultVendors();
       sandbox.stub(config, 'ledger').value({ ...config.ledger, separatePaymentProcessorFees: true });

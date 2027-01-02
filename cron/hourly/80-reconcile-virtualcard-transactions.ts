@@ -1,7 +1,7 @@
 import '../../server/env';
 
 import config from 'config';
-import { compact, omit } from 'lodash';
+import { compact, omit, pick } from 'lodash';
 import Stripe from 'stripe';
 
 import { Service as ConnectedAccountServices } from '../../server/constants/connected-account';
@@ -69,9 +69,14 @@ async function reconcileConnectedAccount(connectedAccount: ConnectedAccount) {
 
           logger.info(`Refreshing card details'...`);
           const stripeCard = await stripe.issuing.cards.retrieve(card.id);
+          await card.reload(); // It may have been paused since the start of the run
           await card.update({
             ...getSpendingLimitFromStripeCard(stripeCard),
-            data: omit(stripeCard, ['number', 'cvc', 'exp_year', 'exp_month']),
+            data: {
+              ...omit(stripeCard, ['number', 'cvc', 'exp_year', 'exp_month']),
+              // Stripe doesn't know why we paused the card
+              ...(stripeCard.status === 'inactive' && pick(card.data, ['pauseReason', 'frozenByHostBlock'])),
+            },
           });
         }
       } else {

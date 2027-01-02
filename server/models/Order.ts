@@ -137,6 +137,9 @@ const SUBSCRIPTION_STATUS_CHANGE_TARGET_SQL = {
  * are **not** flagged: there is nothing to deactivate, and a flag that the 10-minute job can never clear would block
  * `updateOrder` and `OrderPermissions.canResume` forever.
  *
+ * `IN_REVIEW` orders are always moved to the new status, although their subscription is already inactive: they become
+ * active again once the review is approved.
+ *
  * `CANCELLED` orders are never selected: a cancellation is final, and pausing one that is still waiting for its
  * asynchronous deactivation would let `resumePausedSubscriptions` bring it back to life.
  */
@@ -190,6 +193,7 @@ async function updateOrdersSubscriptionStatus(
           AND "Orders"."status" != :newStatus
           AND (
             "Subscriptions"."isActive" IS TRUE
+            OR "Orders"."status" = 'IN_REVIEW'
             OR (:includePausedOrders AND "Orders"."status" = 'PAUSED')
           )
           AND "Orders"."deletedAt" IS NULL

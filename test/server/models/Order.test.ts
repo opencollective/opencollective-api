@@ -417,6 +417,46 @@ describe('server/models/Order', () => {
       expect(pausedOrder.data.pausedBy).to.equal('USER');
     });
 
+    it('stops the recurring contributions that are in review, whose subscription is already inactive', async () => {
+      const host = await fakeHost();
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const contributor = await fakeCollective();
+      const tier = await fakeTier({ CollectiveId: collective.id });
+      const fakeOrderInReview = () =>
+        fakeOrder(
+          {
+            CollectiveId: collective.id,
+            FromCollectiveId: contributor.id,
+            TierId: tier.id,
+            status: status.IN_REVIEW,
+            subscription: { isActive: false, deactivatedAt: new Date() },
+          },
+          { withSubscription: true },
+        );
+      const oneTimeOrder = await fakeOrder({ CollectiveId: collective.id, status: status.IN_REVIEW });
+
+      const pausedOrder = await fakeOrderInReview();
+      await models.Order.stopActiveSubscriptions(collective.id, status.PAUSED);
+      await pausedOrder.reload();
+      expect(pausedOrder.status).to.equal('PAUSED');
+      // Nothing to deactivate: the async job could never clear the flag
+      expect(pausedOrder.data.needsAsyncDeactivation).to.be.false;
+
+      const orderOfTier = await fakeOrderInReview();
+      await models.Order.stopActiveSubscriptionsForTier(tier.id);
+      await orderOfTier.reload();
+      expect(orderOfTier.status).to.equal('CANCELLED');
+
+      const orderOfContributor = await fakeOrderInReview();
+      await models.Order.stopActiveSubscriptionsFromAccounts(contributor.id, status.CANCELLED);
+      await orderOfContributor.reload();
+      expect(orderOfContributor.status).to.equal('CANCELLED');
+
+      // One-time contributions have nothing to stop
+      await oneTimeOrder.reload();
+      expect(oneTimeOrder.status).to.equal('IN_REVIEW');
+    });
+
     it('never pauses an order that is already cancelled', async () => {
       const host = await fakeHost();
       const collective = await fakeCollective({ HostCollectiveId: host.id });

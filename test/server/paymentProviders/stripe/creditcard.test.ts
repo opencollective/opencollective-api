@@ -6,10 +6,12 @@ import { assert, createSandbox } from 'sinon';
 import Stripe from 'stripe';
 
 import { Service } from '../../../../server/constants/connected-account';
+import OrderStatuses from '../../../../server/constants/order-status';
 import { PAYMENT_METHOD_SERVICE, PAYMENT_METHOD_TYPE } from '../../../../server/constants/paymentMethods';
 import PlatformConstants from '../../../../server/constants/platform';
 import { BadRequest } from '../../../../server/graphql/errors';
 import cache from '../../../../server/lib/cache';
+import { executeOrder } from '../../../../server/lib/payments';
 import * as SentryLib from '../../../../server/lib/sentry';
 import { ErrorType, mapErrorToType } from '../../../../server/lib/sentry/metrics';
 import stripe from '../../../../server/lib/stripe';
@@ -193,6 +195,25 @@ describe('server/paymentProviders/stripe/creditcard', () => {
 
         assert.notCalled(stubOf(stripe.paymentIntents.create));
         assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), 'pi_stored');
+      });
+
+      it('finishes the contribution even if the paymentIntent cannot be archived', async () => {
+        await order.update({
+          data: {
+            stripePaymentIntent: { id: 'pi_stored', amount: 1000, currency: 'usd', status: 'requires_action' },
+          },
+        });
+        const sentryStub = sandbox.stub(SentryLib, 'reportErrorToSentry');
+        const save = sandbox.stub(order, 'save').callThrough();
+        save.onFirstCall().rejects(new Error('Connection error'));
+
+        await executeOrder(order.createdByUser, order);
+
+        assert.calledOnce(sentryStub);
+        await order.reload();
+        expect(order.status).to.equal(OrderStatuses.PAID);
+        expect(order.data.stripePaymentIntent).to.not.exist;
+        expect(order.data.previousStripePaymentIntents).to.have.length(1);
       });
 
       it('discards a stored paymentIntent whose amount no longer matches the order and creates a fresh one', async () => {

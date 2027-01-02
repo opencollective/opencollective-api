@@ -230,12 +230,14 @@ export const canRefund = async (
 
   // 1) We only allow the transaction to be refunded by Collective admins if it's within 30 days.
   // 2) To ensure proper accounting, we only allow added funds to be refunded by Host admins and never by Collective admins.
+  // 3) The funds of a frozen account can only be refunded by Host admins.
   if (await isPayeeCollectiveAdmin(req, transaction)) {
+    const payee = await getPayee(req, transaction);
     const timeLimit = moment().subtract(30, 'd');
     const createdAtMoment = moment(transaction.createdAt);
     const transactionIsOlderThanThirtyDays = createdAtMoment < timeLimit;
     const isManualPayment = transaction.kind === TransactionKind.ADDED_FUNDS || isNull(transaction.PaymentMethodId);
-    if (transactionIsOlderThanThirtyDays || isManualPayment) {
+    if (transactionIsOlderThanThirtyDays || isManualPayment || payee.isFrozen()) {
       return false;
     }
 
@@ -330,7 +332,12 @@ export async function refundTransaction(
   }
   // Check if the hosted collective has enough funds to refund the transaction
   else {
-    const balanceInHostCurrency = await collective!.getBalance({ currency: creditTransaction!.hostCurrency });
+    // Only the host can refund with funds that are blocked, e.g. for an expense being paid
+    const isHostOrRoot = canUseRoot(req) || (await isTransactionHostAdmin(req, creditTransaction!));
+    const balanceInHostCurrency = await collective!.getBalance({
+      currency: creditTransaction!.hostCurrency,
+      withBlockedFunds: !isHostOrRoot,
+    });
     const refundableAmountFromCollective = await getRefundableAmountFromCollectiveInHostCurrency(creditTransaction!);
     if (balanceInHostCurrency < refundableAmountFromCollective) {
       throw new Forbidden('Not enough funds to refund this transaction');
@@ -461,7 +468,7 @@ export async function refundTransactionAsHost(
         where: {
           MemberCollectiveId: order.FromCollectiveId,
           CollectiveId: order.CollectiveId,
-          role: roles.BACKER,
+          role: [roles.BACKER, roles.ATTENDEE],
         },
         transaction: dbTransaction,
       });

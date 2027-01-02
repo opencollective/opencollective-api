@@ -1,5 +1,7 @@
 import { expect } from 'chai';
+import config from 'config';
 import gql from 'fake-tag';
+import { has } from 'lodash';
 import moment from 'moment';
 import nock from 'nock';
 import { createSandbox, SinonSandbox, SinonStub, stub } from 'sinon';
@@ -373,6 +375,45 @@ describe('server/paymentProviders/opencollective/giftcard', () => {
         });
         expect(collectiveMember).to.exist;
       }); /** End Of "Process order of a gift card" */
+
+      it('accepts only as many orders made at the same time as the balance covers', async function () {
+        if (!has(config, 'redis.serverUrl')) {
+          this.skip(); // The lock is held in Redis
+        }
+
+        // Hold each order until all of them have passed the balance check, if they can
+        const processOrderWithSource = creditCardLib.processOrder;
+        const processOrderStub = sandbox.stub(creditCardLib, 'processOrder').callsFake(async order => {
+          await utils.waitForCondition(() => processOrderStub.callCount === 3, { timeout: 300 }).catch(() => {});
+          return processOrderWithSource(order);
+        });
+
+        const totalAmount = giftCardPaymentMethod.initialBalance / 2;
+        const orders = await Promise.all(
+          [1, 2, 3].map(async () => {
+            const order = await models.Order.create({
+              CreatedByUserId: user.id,
+              FromCollectiveId: userCollective.id,
+              CollectiveId: collective2.id,
+              PaymentMethodId: giftCardPaymentMethod.id,
+              totalAmount,
+              currency: 'USD',
+            });
+            order.fromCollective = userCollective;
+            order.collective = collective2;
+            order.createdByUser = user;
+            order.paymentMethod = giftCardPaymentMethod;
+            return order;
+          }),
+        );
+        const results = await Promise.allSettled(orders.map(order => processOrder(giftcard, order)));
+
+        expect(results.map(result => result.status).sort()).to.deep.equal(['fulfilled', 'fulfilled', 'rejected']);
+        const rejected = results.find(result => result.status === 'rejected') as PromiseRejectedResult;
+        expect(rejected.reason.message).to.equal('This payment method has no balance to complete this order');
+        const balance = await giftcard.getBalance(giftCardPaymentMethod);
+        expect(balance.amount).to.be.equal(0);
+      });
 
       describe('if the transaction fails', () => {
         let creditCardProcessOrderMock: SinonStub;

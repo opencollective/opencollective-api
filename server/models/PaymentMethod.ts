@@ -448,6 +448,18 @@ PaymentMethod.prototype.canBeUsedForOrder = async function (order, user) {
         "You don't have enough permissions to use this payment method (you need to be an admin of the collective that owns this payment method)",
       );
     }
+
+    // `CollectiveId` is also set on the cards that the user chose not to save: apart from the contributions that already
+    // use them, these stay reserved to the user who added them
+    if (
+      this.service === PAYMENT_METHOD_SERVICE.STRIPE &&
+      !this.saved &&
+      this.CreatedByUserId &&
+      this.CreatedByUserId !== user.id &&
+      this.id !== order.PaymentMethodId
+    ) {
+      throw new Error('This payment method was not saved and can only be used by the user that created it');
+    }
   }
 
   // We get an estimate of the total amount of the order in the currency of the payment method

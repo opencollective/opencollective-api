@@ -4,13 +4,13 @@ import { has } from 'lodash';
 import { stub } from 'sinon';
 
 import { lockUntilOrThrow, lockUntilResolved, MutexLockError } from '../../../server/lib/mutex';
-import { createRedisClient } from '../../../server/lib/redis';
+import { createRedisClient, RedisInstanceType } from '../../../server/lib/redis';
 import { getResumableSleep, sleep, waitForCondition } from '../../utils';
 
 describe('lockUntilResolved', () => {
   if (has(config, 'redis.serverUrl')) {
     const clearRedis = async () => {
-      const redis = await createRedisClient();
+      const redis = await createRedisClient(RedisInstanceType.SESSION);
       await redis.del('lock:test');
     };
     beforeEach(clearRedis);
@@ -85,7 +85,7 @@ describe('lockUntilResolved', () => {
     });
 
     it('returns the result even if the lock cannot be released', async () => {
-      const redis = await createRedisClient();
+      const redis = await createRedisClient(RedisInstanceType.SESSION);
       const del = stub(redis, 'del').rejects(new Error('Socket closed unexpectedly'));
       try {
         assert.equal(await lockUntilResolved('test', async () => 'result'), 'result');

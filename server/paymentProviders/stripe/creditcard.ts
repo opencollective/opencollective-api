@@ -138,12 +138,17 @@ const createChargeAndTransactions = async (
   const transaction = await createChargeTransactions(charge, { order });
 
   const previousStripePaymentIntents = [...(order.data.previousStripePaymentIntents ?? []), stripePaymentIntent];
-  await order.update({
-    data: {
-      ...omit(order.data, ['stripePaymentIntent']),
-      previousStripePaymentIntents,
-    },
-  });
+  try {
+    await order.update({
+      data: {
+        ...omit(order.data, ['stripePaymentIntent']),
+        previousStripePaymentIntents,
+      },
+    });
+  } catch (error) {
+    // The payment must not fail once it is recorded: `order.data` is saved again with the new status of the order
+    reportErrorToSentry(error as Error, { extra: { orderId: order.id } });
+  }
   if (order.SubscriptionId) {
     const subscription = await models.Subscription.findByPk(order.SubscriptionId);
     await subscription.update({ lastChargedAt: transaction.clearedAt });

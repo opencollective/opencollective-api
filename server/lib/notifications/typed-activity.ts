@@ -76,7 +76,7 @@ type KnownColumns = {
   [ActivityTypes.COLLECTIVE_VIRTUAL_CARD_REQUEST_REJECTED]: 'data' | 'UserId';
   [ActivityTypes.VIRTUAL_CARD_REQUESTED]: 'data' | 'CollectiveId' | 'HostCollectiveId' | 'UserId';
   [ActivityTypes.VIRTUAL_CARD_CHARGE_DECLINED]: 'data' | 'CollectiveId' | 'HostCollectiveId';
-  [ActivityTypes.VIRTUAL_CARD_PURCHASE]: 'data' | 'CollectiveId' | 'UserId' | 'ExpenseId';
+  [ActivityTypes.VIRTUAL_CARD_PURCHASE]: 'data' | 'CollectiveId' | 'ExpenseId';
   [ActivityTypes.COLLECTIVE_MEMBER_INVITED]: 'data' | 'CollectiveId' | 'FromCollectiveId';
   [ActivityTypes.COLLECTIVE_MEMBER_CREATED]: 'data' | 'CollectiveId' | 'FromCollectiveId' | 'UserId';
   [ActivityTypes.COLLECTIVE_CORE_MEMBER_ADDED]: 'data' | 'CollectiveId' | 'FromCollectiveId' | 'UserId';

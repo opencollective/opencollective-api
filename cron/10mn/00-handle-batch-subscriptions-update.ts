@@ -229,9 +229,14 @@ export async function run() {
               }
             }
 
+            // A contribution with a charge in review stays on hold: the approval of the review resumes it (see `reviewClosed`).
+            // Not when PayPal bills it: the charge was made with a previous card, and PayPal already resumed it above.
+            const isInReview =
+              !order.Subscription!.isManagedExternally &&
+              Boolean(await models.Transaction.count({ where: { OrderId: order.id, isInReview: true } }));
             logger.debug('Updating order');
             await order.update({
-              status: OrderStatuses.ACTIVE,
+              status: isInReview ? OrderStatuses.IN_REVIEW : OrderStatuses.ACTIVE,
               data: omit(order.data, [
                 'needsAsyncReactivation',
                 'createStatusChangeActivity',
@@ -241,6 +246,10 @@ export async function run() {
                 'messageSource',
               ]),
             });
+            if (isInReview) {
+              continue;
+            }
+
             logger.debug('Updating subscription');
             await order.Subscription!.update({
               isActive: true,

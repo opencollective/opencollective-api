@@ -313,6 +313,19 @@ describe('server/graphql/v2/mutation/FiscalHostBlockedAccount, PayPal subscripti
       expect(resumeOnPaypal.called).to.be.false;
     });
 
+    it('leaves those of a collective that has moved to another host since', async () => {
+      const movedCollective = await fakeCollective({ HostCollectiveId: host.id });
+      const toMoved = await subscription({ to: movedCollective });
+      const toHosted = await subscription();
+      await block();
+      await movedCollective.update({ HostCollectiveId: (await fakeActiveHost()).id });
+      await unblock();
+
+      expect(await status(toMoved)).to.eq(OrderStatuses.PAUSED);
+      expect(await status(toHosted)).to.eq(OrderStatuses.ACTIVE);
+      expect(resumeOnPaypal.callCount).to.eq(1);
+    });
+
     it('keeps them paused if PayPal cannot resume them', async () => {
       const order = await subscription();
       await block();
