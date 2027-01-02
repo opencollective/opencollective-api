@@ -68,6 +68,44 @@ describe('server/lib/transactions', () => {
     expect(lines[0].split('","').length).to.equal(12);
   }); /* End of "exports transactions" */
 
+  describe('vendor lookups', () => {
+    const sandbox = createSandbox();
+    afterEach(() => {
+      sandbox.restore();
+      libtransactions.getTaxVendor.cache.clear?.();
+      libtransactions.getPaymentProcessorFeeVendor.cache.clear?.();
+    });
+
+    it('getTaxVendor does not keep a failed lookup', async () => {
+      libtransactions.getTaxVendor.cache.clear?.();
+      const findBySlug = sandbox.stub(models.Collective, 'findBySlug');
+      findBySlug.onFirstCall().rejects(new Error('timeout'));
+      findBySlug.callThrough();
+
+      await expect(libtransactions.getTaxVendor('VAT')).to.be.rejectedWith('timeout');
+      const vendor = await libtransactions.getTaxVendor('VAT');
+      expect(vendor.slug).to.eq('eu-vat-tax-vendor');
+      // The successful lookup is cached
+      await libtransactions.getTaxVendor('VAT');
+      expect(findBySlug.callCount).to.eq(2);
+    });
+
+    it('getPaymentProcessorFeeVendor does not keep a failed lookup', async () => {
+      libtransactions.getPaymentProcessorFeeVendor.cache.clear?.();
+      const findBySlug = sandbox.stub(models.Collective, 'findBySlug');
+      findBySlug.onFirstCall().rejects(new Error('timeout'));
+      findBySlug.callThrough();
+
+      await expect(libtransactions.getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE)).to.be.rejectedWith(
+        'timeout',
+      );
+      const vendor = await libtransactions.getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE);
+      expect(vendor.slug).to.eq('stripe-payment-processor-vendor');
+      await libtransactions.getPaymentProcessorFeeVendor(PAYMENT_METHOD_SERVICE.STRIPE);
+      expect(findBySlug.callCount).to.eq(2);
+    });
+  });
+
   describe('createTransactionsFromPaidExpense', () => {
     const sandbox = createSandbox();
     beforeEach(async () => {
