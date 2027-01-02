@@ -398,12 +398,20 @@ const vendorMutations: GraphQLFieldConfigMap<void, express.Request> = {
           }
         }
 
-        // Since vendors can only have a single payout method, we update all expenses to use the new one
+        // Since vendors can only have a single payout method, we update all expenses to use the new one. Except the
+        // expenses of the accounts that have left this host: they keep the payout method they were approved with.
+        // Like in `getHostCollective`, a project without a host uses the one of its parent.
         await models.Expense.update(
           { PayoutMethodId: payoutMethod.id },
           {
             where: {
               FromCollectiveId: vendor.id,
+              CollectiveId: {
+                [Op.in]: sequelize.literal(`(
+                  SELECT c."id" FROM "Collectives" c LEFT JOIN "Collectives" p ON p."id" = c."ParentCollectiveId"
+                  WHERE COALESCE(c."HostCollectiveId", p."HostCollectiveId") = ${host.id}
+                )`),
+              },
               status: {
                 [Op.in]: [ExpenseStatus.APPROVED, ExpenseStatus.DRAFT, ExpenseStatus.ERROR, ExpenseStatus.PENDING],
               },

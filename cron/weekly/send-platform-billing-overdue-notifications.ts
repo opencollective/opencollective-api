@@ -39,7 +39,7 @@ async function getOrganizationsWithOverduePayments(): Promise<
       type: ExpenseType.PLATFORM_BILLING,
       status: [ExpenseStatus.APPROVED, ExpenseStatus.PENDING, ExpenseStatus.INCOMPLETE],
     },
-    include: [{ association: 'collective', required: true }],
+    include: [{ association: 'collective', required: true, where: { deactivatedAt: null } }],
     order: [
       ['CollectiveId', 'ASC'],
       ['createdAt', 'DESC'],

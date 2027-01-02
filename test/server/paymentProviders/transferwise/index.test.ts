@@ -77,6 +77,7 @@ describe('server/paymentProviders/transferwise/index', () => {
     getAccountRequirements: SinonStub,
     cacheSpy: SinonSpiedInstance<typeof cache>,
     validateAccountRequirements: SinonStub,
+    validateTransferRequirements: SinonStub,
     createBatchGroup: SinonStub,
     completeBatchGroup: SinonStub,
     getBatchGroup: SinonStub,
@@ -141,6 +142,7 @@ describe('server/paymentProviders/transferwise/index', () => {
     });
     getAccountRequirements = sandbox.stub(transferwiseLib, 'getAccountRequirements').resolves([]);
     validateAccountRequirements = sandbox.stub(transferwiseLib, 'validateAccountRequirements').resolves([]);
+    validateTransferRequirements = sandbox.stub(transferwiseLib, 'validateTransferRequirements').resolves([]);
     createBatchGroup = sandbox
       .stub(transferwiseLib, 'createBatchGroup')
       .resolves({ transferIds: [] } as unknown as BatchGroup);
@@ -425,6 +427,51 @@ describe('server/paymentProviders/transferwise/index', () => {
       } finally {
         fundTransfer.resolves({ status: 'COMPLETED' });
       }
+    });
+
+    describe('with a recipient saved on the expense', () => {
+      let payoutMethod: PayoutMethod, expense: Expense;
+
+      beforeEach(async () => {
+        payoutMethod = await fakePayoutMethod({
+          type: PayoutMethodTypes.BANK_ACCOUNT,
+          data: {
+            accountHolderName: 'Leo Kewitz',
+            currency: 'EUR',
+            type: 'iban',
+            details: { IBAN: 'DE89370400440532013000' },
+          },
+        });
+        const recipient = await transferwise.createRecipient(connectedAccount, payoutMethod);
+        expense = await fakeExpense({
+          status: 'APPROVED',
+          amount: 10000,
+          CollectiveId: host.id,
+          currency: 'USD',
+          PayoutMethodId: payoutMethod.id,
+          type: 'INVOICE',
+          data: { recipient: { ...recipient, id: 456 } },
+        });
+        createRecipientAccount.resetHistory();
+        createTransfer.resetHistory();
+      });
+
+      it('uses this recipient', async () => {
+        await transferwise.payExpense(connectedAccount, payoutMethod, expense);
+        expect(createRecipientAccount).to.not.have.been.called;
+        expect(createTransfer.firstCall.args[1]).to.have.property('accountId', 456);
+      });
+
+      it('creates a new recipient if the payout method was edited', async () => {
+        const details = { IBAN: 'FR7630006000011234567890189' };
+        await payoutMethod.update({ data: { ...payoutMethod.data, details } as PayoutMethod['data'] });
+        await transferwise.validateTransferRequirements(connectedAccount, payoutMethod, expense, {});
+        await transferwise.payExpense(connectedAccount, payoutMethod, expense);
+        expect(createRecipientAccount).to.have.been.calledOnce;
+        expect(createRecipientAccount.firstCall.args[1]).to.have.deep.property('details', details);
+        expect(validateTransferRequirements.firstCall.args[1]).to.have.property('accountId', 123);
+        expect(createTransfer.firstCall.args[1]).to.have.property('accountId', 123);
+      });
     });
 
     describe('payment outcome metrics', () => {
@@ -782,6 +829,33 @@ describe('server/paymentProviders/transferwise/index', () => {
       otherExpenses.forEach(expense => {
         expect(expense).to.have.property('status', 'SCHEDULED_FOR_PAYMENT');
       });
+    });
+
+    it('keeps the changes made to the expenses of the batch while Wise cancels it', async () => {
+      const batchGroup = { id: 'changedBatchId', version: 6 };
+      const [expense, lockedExpense, processingExpense] = await multiple(fakeExpense, 3, {
+        PayoutMethodId: payoutMethod.id,
+        status: 'SCHEDULED_FOR_PAYMENT',
+        CollectiveId: collective.id,
+        currency: 'USD',
+        type: 'INVOICE',
+        data: { batchGroup, quote: true },
+      });
+      getBatchGroup.resolves(batchGroup);
+      cancelBatchGroup.callsFake(async () => {
+        await lockedExpense.update({ data: { ...lockedExpense.data, isLocked: true } });
+        await processingExpense.update({ status: 'PROCESSING' });
+        return { ...batchGroup, status: 'MARKED_FOR_CANCELLATION' };
+      });
+
+      await transferwise.unscheduleExpenseForPayment(expense);
+      await Promise.all([expense, lockedExpense, processingExpense].map(e => e.reload()));
+      expect(expense.status).to.equal('APPROVED');
+      expect(expense.data).to.deep.equal({});
+      expect(lockedExpense.status).to.equal('APPROVED');
+      expect(lockedExpense.data).to.deep.equal({ isLocked: true });
+      expect(processingExpense.status).to.equal('PROCESSING');
+      expect(processingExpense.data).to.deep.equal({ batchGroup, quote: true });
     });
   });
 

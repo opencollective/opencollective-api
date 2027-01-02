@@ -13,11 +13,6 @@ Subject: New expense on {{{collective.name}}}: {{currency expense.amount currenc
   <div>
     Submitted by: <a href="{{accountUrl user}}"> {{user.name}} </a>
   </div>
-  {{#if payoutMethod}}
-    {{#ifCond payoutMethod.type '===' 'PAYPAL'}}
-      <div>Paypal Email: {{payoutMethod.data.email}}</div>
-    {{/ifCond}}
-  {{/if}}
 
   <p><font color="#999">{{expense.notes}}</font></p>
 

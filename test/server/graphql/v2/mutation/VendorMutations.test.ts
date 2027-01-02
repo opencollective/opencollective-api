@@ -12,7 +12,7 @@ import MemberRoles from '../../../../../server/constants/roles';
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { crypto } from '../../../../../server/lib/encryption';
 import { EntityShortIdPrefix } from '../../../../../server/lib/permalink/entity-map';
-import models, { Collective, Member, User } from '../../../../../server/models';
+import models, { Collective, Expense, Member, User } from '../../../../../server/models';
 import { LEGAL_DOCUMENT_TYPE } from '../../../../../server/models/LegalDocument';
 import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
@@ -28,8 +28,11 @@ import {
   fakePaymentMethod,
   fakePayoutMethod,
   fakePrivateHost,
+  fakeProject,
   fakeTransaction,
   fakeUser,
+  fakeVendor,
+  multiple,
 } from '../../../../test-helpers/fake-data';
 import { getMockFileUpload, graphqlQueryV2 } from '../../../../utils';
 
@@ -500,13 +503,16 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
         ParentCollectiveId: host.id,
         data: { vendorInfo: vendorData.vendorInfo },
       });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
       const existingPayoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
       const existingExpense = await fakeExpense({
+        CollectiveId: collective.id,
         FromCollectiveId: vendor.id,
         PayoutMethodId: existingPayoutMethod.id,
         status: 'PENDING',
       });
       const existingPaidExpense = await fakeExpense({
+        CollectiveId: collective.id,
         FromCollectiveId: vendor.id,
         PayoutMethodId: existingPayoutMethod.id,
         status: 'PAID',
@@ -541,6 +547,58 @@ describe('server/graphql/v2/mutation/VendorMutations', () => {
 
       await models.PayoutMethod.destroy({ where: { CollectiveId: vendor.id }, force: true });
       await models.Expense.destroy({ where: { FromCollectiveId: vendor.id }, force: true });
+    });
+
+    it('keeps the payout method of the expenses of accounts that left the host', async () => {
+      const activeHost = await fakeActiveHost({ admin: hostAdminUser });
+      const vendor = await fakeVendor({ ParentCollectiveId: activeHost.id });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+      const [hostedAccount, accountWithoutHost, accountWithNewHost] = await multiple(fakeCollective, 3, {
+        HostCollectiveId: activeHost.id,
+      });
+      const project = await fakeProject({ ParentCollectiveId: hostedAccount.id });
+      await project.update({ HostCollectiveId: null });
+      const createExpense = (account: Collective) =>
+        fakeExpense({
+          CollectiveId: account.id,
+          FromCollectiveId: vendor.id,
+          PayoutMethodId: payoutMethod.id,
+          status: 'APPROVED',
+        });
+      const expenseOfHost = await createExpense(activeHost);
+      const expenseOfHostedAccount = await createExpense(hostedAccount);
+      const expenseOfProject = await createExpense(project);
+      const expenseWithoutHost = await createExpense(accountWithoutHost);
+      const expenseWithNewHost = await createExpense(accountWithNewHost);
+      await accountWithoutHost.changeHost(null, hostAdminUser);
+      const newHost = await fakeActiveHost();
+      await accountWithNewHost.changeHost(newHost.id, hostAdminUser, { shouldAutomaticallyApprove: true });
+
+      const result = await graphqlQueryV2(
+        editVendorMutation,
+        {
+          vendor: {
+            legacyId: vendor.id,
+            payoutMethod: {
+              type: 'PAYPAL',
+              data: { email: 'new-address@example.com', currency: 'USD' },
+              isSaved: true,
+            },
+          },
+        },
+        hostAdminUser,
+      );
+      result.errors && console.error(result.errors);
+      expect(result.errors).to.not.exist;
+
+      const [newPayoutMethod] = await vendor.getPayoutMethods({ where: { isSaved: true } });
+      expect(newPayoutMethod.id).to.not.equal(payoutMethod.id);
+      const getPayoutMethodId = async (expense: Expense) => (await expense.reload()).PayoutMethodId;
+      expect(await getPayoutMethodId(expenseOfHost)).to.equal(newPayoutMethod.id);
+      expect(await getPayoutMethodId(expenseOfHostedAccount)).to.equal(newPayoutMethod.id);
+      expect(await getPayoutMethodId(expenseOfProject)).to.equal(newPayoutMethod.id);
+      expect(await getPayoutMethodId(expenseWithoutHost)).to.equal(payoutMethod.id);
+      expect(await getPayoutMethodId(expenseWithNewHost)).to.equal(payoutMethod.id);
     });
 
     it('updates the data (e.g. currency) of an existing payout method when its id is provided', async () => {

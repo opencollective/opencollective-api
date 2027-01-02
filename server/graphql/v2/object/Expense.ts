@@ -87,7 +87,7 @@ const EXPENSE_DRAFT_PRIVATE_FIELDS = [
   'recipientNote',
   'attachedFiles',
   'invoiceFile',
-  'payoutMethod',
+  'payoutMethod.type',
   'payeeLocation',
   'payee.email',
   'payee.legalName',
@@ -391,8 +391,10 @@ export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = 
         type: new GraphQLNonNull(GraphQLAccount),
         description: 'The account being paid by this expense',
         async resolve(expense, _, req) {
-          // Allow users to see account's legal names if they can see expense invoice details
-          if (await ExpenseLib.canSeeExpenseInvoiceInfo(req, expense)) {
+          // Allow users to see account's legal names if they can see expense invoice details. Until it's submitted, the
+          // payee of an invitation is its author: the invited payee is in `draft.payee`.
+          const isInvitation = ['DRAFT', 'INVITE_DECLINED'].includes(expense.status);
+          if (!isInvitation && (await ExpenseLib.canSeeExpenseInvoiceInfo(req, expense))) {
             allowContextPermission(req, PERMISSION_TYPE.SEE_ACCOUNT_PRIVATE_PROFILE_INFO, expense.FromCollectiveId);
           }
 
@@ -659,6 +661,9 @@ export const GraphQLExpense: GraphQLObjectType<ExpenseModel, Express.Request> = 
             if (canSeeExpenseDraftPrivateDetails) {
               draftFields = [...draftFields, ...EXPENSE_DRAFT_PRIVATE_FIELDS];
               itemsFields = [...itemsFields, ...EXPENSE_DRAFT_ITEMS_PRIVATE_FIELDS];
+              if (await ExpenseLib.canSeeExpenseDraftPayoutMethod(req, expense)) {
+                draftFields.push('payoutMethod');
+              }
             }
 
             const draftData: Record<string, unknown> & { invoiceFile?: { url?: string } } = pick(

@@ -4,6 +4,7 @@ import { Op, QueryTypes } from 'sequelize';
 import activities from '../../../constants/activities';
 import { CollectiveType } from '../../../constants/collectives';
 import ExpenseStatuses from '../../../constants/expense-status';
+import ExpenseType from '../../../constants/expense-type';
 import OrderStatuses from '../../../constants/order-status';
 import { assertSettingsChangeAllowed } from '../../../lib/account-settings';
 import { purgeCacheForCollective } from '../../../lib/cache';
@@ -209,6 +210,7 @@ const cancelUnprocessedExpenses = async (collectivesIds, remoteUser) => {
       returning: false,
       where: {
         status: ['DRAFT', 'UNVERIFIED', 'PENDING', 'INCOMPLETE', 'APPROVED', 'ERROR'],
+        type: { [Op.notIn]: [ExpenseType.SETTLEMENT, ExpenseType.PLATFORM_BILLING] }, // The bills of the platform stay due
         [Op.or]: [{ CollectiveId: collectivesIds }, { FromCollectiveId: collectivesIds }],
       },
     },

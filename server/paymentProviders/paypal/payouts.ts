@@ -9,9 +9,11 @@ import { SupportedCurrency } from '../../constants/currencies';
 import status from '../../constants/expense-status';
 import ExpenseType from '../../constants/expense-type';
 import FEATURE from '../../constants/feature';
+import { TransactionKind } from '../../constants/transaction-kind';
 import { applyBalanceAccountingCategoryFromConnectedAccount } from '../../lib/accounting/categorization/balance-accounts';
 import { floatAmountToCents, getFxRate, roundCentsAmount } from '../../lib/currency';
 import logger from '../../lib/logger';
+import { createRefundTransaction } from '../../lib/payments';
 import * as paypal from '../../lib/paypal';
 import { safeJsonStringify } from '../../lib/safe-json-stringify';
 import { reportErrorToSentry, reportMessageToSentry } from '../../lib/sentry';
@@ -323,7 +325,8 @@ const fetchPayoutItemError = async (
   }
 };
 
-const PAYOUT_BATCH_DATA_KEYS = ['payout_batch_id', 'batch_status', 'sender_batch_header'];
+/** Fields of `expense.data` that point to the last payout of an expense */
+export const PAYOUT_BATCH_DATA_KEYS = ['payout_batch_id', 'batch_status', 'sender_batch_header'];
 
 export const checkBatchItemStatus = async (
   item: PayoutItemDetails,
@@ -338,6 +341,10 @@ export const checkBatchItemStatus = async (
 
   // Merged into `expense.data` at the end: it also holds taxes and other keys that must be kept
   let itemData: Partial<PayoutItemDetails> = item;
+  // The transactions are created before the status is updated: a previous run may have stopped in between
+  const recordedPayment = await models.Transaction.findOne({
+    where: { ExpenseId: expense.id, kind: TransactionKind.EXPENSE, isRefund: false, RefundTransactionId: null },
+  });
   switch (item.transaction_status) {
     case 'SUCCESS':
       if (expense.status !== status.PAID) {
@@ -383,10 +390,9 @@ export const checkBatchItemStatus = async (
         // This will detect that payoutMethodType=PAYPAL and set service=paypal AND type=payout
         await expense.setAndSavePaymentMethodIfMissing();
         const clearedAt = item.time_processed ? new Date(item.time_processed) : new Date();
-        await createTransactionsFromPaidExpense(host, expense, fees, fxRate, {
-          ...item,
-          clearedAt,
-        });
+        if (!recordedPayment) {
+          await createTransactionsFromPaidExpense(host, expense, fees, fxRate, { ...item, clearedAt });
+        }
         // Mark Expense as Paid, create activity and send notifications
         await expense.markAsPaid({ paidAt: clearedAt, activityData: { payoutItem: item } });
 
@@ -406,6 +412,10 @@ export const checkBatchItemStatus = async (
     case 'REVERSED':
       if (expense.status !== status.ERROR) {
         const { error: payoutItemError, payoutItem, retrievalFailed } = await fetchPayoutItemError(item, expense, host);
+        // The payee can return the money after a SUCCESS: refund the transactions before the expense is paid again
+        if (recordedPayment) {
+          await createRefundTransaction(recordedPayment, 0, null, null);
+        }
         await expense.setError(expense.lastEditedById);
         // Drop the batch reference so that the expense can be paid again
         itemData = omit(item, PAYOUT_BATCH_DATA_KEYS);

@@ -10,11 +10,22 @@ import path from 'path';
 import { expect } from 'chai';
 import config from 'config';
 import { parse } from 'csv-parse/sync';
+import { QueryTypes } from 'sequelize';
 
-import { generateExport, resolvePathInside } from '../../../scripts/tax-forms/export-1099';
+import { generateExport, resolvePathInside, taxFormsQuery } from '../../../scripts/tax-forms/export-1099';
 import { TaxFormCSVColumns } from '../../../server/lib/tax-forms/types';
-import LegalDocument, { LEGAL_DOCUMENT_SERVICE } from '../../../server/models/LegalDocument';
-import { fakeCollective, fakeLegalDocument, fakeOpenCollectiveS3URL } from '../../test-helpers/fake-data';
+import models, { sequelize } from '../../../server/models';
+import LegalDocument, { LEGAL_DOCUMENT_SERVICE, LEGAL_DOCUMENT_TYPE } from '../../../server/models/LegalDocument';
+import { PayoutMethodTypes } from '../../../server/models/PayoutMethod';
+import {
+  fakeActiveHost,
+  fakeCollective,
+  fakeLegalDocument,
+  fakeOpenCollectiveS3URL,
+  fakePaidExpense,
+  fakePayoutMethod,
+  fakeUser,
+} from '../../test-helpers/fake-data';
 
 describe('scripts/tax-forms/export-1099', () => {
   describe('generateExport', () => {
@@ -189,6 +200,37 @@ describe('scripts/tax-forms/export-1099', () => {
       expect(row2[TaxFormCSVColumns.FILE]).to.equal('US_TAX_FORM/2026/some-file.pdf');
       expect(row2[TaxFormCSVColumns.DROPBOX_FORM_INSTANCE]).to.equal('xxxxxxxxxxx');
       expect(row2[TaxFormCSVColumns.PLATFORM_ID]).to.equal('1002');
+    });
+  });
+
+  describe('taxFormsQuery', () => {
+    it('only ignores the payees that are approved by the host', async () => {
+      const host = await fakeActiveHost();
+      await models.RequiredLegalDocument.create({
+        HostCollectiveId: host.id,
+        documentType: LEGAL_DOCUMENT_TYPE.US_TAX_FORM,
+      });
+      const collective = await fakeCollective({ HostCollectiveId: host.id });
+      const payeeData = { HostCollectiveId: host.id, admin: await fakeUser() };
+      const approvedPayee = await fakeCollective(payeeData);
+      const pendingPayee = await fakeCollective({ ...payeeData, isActive: false, approvedAt: null });
+      const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+      for (const payee of [approvedPayee, pendingPayee]) {
+        await fakePaidExpense({
+          type: 'INVOICE',
+          amount: 10000e2,
+          CollectiveId: collective.id,
+          FromCollectiveId: payee.id,
+          HostCollectiveId: host.id,
+          PayoutMethodId: payoutMethod.id,
+        });
+      }
+
+      const recipients = await sequelize.query<{ profileUrl: string }>(taxFormsQuery, {
+        replacements: { hostSlug: host.slug, year: new Date().getUTCFullYear(), threshold: 2000e2 },
+        type: QueryTypes.SELECT,
+      });
+      expect(recipients.map(r => r.profileUrl)).to.deep.eq([`https://opencollective.com/${pendingPayee.slug}`]);
     });
   });
 

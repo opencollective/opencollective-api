@@ -8,7 +8,7 @@ import { DRAFT_CURRENCY_CHANGE_WITHOUT_ITEMS_MESSAGE } from '../../../../../serv
 import { idEncode, IDENTIFIER_TYPES } from '../../../../../server/graphql/v2/identifiers';
 import { Expense, User } from '../../../../../server/models';
 import { ExpenseLockableFields } from '../../../../../server/models/Expense';
-import { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
+import PayoutMethod, { PayoutMethodTypes } from '../../../../../server/models/PayoutMethod';
 import {
   fakeAccountingCategory,
   fakeActiveHost,
@@ -527,23 +527,32 @@ describe('server/graphql/v2/mutation/ExpenseMutations (editExpense on drafts)', 
       expectDraftItems(draft, INITIAL_DRAFT_ITEMS);
     });
 
-    it('does not submit a draft for the invitee with a payout method an admin of the collective and its host set', async () => {
-      const { hostAdmin, author, invitee, draft } = await createDraft({ onHost: true });
-      const result = await graphqlQueryV2(
-        editExpenseMutation,
-        {
-          expense: {
-            id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE),
-            payoutMethod: { type: 'OTHER', data: { content: 'Set by the host', currency: 'USD' } },
+    for (const isDraftEdit of [true, false]) {
+      it(`requires to be an admin of the payee to add a payout method, with isDraftEdit: ${isDraftEdit}`, async () => {
+        const { hostAdmin, author, draft } = await createDraft();
+        const result = await graphqlQueryV2(
+          editExpenseMutation,
+          {
+            expense: {
+              id: idEncode(draft.id, IDENTIFIER_TYPES.EXPENSE),
+              payoutMethod: { type: 'OTHER', data: { content: 'Set by the host', currency: 'USD' } },
+            },
+            isDraftEdit,
           },
-          isDraftEdit: true,
-        },
-        hostAdmin,
-      );
-      expect(result.errors).to.not.exist;
-      await expectStillDraft(draft);
-      const authorPayoutMethod = await draft.getPayoutMethod();
-      expect(authorPayoutMethod?.CollectiveId).to.equal(author.CollectiveId);
+          hostAdmin,
+        );
+
+        expect(result.errors?.[0].message).to.equal("You don't have permission to add a payout method to this account");
+        await expectStillDraft(draft);
+        expect(draft.PayoutMethodId).to.be.null;
+        expect(await PayoutMethod.count({ where: { CollectiveId: author.CollectiveId } })).to.equal(0);
+      });
+    }
+
+    it('does not submit a draft for the invitee with a payout method of its author', async () => {
+      const { author, invitee, draft } = await createDraft();
+      const authorPayoutMethod = await fakePayoutMethod({ CollectiveId: author.CollectiveId });
+      await draft.update({ PayoutMethodId: authorPayoutMethod.id });
 
       const submitResult = await graphqlQueryV2(
         editExpenseMutation,

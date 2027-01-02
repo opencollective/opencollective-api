@@ -29,7 +29,7 @@ import { formatCurrency } from '../../server/lib/utils';
 import models, { sequelize } from '../../server/models';
 import LegalDocument, { LEGAL_DOCUMENT_SERVICE } from '../../server/models/LegalDocument';
 
-const taxFormsQuery = `
+export const taxFormsQuery = `
   -- Get tax forms
   WITH tax_form_status AS (
     SELECT
@@ -79,7 +79,7 @@ const taxFormsQuery = `
     WHERE all_expenses.type NOT IN ('RECEIPT', 'CHARGE', 'SETTLEMENT', 'FUNDING_REQUEST', 'GRANT', 'PLATFORM_BILLING')
     AND host.slug = :hostSlug
     AND account.id != d."HostCollectiveId"
-    AND (account."HostCollectiveId" IS NULL OR account."HostCollectiveId" != d."HostCollectiveId" OR account."type" = 'VENDOR')
+    AND (account."isActive" IS NOT TRUE OR account."HostCollectiveId" IS NULL OR account."HostCollectiveId" != d."HostCollectiveId" OR account."type" = 'VENDOR')
     AND all_expenses.status = 'PAID'
     AND all_expenses."deletedAt" IS NULL
     AND EXTRACT('year' FROM t."createdAt") = :year

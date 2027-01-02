@@ -33,6 +33,7 @@ import {
   fakeLocation,
   fakeMember,
   fakeOrder,
+  fakeOrganization,
   fakePersonalToken,
   fakePlatformSubscription,
   fakeProject,
@@ -3476,6 +3477,22 @@ describe('server/graphql/v2/mutation/AccountMutations', () => {
       expect(activity).to.exist;
       expect(activity.HostCollectiveId).to.equal(host.id);
       expect(activity.data.notify).to.be.false;
+    });
+
+    it('keeps the unpaid bills of the platform', async () => {
+      const admin = await fakeUser();
+      const organization = await fakeOrganization({ admin });
+      const bills = [
+        await fakeExpense({ type: 'PLATFORM_BILLING', status: 'APPROVED', CollectiveId: organization.id }),
+        await fakeExpense({ type: 'SETTLEMENT', status: 'PENDING', CollectiveId: organization.id }),
+      ];
+
+      const result = await graphqlQueryV2(archiveAccountMutation, { account: { legacyId: organization.id } }, admin);
+      expect(result.errors).to.not.exist;
+      expect(result.data.archiveAccount.isArchived).to.be.true;
+
+      await Promise.all(bills.map(bill => bill.reload()));
+      expect(bills.map(bill => bill.status)).to.deep.equal(['APPROVED', 'PENDING']);
     });
 
     it('cancels the contributions to its children and flags them for deactivation', async () => {

@@ -656,6 +656,39 @@ describe('server/lib/tax-forms', () => {
       });
     });
 
+    it('only relies on the fiscal host of a payee once the payee is approved by this host', async () => {
+      const hostWithTaxForm = await fakeHost();
+      await fakeLegalDocument({ CollectiveId: hostWithTaxForm.id, requestStatus: 'RECEIVED', year: YEAR });
+      const payoutMethod = await fakePayoutMethod({ type: PayoutMethodTypes.OTHER });
+      const createExpense = async (payeeData: Parameters<typeof fakeCollective>[0]) =>
+        fakeExpense({
+          type: INVOICE,
+          amount: US_TAX_FORM_THRESHOLD + 100e2,
+          CollectiveId: collectives[0].id,
+          FromCollectiveId: (await fakeCollective(payeeData)).id,
+          PayoutMethodId: payoutMethod.id,
+        });
+
+      const expensesFromApprovedPayees = [
+        await createExpense({ HostCollectiveId: hostCollective.id }),
+        await createExpense({ HostCollectiveId: hostWithTaxForm.id }),
+      ];
+      const expensesFromPendingPayees = [
+        await createExpense({ HostCollectiveId: hostCollective.id, isActive: false, approvedAt: null }),
+        await createExpense({ HostCollectiveId: hostWithTaxForm.id, isActive: false, approvedAt: null }),
+      ];
+
+      const expenses = [...expensesFromApprovedPayees, ...expensesFromPendingPayees];
+      const expenseIds = await SQLQueries.getTaxFormsRequiredForExpenses(expenses.map(e => e.id));
+      expect([...expenseIds]).to.have.members(expensesFromPendingPayees.map(e => e.id));
+      const accountIds = await SQLQueries.getTaxFormsRequiredForAccounts({
+        CollectiveId: expenses.map(e => e.FromCollectiveId),
+        year: YEAR,
+        ignoreReceived: true,
+      });
+      expect([...accountIds]).to.have.members(expensesFromPendingPayees.map(e => e.FromCollectiveId));
+    });
+
     describe('getTaxFormsRequiredForAccounts', () => {
       it('returns the right profiles for pending tax forms', async () => {
         const accounts = await SQLQueries.getTaxFormsRequiredForAccounts({ year: YEAR, ignoreReceived: true });

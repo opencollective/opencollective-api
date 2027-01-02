@@ -27,9 +27,11 @@ Subject: {{#ifCond expense.currency '===' 'USD'}}💵 {{/ifCond}}{{#ifCond expen
     <tr>
       <th>Payee:</th><td>{{fromCollective.name}}</td>
     </tr>
+    {{#ifCond fromCollective.type '!==' 'VENDOR'}}
     <tr>
       <th>Payout Method:</th><td>{{expense.payoutMethodLabel}}</td>
     </tr>
+    {{/ifCond}}
   </table>
 
   <br /><br />

@@ -35,6 +35,7 @@ import {
   canReject,
   canSeeDraftKey,
   canSeeExpenseAttachments,
+  canSeeExpenseDraftPayoutMethod,
   canSeeExpenseDraftPrivateDetails,
   canSeeExpenseInvoiceInfo,
   canSeeExpensePayeeLocation,
@@ -47,6 +48,7 @@ import {
   isAccountHolderNameAndLegalNameMatch,
   markExpenseAsIncomplete,
   markExpenseAsSpam,
+  moveExpenses,
   rejectExpense,
   requestExpenseReApproval,
   unapproveExpense,
@@ -67,6 +69,7 @@ import {
   fakeUser,
   fakeVendor,
   fakeVirtualCard,
+  multiple,
 } from '../../../test-helpers/fake-data';
 import {
   getApolloErrorCode,
@@ -676,7 +679,7 @@ describe('server/graphql/common/expenses', () => {
   describe('canSeeExpenseDraftPrivateDetails', () => {
     it('can see only with the allowed roles', async () => {
       await runForAllContexts(async context => {
-        expect(await checkAllPermissions(canSeeExpensePayeeLocation, context)).to.deep.equal({
+        expect(await checkAllPermissions(canSeeExpenseDraftPrivateDetails, context)).to.deep.equal({
           public: false,
           randomUser: false,
           collectiveAdmin: true,
@@ -700,6 +703,27 @@ describe('server/graphql/common/expenses', () => {
         expense.id,
       );
       expect(await canSeeExpenseDraftPrivateDetails(withContextPermissions(req), expense)).to.be.true;
+    });
+  });
+
+  describe('canSeeExpenseDraftPayoutMethod', () => {
+    it('has the same rules as the payout method of a submitted expense', async () => {
+      await runForAllContexts(async context => {
+        const expectedPermissions = await checkAllPermissions(canSeeExpensePayoutMethodPrivateDetails, context);
+        expect(await checkAllPermissions(canSeeExpenseDraftPayoutMethod, context)).to.deep.equal(expectedPermissions);
+      });
+    });
+
+    it('can also be seen by the invited payee, and with the correct draft key', async () => {
+      const { req, expense } = await prepareContext();
+      const payee = await fakeUser();
+      await payee.populateRoles();
+      await expense.update({ status: 'DRAFT', data: { payee: payee.collective!.minimal } });
+      expect(await canSeeExpenseDraftPayoutMethod(makeRequest(payee), expense)).to.be.true;
+
+      expect(await canSeeExpenseDraftPayoutMethod(req.public, expense)).to.be.false;
+      allowContextPermission(req.public, PERMISSION_TYPE.SEE_EXPENSE_DRAFT_PRIVATE_DETAILS, expense.id);
+      expect(await canSeeExpenseDraftPayoutMethod(req.public, expense)).to.be.true;
     });
   });
 
@@ -1667,6 +1691,29 @@ describe('server/graphql/common/expenses', () => {
           platformAdmin: false,
         });
       });
+    });
+
+    it('only by the host that manages the payee if it is a vendor, the other hosts can record a payment', async () => {
+      const [hostAdmin, otherHostAdmin] = await Promise.all([fakeUser(), fakeUser()]);
+      const host = await fakeHost({ admin: hostAdmin });
+      const otherHost = await fakeHost({ admin: otherHostAdmin });
+      const vendor = await fakeVendor({ ParentCollectiveId: host.id });
+      const payoutMethod = await fakePayoutMethod({ CollectiveId: vendor.id, isSaved: true });
+      const [expense, otherHostExpense] = await Promise.all(
+        [host, otherHost].map(async ({ id }) =>
+          fakeExpense({
+            CollectiveId: (await fakeCollective({ HostCollectiveId: id })).id,
+            FromCollectiveId: vendor.id,
+            PayoutMethodId: payoutMethod.id,
+            status: 'APPROVED',
+          }),
+        ),
+      );
+      await Promise.all([hostAdmin.populateRoles(), otherHostAdmin.populateRoles()]);
+
+      expect(await canPayExpense(makeRequest(hostAdmin), expense)).to.be.true;
+      expect(await canPayExpense(makeRequest(otherHostAdmin), otherHostExpense)).to.be.false;
+      expect(await canMarkAsPaid(makeRequest(otherHostAdmin), otherHostExpense)).to.be.true;
     });
   });
 
@@ -2734,6 +2781,43 @@ describe('server/graphql/common/expenses', () => {
       );
       await contexts.normal.expense!.reload();
       expect(contexts.normal.expense!.status).to.eq('PAID');
+    });
+
+    it('approveExpense refuses an expense whose content changed since it was loaded', async () => {
+      const { collective, req } = contexts.normal;
+      const changes = [
+        { amount: 200_00 },
+        { currency: 'EUR' },
+        { CollectiveId: (await fakeCollective()).id },
+        { FromCollectiveId: (await fakeUser()).CollectiveId },
+        { PayoutMethodId: (await fakePayoutMethod()).id },
+      ];
+      for (const change of changes) {
+        const staleExpense = await fakeExpense({ CollectiveId: collective!.id, status: 'PENDING', amount: 100_00 });
+        await models.Expense.update(change as Partial<Expense>, { where: { id: staleExpense.id } });
+        await expect(approveExpense(req.hostAdmin, staleExpense), JSON.stringify(change)).to.be.rejectedWith(
+          /This expense changed while processing the request/,
+        );
+        await staleExpense.reload();
+        expect(staleExpense.status).to.eq('PENDING');
+      }
+    });
+
+    it('moveExpenses refuses an expense that was approved, moved or is being paid since it was loaded', async () => {
+      const { collective, req } = contexts.normal;
+      const [project, otherProject] = await multiple(fakeProject, 2, { ParentCollectiveId: collective!.id });
+      const changes = [
+        { values: { status: 'APPROVED' }, error: /The status of this expense changed \(APPROVED\)/ },
+        { values: { CollectiveId: otherProject.id }, error: /This expense changed while processing the request/ },
+        { values: { data: { isLocked: true } }, error: /currently being processed/ },
+      ];
+      for (const { values, error } of changes) {
+        const staleExpense = await fakeExpense({ CollectiveId: collective!.id, status: 'PENDING' });
+        await models.Expense.update(values as Partial<Expense>, { where: { id: staleExpense.id } });
+        await expect(moveExpenses(req.hostAdmin, [staleExpense], project)).to.be.rejectedWith(error);
+        await staleExpense.reload();
+        expect(staleExpense.CollectiveId).to.not.eq(project.id);
+      }
     });
   });
 

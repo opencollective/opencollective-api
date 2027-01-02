@@ -862,7 +862,7 @@ const getTaxFormsRequiredForExpenses = async (expenseIds: readonly number[]): Pr
       AND ld."requestStatus" = 'RECEIVED'
       AND (
         ld."CollectiveId" = from_collective.id -- Either use the payee's legal document
-        OR (from_collective."HostCollectiveId" IS NOT NULL AND ld."CollectiveId" = from_collective."HostCollectiveId") -- Or the host's legal document
+        OR (from_collective."isActive" IS TRUE AND ld."CollectiveId" = from_collective."HostCollectiveId") -- Or the host's legal document, once hosted
       )
     LEFT JOIN "PayoutMethods" pm
       ON all_expenses."PayoutMethodId" = pm.id
@@ -871,7 +871,7 @@ const getTaxFormsRequiredForExpenses = async (expenseIds: readonly number[]): Pr
     AND analyzed_expenses.type NOT IN (:ignoredExpenseTypes)
     AND analyzed_expenses.status IN ('PENDING', 'APPROVED')
     AND analyzed_expenses."deletedAt" IS NULL
-    AND (from_collective."HostCollectiveId" IS NULL OR from_collective."HostCollectiveId" != c."HostCollectiveId")
+    AND (from_collective."isActive" IS NOT TRUE OR from_collective."HostCollectiveId" IS NULL OR from_collective."HostCollectiveId" != c."HostCollectiveId")
     AND (from_collective."type" != 'VENDOR' OR from_collective."data"#>>'{vendorInfo, taxFormRequired}' = 'true') -- Ignore tax from tax exempt vendors
     AND all_expenses.type NOT IN (:ignoredExpenseTypes)
     AND all_expenses.status NOT IN (:ignoredExpenseStatuses)
@@ -1041,7 +1041,7 @@ const getTaxFormsRequiredForAccounts = async ({
       AND ld."requestStatus" = 'RECEIVED'
       AND (
         ld."CollectiveId" = account.id -- Either use the account's legal document
-        OR (account."HostCollectiveId" IS NOT NULL AND ld."CollectiveId" = account."HostCollectiveId") -- Or the host's legal document
+        OR (account."isActive" IS TRUE AND ld."CollectiveId" = account."HostCollectiveId") -- Or the host's legal document, once hosted
       )
     `,
     )}
@@ -1051,7 +1051,7 @@ const getTaxFormsRequiredForAccounts = async ({
     ${!CollectiveId ? '' : Array.isArray(CollectiveId) ? `AND account.id IN (:CollectiveId)` : `AND account.id = :CollectiveId`}
     ${!HostCollectiveId ? '' : Array.isArray(HostCollectiveId) ? `AND host.id IN (:HostCollectiveId)` : `AND host.id = :HostCollectiveId`}
     AND account.id != d."HostCollectiveId"
-    AND (account."HostCollectiveId" IS NULL OR account."HostCollectiveId" != d."HostCollectiveId") -- Ignore tax forms when the submitter is hosted by a host that has tax form enabled (OCF, OSC, OC)
+    AND (account."isActive" IS NOT TRUE OR account."HostCollectiveId" IS NULL OR account."HostCollectiveId" != d."HostCollectiveId") -- Ignore tax forms when the submitter is hosted by a host that has tax form enabled (OCF, OSC, OC)
     AND (account."type" != 'VENDOR' OR account."data"#>>'{vendorInfo, taxFormRequired}' = 'true') -- Ignore tax from tax exempt vendors
     AND all_expenses.status NOT IN (:ignoredExpenseStatuses)
     AND all_expenses."deletedAt" IS NULL
