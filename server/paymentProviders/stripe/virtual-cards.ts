@@ -19,6 +19,12 @@ import type Collective from '../../models/Collective';
 import VirtualCard from '../../models/VirtualCard';
 import { getOrCreateVendor, getVirtualCardForTransaction, persistVirtualCardTransaction } from '../utils';
 
+// `Stripe.Issuing.CardUpdateParams` is re-exported by stripe-node as a type only, without its nested
+// namespace, so derive the member types from it instead of `CardUpdateParams.SpendingControls...`.
+type CardUpdateParams = Stripe.Issuing.CardUpdateParams;
+type SpendingLimitInterval = CardUpdateParams['spending_controls']['spending_limits'][number]['interval'];
+type CardStatus = CardUpdateParams['status'];
+
 export const assignCardToCollective = async (
   cardNumber: string,
   expiryDate: string,
@@ -98,9 +104,7 @@ export const createVirtualCard = async (
       spending_limits: [
         {
           amount: convertToStripeAmount(host.currency, limitAmount),
-          interval: <Stripe.Issuing.CardUpdateParams.SpendingControls.SpendingLimit.Interval>(
-            limitInterval.toLowerCase()
-          ),
+          interval: <SpendingLimitInterval>limitInterval.toLowerCase(),
         },
       ],
     },
@@ -132,16 +136,14 @@ export const updateVirtualCardLimit = async (
       spending_limits: [
         {
           amount: convertToStripeAmount(virtualCard.currency || host.currency, limitAmount),
-          interval: <Stripe.Issuing.CardUpdateParams.SpendingControls.SpendingLimit.Interval>(
-            limitInterval.toLowerCase()
-          ),
+          interval: <SpendingLimitInterval>limitInterval.toLowerCase(),
         },
       ],
     },
   });
 };
 
-const setCardStatus = async (virtualCard: VirtualCard, status: Stripe.Issuing.CardUpdateParams.Status) => {
+const setCardStatus = async (virtualCard: VirtualCard, status: CardStatus) => {
   const host = await virtualCard.getHost();
   const stripe = await getStripeClient(host);
   if (!stripe) {

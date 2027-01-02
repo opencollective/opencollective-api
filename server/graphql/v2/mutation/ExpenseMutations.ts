@@ -995,6 +995,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
       if (storedStripePaymentIntent?.id) {
         const stripePaymentIntent = await stripe.paymentIntents.retrieve(
           storedStripePaymentIntent.id,
+          undefined,
           stripeRequestOptions,
         );
 
@@ -1031,6 +1032,7 @@ const expenseMutations: GraphQLFieldConfigMap<void, express.Request> = {
         try {
           const archivedStripePaymentIntent = await stripe.paymentIntents.retrieve(
             archivedStripePaymentIntentId,
+            undefined,
             stripeRequestOptions,
           );
           refreshedStripePaymentIntents.set(

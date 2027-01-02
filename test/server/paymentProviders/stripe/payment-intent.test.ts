@@ -202,7 +202,7 @@ describe('stripe/payment-intent', () => {
           { stripeAccount: 'testUserName' },
         );
 
-        assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), paymentIntentId, {
+        assert.calledWithMatch(stubOf(stripe.paymentIntents.confirm), paymentIntentId, undefined, {
           stripeAccount: 'testUserName',
         });
       });

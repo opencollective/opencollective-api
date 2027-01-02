@@ -121,6 +121,22 @@ describe('server/paymentProviders/stripe/creditcard', () => {
       );
     });
 
+    it('passes on a known card error with the message Stripe returned, without the request id', async () => {
+      const cardError = new Stripe.errors.StripeCardError({
+        type: 'card_error',
+        code: 'card_declined',
+        message: 'Your card was declined.',
+        requestId: 'req_test',
+      });
+      expect(cardError.message).to.equal('[req_test] Your card was declined.');
+      stubOf(stripe.paymentIntents.confirm).rejects(cardError);
+
+      const error = await creditcard.processOrder(order).catch(e => e);
+      expect(error).to.be.instanceOf(Stripe.errors.StripeCardError);
+      expect(error.message).to.equal('Your card was declined.');
+      expect(error.requestId).to.equal('req_test');
+    });
+
     it('has tax information stored in transaction', async () => {
       await order.update({ taxAmount: 100 });
 
