@@ -1,11 +1,11 @@
-import { GraphQLBoolean, GraphQLInt, GraphQLNonNull, GraphQLString } from 'graphql';
+import { GraphQLBoolean, GraphQLString } from 'graphql';
 
 import { assertCanSeeAccount } from '../../lib/private-accounts';
 import models from '../../models';
 import { NotFound } from '../errors';
 
 import { CollectiveInterfaceType } from './CollectiveInterface';
-import { TierType, UserType } from './types';
+import { UserType } from './types';
 
 const queries = {
   // Still used by the collective page
@@ -32,27 +32,6 @@ const queries = {
         await assertCanSeeAccount(req, collective);
       }
       return collective;
-    },
-  },
-
-  // Still used by the tier page
-  Tier: {
-    type: TierType,
-    deprecationReason: '2023-05-04: Please use GraphQL V2',
-    args: {
-      id: { type: new GraphQLNonNull(GraphQLInt) },
-    },
-    async resolve(_, args, req) {
-      const tier = await models.Tier.findByPk(args.id);
-      if (tier) {
-        const collective = await req.loaders.Collective.byId.load(tier.CollectiveId);
-        if (!collective) {
-          // The tier's collective was deleted: treat the tier as not found
-          return null;
-        }
-        await assertCanSeeAccount(req, collective);
-      }
-      return tier;
     },
   },
 

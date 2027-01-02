@@ -3197,7 +3197,6 @@ type Query {
     """
     throwIfMissing: Boolean = true
   ): CollectiveInterface @deprecated(reason: "2025-07-10: Please use GraphQL V2")
-  Tier(id: Int!): Tier @deprecated(reason: "2023-05-04: Please use GraphQL V2")
   LoggedInUser: UserDetails @deprecated(reason: "2025-07-10: Please use GraphQL V2")
 }
 
