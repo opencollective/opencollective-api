@@ -59,6 +59,16 @@ export class BadRequest extends IdentifiableApolloError {
   }
 }
 
+export class QueryTimeout extends IdentifiableApolloError {
+  constructor(message?: string, code?: string, additionalProperties?: Record<string, unknown>) {
+    super(
+      message || 'This query took too long, please narrow your filters (for example with a date range)',
+      code || 'QueryTimeout',
+      additionalProperties,
+    );
+  }
+}
+
 export class NotFound extends IdentifiableApolloError {
   constructor(message?: string, code?: string, additionalProperties?: Record<string, unknown>) {
     super(message || 'Item not found', code || 'NotFound', additionalProperties);

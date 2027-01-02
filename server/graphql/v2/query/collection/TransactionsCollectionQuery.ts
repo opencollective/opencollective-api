@@ -10,6 +10,7 @@ import {
   type Includeable,
   Op,
   type Order as SequelizeOrder,
+  type Transaction as SequelizeTransaction,
   Utils as SequelizeUtils,
   type WhereAttributeHash,
   WhereOptions,
@@ -25,6 +26,7 @@ import { compileToInlineSQL } from '../../../../lib/kysely';
 import { EntityShortIdPrefix } from '../../../../lib/permalink/entity-map';
 import { assertCanSeeAllAccounts } from '../../../../lib/private-accounts';
 import { buildSearchArms, buildSearchConditions } from '../../../../lib/sql-search';
+import { runWithStatementTimeout, StatementTimeoutExceeded } from '../../../../lib/statement-timeout';
 import { getTransactionKindPriorityCase } from '../../../../lib/transactions/kind-priority';
 import { md5, parseToBoolean } from '../../../../lib/utils';
 import { AccountingCategory, Collective, Expense, PaymentMethod, sequelize } from '../../../../models';
@@ -33,7 +35,7 @@ import Order from '../../../../models/Order';
 import Transaction, { MERCHANT_ID_PATHS } from '../../../../models/Transaction';
 import { checkScope, enforceScope, isRemoteUserRoot } from '../../../common/scope-check';
 import { searchCollectionWeight } from '../../../cost/argument-costs';
-import { BadRequest, Forbidden, NotFound } from '../../../errors';
+import { BadRequest, Forbidden, NotFound, QueryTimeout } from '../../../errors';
 import {
   type AnyPaymentMethodType,
   GraphQLTransactionCollection,
@@ -893,7 +895,7 @@ export const TransactionsCollectionResolver = async (
   };
 
   return {
-    nodes: () => Transaction.findAll(queryParameters),
+    nodes: () => withTransactionsBudget(transaction => Transaction.findAll({ ...queryParameters, transaction })),
     totalCount: () => fetchTransactionsCount(queryParameters),
     limit: args.limit,
     offset: args.offset,
@@ -980,30 +982,45 @@ const getFilterOptionsCacheKey = (resource: string, conditions: WhereOptions[]):
   }
 };
 
+/** Runs a read within the `performance.transactionsStatementTimeout` budget (0 disables it) */
+const withTransactionsBudget = async <T>(fn: (transaction?: SequelizeTransaction) => Promise<T>): Promise<T> => {
+  try {
+    return await runWithStatementTimeout(config.performance.transactionsStatementTimeout, fn);
+  } catch (error) {
+    throw error instanceof StatementTimeoutExceeded ? new QueryTimeout() : error;
+  }
+};
+
 const fetchTransactionsKinds = async (whereKinds: WhereOptions[]): Promise<TransactionKind[]> => {
   return fetchWithCache(getFilterOptionsCacheKey('kinds', whereKinds), () =>
-    Transaction.findAll({
-      attributes: ['kind'],
-      where: whereKinds as WhereOptions<Transaction>,
-      group: ['kind'],
-      raw: true,
-    }).then(results => results.map(m => m.kind).filter(kind => !!kind)),
+    withTransactionsBudget(transaction =>
+      Transaction.findAll({
+        transaction,
+        attributes: ['kind'],
+        where: whereKinds as WhereOptions<Transaction>,
+        group: ['kind'],
+        raw: true,
+      }).then(results => results.map(m => m.kind).filter(kind => !!kind)),
+    ),
   );
 };
 
 const fetchTransactionsPaymentMethodTypes = async (whereKinds: WhereOptions[]): Promise<AnyPaymentMethodType[]> => {
   return fetchWithCache(getFilterOptionsCacheKey('paymentMethodTypes', whereKinds), () =>
-    Transaction.findAll({
-      attributes: ['PaymentMethod.type'],
-      where: whereKinds as WhereOptions<Transaction>,
-      include: [{ model: PaymentMethod, required: false, attributes: [] }],
-      group: ['PaymentMethod.type'],
-      raw: true,
-    }).then(results =>
-      // Skip the types that the enum cannot represent anymore (e.g. `alipay`): they would fail the whole query
-      results
-        .filter(result => !result.type || getSupportedPaymentMethodType(result.type as string))
-        .map(result => (result.type as AnyPaymentMethodType) || null),
+    withTransactionsBudget(transaction =>
+      Transaction.findAll({
+        transaction,
+        attributes: ['PaymentMethod.type'],
+        where: whereKinds as WhereOptions<Transaction>,
+        include: [{ model: PaymentMethod, required: false, attributes: [] }],
+        group: ['PaymentMethod.type'],
+        raw: true,
+      }).then(results =>
+        // Skip the types that the enum cannot represent anymore (e.g. `alipay`): they would fail the whole query
+        results
+          .filter(result => !result.type || getSupportedPaymentMethodType(result.type as string))
+          .map(result => (result.type as AnyPaymentMethodType) || null),
+      ),
     ),
   );
 };
@@ -1015,7 +1032,9 @@ const fetchTransactionsCount = async (queryParameters: {
   const condition = queryParameters.where[Op.and].length === 1 ? queryParameters.where[Op.and][0] : null;
 
   return fetchWithCache(condition && getCacheKey('count', condition as WhereAttributeHash), () =>
-    Transaction.count(pick(queryParameters, ['where', 'include'])),
+    withTransactionsBudget(transaction =>
+      Transaction.count({ ...pick(queryParameters, ['where', 'include']), transaction }),
+    ),
   );
 };
 

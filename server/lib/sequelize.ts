@@ -26,8 +26,11 @@ if (process.env.DEBUG && process.env.DEBUG.match(/psql/)) {
 }
 
 if (process.env.PGSSLMODE === 'require') {
-  config.database.options.dialectOptions = config.database.options.dialectOptions || {};
-  config.database.options.dialectOptions = { ssl: { rejectUnauthorized: false } };
+  // Keep the other options (application_name, statement_timeout)
+  config.database.options.dialectOptions = {
+    ...config.database.options.dialectOptions,
+    ssl: { rejectUnauthorized: false },
+  };
 }
 
 if (config.database.options.logging) {
