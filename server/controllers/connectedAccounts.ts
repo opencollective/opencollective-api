@@ -96,7 +96,7 @@ export const verify = async (req: Request, res: Pick<Response, 'send'>, next: Ne
   }
 
   const payload = req.jwtPayload as ConnectedAccountJwtPayload | undefined;
-  const service = req.params.service;
+  const { service } = req.params as { service: string };
 
   if (get(paymentProviders, `${service}.oauth.verify`)) {
     return (paymentProviders as unknown as Record<string, { oauth: { verify: RequestHandler } }>)[service].oauth.verify(

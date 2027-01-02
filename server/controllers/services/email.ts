@@ -13,8 +13,8 @@ import { prependHttp } from '../../lib/url-utils';
 import models from '../../models';
 
 export const unsubscribe = async (req: Request, res: Response, next: NextFunction) => {
-  const { email, slug, token } = req.params;
-  let type: string = req.params.type;
+  const { email, slug, token } = req.params as Record<string, string>;
+  let type = req.params.type as string;
 
   if (!emailLib.isValidUnsubscribeToken(token, email, slug, type)) {
     return next(new errors.BadRequest('Invalid token'));

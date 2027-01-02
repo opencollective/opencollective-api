@@ -38,7 +38,7 @@ declare global {
       service?: { name: string; verified: boolean };
       loaders: Loaders;
       rawBody?: string;
-      params: Record<string, string>;
+      params: Record<string, string | string[]>;
       method: string;
       baseUrl: string;
       /** Undefined when the socket is already closed (Express 5) */
