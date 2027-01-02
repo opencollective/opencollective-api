@@ -41,7 +41,7 @@ jobs:
         run: npx prettier --write server/lib/address/countries.json
 
       - name: Open pull request
-        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
+        uses: peter-evans/create-pull-request@ed93a59139395e0bda6bede05b747788823fdab4 # v8
         with:
           branch: chore/update-address-metadata
           delete-branch: true
