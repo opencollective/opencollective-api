@@ -818,3 +818,85 @@ describe('GraphQL max limit (opencollective/opencollective#9087)', () => {
     });
   });
 });
+
+describe('GraphQL CSRF prevention', () => {
+  const query = '{ __typename }';
+  // So that the requests don't consume the anonymous rate limit of the test IP
+  const internalApiKey = { ['api_key']: config.keys.opencollective.apiKey };
+  let app: Express;
+
+  before(async () => {
+    await resetTestDB();
+    app = await startTestServer();
+  });
+
+  after(async () => {
+    await stopTestServer();
+  });
+
+  const get = (path: string) =>
+    supertest(app)
+      .get(path)
+      .query({ query, ...internalApiKey });
+
+  for (const path of ['/graphql', '/graphql/v2']) {
+    it(`accepts a plain GET query on ${path}`, async () => {
+      const response = await get(path).expect(200);
+      expect(response.body.data.__typename).to.equal('Query');
+    });
+  }
+
+  it('does not accept mutations with GET', async () => {
+    await get('/graphql/v2').query({ query: 'mutation { __typename }' }).expect(405);
+  });
+
+  it('answers JSON to a plain GET query from a browser', async () => {
+    const response = await get('/graphql/v2')
+      .set('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+      .expect(200)
+      .expect('Content-Type', /application\/json/);
+    expect(response.body.data.__typename).to.equal('Query');
+  });
+
+  for (const path of ['/graphql', '/graphql/v2']) {
+    for (const cookie of [
+      'accessTokenPayload=a.b; accessTokenSignature=c',
+      'accessTokenPayload=a.b',
+      'accessTokenSignature=c',
+    ]) {
+      it(`blocks a plain GET query on ${path} with session cookies (${cookie})`, async () => {
+        const response = await get(path).set('Cookie', cookie).expect(400);
+        expect(response.body.errors[0].message).to.include('Cross-Site Request Forgery');
+      });
+    }
+  }
+
+  for (const header of ['apollo-require-preflight', 'x-apollo-operation-name']) {
+    it(`accepts a GET query with session cookies and the ${header} header`, async () => {
+      await get('/graphql/v2')
+        .set('Cookie', 'accessTokenPayload=a.b; accessTokenSignature=c')
+        .set(header, 'x')
+        .expect(200);
+    });
+  }
+
+  it('still blocks POST requests that browsers send without a preflight', async () => {
+    const response = await supertest(app)
+      .post('/graphql/v2')
+      .query(internalApiKey)
+      .type('form')
+      .send({ query })
+      .expect(400);
+    expect(response.body.errors[0].message).to.include('Cross-Site Request Forgery');
+  });
+
+  it('still blocks plain GET queries on v1', async () => {
+    await get('/graphql/v1').expect(400);
+  });
+
+  it('serves a robots.txt that allows GraphQL v2 but not v1', async () => {
+    const response = await supertest(app).get('/robots.txt').expect(200);
+    expect(response.type).to.equal('text/plain');
+    expect(response.text).to.include('Allow: /graphql\nDisallow: /graphql/v1\nDisallow: /\n');
+  });
+});
